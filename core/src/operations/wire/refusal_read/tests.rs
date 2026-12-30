@@ -13,12 +13,12 @@
 use serde_json::json;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::refusal_record::refusal_record;
-use crate::refusal::tests::one_of_each_domain_class;
-use crate::refusal::WhyUnknown;
-use crate::refusal::{BatchIndex, RunId, TaskRunId};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::model_test_support::refusal_classes::one_of_each_domain_class;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{BatchIndex, RunId, TaskRunId};
 
 fn subject() -> RefusalSubject {
     RefusalSubject {
@@ -92,7 +92,7 @@ fn a_subject_with_no_target_and_a_subject_with_a_named_target_read_back() {
         named,
         RefusalSubject {
             call: CallName::Serve,
-            target: SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+            target: SubjectTarget::SchemaVersions(perennial_core_model::refusal::SchemaVersions {
                 found: 7,
                 build: 3,
                 oldest_served: Some(5),
@@ -100,7 +100,7 @@ fn a_subject_with_no_target_and_a_subject_with_a_named_target_read_back() {
         },
         RefusalSubject {
             call: CallName::State,
-            target: SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+            target: SubjectTarget::SchemaVersions(perennial_core_model::refusal::SchemaVersions {
                 found: 1,
                 build: 4,
                 oldest_served: None,
@@ -166,7 +166,7 @@ fn the_key_conflict_of_a_batch_item_has_its_own_record_and_is_no_cause_of_anothe
 fn a_kept_child_step_has_its_own_record_with_the_child_and_the_time() {
     let refusal = Refusal::new(
         RefusalKind::ChildStepKeptRunning {
-            child: crate::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(5)),
+            child: perennial_core_model::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(5)),
             parent_ended_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         subject(),
@@ -196,7 +196,7 @@ fn a_record_without_its_detail_is_unreadable() {
 /// the code of the flat catalog.
 #[test]
 fn the_cause_transaction_already_aborted_reads_back_as_written() {
-    use crate::refusal::CallerStatementCause;
+    use perennial_core_model::refusal::CallerStatementCause;
     let kind = RefusalKind::CallerTransactionFailed {
         cause: CallerStatementCause::TransactionAlreadyAborted,
     };
@@ -246,7 +246,7 @@ fn the_argument_inside_a_cause_has_the_text_of_the_client_family() {
 /// `TRANSACTION_ALREADY_ABORTED` is unreadable.
 #[test]
 fn a_caller_transaction_cause_with_another_code_is_unreadable() {
-    use crate::refusal::CallerStatementCause;
+    use perennial_core_model::refusal::CallerStatementCause;
     let kind = RefusalKind::CallerTransactionFailed {
         cause: CallerStatementCause::TransactionAlreadyAborted,
     };
@@ -261,7 +261,7 @@ fn a_caller_transaction_cause_with_another_code_is_unreadable() {
 #[test]
 fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
     use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
-    use crate::refusal::BoundedRunIds;
+    use perennial_core_model::refusal::BoundedRunIds;
     for (keying, retry) in [
         (LostCallKeying::Keyed, "SAME_CALL_AGAIN"),
         (LostCallKeying::Unkeyed, "ONLY_AS_REPEAT"),
@@ -291,7 +291,7 @@ fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
 #[test]
 fn an_outcome_unknown_record_without_its_keying_is_unreadable() {
     use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
-    use crate::refusal::BoundedRunIds;
+    use perennial_core_model::refusal::BoundedRunIds;
     let lost_call = LostCallRecord::new(
         CallName::Send,
         BoundedRunIds::new(Vec::new()).expect("no ids"),

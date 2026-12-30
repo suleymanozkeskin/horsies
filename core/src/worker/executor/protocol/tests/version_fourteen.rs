@@ -8,8 +8,8 @@ use std::num::NonZeroU32;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
-use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use perennial_core_model::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
+use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 fn run_frame(lineage: AttemptLineage) -> ParentFrame {
     ParentFrame::Run {
@@ -18,7 +18,7 @@ fn run_frame(lineage: AttemptLineage) -> ParentFrame {
             task_name: "app.tasks.add".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: whole_second_claim_time(),
@@ -30,11 +30,11 @@ fn run_frame(lineage: AttemptLineage) -> ParentFrame {
             lineage,
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,

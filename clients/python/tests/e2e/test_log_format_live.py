@@ -37,7 +37,7 @@ JSON_LINE_KEYS = [
     'span_id',
     'exc',
 ]
-"""The keys of a JSON log line, in order: the keys of the core lines (`core/src/telemetry/logs.rs`)."""
+"""The keys of a JSON log line, in order: the keys of the core lines (`core/telemetry/src/telemetry/logs.rs`)."""
 
 _TIME_FORM = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$')
 """The form of `ts`: UTC with microseconds and the offset `+00:00`."""

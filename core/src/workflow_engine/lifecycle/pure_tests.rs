@@ -10,12 +10,12 @@ use super::decide::{
 use super::record::{decode_command_event_data, encode_command_event_data, CommandEventData};
 use super::*;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{
+use crate::history::identity::uuid7::mint_workflow_id;
+use perennial_core_model::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState, WorkflowStateChangeCause,
 };
-use crate::core::history::identity::uuid7::mint_workflow_id;
 
-use crate::broker::registries::WorkflowForm;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// The decision of a command on a durable function run.
 fn decide(action: WorkflowRunCommandAction, standing: &RunStanding) -> CommandDecision {

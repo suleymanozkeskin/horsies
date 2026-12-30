@@ -9,13 +9,14 @@ use chrono::Utc;
 use tokio::time::Instant;
 
 use super::serve::{offer_killed_span, offer_lost_span};
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::task::ExecutionMode;
 use crate::worker::executor::handler_child::{span_link, WorkerEndedSpans};
-use crate::worker::executor::protocol::{BoundedText, ProcessId};
+use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::scripted::claimed_task_for_tests;
 use crate::worker::executor::slots::{ChildPlacement, ExitDecision, Placed, RetryPlacement};
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::task::ExecutionMode;
 
 fn placed() -> ChildPlacement {
     ChildPlacement::Placed(Placed {

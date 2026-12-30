@@ -17,9 +17,10 @@ use super::loss_tests::send_attempts_when_open;
 use super::test_child::left_call_bodies::{LEFT_CALL_TASK, TRY_AGAIN};
 use super::tests::{ended_run, registered_class};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
-use crate::catalog::RunEndKind;
-use crate::core::history::reads::detail::DecodedValue;
+use crate::history::reads::detail::DecodedValue;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The attempts of the run. The last try of an isolated task runs in a fresh
 /// child, so the second attempt must not be the last one.

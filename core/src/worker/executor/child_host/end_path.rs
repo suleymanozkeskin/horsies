@@ -32,12 +32,13 @@ use super::host_seat::tell_the_worker;
 use super::run::RunLog;
 use super::run_work::{CancelCause, RunCancelSignal, SignalState};
 use super::seats::RunGate;
-pub(super) use crate::host::running_body::end_path::BlockingLatch;
+
+use crate::host::running_body::end_path::EndPathEntry;
+use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::end_path::SeatLatch;
-pub use crate::host::running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
+use crate::host::running_body::host_seat::HostSeatReport;
 use crate::worker::executor::protocol::{
-    AttemptOccupant, EndProgressFrame, EndWork, HostSeatReport, IsolatedEndPathFrame, RunRef,
-    END_PROGRESS_INTERVAL,
+    AttemptOccupant, EndProgressFrame, IsolatedEndPathFrame, RunRef, END_PROGRESS_INTERVAL,
 };
 
 /// What a report of progress did.

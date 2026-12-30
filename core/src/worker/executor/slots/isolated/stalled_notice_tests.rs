@@ -18,12 +18,12 @@ use super::{first_answer_of_sent_run, CancelWatch, FirstAnswer, RunClock, SentRu
 use crate::worker::cancel_router::{AttemptFenceKey, CancelBell, LiveDispatches};
 use crate::worker::executor::protocol::{CancelGraceMicros, TaskTimeoutMicros};
 use crate::worker::executor::slots::board::PoolBoard;
-use crate::worker::executor::slots::dispatch::ExecutionMode;
 use crate::worker::executor::slots::pool::IsolatedPool;
 use crate::worker::executor::slots::scripted::{
     child_with_a_full_socket, isolated_config, layout, shell, task, SPAWNER_STOP_WAIT,
 };
 use crate::worker::executor::supervisor::{FrameWait, SendFailure, Spawner, SpawnerStopReport};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A deadline far past the write bound of a frame.
 const FAR_DEADLINE_MICROS: u64 = 3_600_000_000;

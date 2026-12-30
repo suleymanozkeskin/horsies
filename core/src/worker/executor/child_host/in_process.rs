@@ -9,15 +9,16 @@ use std::sync::Arc;
 use super::body_scope::{BodyScope, BodyScopeSource};
 use super::host::{ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
-use super::link::{read_frame, FrameWriter};
+use super::link::read_frame;
 use super::run::{ClaimHolder, HostContext};
 use super::run_work::RunScope;
 use super::seats::{run_isolated, RunAfter};
-use crate::core::registry::task::TaskRegistry;
-use crate::process_exit::ProcessExit;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_child_frame, ChildFrame, FrameReader, RunEnd, RunFrame,
 };
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::process_exit::ProcessExit;
 
 /// The pid of an in-process run.
 pub(crate) const IN_PROCESS_PID: i32 = 4242;
@@ -55,14 +56,14 @@ pub(crate) async fn run_isolated_in_process_scoped(
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         }),
         body_scope,
         relay: super::relay::ChildRelay::new(writer.clone()),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
         wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
-        body_hosting: crate::worker::executor::wake_up_host::BodyHosting::RuntimeTasks,
+        body_hosting: crate::host::running_body::wake_up_host::BodyHosting::RuntimeTasks,
         claimed_by: ClaimHolder::Worker,
     };
     let scope = RunScope::new(run.task_attempt());

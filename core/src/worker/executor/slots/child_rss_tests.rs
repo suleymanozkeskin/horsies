@@ -9,8 +9,9 @@ use std::num::NonZeroU32;
 use chrono::Utc;
 
 use super::*;
-use crate::worker::executor::protocol::{ProcessId, RssMb, RssReading};
+use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::BootFailureCause;
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
 
 fn pid(value: u32) -> ProcessId {
     ProcessId::new(value).unwrap()

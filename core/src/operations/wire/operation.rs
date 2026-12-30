@@ -15,18 +15,22 @@ use std::pin::Pin;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::client::checked_settings::CheckedSettings;
-use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock, SendsAndStarts};
+use crate::broker::connected::Connected;
+use crate::client_calls::attempt::AttemptHandle;
+use crate::client_calls::checked_settings::CheckedSettings;
+use crate::client_calls::connect_stage::ConnectWait;
 use crate::operations::caller::step_call::StepCall;
 use crate::operations::operation::EarlierCall;
-use crate::operations::wire::read::ReadWire;
-use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallOrigin, CallerOperation, CoreOperation};
-use crate::refusal::{
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_model::core::frame_bounds::StoredValueLimitBytes;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
     SubjectTarget,
 };
-use crate::worker::executor::protocol::StoredValueLimitBytes;
+use perennial_core_model::wire::read::ReadWire;
+use perennial_core_model::wire::write::WriteWire;
 
 /// Who may run an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +89,7 @@ impl BuildFacts {
     /// The facts of a test app: the default stored value limit, the creating
     /// calls run, and the run ids come from the wall clock.
     pub(crate) fn of_test() -> Self {
-        let limit = crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
+        let limit = perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
         Self {
             stored_value_limit: StoredValueLimitBytes::new(limit)
                 .expect("the default stored value limit is inside its bound"),

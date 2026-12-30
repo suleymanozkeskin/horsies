@@ -6,7 +6,7 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 use uuid::Uuid;
 
 use super::LogCapture;
-use crate::db::KEPT_SESSION_SETUP_SQL;
+use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 
 /// The waiting entries of a filled queue: many pages of the table, and a fill time far
 /// below one second.

@@ -99,7 +99,7 @@ fn a_read_that_gave_nothing_latches_nothing_and_is_read_again_at_the_next_call()
 
 #[tokio::test]
 async fn the_read_inside_the_interval_does_not_touch_the_database() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let pool = core_pool_for_test_url(database.url());
     database
         .client()
@@ -131,7 +131,7 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
 
 #[tokio::test]
 async fn a_latched_refusal_stays_after_the_database_changes() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let pool = core_pool_for_test_url(database.url());
     database
         .client()
@@ -197,7 +197,7 @@ async fn a_failed_read_does_not_latch() {
 /// chain and goes on.
 #[tokio::test]
 async fn a_read_that_got_no_connection_ends_the_call_and_is_read_again() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let wait = Duration::from_secs(1);
     let pool = core_pool_of_one_for_test_url(database.url(), 1);
     let held = pool

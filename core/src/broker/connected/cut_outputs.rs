@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
-use crate::core::lifecycle::AttemptFence;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// The most attempts that are remembered. Engine tuning: with fewer, a worker that runs more cut
 /// attempts than this asks the database once for each write of the forgotten ones; the end marker

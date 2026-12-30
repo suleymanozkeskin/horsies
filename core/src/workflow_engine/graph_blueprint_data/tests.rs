@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::workflow_engine::graph_runtime::{validate_graph_blueprint, GraphValidationProblem};
-use crate::workflow_engine::signals::{MatchKeyRefused, WaitMatchKey};
+use crate::workflow_engine::signals::WaitMatchKey;
+use perennial_core_model::core::keys::MatchKeyRefused;
 
 fn node(step_seq: i32, node_id: &str, waits_for: Value, body: Value) -> Value {
     json!({

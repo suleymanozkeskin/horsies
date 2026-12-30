@@ -12,9 +12,9 @@
 use serde_json::{json, Value};
 
 use super::support::{id_text, invalid_call_of, publishes_one, WorkflowWorld, SHORT_WAIT_MICROS};
-use crate::broker::repeat::ChangeTokenText;
-use crate::broker::workflow_waits::ChangeToken;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::ChangeTokenText;
 
 /// The arguments of a page read of `run`: `size` items after `after`.
 fn page_of(run: uuid::Uuid, size: i64, after: &Value) -> Value {

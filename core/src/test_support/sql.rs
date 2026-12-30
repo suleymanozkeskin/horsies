@@ -25,7 +25,7 @@
 //!   arrival order.
 //!
 //! This module is test code: the shipped core runs its typed statements
-//! ([`crate::db::TypedStatement`]).
+//! ([`perennial_core_db::db::TypedStatement`]).
 
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
@@ -40,11 +40,11 @@ use tokio_postgres::types::{FromSqlOwned, ToSql, Type};
 use tokio_postgres::{AsyncMessage, Client, Notification, Row, SimpleQueryMessage};
 use uuid::Uuid;
 
-use crate::db::{
+use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectError, ConnectPlan, ConnectPlanError,
     ConnectPurpose, ConnectionEnvironment, DriverConnection, EnvironmentError, UrlError,
-    DEFAULT_SOCKET_SETTINGS,
 };
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The sessions of a pool when the test names no bound (sqlx's default,
 /// which the tests ran with before).
@@ -147,7 +147,7 @@ pub(crate) enum CallError {
     /// The server refused the statement, or the session failed.
     Database(Error),
     /// The function answered outside the vocabulary of its client.
-    Contract(crate::core::history::errors::HistoryError),
+    Contract(crate::history::errors::HistoryError),
 }
 
 /// A value that a test binds. Its declared PostgreSQL type follows from its

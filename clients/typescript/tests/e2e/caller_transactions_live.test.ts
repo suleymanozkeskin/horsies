@@ -61,7 +61,7 @@ const NOTICE_APPLY_BOUND_MS = CLAIM_POLL_MS / 2;
 const APPLY_POLL_PAUSE_MS = 20;
 
 /** The check interval of the recovery turn of a worker (the core's default `check_interval_micros`,
- * `core/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
+ * `core/model/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
  * interval after it serves. */
 const RECOVERY_CHECK_INTERVAL_MS = 30_000;
 

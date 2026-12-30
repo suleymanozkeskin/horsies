@@ -1,5 +1,5 @@
 // A core context that a test scripts: it answers each call of a durable context with the next wire answer that the test
-// gives, and keeps the metadata of each call. The answers have the wire form of the core (`core/src/operations/wire/context`),
+// gives, and keeps the metadata of each call. The answers have the wire form of the core (`core/src/durable/wire_context`),
 // so the generated decoder reads them.
 
 import { WireEncoder } from "../../perennial/src/_catalog/wire_common.ts";

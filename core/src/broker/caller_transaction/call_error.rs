@@ -13,8 +13,8 @@
 use crate::broker::caller_transaction::runner::CallerTxError;
 use crate::broker::enqueue_task::SendTaskError;
 use crate::broker::outbox::OutboxError;
-use crate::core::history::enqueue::SendValidationError;
-use crate::core::history::rerun::CallerStatementRefused;
+use crate::history::enqueue::SendValidationError;
+use crate::history::rerun::CallerStatementRefused;
 
 /// Why a call in the caller's transaction did not answer.
 #[derive(Debug, thiserror::Error)]

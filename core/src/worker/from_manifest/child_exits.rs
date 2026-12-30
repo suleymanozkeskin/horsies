@@ -19,14 +19,14 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::task::ExecutionMode;
+use perennial_core_model::core::task::ExecutionMode;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::core::lifecycle::MAX_SUSPECT_COUNT;
+use crate::broker::worker_state::ClassCounts;
 use crate::worker::claim_pass::{PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::outcome::settlement_of;
 use crate::worker::executor::slots::{
@@ -35,7 +35,7 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::probation::{ChildOccupantFacts, WakeUpOccupantFacts};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, ExitedWakeUp, WorkerCoordinator};
-use crate::worker::worker_state::ClassCounts;
+use perennial_core_model::core::lifecycle::MAX_SUSPECT_COUNT;
 
 /// One dispatched attempt: its begun attempt and the task that its pool
 /// took.

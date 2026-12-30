@@ -12,14 +12,14 @@ use super::{
     AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::families::sends::test_support::client_on;
 use crate::operations::CallName;
-use crate::refusal::{
+use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
-use crate::test_support::TestDatabase;
 
 const GRANT: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
@@ -311,7 +311,7 @@ fn a_stored_row_that_does_not_read_back_answers_500_with_the_code_of_its_site() 
 #[test]
 fn a_command_id_used_for_another_command_answers_409() {
     let answer = super::refusal_answer::api_error_of_kind(
-        &crate::refusal::RefusalKind::CommandIdReused,
+        &perennial_core_model::refusal::RefusalKind::CommandIdReused,
         "the command id was used for another command",
     );
 
@@ -364,7 +364,7 @@ const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE perennial.perennial_migrat
     UPDATE perennial.perennial_migrations SET version = version - 1";
 
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(edit)
@@ -379,7 +379,7 @@ async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
 /// above this build is the case of `a_ledger_above_this_build_answers_409_newer_than_client`.
 #[tokio::test]
 async fn the_schema_probe_matches_beside_a_later_migration_that_this_build_serves() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(LATER_ROW_THIS_BUILD_SERVES)
@@ -460,7 +460,7 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
             serde_json::Value::Null,
         ),
     ] {
-        let database = TestDatabase::create().await;
+        let database = crate::test_support::installed_database().await;
         database
             .client()
             .batch_execute(edit)
@@ -481,7 +481,7 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
 
 #[tokio::test]
 async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute("UPDATE perennial.perennial_migrations SET checksum = '\\x00'::bytea")
@@ -497,7 +497,7 @@ async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() 
 
 #[tokio::test]
 async fn every_action_route_inherits_the_schema_gate() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(NEWER_ROW)

@@ -9,14 +9,8 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::core::config::recovery::RecoveryConfig;
-use crate::core::defaults::{DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS};
-use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
 use crate::test_support::TestDatabase;
 use crate::worker::runner_beats::suspend::{
@@ -25,6 +19,15 @@ use crate::worker::runner_beats::suspend::{
 use crate::worker::runner_beats::{
     test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
     SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
+use perennial_core_db::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
+};
+use perennial_core_model::core::config::recovery::RecoveryConfig;
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::defaults::{
+    DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS,
 };
 
 /// What a beat reads of the baseline schema chain: version 1, minimum 1.
@@ -53,7 +56,7 @@ fn registration_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -61,7 +64,8 @@ fn registration_request(name: &str) -> RegistrationRequest {
             incident_record_days: 7,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -74,7 +78,7 @@ fn main_pool_for(url: &str) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -84,7 +88,7 @@ fn main_pool_for(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(5),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -199,7 +203,7 @@ fn liveness_state_counter_is_strictly_monotonic_and_gate_closes_on_drain_or_deat
 
 #[tokio::test]
 async fn register_worker_allocates_fresh_worker_id_per_start() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let first = register_worker(&mut client, &registration_request("worker-a"))
@@ -226,7 +230,7 @@ async fn register_worker_allocates_fresh_worker_id_per_start() {
 
 #[tokio::test]
 async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_dead() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("beat-direct"))
         .await
@@ -309,7 +313,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
 
 #[tokio::test]
 async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-healthy"))
         .await
@@ -419,7 +423,7 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
 
 #[tokio::test]
 async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-blocked"))
         .await
@@ -494,7 +498,8 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
         .expect("acquire exclusive lock on perennial_workers");
 
     // Verify main pool remains completely healthy while beats are blocked.
-    let ping_stmt = crate::db::TypedStatement::new("main_pool_ping", "SELECT 1::int4 AS ok", &[]);
+    let ping_stmt =
+        perennial_core_db::db::TypedStatement::new("main_pool_ping", "SELECT 1::int4 AS ok", &[]);
     let ping_bound = ping_stmt.bind().finish();
     let ping_rows = main_pool
         .query(
@@ -565,7 +570,7 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
 
 #[tokio::test]
 async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-declared-dead"))
         .await
@@ -701,16 +706,19 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     .expect("start beat runtime");
     let ends = crate::worker::held_ends::test_held_ends_bounded(
         std::num::NonZeroUsize::MIN,
-        crate::core::config::ByteSize::from_bytes(8),
+        perennial_core_model::core::config::ByteSize::from_bytes(8),
         runtime.gate(),
     );
     let first = ends.hold(
         EndSubject::TaskRun(uuid::Uuid::new_v4()),
-        crate::core::config::ByteSize::from_bytes(8),
+        perennial_core_model::core::config::ByteSize::from_bytes(8),
     );
     let _kept = first.keep_for_resend().expect("the first end fits");
     let subject = EndSubject::TaskRun(uuid::Uuid::new_v4());
-    let second = ends.hold(subject, crate::core::config::ByteSize::from_bytes(8));
+    let second = ends.hold(
+        subject,
+        perennial_core_model::core::config::ByteSize::from_bytes(8),
+    );
     let refused = second
         .keep_for_resend()
         .expect_err("the second end passes the byte bound");
@@ -738,7 +746,7 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
 
 #[tokio::test]
 async fn watchdog_self_stops_on_host_suspend_jump() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-suspend"))
         .await
@@ -842,7 +850,7 @@ async fn watchdog_self_stops_on_host_suspend_jump() {
 /// schema version of its build at registration.
 #[tokio::test]
 async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_version() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("beat-schema-read"))
         .await
@@ -911,7 +919,7 @@ fn a_schema_read_asks_a_stop_only_when_the_minimum_is_above_the_build() {
 /// self-stop hook (serve ends with the schema refusal instead).
 #[tokio::test]
 async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_the_exit_hook() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("beat-schema-stop"))
         .await
@@ -1006,7 +1014,7 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
 /// and not at its next beat, which is a minute away.
 #[tokio::test]
 async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("told-to-stop"))
         .await
@@ -1031,14 +1039,14 @@ async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
                 ids.worker_id,
                 timing,
                 StatementLog::Off,
-                crate::process_exit::ProcessExit::Standard,
+                perennial_core_model::process_exit::ProcessExit::Standard,
             )
         },
     )
     .expect("start beat runtime");
     let listener = crate::broker::process_listener::ProcessListener::on_session_url(
         db.url(),
-        crate::db::DEFAULT_SOCKET_SETTINGS,
+        perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     );
     let notice = crate::worker::death_notice::subscribe_death_notice(&listener, ids.worker_id)

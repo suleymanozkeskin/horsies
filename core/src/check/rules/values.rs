@@ -11,15 +11,18 @@
 )]
 
 use super::found::Found;
-use crate::broker::registries::{
-    HookTargetSpec, QueueDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
-    StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM,
-    MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
-    MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
-};
-use crate::check::declared::{DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget};
+use crate::broker::registries::{HOOKS_PER_SUBJECT_MAXIMUM, MAX_PERMIT_STRIPES};
 use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
-use crate::worker::scheduler::calculator::{
+use perennial_core_model::check_words::declared::{
+    DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget,
+};
+use perennial_core_model::core::declarations::{
+    HookTargetSpec, QueueDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
+    StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS,
+    MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MIN_BYTES,
+};
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::schedule_times::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
 
@@ -220,8 +223,8 @@ fn schedule_limit_key_problems(defs: &DeclaredDefinitions, found: &mut Found) {
 }
 
 fn check_schedule_key_text(text: &str, key_field: &str, limit_name: &str) -> Option<String> {
-    use crate::core::codec::check_json_text;
-    use crate::core::history::identity::key_text::canonical_key_text;
+    use perennial_core_model::core::codec::check_json_text;
+    use perennial_core_model::core::keys::key_text::canonical_key_text;
     use std::collections::HashMap;
 
     if let Err(refusal) = check_json_text(text) {

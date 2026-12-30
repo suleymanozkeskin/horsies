@@ -2,8 +2,10 @@
 //! handler child: an event that carries one number, so a test tells its
 //! events apart and checks their order.
 
-use crate::catalog::RunEndKind;
-use crate::events::{AnyEvent, FeedEventNotice, FeedNotice, TaskEndCauseNotice, TaskRunNotice};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::events::{
+    AnyEvent, FeedEventNotice, FeedNotice, TaskEndCauseNotice, TaskRunNotice,
+};
 use uuid::Uuid;
 
 /// A feed notice of a task run that completed; its run id holds `number`.
@@ -38,7 +40,7 @@ pub(crate) fn number_of_notice(notice: &FeedNotice) -> u32 {
 }
 
 /// The number of each event of `events`, in order.
-pub(crate) fn numbers_of_encoded(events: &[crate::telemetry::worker::EncodedEvent]) -> Vec<u32> {
+pub(crate) fn numbers_of_encoded(events: &[crate::worker::telemetry::EncodedEvent]) -> Vec<u32> {
     events
         .iter()
         .map(|encoded| match encoded.event() {

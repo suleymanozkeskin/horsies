@@ -22,20 +22,13 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::ClaimLimit;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::terminalization::EndBatchOptions;
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowItemOutcome, WorkflowStartItem,
+use crate::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, WakeUpPolicy,
 };
-use crate::catalog::{ChildProcessExitKind, SeatEndCode};
-use crate::core::lifecycle::ExitFacts;
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::test_support::LogCapture;
 use crate::worker::cancel_router::LiveWakeUps;
@@ -57,10 +50,20 @@ use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction}
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp, WakeUpPolicy,
-    WakeUpReleaseOutcome,
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
+use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// The durable function of these tests, with versions 1 and 2 on shared async
 /// wake-ups of priority 50.

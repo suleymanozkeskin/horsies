@@ -6,9 +6,11 @@ use super::*;
 use crate::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec,
+};
 
 struct ErasingCodec;
 
@@ -121,7 +123,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
                 execution_mode: ExecutionMode::Isolated,
             },
         ],
-        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -227,7 +229,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -340,7 +342,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
         ScheduleTarget,
     };
-    use crate::core::config::{IntervalSchedule, SchedulePattern};
+    use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
@@ -412,7 +414,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -451,7 +453,9 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
 /// worker, or nowhere on a worker with no isolated child.
 #[test]
 fn a_body_runs_on_the_seats_of_its_route_or_on_an_isolated_seat_or_nowhere() {
-    use ExecutionMode::{Isolated, SharedAsync, SharedThread};
+    use perennial_core_model::core::task::execution::ExecutionMode::{
+        Isolated, SharedAsync, SharedThread,
+    };
 
     const ASYNC_TASK: i32 = 1;
     const BLOCKING_TASK: i32 = 2;
@@ -599,7 +603,7 @@ async fn an_empty_claim_pass_reports_nothing() {
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -853,17 +857,18 @@ fn an_attempt_whose_begin_got_no_reply_is_begun_again_unless_its_input_was_erase
 #[tokio::test]
 async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
     let refused_with = |code: &'static str| async move {
-        let error = crate::test_support::raised_server_error(code, "refused").await;
+        let error =
+            perennial_core_db::db_test_support::errors::raised_server_error(code, "refused").await;
         BeginFailure::of(&BrokerError::Statement(
             StatementFailure::StatementRefused {
                 statement: "the_begin",
-                cause: crate::db::RefusalCause::Server(Box::new(error)),
+                cause: perennial_core_db::db::RefusalCause::Server(Box::new(error)),
             },
         ))
     };
     let not_sent = BrokerError::Statement(StatementFailure::NotSent {
         statement: "the_begin",
-        cause: crate::db::NotSentCause::ConnectionClosed,
+        cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
     });
     let breach = ContractBreach::outside_its_set("task run 7", "origin", 12);
     let broken_contract = BrokerError::from(breach);

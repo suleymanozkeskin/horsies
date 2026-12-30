@@ -8,14 +8,11 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+use crate::durable::wake_up::{
+    begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
+    WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
-use crate::catalog::{
-    ChildProcessExitKind, EndingTaskPolicy, PauseReason, QuarantineReason, SeatEndCode,
-    WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
-};
-use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
+use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -23,14 +20,20 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::{
-    quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite, WakeUpFence,
+    quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite,
 };
 use crate::workflow_engine::start::WorkflowStartDue;
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
-    BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
-    WakeUpReleaseOutcome,
+use crate::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, EndingTaskPolicy, PauseReason, QuarantineReason, SeatEndCode,
+    WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 const STOP: EndingTaskPolicy = EndingTaskPolicy::IncludeRunning;
 const FINISH: EndingTaskPolicy = EndingTaskPolicy::WaitingOrClaimedOnly;
@@ -110,7 +113,7 @@ async fn begin_for(h: &GraphTestHarness, run: Uuid) -> BegunWakeUp {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -162,12 +165,12 @@ pub(crate) async fn quarantine_by_wake_up(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
         .pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("checkout");
     let mut tx = conn
@@ -196,29 +199,30 @@ async fn start_limited(h: &GraphTestHarness) -> Uuid {
 }
 
 async fn start_limited_due(h: &GraphTestHarness, due: WorkflowStartDue) -> Uuid {
-    let mut item = crate::broker::workflow_start::WorkflowStartItem::new(
+    let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
         "wf.limited",
         Some(1),
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.declared_run_limit =
-        Some(crate::core::history::enqueue::DeclaredRunLimitBinding::whole("commands.wait"));
+    item.declared_run_limit = Some(crate::history::enqueue::DeclaredRunLimitBinding::whole(
+        "commands.wait",
+    ));
     item.due = due;
-    let config = crate::broker::workflow_start::PrepareWorkflowStartConfig::default();
+    let config = crate::workflow_engine::start::PrepareWorkflowStartConfig::default();
     let prepared =
-        crate::broker::workflow_start::prepare_workflow_start(&item, &config).expect("prepare");
-    let started = crate::broker::workflow_start::start_workflow(
+        crate::workflow_engine::start::prepare_workflow_start(&item, &config).expect("prepare");
+    let started = crate::workflow_engine::start_statement::start_workflow(
         &h.pool,
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::broker::workflow_start::StartMode::Fresh,
+        crate::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await
     .expect("start");
     match started.item {
-        crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+        crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
             workflow_run_id,
             ..
         } => workflow_run_id,
@@ -317,7 +321,7 @@ async fn a_pause_writes_its_typed_event_and_command_row_and_a_repeat_or_a_second
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::StateChanged {
-                    state: crate::catalog::WorkflowRunStateCode::Paused,
+                    state: perennial_core_model::catalog::WorkflowRunStateCode::Paused,
                     command: Some(_),
                     ..
                 }
@@ -1157,7 +1161,7 @@ async fn end_in_the_feed(
     h: &GraphTestHarness,
     run: Uuid,
 ) -> (
-    crate::catalog::RunEndKind,
+    perennial_core_model::catalog::RunEndKind,
     crate::feed::event::WorkflowRunEndCause,
 ) {
     use crate::feed::event::{FeedEvent, WorkflowRunEvent};
@@ -1232,7 +1236,7 @@ async fn lift_the_quarantine_of_an_ending_run(
     Option<i16>,
     WorkflowRunState,
     (
-        crate::catalog::RunEndKind,
+        perennial_core_model::catalog::RunEndKind,
         crate::feed::event::WorkflowRunEndCause,
     ),
 ) {
@@ -1275,8 +1279,8 @@ fn by_a_run() -> CommandIssuer {
 #[tokio::test]
 async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_and_the_run_ends_failed_with_the_fail_cause(
 ) {
-    use crate::catalog::{RunEndKind, WorkflowFailureCause};
     use crate::feed::event::WorkflowRunEndCause;
+    use perennial_core_model::catalog::{RunEndKind, WorkflowFailureCause};
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,
@@ -1306,8 +1310,8 @@ async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_
 #[tokio::test]
 async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_with_the_run_cause_and_the_run_ends_failed_with_the_fail_cause(
 ) {
-    use crate::catalog::{RunEndKind, WorkflowFailureCause};
     use crate::feed::event::WorkflowRunEndCause;
+    use perennial_core_model::catalog::{RunEndKind, WorkflowFailureCause};
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,
@@ -1336,8 +1340,8 @@ async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quaran
 #[tokio::test]
 async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_that_entered_its_ending(
 ) {
-    use crate::catalog::{CancelCause, RunEndKind};
     use crate::feed::event::WorkflowRunEndCause;
+    use perennial_core_model::catalog::{CancelCause, RunEndKind};
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,
@@ -1365,8 +1369,8 @@ async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_t
 #[tokio::test]
 async fn a_cancel_by_a_run_of_a_run_that_an_operator_cancel_sent_to_ending_ends_it_with_the_operator_cause(
 ) {
-    use crate::catalog::{CancelCause, RunEndKind};
     use crate::feed::event::WorkflowRunEndCause;
+    use perennial_core_model::catalog::{CancelCause, RunEndKind};
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,

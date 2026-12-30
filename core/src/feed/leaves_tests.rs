@@ -7,7 +7,6 @@ use std::time::Duration;
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::packed::FeedEventKind;
 use super::position::FeedPosition;
 use super::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
@@ -18,9 +17,10 @@ use super::support::{event_of, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::drop_expired_feed_leaves;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::history::commands::DropOptions;
-use crate::core::history::outcomes::FeedLeafDropOutcome;
+use crate::history::commands::DropOptions;
+use crate::history::outcomes::FeedLeafDropOutcome;
 use crate::test_support::partitions::covered_feed_leaf;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 const LEAF_WIDTH: i64 = 10;
 

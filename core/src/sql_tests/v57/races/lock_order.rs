@@ -31,18 +31,18 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
-use crate::workflow_engine::durable::{
+use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
     DurableWakeUpReport,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{DurableBodyFuture, GraphTestHarness};
 use crate::workflow_engine::signals::{
     EndRequestAnswer, SignalDedup, SignalMatchKey, SignalSendRequest,
 };
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 
 /// A body that signals `peer` once (a recorded signal), then waits for
 /// [`APPROVAL`]: its run stays open, so the peer's signal to it never meets
@@ -53,7 +53,7 @@ fn signals(
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     let request = SignalSendRequest {
         target: at(h, peer),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             DURABLE.to_owned(),
         ),
         signal_name: GO.to_owned(),
@@ -79,7 +79,7 @@ async fn turn(
     h: &GraphTestHarness,
     begun: &BegunWakeUp,
     peer: Uuid,
-) -> crate::workflow_engine::durable::DurableWakeUpReport {
+) -> crate::durable::DurableWakeUpReport {
     run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,

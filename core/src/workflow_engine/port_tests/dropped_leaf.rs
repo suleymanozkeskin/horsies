@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::is_undefined_table;
 use crate::broker::error::BrokerError;
-use crate::db::CorePool;
 use crate::workflow_engine::leaf_answer::READ_LEAVES_NOW;
+use perennial_core_db::db::CorePool;
 
 /// The table of the run rows.
 pub(crate) const RUNS: &str = "perennial_workflow_runs";

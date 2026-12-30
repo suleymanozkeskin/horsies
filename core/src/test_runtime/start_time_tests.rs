@@ -22,15 +22,11 @@ use super::tests::{
     APPROVAL, SLEEP_FLOW,
 };
 use super::*;
-use crate::broker::registries::{
-    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::check::{
     DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
 };
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::wire::families::sends::test_support::run_of;
 use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
@@ -40,6 +36,10 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
 };
 
 /// The time between a start and its first wake-up.
@@ -136,7 +136,7 @@ impl NotDue {
     async fn signal(&self) {
         let request = SignalSendRequest {
             target: self.location().await,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 SLEEP_FLOW.to_owned(),
             ),
             signal_name: APPROVAL.to_owned(),

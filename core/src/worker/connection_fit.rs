@@ -44,17 +44,17 @@ pub use servers::{
 
 use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::BrokerError;
-use crate::core::config::child_sizing::relay_places;
-use crate::core::config::worker_profile::{
+use perennial_core_db::db::{CheckoutClass, CorePool, TypedStatement};
+use perennial_core_model::core::config::child_sizing::relay_places;
+use perennial_core_model::core::config::worker_profile::{
     profile_path, quoted_profile_name, IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
     WorkerProfile,
 };
 #[cfg(test)]
-use crate::core::config::AppConfig;
-use crate::core::config::PostgresConfig;
-use crate::core::error::{EngineErrorCode, PerennialError};
-use crate::core::task::ExecutionMode;
-use crate::db::{CheckoutClass, CorePool, TypedStatement};
+use perennial_core_model::core::config::AppConfig;
+use perennial_core_model::core::config::PostgresConfig;
+use perennial_core_model::core::error::{EngineErrorCode, PerennialError};
+use perennial_core_model::core::task::ExecutionMode;
 
 /// Connections of the process listener of a worker: one connection carries
 /// every `LISTEN` of the process.

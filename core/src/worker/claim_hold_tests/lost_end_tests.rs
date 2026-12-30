@@ -9,10 +9,10 @@ use super::*;
 use crate::broker::terminalization::{
     end_task_run_batch, EndTaskRunItem, EndTaskRunItemOutcome, LostWorkCause,
 };
-use crate::core::lifecycle::AttemptFence;
 use crate::worker::from_manifest::write_own_stop_past_lost_ends;
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::worker::lost_ends::{LostEndRule, LostEndWatch};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const CONFIRM_AFTER: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(150);
@@ -332,7 +332,7 @@ async fn only_a_policy_that_names_the_code_retries_a_lost_end() {
 fn a_lost_end_is_no_process_loss_and_a_policy_may_name_it() {
     let code = BuiltInCode::AttemptLostNotHeldByWorker;
     assert!(!code.is_process_loss());
-    assert!(!crate::catalog::PROCESS_LOSS_CODES.contains(&code));
+    assert!(!perennial_core_model::catalog::PROCESS_LOSS_CODES.contains(&code));
     assert!(code.is_retryable_by_policy());
 }
 

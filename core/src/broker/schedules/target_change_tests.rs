@@ -16,12 +16,12 @@
 use std::time::Duration;
 
 use super::*;
-use crate::broker::registries::WorkflowForm;
-use crate::core::config::IntervalSchedule;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const SCHEDULE: &str = "moved.target";
 const TASK: &str = "t.echo";

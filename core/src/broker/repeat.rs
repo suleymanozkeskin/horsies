@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, one_row, read_on, read_unnamed_on, required_column,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
 use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, ReplayedRunEnd,
@@ -19,47 +19,51 @@ use crate::broker::enqueue_task::{
     TaskAnswerFacts,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::repeat::first_copy::{first_copy_of_call, FirstCopy};
 use crate::broker::run_limits::RunLimitError;
-use crate::broker::workflow_start::{
-    PreparedWorkflowStart, PreparedWorkflowStartBatch, StartMode, StartWorkflowAnswer,
-    StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartDeadline,
-    WorkflowStartDue, WorkflowStartTrace, WorkflowStartValidationError,
+use crate::history::ddl::classes::class_partition_name;
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::enqueue::{
+    DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, PreparedTaskSendBatch, RunLimitKeying,
+    SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
-};
-use crate::core::history::ddl::classes::class_partition_name;
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, OptionSource, PreparedOnceKey, PreparedTaskSend,
-    PreparedTaskSendBatch, RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue,
-    TaskSendTrace,
-};
-use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
-use crate::core::history::partitions::lost_rows::loss_reaches;
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::periods::aligned_range_for_date;
-pub(crate) use crate::core::id_texts::{decode_base64url_nopad, BinaryReader, CheckedTextForm};
-pub use crate::core::id_texts::{
-    decode_text_form, encode_text_form, ChangeTokenText, ChildProcessIncidentIdText,
-    DeferredCallText, FeedPositionText, FeedPositionWithin, PageCursorText, QuarantineIdText,
-    TaskRunIdText, TextFormError, TextFormKind, WorkerIdText, WorkflowRunIdText,
-    OUTCOME_UNKNOWN_FORMAT_VERSION, TEXT_FORM_FORMAT_VERSION,
-};
-use crate::core::task::DeadlineScope;
-use crate::core::width::item_index_i32;
-use crate::db::claim_of_call::is_claim_of_call_lost;
-use crate::db::{
-    CorePool, ParameterType, PooledConnection, RefusalCause, StatementFailure, TypedStatement,
-    WorkDeadline,
-};
+use crate::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::history::partitions::lost_rows::loss_reaches;
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::periods::aligned_range_for_date;
 use crate::text_forms::LostCallSubtag;
+use crate::workflow_engine::start::{
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartDeadline, WorkflowStartDue,
+    WorkflowStartTrace, WorkflowStartValidationError,
+};
 use crate::workflow_engine::start_statement::{
     start_outcome_of_answer_facts, start_workflow_batch_with_lineage, start_workflow_with_lineage,
     version_for_the_statement, StartAnswerFacts, StartLineage,
 };
+use crate::workflow_engine::start_statement::{
+    StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
+    StartWorkflowItemOutcome,
+};
+use perennial_core_db::db::claim_of_call::is_claim_of_call_lost;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, ParameterType, PooledConnection, RefusalCause, StatementFailure, TypedStatement,
+    WorkDeadline,
+};
+use perennial_core_model::core::declarations::{RunLimitScope, WorkflowForm};
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
+};
+use perennial_core_model::core::id_texts::{decode_base64url_nopad, BinaryReader, CheckedTextForm};
+use perennial_core_model::core::id_texts::{
+    decode_text_form, encode_text_form, ChangeTokenText, ChildProcessIncidentIdText,
+    DeferredCallText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
+    TextFormError, TextFormKind, WorkerIdText, WorkflowRunIdText, OUTCOME_UNKNOWN_FORMAT_VERSION,
+    TEXT_FORM_FORMAT_VERSION,
+};
+use perennial_core_model::core::keys::PreparedOnceKey;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::core::width::item_index_i32;
 
 const OUTCOME_SUBTAG_TASK_SEND: u8 = LostCallSubtag::TaskSend.byte();
 const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = LostCallSubtag::TaskSendBatch.byte();
@@ -3239,19 +3243,21 @@ mod tests {
     use crate::broker::enqueue_task::send_task;
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::run_limits::{set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest};
-    use crate::broker::workflow_start::{
-        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-    };
-    use crate::catalog::InvalidCallCode;
-    use crate::core::history::commands::{CloseOptions, DropOptions};
-    use crate::core::history::enqueue::{
+    use crate::history::commands::{CloseOptions, DropOptions};
+    use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
     };
-    use crate::core::history::identity::uuid7::{mint_task_id, mint_task_id_at};
-    use crate::core::id_texts::{compute_text_form_checksum, encode_base64url_nopad, ChangeToken};
-    use crate::core::task::SendOnce;
+    use crate::history::identity::uuid7::{mint_task_id, mint_task_id_at};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    };
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::core::id_texts::{
+        compute_text_form_checksum, encode_base64url_nopad, ChangeToken,
+    };
+    use perennial_core_model::core::task::SendOnce;
 
     #[test]
     fn an_input_field_limit_keeps_its_key_field_through_the_outcome_unknown_text_form() {
@@ -4090,8 +4096,8 @@ mod tests {
         assert!(
             drop_rep.fact_outcomes.iter().any(|o| matches!(
                 o,
-                crate::core::history::outcomes::RangeDropOutcome::Dropped { .. }
-                    | crate::core::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
+                crate::history::outcomes::RangeDropOutcome::Dropped { .. }
+                    | crate::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
             )),
             "expected dropped range in {:?}",
             drop_rep.fact_outcomes

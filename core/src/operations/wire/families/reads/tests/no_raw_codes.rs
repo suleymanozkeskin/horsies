@@ -10,8 +10,8 @@
     clippy::unused_result_ok
 )]
 
-use crate::operations::list::OPERATION_SCHEMAS;
-use crate::operations::wire::shape::{WireField, WireType};
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use perennial_core_model::wire::shape::{WireField, WireType};
 
 /// The member names that hold a code of the stored smallint lists: the sources
 /// of a schedule fire, a stop, an attempt end, a child process exit, an event
@@ -123,7 +123,7 @@ fn the_walk_finds_a_code_member_that_is_a_number() {
     static RAW: [WireField; 1] = [WireField {
         name: "ended_how",
         ty: WireType::Integer { min: 0, max: 25 },
-        presence: crate::operations::wire::shape::Presence::Required,
+        presence: perennial_core_model::wire::shape::Presence::Required,
     }];
     let mut found = Vec::new();
     raw_codes_in("probe", &WireType::Record(&RAW), &mut found);

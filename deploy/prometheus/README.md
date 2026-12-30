@@ -69,4 +69,4 @@ promtool test rules deploy/prometheus/perennial-alerts.test.yaml
 ```
 
 - The `deploy-files` job of `.github/workflows/tests-full.yml` runs both commands with the pinned Prometheus image (v3.16.0).
-- `core/src/telemetry/deploy_names_tests.rs` checks each metric name and each label of the files in `deploy/` against the catalog (`core/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks each label value of the queries, of the promtool input series and of the expected alert labels, and checks that each alert has a firing case and a quiet case in `perennial-alerts.test.yaml`.
+- `core/telemetry/src/telemetry/deploy_names_tests.rs` checks each metric name and each label of the files in `deploy/` against the catalog (`core/telemetry/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks each label value of the queries, of the promtool input series and of the expected alert labels, and checks that each alert has a firing case and a quiet case in `perennial-alerts.test.yaml`.

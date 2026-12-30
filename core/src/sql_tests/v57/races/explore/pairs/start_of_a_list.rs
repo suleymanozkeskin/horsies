@@ -34,19 +34,19 @@ use super::walk_plan;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
-};
-use crate::catalog::EndingTaskPolicy;
-use crate::core::history::identity::key_text::canonical_key_text;
-use crate::db::step_gate::SessionIndex;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch,
     DurableTaskBatchItem, DurableTurnOutcome,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+};
+use perennial_core_model::core::keys::key_text::canonical_key_text;
 
 const SESSIONS: &[&str] = &["turn", "other"];
 const TURN_SESSION: SessionIndex = SessionIndex(0);
@@ -92,7 +92,7 @@ async fn turn(
                 task_name: TASK.to_owned(),
                 items: keys.map(item_of).to_vec(),
                 items_after,
-                candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
+                candidates: crate::workflow_engine::call_candidates::CallCandidates::NotDeclared,
             };
             let steps = ctx.start_tasks(group(2)).await?;
             let _later = ctx.start_tasks(group(0)).await?;

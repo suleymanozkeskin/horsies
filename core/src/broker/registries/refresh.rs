@@ -63,13 +63,14 @@ use tokio_postgres::{Client, IsolationLevel, Row, Transaction};
 
 use super::{
     ensure_retention_classes_in_tx, lock_code_schedules_in_tx, lock_registry_in_tx,
-    write_code_schedules_in_tx, write_declaration_in_tx, write_tasks_in_tx, CodeSchedules,
-    DeclarationWriter, RegisteredIds, RegistrationError, RegistrationRequest,
-    SchedulesOfDeclaration, TaskDeclaration, REGISTRY_REFRESH_INTERVAL,
+    write_code_schedules_in_tx, write_declaration_in_tx, write_tasks_in_tx, DeclarationWriter,
+    RegisteredIds, RegistrationError, RegistrationRequest, SchedulesOfDeclaration,
+    REGISTRY_REFRESH_INTERVAL,
 };
 use crate::broker::core_rows::{first_row, StatementLog};
-use crate::core::value_codec::ValueCodec;
-use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_model::core::declarations::{CodeSchedules, TaskDeclaration};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 #[cfg(test)]
 mod tests;

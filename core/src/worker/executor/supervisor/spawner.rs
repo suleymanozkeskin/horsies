@@ -41,8 +41,9 @@ use tokio::sync::{oneshot, watch};
 use super::exit::{ExitState, ReapedExit};
 use super::exit_watch::{ChildWatch, ExitWatch, POLLED_EXIT_INTERVAL};
 use super::socket::child_socket_pair;
-pub use crate::core::child_command::ChildCommand;
-use crate::worker::executor::protocol::{ProcessId, ShortageErrno};
+use crate::worker::executor::protocol::ProcessId;
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::child_command::ChildCommand;
 use standard_outputs::ChildOutputs;
 
 #[cfg(target_os = "linux")]

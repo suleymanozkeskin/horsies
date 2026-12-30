@@ -30,11 +30,10 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::history::enqueue::TaskSendDeadline;
-use crate::core::task::DeadlineScope;
+use crate::durable::child_cascade::ChildCommand;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::history::enqueue::TaskSendDeadline;
 use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::child_cascade::ChildCommand;
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError,
     GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeKind, GraphNodeSpec,
@@ -52,9 +51,10 @@ use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::signals::MatchKeyRule;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_model::core::task::DeadlineScope;
 
 /// The graph of these tests, and the signal that its first node waits for.
 const GRAPH: &str = "wf.signalled";
@@ -1070,7 +1070,7 @@ async fn a_graph_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_
 async fn a_graph_drain_whose_task_run_ends_leaf_is_not_made_yet_re_arms_and_ends_after_maintenance()
 {
     use crate::broker::partition_maintenance::ensure_partition_coverage;
-    use crate::core::history::commands::CoverageOptions;
+    use crate::history::commands::CoverageOptions;
 
     let h = harness_of(needs_one_task).await;
     h.install_test_clock().await;

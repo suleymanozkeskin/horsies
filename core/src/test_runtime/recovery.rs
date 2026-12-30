@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN, OWNER_SETTLE_SPAN};
 use crate::broker::terminalization::LostWorkCause;
-use crate::core::history::purge::{PurgePassReport, RangePurgeOutcome};
+use crate::history::purge::{PurgePassReport, RangePurgeOutcome};
 use tokio_util::sync::CancellationToken;
 
 use crate::worker::recovery::owner_gone::WorkerReapOutcome;
@@ -168,7 +168,7 @@ pub(crate) async fn recovery_turn_without_failed_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
+    use crate::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
 
     fn purged_range(seal: SealOutcome, rows: u64) -> RangePurgeOutcome {
         RangePurgeOutcome::Purged(RangePurged {

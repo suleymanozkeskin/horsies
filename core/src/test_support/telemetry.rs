@@ -1,16 +1,17 @@
 //! The telemetry of a worker under test: a worker registry, the series of
 //! one metric, and a worker telemetry value whose events a test reads.
 
+use perennial_core_telemetry::telemetry::series_in_tests::series_of;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use crate::events::AnyEvent;
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-use crate::telemetry::registry::{
+use crate::worker::telemetry::{EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry};
+use perennial_core_model::events::AnyEvent;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+use perennial_core_telemetry::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
-use crate::telemetry::worker::{EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry};
 
 /// The most events that a test reads at once.
 const MOST_TEST_EVENTS: NonZeroUsize = match NonZeroUsize::new(4_096) {
@@ -34,22 +35,6 @@ pub(crate) fn worker_registry() -> Arc<Registry> {
     })
     .expect("the registry of a worker builds");
     Arc::new(registry)
-}
-
-/// The series of `metric` in `registry`: the label texts and the value of
-/// each, sorted by label texts.
-pub(crate) fn series_of(registry: &Registry, metric: MetricId) -> Vec<(Vec<String>, SampleValue)> {
-    let mut series: Vec<(Vec<String>, SampleValue)> = registry
-        .snapshot()
-        .into_iter()
-        .find(|family| family.metric == metric)
-        .expect("the registry holds the metric")
-        .series
-        .into_iter()
-        .map(|series| (series.label_texts, series.value))
-        .collect();
-    series.sort_by(|left, right| left.0.cmp(&right.0));
-    series
 }
 
 /// The series of `metric` in `registry` that counted something: every
@@ -84,8 +69,8 @@ impl WatchedTelemetry {
     pub(crate) fn with(registry: Arc<Registry>) -> Self {
         let (on, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
-            crate::telemetry::worker::EVENT_QUEUE_CAPACITY,
-            crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
+            crate::worker::telemetry::EVENT_QUEUE_CAPACITY,
+            crate::worker::telemetry::EVENT_QUEUE_BYTE_BOUND,
             SentEventTypes::all(),
         )
         .expect("the telemetry of a worker registry");
@@ -101,7 +86,7 @@ impl WatchedTelemetry {
         self.queue
             .take_waiting(MOST_TEST_EVENTS)
             .into_iter()
-            .map(crate::telemetry::worker::EncodedEvent::into_event)
+            .map(crate::worker::telemetry::EncodedEvent::into_event)
             .collect()
     }
 

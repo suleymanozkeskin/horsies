@@ -17,38 +17,40 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::body_scope::{BodyCarrier, RunWorkflow};
+use super::body_scope::BodyCarrier;
 use super::ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans};
 use super::handler_host::{serve_handlers, HandlerChildTimes};
 use super::handlers::EventHandlerSet;
-use super::link::FrameWriter;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
-use crate::core::task::ExecutionMode;
-use crate::events::from_feed::notice_of;
-use crate::events::StepNumber;
-use crate::events::{
-    AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
-    SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, MAX_EVENT_NAME_CHARS,
-    MAX_EVENT_SUSPECT_RUNS,
-};
 use crate::feed::event::{
     ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects, SuspectGroup,
 };
-use crate::process_exit::ProcessExit;
-use crate::telemetry::trace_carrier::{
-    stored_trace, CarrierRefusalLog, PropagatedTrace, SendTrace,
-};
+use crate::feed::notices::notice_of;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::handler_child::{
     no_spans, span_link, worker_ended_span_frame, SpanOffer, SpanSent, WorkerDecidedEnd,
     WorkerEndedSpans,
 };
+use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::protocol::{
-    BoundedText, EventBatch, EventsFrame, ParentFrame, WireEvent, WorkerEndedSpanFrame,
+    EventBatch, EventsFrame, ParentFrame, WireEvent, WorkerEndedSpanFrame,
 };
 use crate::worker::executor::slots::scripted::claimed_task_for_tests;
 use crate::worker::executor::slots::{ClaimedTask, RetryFacts};
+use perennial_core_model::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::core::trace_carrier::{
+    stored_trace, CarrierRefusalLog, PropagatedTrace, SendTrace,
+};
+use perennial_core_model::events::StepNumber;
+use perennial_core_model::events::{
+    AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
+    SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, MAX_EVENT_NAME_CHARS,
+    MAX_EVENT_SUSPECT_RUNS,
+};
+use perennial_core_model::process_exit::ProcessExit;
 
 /// The longest wait of a test for the service or a handler.
 const WAIT: Duration = Duration::from_secs(10);
@@ -229,7 +231,7 @@ fn feed_event() -> FeedNotice {
         event: FeedEventNotice::TaskRun {
             event: TaskRunNotice::Ended {
                 run: Uuid::from_u128(7),
-                end: crate::catalog::RunEndKind::Completed,
+                end: perennial_core_model::catalog::RunEndKind::Completed,
                 cause: TaskEndCauseNotice::NoCause,
             },
         },

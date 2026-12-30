@@ -200,11 +200,11 @@ async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_v
     };
     assert_eq!(
         refusal.deploy_code(),
-        crate::catalog::DeployCode::SchemaMigrationBlockedByOlderWorkers
+        perennial_core_model::catalog::DeployCode::SchemaMigrationBlockedByOlderWorkers
     );
     assert_eq!(
         refusal.schema_versions(),
-        Some(crate::refusal::SchemaVersions {
+        Some(perennial_core_model::refusal::SchemaVersions {
             found: 1,
             build: 2,
             oldest_served: Some(2),
@@ -328,9 +328,9 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
 
 fn minimal_worker_registration_request() -> crate::broker::registries::RegistrationRequest {
     use crate::broker::registries::{
-        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-        TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+        RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
+    use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
     RegistrationRequest {
         worker: WorkerIdentity {
             hostname: "race-host".to_owned(),
@@ -359,7 +359,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
     }
 }
 
@@ -370,7 +370,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
 #[tokio::test]
 async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_after_commit() {
     use crate::broker::registries::{register_worker, RegistrationError};
-    use crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    use perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
 
     let (database, pool) = installed_database().await;
     let mut mig_client = database.connect().await;
@@ -437,7 +437,7 @@ async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_aft
 /// and refuses with `LiveWorkersBelowMinimum`.
 #[tokio::test]
 async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_after_commit() {
-    use crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    use perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
 
     let (database, pool) = installed_database().await;
     let mut reg_client = database.connect().await;
@@ -501,8 +501,8 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
 /// holder on that lock never blocks beating.
 #[tokio::test]
 async fn worker_beats_never_take_the_schema_registration_lock() {
-    use crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
     use crate::worker::liveness::{write_worker_beat, BeatOutcome};
+    use perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
 
     let (database, pool) = installed_database().await;
     insert_worker(&database, 11, 1, false).await;

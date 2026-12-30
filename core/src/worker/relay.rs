@@ -77,10 +77,8 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
-use crate::broker::core_rows::{
-    checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
-};
+use crate::broker::claims::{is_undefined_table, retention_leaf_name};
+use crate::broker::core_rows::{checkout_batch, column, query_in, query_unnamed_in, StatementLog};
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, CallLock, RerunLineage, SendMode,
     SendTaskError,
@@ -94,19 +92,23 @@ use crate::broker::outbox::{
     TaskRerunCommandPayload,
 };
 use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
-#[cfg(test)]
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::errors::HistoryError;
-use crate::core::history::partitions::call_ranges::RunOfCall;
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::reads::TaskAbsenceReason;
-use crate::core::value_codec::{ValueCodec, ValueCodecError};
-#[cfg(test)]
-use crate::db::IsolationLevel;
-use crate::db::{CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline};
-use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
+use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
+use crate::history::errors::HistoryError;
+use crate::history::partitions::call_ranges::RunOfCall;
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::reads::TaskAbsenceReason;
 use crate::operations::CallName;
-use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+#[cfg(test)]
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_db::db::{
+    CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
+};
+#[cfg(test)]
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
+use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 
 mod app_databases;
 mod call_time;
@@ -1304,13 +1306,13 @@ mod tests {
         CallerSendOutcome, FIXTURE_RETENTION,
     };
     use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::core::config::app_databases::AppDatabaseName;
-    use crate::core::history::enqueue::{
+    use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
-    use crate::core::task::SendOnce;
     use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
+    use perennial_core_model::core::config::app_databases::AppDatabaseName;
+    use perennial_core_model::core::task::SendOnce;
 
     fn make_item(
         task_name: &str,
@@ -1328,7 +1330,7 @@ mod tests {
         item
     }
 
-    fn prepare_one(item: &TaskSendItem) -> crate::core::history::enqueue::PreparedTaskSend {
+    fn prepare_one(item: &TaskSendItem) -> crate::history::enqueue::PreparedTaskSend {
         prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare task send")
     }
 
@@ -1715,8 +1717,7 @@ mod tests {
         //   2. Single keyed send with Once.forever
         //   3. 2-item batch send
         let base_ms = now.timestamp_millis();
-        let id1 =
-            crate::core::history::identity::uuid7::mint_task_id_at(base_ms).expect("mint id1");
+        let id1 = crate::history::identity::uuid7::mint_task_id_at(base_ms).expect("mint id1");
         let item1 = prepare_one(&make_item(
             "plain_task",
             id1,
@@ -1725,16 +1726,16 @@ mod tests {
             now,
         ));
 
-        let id2 = crate::core::history::identity::uuid7::mint_task_id_at(base_ms + 1_000)
-            .expect("mint id2");
+        let id2 =
+            crate::history::identity::uuid7::mint_task_id_at(base_ms + 1_000).expect("mint id2");
         let mut spec2 = make_item("plain_task", id2, fx.period_14d_class, b"{\"step\":2}", now);
         spec2.once = Some(SendOnce::forever("outbox-forever-key").expect("valid key"));
         let item2 = prepare_one(&spec2);
 
-        let id3a = crate::core::history::identity::uuid7::mint_task_id_at(base_ms + 2_000)
-            .expect("mint id3a");
-        let id3b = crate::core::history::identity::uuid7::mint_task_id_at(base_ms + 2_001)
-            .expect("mint id3b");
+        let id3a =
+            crate::history::identity::uuid7::mint_task_id_at(base_ms + 2_000).expect("mint id3a");
+        let id3b =
+            crate::history::identity::uuid7::mint_task_id_at(base_ms + 2_001).expect("mint id3b");
         let batch3 = prepare_task_send_batch(
             &TaskSendBatch::new(vec![
                 make_item(

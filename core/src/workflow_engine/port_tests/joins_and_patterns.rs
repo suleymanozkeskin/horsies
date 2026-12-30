@@ -5,8 +5,7 @@
 use serde_json::json;
 
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
-use crate::catalog::{RunEndKind, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -14,6 +13,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, TaskExecContext, TaskHandlerOutcome,
 };
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 
 #[tokio::test]
 async fn diamond_dag_all_of_completes_with_final_output() {
@@ -445,14 +445,12 @@ impl HeldGraph {
     /// Claims, begins and executes the next wake-up, and answers its result.
     pub(super) async fn try_next_wake_up(
         &self,
-    ) -> Result<crate::workflow_engine::steps::GraphWakeUpOutcome, crate::broker::error::BrokerError>
+    ) -> Result<crate::durable::graph_steps::GraphWakeUpOutcome, crate::broker::error::BrokerError>
     {
         use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
         use crate::broker::core_rows::StatementLog;
-        use crate::workflow_engine::steps::execute_graph_wake_up;
-        use crate::workflow_engine::wake_up::{
-            begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
-        };
+        use crate::durable::graph_steps::execute_graph_wake_up;
+        use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
         let claimed = claim_wake_ups(
             &self.h.pool,
@@ -460,7 +458,7 @@ impl HeldGraph {
             &ClaimWakeUpsRequest {
                 worker_id: self.h.ids.worker_id,
                 routes: self.h.all_wake_up_routes(),
-                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -502,7 +500,7 @@ impl HeldGraph {
     pub(super) async fn lose(&mut self, node: &str) {
         use crate::broker::core_rows::StatementLog;
         use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
-        use crate::core::lifecycle::attempt::AttemptFence;
+        use perennial_core_model::core::lifecycle::attempt::AttemptFence;
 
         let attempt = self.take_held(self.run, node).await;
         let fence = AttemptFence {

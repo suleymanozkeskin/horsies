@@ -19,14 +19,16 @@ use super::loss_tests::send_attempts_when_open;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::recorded_handler_spans;
-use super::tests::{ended_run, parsed, registered_class, until, END_WAIT};
+use super::tests::{ended_run, registered_class, until, END_WAIT};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
 use super::wake_up_tests::assert_nothing_left;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
-use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of a task whose timeout is one second.
 const TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
@@ -39,7 +41,7 @@ const BLOCKING_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 /// process: the test runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "worker::from_manifest::settle_call_site_tests::span_sink_tests",
@@ -135,7 +137,7 @@ async fn a_wake_up_lost_in_a_reused_child_is_counted_once_under_its_settled_seat
     use super::test_child::{CRASH_ONCE_FLOW, LEAF_FLOW};
     use super::wake_up_seat_tests::Workflow;
     use super::wake_up_tests::{ended_workflow_run, start_when_open, workflow_class};
-    use crate::broker::registries::WorkflowForm;
+    use perennial_core_model::core::declarations::WorkflowForm;
 
     let workflows: Vec<Workflow> = [LEAF_FLOW, CRASH_ONCE_FLOW]
         .into_iter()

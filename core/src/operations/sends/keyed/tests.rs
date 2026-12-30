@@ -15,6 +15,7 @@ use super::call_answer::stored_refusal_kind;
 use super::call_answer::{applied_within_verb, held_refusals, within_verb};
 use super::run_for_key::{task_key_failure, workflow_key_failure};
 use super::*;
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::history_reads::{KeyedTaskRunRead, TaskReadError};
@@ -24,19 +25,19 @@ use crate::broker::outbox::{
     Keying, RunDefinition,
 };
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowReadError};
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::client::{Connected, FaultSeam};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::SendOnce;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::{
     dispatch, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess,
 };
-use crate::refusal::{
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::refusal::{
     ApplyRefusedCause, CallField, Failure, KeyText, NameKind, RefusalCode, RefusalKind,
     RegisteredName, RunId, SubjectTarget, TaskRunId,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn name(text: &str) -> RegisteredName {
     RegisteredName::new(text.to_owned()).expect("a valid name")
@@ -293,7 +294,7 @@ async fn a_stored_run_limit_refusal_names_the_limit_that_was_full() {
     assert_eq!(
         batch,
         RefusalKind::BatchItemRunLimitFull {
-            item: crate::refusal::BatchIndex::new(0).expect("an index"),
+            item: perennial_core_model::refusal::BatchIndex::new(0).expect("an index"),
             limit: name("refuse_whole"),
         }
     );
@@ -369,7 +370,7 @@ async fn the_other_stored_refusals_have_their_classes() {
         ),
         (
             CallRefusedAtApply::ValueErased {
-                root: crate::core::value_codec::CodecRoot::HeldCall(id),
+                root: perennial_core_model::core::value_codec::CodecRoot::HeldCall(id),
             },
             RefusalKind::ValueErased,
         ),

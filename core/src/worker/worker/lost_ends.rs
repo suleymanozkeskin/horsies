@@ -37,10 +37,10 @@ use chrono::{DateTime, Utc};
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::broker::terminalization::LostWorkCause;
-use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::held_claims::ClaimKey;
-use crate::worker::liveness::WorkerLivenessTiming;
 use crate::worker::recovery::{read_begun_attempts_of_registration, DeadWorkerBegunAttempt};
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 
 /// When a worker looks for its lost ends, and as which registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

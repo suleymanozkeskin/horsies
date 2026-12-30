@@ -18,9 +18,9 @@ use super::task_support::{end_row, plain_item, sent, take_entry};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
-use crate::core::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
-use crate::core::task::SendOnce;
+use crate::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::task::SendOnce;
 
 /// The key of both sends.
 const KEY: &str = "one-order";
@@ -93,7 +93,7 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
             answer,
             Err(SendTaskError::KeyConflict {
                 existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::Ended(
-                    crate::catalog::RunEndKind::Completed
+                    perennial_core_model::catalog::RunEndKind::Completed
                 ),
                 ..
             })

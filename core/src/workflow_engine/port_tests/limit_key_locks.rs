@@ -15,11 +15,7 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
+use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -27,7 +23,11 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::gated_wake_ups::with_locks_counted;
 use crate::workflow_engine::port_tests::run_end_support::try_begin_wake_up_of;
 use crate::workflow_engine::port_tests::support::{plain_stored, GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::steps::execute_graph_wake_up;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 
 const GRAPH: &str = "wf.main";
 pub(super) const KEYED_TASK: &str = "t.tenant";

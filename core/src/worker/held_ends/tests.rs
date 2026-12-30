@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::broker::terminalization::EndTaskRunItem;
-use crate::core::lifecycle::AttemptFence;
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const MIB: u64 = 1_048_576;
 
@@ -490,9 +490,9 @@ async fn a_send_that_waited_in_the_database_starts_the_self_stop_time_again() {
 /// `perennial.end_path.held_ends.refused`).
 #[test]
 fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::registry::SampleValue;
     use crate::test_support::telemetry::WatchedTelemetry;
+    use perennial_core_telemetry::telemetry::catalog::MetricId;
+    use perennial_core_telemetry::telemetry::registry::SampleValue;
     let watched = WatchedTelemetry::new();
     let ends = test_held_ends_watched(seats(2), bytes(500), watched.telemetry.clone());
     let gauges = || {
@@ -542,7 +542,7 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
 /// independent.
 #[test]
 fn hand_over_and_overlapping_subject_make_zero_heap_allocs_after_warmup() {
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     let state = liveness();
     let ends = store(&state, 4, 1_000);

@@ -75,9 +75,9 @@ mod tests {
     use super::super::run::Served;
     use super::super::scenarios::GRAPH;
     use super::{end_of_warm_up, WarmUpFailed};
-    use crate::db::statement_sites::WatchWork;
     use crate::worker::from_manifest::test_child::{ECHO_TASK, PAUSE_TASK};
     use crate::worker::from_manifest::tests::{until, STOP_WAIT};
+    use perennial_core_db::db::statement_sites::WatchWork;
 
     /// The wait of the tests for an answer: a wait with no bound fails here.
     const ANSWER_WAIT: Duration = Duration::from_secs(30);

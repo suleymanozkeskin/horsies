@@ -28,18 +28,17 @@ use tokio_postgres::types::WrongType;
 
 use super::{commit_or_error, duration_to_micros_i64, ClaimedAttempt, LOAD_RETENTION_CLASSES};
 use crate::broker::contract_breach::BreachKind;
-use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::terminalization::stored_error_message;
-use crate::catalog::{AttemptEndedBy, BuiltInCode};
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };
-use crate::telemetry::labels::ClaimReleaseReason;
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// SQLSTATE `data_corrupted`: the server cannot give the stored bytes of a row.
 const DATA_CORRUPTED: &str = "XX001";
@@ -381,7 +380,11 @@ mod tests {
             ("42501", FailedRead::OtherCause),
             ("40001", FailedRead::OtherCause),
         ] {
-            let raised = crate::test_support::raised_server_error(sqlstate, "test refusal").await;
+            let raised = perennial_core_db::db_test_support::errors::raised_server_error(
+                sqlstate,
+                "test refusal",
+            )
+            .await;
             let refused = BrokerError::Statement(StatementFailure::StatementRefused {
                 statement: "test_statement",
                 cause: RefusalCause::Server(Box::new(raised)),

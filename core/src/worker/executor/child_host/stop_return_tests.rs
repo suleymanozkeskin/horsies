@@ -28,12 +28,12 @@ use super::seats::{
     seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread, PollWatch,
     TaskServeEnd,
 };
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef,
     SeatEnd,
 };
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
+use perennial_core_model::events::AttemptStart;
 
 /// The polls of a body that waits for a stop, and the time between two.
 const STOP_POLLS: u32 = 400;
@@ -444,8 +444,8 @@ async fn a_shared_thread_body_that_returns_a_stop_request_at_a_cancel_ends_cance
 /// mapper and the thread run gate.
 #[test]
 fn each_cancel_run_cause_keeps_its_own_stop_cause() {
-    use super::end_path::EndPathEntry;
     use super::seats::{cancel_cause_of, BodyStart, GateCancel, GateEnd, RunGate};
+    use crate::host::running_body::end_path::EndPathEntry;
 
     let cases = [
         (CancelRunCause::Operator, CancelCause::Operator),

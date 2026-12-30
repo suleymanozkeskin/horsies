@@ -109,7 +109,7 @@ MAX_ENCODE_DEPTH: Final[int] = MAX_VALUE_JSON_DEPTH
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
 
 MAX_STORED_JSON_DEPTH: Final[int] = 300
-"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/src/core/codec/strict_read.rs)."""
+"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/model/src/core/codec/strict_read.rs)."""
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
@@ -417,7 +417,7 @@ def is_none_type(tp: object) -> bool:
 
 
 ERROR_DATA_DEPTH_LIMIT: Final[int] = MAX_VALUE_JSON_DEPTH - 1
-"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/model/src/core/task/error.rs). The
 stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data."""
 
 

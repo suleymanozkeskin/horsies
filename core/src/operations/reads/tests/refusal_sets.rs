@@ -14,14 +14,14 @@ use std::collections::HashSet;
 use crate::operations::reads::refusals::ABSENT_RUN_CODES;
 use crate::operations::reads::*;
 use crate::operations::CoreOperation;
-use crate::refusal::RefusalCode;
+use perennial_core_model::refusal::RefusalCode;
 
 fn codes_of(set: &[RefusalCode]) -> HashSet<RefusalCode> {
     set.iter().copied().collect()
 }
 
 fn database_codes() -> Vec<RefusalCode> {
-    use crate::catalog::{DeployCode, TransientCode};
+    use perennial_core_model::catalog::{DeployCode, TransientCode};
     TransientCode::ALL
         .iter()
         .map(|code| RefusalCode::from(*code))

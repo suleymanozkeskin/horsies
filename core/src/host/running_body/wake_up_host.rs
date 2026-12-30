@@ -46,20 +46,20 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::reported_work::DispatchNumber;
 use super::wake_up_report::{WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::SeatEndCode;
-use crate::db::{CorePool, StatementFailure};
-use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
-use crate::workflow_engine::wake_up::{
+use crate::durable::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, EngineStopCause,
-    LostReplyResolution, RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest,
-    WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
-    YieldWakeUpRequest,
+    LostReplyResolution, RearmWakeUpRequest, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpPolicy, YieldWakeUpRequest,
 };
+use crate::durable::{LingerWait, LingerWindow, NextDue};
+use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_db::db::{CorePool, StatementFailure};
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::reported_work::DispatchNumber;
 
 mod body_hosting;
 mod body_task;
@@ -442,7 +442,7 @@ impl PostgresWakeUpCommitter {
             claim_generation: request.claim_generation,
             steps_recorded: request.steps_recorded,
             next_due_at,
-            owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
+            owed_work: crate::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
             next_route_id: request.next_route_id,
         };
         rearm_wake_up(&self.pool, self.log, &rearm).await
@@ -915,37 +915,44 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::NoticeDrain;
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::core_pool_for_test_url;
     use crate::broker::registries::{
-        register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-        RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+        register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
         TEST_SETTLE_SPAN,
     };
-    use crate::broker::workflow_start::{
-        prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-        WorkflowStartItem,
+    use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+    use crate::history::commands::CoverageOptions;
+    use crate::host::running_body::wake_up_report::{
+        ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
     };
-    use crate::catalog::WorkflowRunState;
-    use crate::core::history::commands::CoverageOptions;
-    use crate::events::RunTrace;
     use crate::test_support::TestDatabase;
     use crate::worker::executor::protocol::{
         decode_child_frame, decode_parent_frame, encode_child_frame, encode_parent_frame,
-        ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail, LeftoverName, ParentFrame,
-        RssReading, RunLease, RunLeaseMicros, StuckWork, WakeUpCancelCause, WakeUpCodeMissingFrame,
-        WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
-        HEADER_BYTES,
+        ChildFrame, ParentFrame, RunLease, WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame,
+        WakeUpFrame, HEADER_BYTES,
+    };
+    use crate::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
     };
     use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
-    use crate::workflow_engine::wake_up::{
-        begin_wake_up, claim_wake_ups, BeginWakeUpOutcome, BeginWakeUpRequest, ClaimWakeUpsRequest,
-        WakeUpClaimRouteInput,
+    use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+    use perennial_core_model::catalog::WorkflowRunState;
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
     };
+    use perennial_core_model::core::frame_bounds::RunLeaseMicros;
+    use perennial_core_model::core::frame_values::FailureDetail;
+    use perennial_core_model::core::reported_work::{
+        DispatchNumber, LeftoverName, RssReading, StuckWork,
+    };
+    use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_model::events::RunTrace;
 
     struct MockCommitter {
         body_dropped_flag: Arc<AtomicBool>,
@@ -1069,9 +1076,11 @@ mod tests {
             pending_version_id: Some(12),
             workflow_name: "app.flows.durable".to_owned(),
             workflow_version: 2,
-            form: crate::broker::registries::WorkflowForm::DurableFunction,
-            max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
-            run_state: crate::catalog::WorkflowRunState::Active,
+            form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
+            max_steps_per_segment: Some(
+                perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+            ),
+            run_state: perennial_core_model::catalog::WorkflowRunState::Active,
             wake_up_placement: 1,
             wake_up_crash_count: 0,
             wake_up_suspect_count: 1,
@@ -1948,13 +1957,14 @@ mod tests {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: vec![],
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             }],
-            code_schedules: crate::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1963,7 +1973,7 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         }
     }
@@ -2054,7 +2064,7 @@ mod tests {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2081,7 +2091,7 @@ mod tests {
 
     #[tokio::test]
     async fn wake_up_host_end_to_end_postgres_commit_suspends_begun_run() {
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let (wf, pool) = registered_host_wf(&db).await;
         let run_id = start_host_wf(&pool, &wf).await;
         let claim_generation = claim_and_begin(&pool, &wf).await;

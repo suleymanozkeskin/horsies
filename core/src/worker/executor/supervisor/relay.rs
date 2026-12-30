@@ -24,7 +24,7 @@
 //!    a thread that outlives its attempt can wait for it, and the child drops a
 //!    reply that nobody waits for. A reply for a child that exited is dropped and
 //!    logged. A write call commits or not as one transaction, and it commits only
-//!    while the attempt holds its claim ([`crate::db::claim_of_call`]): after the
+//!    while the attempt holds its claim ([`perennial_core_db::db::claim_of_call`]): after the
 //!    end of the attempt it answers `ATTEMPT_LOST_CLAIM`.
 //! 5. The answer: each call that a child sent gets one reply, or its child ends.
 //!    The child waits for it with no time limit of its own: only the parent knows
@@ -60,20 +60,22 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::client_family::ClientFamily;
-use crate::caught_future::caught;
-use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
-use crate::core::config::child_sizing::relay_places;
-use crate::core::lifecycle::{AttemptFence, AttemptFenceError};
-use crate::events::AttemptNumber;
+use crate::broker::connected::Connected;
+use crate::client_calls::attempt::{AttemptApp, AttemptHandle};
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::WireCall;
 use crate::operations::{CallOrigin, QueuedAttempt};
-use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptOccupant, AttemptReply, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
-    ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
 };
+use perennial_core_model::caught_future::caught;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::child_sizing::relay_places;
+use perennial_core_model::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::lifecycle::{AttemptFence, AttemptFenceError};
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::events::AttemptNumber;
 
 /// How a relayed call ended in the parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,8 +202,8 @@ pub fn attempt_of_frame(
     claim_generation: i64,
     worker_id: i32,
     attempt: AttemptNumber,
-    tree_root: crate::core::value_codec::CodecRoot,
-    output_limit: crate::core::task::OutputLimit,
+    tree_root: perennial_core_model::core::value_codec::CodecRoot,
+    output_limit: perennial_core_model::core::task::OutputLimit,
     step: LoggedStep,
 ) -> Result<QueuedAttempt, AttemptFenceError> {
     let number = i16::try_from(attempt.get()).map_err(|_over| {
@@ -224,8 +226,8 @@ pub struct RunFenceFacts {
     pub claim_generation: i64,
     pub worker_id: i32,
     pub attempt: AttemptNumber,
-    pub tree_root: crate::core::value_codec::CodecRoot,
-    pub output_limit: crate::core::task::OutputLimit,
+    pub tree_root: perennial_core_model::core::value_codec::CodecRoot,
+    pub output_limit: perennial_core_model::core::task::OutputLimit,
     pub step: LoggedStep,
 }
 

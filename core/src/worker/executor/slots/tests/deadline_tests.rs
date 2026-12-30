@@ -39,7 +39,7 @@ fn answer_ok(claimed: &ClaimedTask) -> String {
         end: RunEnd::Result(ReportedResult::of_envelope_text(
             r#"{"__h_task_result__":true,"ok":3,"err":null}"#,
         )),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: RssReading::Unreadable,
@@ -59,7 +59,7 @@ fn answer_ok(claimed: &ClaimedTask) -> String {
 fn ok_end() -> AttemptEnd {
     AttemptEnd::Result {
         result: ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#),
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
     }
@@ -89,7 +89,7 @@ async fn end_of(
         TaskInputText::new("{}".to_owned()),
         IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
@@ -161,7 +161,7 @@ async fn the_run_frame_carries_the_claim_fields() {
     let claimed = ClaimedTask {
         workflow: RunWorkflow::InWorkflow {
             workflow_id: uuid::Uuid::from_u128(0x57),
-            step_seq: crate::events::StepNumber::SMALLEST,
+            step_seq: perennial_core_model::events::StepNumber::SMALLEST,
             root_workflow_id: uuid::Uuid::from_u128(0x58),
         },
         ..task(ExecutionMode::Isolated, "{}")

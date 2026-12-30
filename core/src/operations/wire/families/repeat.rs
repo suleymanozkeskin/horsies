@@ -14,7 +14,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::defaults::TEXT_FORM_MAX_OUTCOME_UNKNOWN;
 use crate::operations::operation::EarlierCall;
 use crate::operations::repeat::{
     FirstCall, LostCallUnreadable, Repeat, RepeatAnswer, RepeatedAnswer,
@@ -27,15 +26,16 @@ use crate::operations::sends::workflow_start::{
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
-use crate::refusal::{CallField, SubjectTarget};
+use perennial_core_model::core::defaults::TEXT_FORM_MAX_OUTCOME_UNKNOWN;
+use perennial_core_model::refusal::{CallField, SubjectTarget};
 use serde_json::Value;
 
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::RawBytes;
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
-use crate::{wire_answer_rw, wire_request, wire_union_rw};
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::RawBytes;
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_answer_rw, wire_request, wire_union_rw};
 
 crate::wire_family!(Repeat);
 

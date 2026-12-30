@@ -297,7 +297,7 @@ WORKER_LIVED_ON_CODES: Final = frozenset({
     perennial.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT,
 })
 """The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up writes
-such a code as the end of a lost inline attempt (`lost_inline_end` in core/src/workflow_engine/durable/inline_step.rs), so
+such a code as the end of a lost inline attempt (`lost_inline_end` in core/src/durable/inline_step.rs), so
 the end reads RECOVERY although the worker lived on. A seat lease expires when the worker no longer renews it, so
 ATTEMPT_LOST_SEAT_LEASE_EXPIRED is not here."""
 

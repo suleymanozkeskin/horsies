@@ -17,6 +17,21 @@ package = "perennial-core"
 folder = "core"
 test_features = ["web", "metrics-endpoint"]
 
+[[crate]]
+package = "perennial-core-model"
+folder = "core/model"
+test_features = []
+
+[[crate]]
+package = "perennial-core-telemetry"
+folder = "core/telemetry"
+test_features = ["metrics-endpoint"]
+
+[[crate]]
+package = "perennial-core-db"
+folder = "core/db"
+test_features = []
+
 # The other libraries below core/, each with the reason why no scan and no unit test run of the core reads it.
 [other_libraries]
 "core/check-rules" = "The rules of the static check. It has no code of the core, and its tests run with the workspace."

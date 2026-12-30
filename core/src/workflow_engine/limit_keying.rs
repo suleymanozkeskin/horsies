@@ -23,9 +23,9 @@
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::registries::RunLimitScope;
-use crate::core::history::enqueue::RunLimitKeying;
-use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
+use crate::history::enqueue::RunLimitKeying;
+use crate::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
+use perennial_core_model::core::declarations::RunLimitScope;
 
 /// The run limit columns of a target's registry row, as the read gives them:
 /// the limit id of the target with the scope of its binding, and the name and

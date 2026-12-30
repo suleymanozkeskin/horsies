@@ -23,7 +23,7 @@ use std::time::Duration;
 #[cfg(feature = "metrics-endpoint")]
 use std::sync::Arc;
 
-use crate::worker::worker_state::TelemetryState;
+use crate::broker::worker_state::TelemetryState;
 
 #[cfg(feature = "metrics-endpoint")]
 mod serve;
@@ -45,16 +45,26 @@ pub(crate) enum WorkerEndpoint {
 impl WorkerEndpoint {
     /// The endpoint of the setting `setting`, before its start. A build without
     /// the `metrics-endpoint` feature has no endpoint.
-    pub(crate) fn of_setting(setting: &crate::worker_manifest::MetricsEndpoint) -> Self {
+    pub(crate) fn of_setting(
+        setting: &perennial_core_model::worker_manifest::MetricsEndpoint,
+    ) -> Self {
         match setting {
-            crate::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => Self::NoMetricsEndpoint,
+            perennial_core_model::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => {
+                Self::NoMetricsEndpoint
+            }
             #[cfg(feature = "metrics-endpoint")]
-            crate::worker_manifest::MetricsEndpoint::ListenAddress { host, port } => {
-                let address = crate::telemetry::listen::ListenAddress::new(host.clone(), *port);
+            perennial_core_model::worker_manifest::MetricsEndpoint::ListenAddress {
+                host,
+                port,
+            } => {
+                let address = perennial_core_model::core::listen_address::ListenAddress::new(
+                    host.clone(),
+                    *port,
+                );
                 Self::Listen(Arc::new(ListenEndpoint::new(address)))
             }
             #[cfg(not(feature = "metrics-endpoint"))]
-            crate::worker_manifest::MetricsEndpoint::ListenAddress { .. } => {
+            perennial_core_model::worker_manifest::MetricsEndpoint::ListenAddress { .. } => {
                 Self::NoMetricsEndpoint
             }
         }
@@ -64,7 +74,7 @@ impl WorkerEndpoint {
     pub(crate) fn serve_registry(
         &self,
         #[cfg_attr(not(feature = "metrics-endpoint"), allow(unused_variables))]
-        registry: &std::sync::Arc<crate::telemetry::registry::Registry>,
+        registry: &std::sync::Arc<perennial_core_telemetry::telemetry::registry::Registry>,
     ) {
         match self {
             Self::NoMetricsEndpoint => {}

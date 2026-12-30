@@ -25,17 +25,20 @@ use uuid::Uuid;
 use super::scripted::{
     answer_of, boot, ended, exit_at_stop, input, isolated_config, isolated_init, own_seat_end,
     reported, result_frame, run_frame, send, serving, shell, start_isolated, submit_isolated, take,
-    take_init, task, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    take_init, task, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{BodyClock, LossSight, RunStopReport, RunWork, SeatRun, SeatRuns};
 use super::*;
-use crate::catalog::SeatEndCode;
-use crate::core::config::payload::PayloadPolicy;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, ChildAfterFrame, DispatchNumber, IsolatedWork, ProcessId, RssReading,
-    RunRef, SeatEnd, SharedResultFrame, TaskTimeoutMicros,
+    CancelGraceMicros, IsolatedWork, ProcessId, RunRef, SeatEnd, SharedResultFrame,
+    TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame, Spawner};
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::reported_work::{DispatchNumber, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 // ---------------------------------------------------------------------------
 // The retry of a run that timed out
@@ -78,7 +81,7 @@ fn a_timed_out_run_that_was_not_stuck_retries_in_its_class() {
             .end_run(SharedResultFrame {
                 run,
                 end: SeatEnd::TimedOut,
-                started_at: crate::events::AttemptStart::Reported {
+                started_at: perennial_core_model::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 },
                 rss: RssReading::Unreadable,
@@ -93,7 +96,7 @@ fn a_timed_out_run_that_was_not_stuck_retries_in_its_class() {
                 retry: RetryPlacement::SameClass,
                 cancel: TimeoutCancel::Ended(cancel_end),
                 seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
-                    start: crate::events::AttemptStart::Reported {
+                    start: perennial_core_model::events::AttemptStart::Reported {
                         started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                     }
                 },
@@ -227,7 +230,7 @@ async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loo
             input(),
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS
                 )
                 .expect("default grace")
             },

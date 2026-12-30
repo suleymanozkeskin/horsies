@@ -41,7 +41,7 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
             IsolatedRunPlan {
                 work: IsolatedWork::Run {
                     cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                     )
                     .expect("default grace"),
                 },
@@ -89,7 +89,7 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
         IsolatedRunPlan {
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },

@@ -16,32 +16,38 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::SchedulerSettings;
-use crate::client::{
-    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
-    LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
-};
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::rerun::CallerTransaction;
-use crate::core::value_codec::ValueCodec;
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
+use crate::history::enqueue::TaskSendItem;
+use crate::history::rerun::CallerTransaction;
 use crate::operations::wire::{WireCall, WireReply};
+use crate::test_support::failed_run::failed_run_of;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::from_manifest::AppCodec;
+use perennial_core_model::client_settings::app_settings::{
+    LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
+};
+use perennial_core_model::client_settings::worker_settings::SchedulerSettings;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::worker_manifest::MetricsEndpoint;
 
 /// The retention classes of the outbox tests: 14 days and forever for tasks
 /// and workflows.
-fn outbox_retention_classes() -> Vec<crate::broker::registries::RetentionClassDeclaration> {
-    use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
+fn outbox_retention_classes(
+) -> Vec<perennial_core_model::core::declarations::RetentionClassDeclaration> {
+    use perennial_core_model::core::declarations::{
+        RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    };
     let mut classes = Vec::with_capacity(4);
     for family in [RetentionFamily::Task, RetentionFamily::Workflow] {
         for kind in [RetentionKind::Period { days: 14 }, RetentionKind::Forever] {
@@ -54,20 +60,21 @@ fn outbox_retention_classes() -> Vec<crate::broker::registries::RetentionClassDe
 /// The workflow `wf.app` of the outbox tests: graph version 1 with the signal
 /// `go` on the queue `default`.
 fn outbox_workflow() -> (
-    crate::broker::registries::WorkflowDeclaration,
-    crate::broker::registries::WorkflowVersionDeclaration,
+    perennial_core_model::core::declarations::WorkflowDeclaration,
+    perennial_core_model::core::declarations::WorkflowVersionDeclaration,
 ) {
-    use crate::broker::registries::{
-        ExecutionMode, RetentionKind, SignalDeclaration, WorkflowDeclaration, WorkflowForm,
-        WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    use perennial_core_model::core::declarations::{
+        RetentionKind, SignalDeclaration, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+        WorkflowVersionBody, WorkflowVersionDeclaration,
     };
+    use perennial_core_model::core::task::execution::ExecutionMode;
     let workflow = WorkflowDeclaration {
         name: "wf.app".to_owned(),
         form: WorkflowForm::Graph,
         signals: vec![SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 8,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         }],
         published_value_names: Vec::new(),
     };
@@ -91,13 +98,14 @@ fn outbox_workflow() -> (
 /// The app definitions of the outbox tests: the queued task `plain_task` with
 /// its queue and retention classes, and the graph workflow `wf.app` version 1
 /// with the signal `go`.
-pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitions {
-    use crate::broker::registries::{
-        ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RetentionKind,
-        TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+pub(crate) fn outbox_definitions() -> perennial_core_model::core::declarations::AppDefinitions {
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionKind, TaskDeclaration,
+        TaskOptionsSpec, TaskPlacement,
     };
+    use perennial_core_model::core::task::execution::ExecutionMode;
     let (workflow, version) = outbox_workflow();
-    crate::worker::from_manifest::AppDefinitions {
+    perennial_core_model::core::declarations::AppDefinitions {
         queues: vec![QueueDeclaration {
             name: "default".to_owned(),
             priority: 50,
@@ -120,7 +128,7 @@ pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitio
         }],
         workflows: vec![workflow],
         workflow_versions: vec![version],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -128,7 +136,8 @@ pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitio
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -149,7 +158,7 @@ pub(crate) fn client_with_faults(
         url,
         app_databases,
         faults,
-        crate::client::GiveUpAfter::default(),
+        crate::client_calls::give_up::GiveUpAfter::default(),
     )
 }
 
@@ -157,13 +166,13 @@ pub(crate) fn client_with_faults(
 pub(crate) fn client_with_definitions(
     url: &str,
     app_databases: AppDatabasesManifest,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
 ) -> ClientCore {
     client_parts(
         url,
         app_databases,
         FaultSeam::Production,
-        crate::client::GiveUpAfter::default(),
+        crate::client_calls::give_up::GiveUpAfter::default(),
         definitions,
         AppCodec::PlainValues,
     )
@@ -173,14 +182,14 @@ pub(crate) fn client_with_definitions(
 pub(crate) fn client_with_definitions_and_codec(
     url: &str,
     app_databases: AppDatabasesManifest,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
     codec: Arc<dyn ValueCodec>,
 ) -> ClientCore {
     client_parts(
         url,
         app_databases,
         FaultSeam::Production,
-        crate::client::GiveUpAfter::default(),
+        crate::client_calls::give_up::GiveUpAfter::default(),
         definitions,
         AppCodec::Codec(codec),
     )
@@ -190,7 +199,7 @@ pub(crate) fn client_giving_up_after(
     url: &str,
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
-    give_up_after: crate::client::GiveUpAfter,
+    give_up_after: crate::client_calls::give_up::GiveUpAfter,
 ) -> ClientCore {
     client_parts(
         url,
@@ -206,15 +215,16 @@ fn client_parts(
     url: &str,
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
-    give_up_after: crate::client::GiveUpAfter,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    give_up_after: crate::client_calls::give_up::GiveUpAfter,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
     codec: AppCodec,
 ) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
-        database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(&config.database_url),
-        ),
+        database:
+            perennial_core_model::client_settings::app_settings::DatabaseSettings::with_defaults(
+                perennial_core_model::manifest::core_database_url(&config.database_url),
+            ),
         app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
@@ -225,9 +235,9 @@ fn client_parts(
         },
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
-        process_exit: crate::process_exit::ProcessExit::default(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
         give_up_after,
-        sites: crate::client::ConfigSites::not_captured(),
+        sites: perennial_core_model::client_settings::app_settings::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
@@ -444,62 +454,6 @@ pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
         b"{\"s\":1}".to_vec(),
     );
     failed_run_of(fixture, &item).await
-}
-
-/// Sends the run `item`, begins its attempt and ends it failed. The input may
-/// have any size that the registered limit accepts.
-pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem) -> Uuid {
-    sql::query(
-        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
-         VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
-    )
-    .execute(&fixture.pool)
-    .await
-    .expect("seed an error code");
-    let config = PrepareSendConfig::default().with_stored_value_limit(STORED_VALUE_MAXIMUM);
-    let prepared = prepare_task_send(item, &config).expect("prepares");
-    let sent = send_task(
-        &fixture.core,
-        StatementLog::Off,
-        NoticeDrain::LeaveInOutbox,
-        &prepared,
-        SendMode::Fresh,
-    )
-    .await
-    .expect("the source sends");
-    let id = match sent.item {
-        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
-        other => panic!("expected Sent, got {other:?}"),
-    };
-    let generation: i64 = sql::query_scalar(
-        "UPDATE perennial.perennial_attempt_queue \
-         SET state = 3, worker_id = $2, \
-             claim_generation = nextval('perennial.perennial_claim_generation'), \
-             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
-             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
-         WHERE task_run_id = $1 RETURNING claim_generation",
-    )
-    .bind(id)
-    .bind(fixture.ids.worker_id)
-    .fetch_one(&fixture.pool)
-    .await
-    .expect("begin the attempt");
-    let _status: String = sql::query_scalar(
-        "SELECT write_status FROM perennial.perennial_end_task_run( \
-             p_task_run_id => $1, p_retention_class_id => $2, \
-             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
-             p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
-             p_ended_how => 19::smallint, p_error_code => 'CUSTOM_FAIL', \
-             p_error_message => 'boom')",
-    )
-    .bind(id)
-    .bind(item.retention_class_id)
-    .bind(fixture.ids.worker_id)
-    .bind(generation)
-    .fetch_one(&fixture.pool)
-    .await
-    .expect("end the run failed");
-    id
 }
 
 /// The count of task runs of the id `id`.

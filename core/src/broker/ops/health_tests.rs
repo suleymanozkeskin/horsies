@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::check_live::tests::send_plain_task;
 use super::health::{
     build_health_report, decide_ending_runs, decide_feed_reader_lag, decide_feed_sequencer_lag,
     decide_future_id_ranges, decide_pinned_ranges, decide_schema, decide_task_body_missing,
@@ -31,15 +30,16 @@ use super::worker_facts::WorkerFactsRead;
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::worker_state_read_tests::{insert_snapshot, Snapshot};
-use crate::core::history::purge::test_fixture::PinnedLeaf;
-use crate::core::task::ExecutionMode;
 use crate::feed::health::{FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact};
-use crate::feed::packed::FeedEventKind;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
 use crate::feed::sequencer::{sequence_once, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
+use crate::history::purge::test_fixture::PinnedLeaf;
+use crate::live_check::findings::tests::send_plain_task;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 fn passing_inputs() -> HealthInputs {
     HealthInputs {
@@ -665,7 +665,7 @@ fn longest_ending_of_refuses_non_finite_values_and_clamps_finite_negative_to_zer
         assert!(
             matches!(
                 longest_ending_of(bad),
-                Err(crate::broker::core_rows::RowDecodeError::Shape { .. })
+                Err(perennial_core_db::db::row_decode::RowDecodeError::Shape { .. })
             ),
             "{bad}"
         );

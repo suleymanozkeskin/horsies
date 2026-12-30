@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use super::*;
 use crate::check::rules::{route_of, BlueprintProblemRoute};
-use crate::check::CheckProblemCode;
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_blueprint_data::parse_graph_blueprint_data;
@@ -19,6 +18,7 @@ use crate::workflow_engine::graph_runtime::{
     decode_graph_shape, encode_graph_shape, validate_graph_blueprint, GraphBlueprint, GraphEdge,
     GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphValidationProblem,
 };
+use perennial_core_model::check_words::problem_code::CheckProblemCode;
 
 fn state_fn(states: &[(i32, i16)]) -> impl Fn(i32) -> Option<i16> + '_ {
     move |seq| states.iter().find(|&&(s, _)| s == seq).map(|&(_, st)| st)

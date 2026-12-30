@@ -24,19 +24,21 @@ use uuid::Uuid;
 use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 use super::serve_tests::RunningWorker;
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
+    definitions, ended_run, registered_class, send_when_open, until, worker_document_on,
     worker_manifest_on, END_WAIT, TASK_NAME,
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::TaskOptionsSpec;
-use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_slow_to_ready,
-    process_ended, runs_by_child_log, TestDir,
+    process_ended, runs_by_child_log,
 };
+use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while a
@@ -132,10 +134,10 @@ async fn a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child()
 
 /// Sends one task of `max_attempts` attempts and waits until it ended.
 async fn sent_and_ended(
-    pool: &crate::db::CorePool,
+    pool: &perennial_core_db::db::CorePool,
     class: i16,
     max_attempts: i16,
-) -> crate::core::history::reads::detail::TaskRunEndRecord {
+) -> crate::history::reads::detail::TaskRunEndRecord {
     let sent = send_tasks(pool, class, 1, max_attempts).await;
     ended_run(pool, sent[0]).await
 }

@@ -34,25 +34,16 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    claim_attempts, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, ClaimedAttempt,
-    ReplacedAttempt, SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
+    SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
+use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::broker::registries::ExecutionMode;
 use crate::broker::terminalization::EndBatchOptions;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::config::ByteSize;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::AttemptLineage;
-use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
-use crate::db::{CheckoutClass, CorePool};
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::labels::ClaimReleaseReason;
-use crate::telemetry::registry::SampleValue;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
@@ -69,7 +60,6 @@ use crate::worker::held_ends::{
 };
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::worker::worker::{
     AttemptConfirmationBegin, ConfirmationBeginError, EndBeforeLaunch, NoLaunchCause,
     WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
@@ -78,6 +68,18 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_db::db::{CheckoutClass, CorePool};
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::bounded::PassBatchSize;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::AttemptLineage;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 mod lost_end_tests;
 
@@ -317,7 +319,7 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
         .get(0);
     assert_eq!(
         ended_by,
-        crate::catalog::AttemptEndedBy::TaskRunRecordUnreadable.to_db_code()
+        perennial_core_model::catalog::AttemptEndedBy::TaskRunRecordUnreadable.to_db_code()
     );
 }
 

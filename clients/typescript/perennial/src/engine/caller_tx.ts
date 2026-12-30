@@ -2077,7 +2077,7 @@ export async function inDatabaseStep<T>(
 // ---- app.inTransaction ----
 
 /** The transient cause that each SQLSTATE names for `BEGIN` and `COMMIT`: the rows of the table of the core
- * (`classify_transient_or_deploy`, core/src/db/failure.rs) whose code is a `TxBeginCommitTransient`. */
+ * (`classify_transient_or_deploy`, core/db/src/db/failure.rs) whose code is a `TxBeginCommitTransient`. */
 export const TRANSIENT_CODE_OF_SQLSTATE: ReadonlyMap<string, TxBeginCommitTransient> = new Map([
   ["08000", "DATABASE_CONNECTION_EXCEPTION"],
   ["08001", "DATABASE_UNREACHABLE"],

@@ -8,12 +8,13 @@ use super::detail::tests::sample_detail;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowEventKind, WorkflowStateChangeCause};
-use crate::db::{CheckoutClass, IsolationLevel};
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, PauseReason, WorkflowEventKind, WorkflowStateChangeCause,
 };
 
 fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
@@ -28,7 +29,7 @@ async fn begin_for(h: &GraphTestHarness, run: Uuid) -> BegunWakeUp {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -406,28 +407,28 @@ async fn stored_ending_cause(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
 #[tokio::test]
 async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_ending_and_expired() {
     let h = harness().await;
-    let mut item = crate::broker::workflow_start::WorkflowStartItem::new(
+    let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
         "wf.main",
         Some(1),
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.deadline = crate::broker::workflow_start::WorkflowStartDeadline::AfterDue(
+    item.deadline = crate::workflow_engine::start::WorkflowStartDeadline::AfterDue(
         std::time::Duration::from_secs(2),
     );
-    let config = crate::broker::workflow_start::PrepareWorkflowStartConfig::default();
+    let config = crate::workflow_engine::start::PrepareWorkflowStartConfig::default();
     let prepared =
-        crate::broker::workflow_start::prepare_workflow_start(&item, &config).expect("prepare");
-    let started = crate::broker::workflow_start::start_workflow(
+        crate::workflow_engine::start::prepare_workflow_start(&item, &config).expect("prepare");
+    let started = crate::workflow_engine::start_statement::start_workflow(
         &h.pool,
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::broker::workflow_start::StartMode::Fresh,
+        crate::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await
     .expect("start");
-    let crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+    let crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
         workflow_run_id: run,
         ..
     } = started.item
@@ -474,11 +475,11 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
 
 #[tokio::test]
 async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and_its_event_data() {
-    use crate::catalog::SeatEndCode;
-    use crate::workflow_engine::wake_up::{
-        record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest,
-        WakeUpFailureKind, WakeUpReleaseOutcome,
+    use crate::durable::wake_up::{
+        record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
     };
+    use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
+    use perennial_core_model::catalog::SeatEndCode;
 
     let h = harness().await;
     let at_begin = h.start_graph("wf.main", 1, b"{}").await;

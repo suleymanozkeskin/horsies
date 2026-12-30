@@ -7,9 +7,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::catalog::ChildProcessExitKind;
-use crate::core::lifecycle::ExitFacts;
 use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::lifecycle::ExitFacts;
 
 #[test]
 fn init_frame_round_trips_with_database_none_for_plain_task_child() {
@@ -23,7 +23,8 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -32,8 +33,8 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
             },
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     });
     let encoded = encode_parent_frame(&init).unwrap().to_bytes();
     assert_eq!(decode_parent_bytes(&encoded), Ok(init));
@@ -48,23 +49,23 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
             task_name: "app.tasks.work".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 7,
             claim_generation: 42_000,
             begun_at: begun,
             retention_class_id: 3,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 4,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new(r#"{"x":1}"#.to_owned()),
         },
         run_lease: RunLease::Until {
@@ -81,21 +82,21 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
             task_name: "app.tasks.shared".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 8,
             claim_generation: 42_001,
             begun_at: begun,
             retention_class_id: 2,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: SharedWork::AsyncTask {
                 timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
                 cancel_grace_micros: CancelGraceMicros::new(2_000_000).unwrap(),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new(r#"{"y":2}"#.to_owned()),
         },
         run_lease: RunLease::NotEnforced,

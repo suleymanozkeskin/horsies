@@ -20,15 +20,15 @@ use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::durable;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{EndingTaskPolicy, RunEndKind};
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, InlineStepConfig,
 };
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};
 
 /// A durable function of one inline step.
 const ONE_INLINE_STEP: &str = "dur.one_inline_step";

@@ -13,57 +13,39 @@
     clippy::unused_result_ok
 )]
 
-use std::fmt::Display;
+pub use crate::broker::wire_forms::commands_values::refused_as;
+
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use crate::broker::schedules::{ScheduleDeadline, ScheduleFireTime};
+use crate::broker::connected::Connected;
+use crate::broker::schedules::ScheduleDeadline;
 use crate::broker::task_run_cancel::CancelScope;
-use crate::catalog::{EndingTaskPolicy, InvalidCallCode};
-use crate::client::{Connected, IdClock};
-use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM};
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::commands::types::{
-    CommandId, EndWindow, EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason, VersionNumber,
-    VersionNumberRefused,
+    CommandId, EndWindow, EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason,
 };
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueRefused};
-use crate::operations::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{prepare::refusal_at_prepare, CoreOperation};
-use crate::refusal::{
-    CallField, Failure, NameKind, NamedTarget, RefusalKind, RefusalOf, RegisteredName,
-    SubjectTarget,
+use perennial_core_model::catalog::{EndingTaskPolicy, InvalidCallCode};
+use perennial_core_model::core::defaults::{OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM};
+use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_model::refusal::{
+    CallField, Failure, NameKind, NamedTarget, RefusalKind, RegisteredName, SubjectTarget,
 };
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The largest run limit bound, as the wire integer holds it.
 const MAX_OPEN_MAXIMUM: i64 = RUN_LIMIT_MAXIMUM as i64;
-
-/// The largest version number, as the wire integer holds it.
-const VERSION_MAXIMUM: i64 = VersionNumber::MAXIMUM as i64;
 
 /// The longest duration that a JSON integer of microseconds holds (about 285
 /// years). v9 states no maximum for an end window or a deadline after a fire
 /// time; the wire integer is the bound.
 pub const DURATION_MICROS_MAXIMUM: i64 = JSON_INTEGER_MAXIMUM;
-
-/// A value refusal that names its own argument: the code and the field that a
-/// `*Refused::invalid_call()` of the core gives.
-pub fn refused_as(
-    from: &Reader<'_>,
-    (code, field): (InvalidCallCode, CallField),
-    detail: impl Display,
-) -> ReadFailure {
-    ReadFailure::Value(ValueRefused {
-        code,
-        field: Some(field),
-        item: None,
-        detail: format!("{}: {detail}", from.path()),
-    })
-}
 
 impl WireShape for OperatorReason {
     const SHAPE: WireType = WireType::Text {
@@ -81,34 +63,6 @@ impl ReadWire for OperatorReason {
 impl WriteWire for OperatorReason {
     fn write(&self, _out: &mut WireOut) -> Value {
         Value::String(self.as_str().to_owned())
-    }
-}
-
-impl WireShape for VersionNumber {
-    const SHAPE: WireType = WireType::Integer {
-        min: 1,
-        max: VERSION_MAXIMUM,
-    };
-}
-
-impl ReadWire for VersionNumber {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = from.integer()?;
-        // A number outside 16 bits is refused as the largest 16-bit number is.
-        let given = u16::try_from(number).unwrap_or(u16::MAX);
-        VersionNumber::new(given).map_err(|refused: VersionNumberRefused| {
-            refused_as(
-                from,
-                refused.invalid_call(),
-                format!("version {number} is outside 1..={VERSION_MAXIMUM}"),
-            )
-        })
-    }
-}
-
-impl WriteWire for VersionNumber {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        json!(self.get())
     }
 }
 
@@ -207,25 +161,6 @@ impl WriteWire for DeadlineAfter {
     }
 }
 
-impl WireShape for ScheduleFireTime {
-    const SHAPE: WireType = WireType::EpochMicros;
-}
-
-impl ReadWire for ScheduleFireTime {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let time = DateTime::<Utc>::read(from)?;
-        // The wire holds whole microseconds, so the refusal for a part below
-        // one microsecond cannot occur here.
-        ScheduleFireTime::new(time).map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
-    }
-}
-
-impl WriteWire for ScheduleFireTime {
-    fn write(&self, out: &mut WireOut) -> Value {
-        self.get().write(out)
-    }
-}
-
 /// The newest missed fire times that a catch-up fires: 1 to the largest
 /// `integer` (the stored column; v9 states no maximum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,7 +226,7 @@ pub struct NameArgs {
     pub name: RegisteredName,
 }
 
-crate::wire_request!(NameArgs {
+perennial_core_model::wire_request!(NameArgs {
     name: RegisteredName => CallField::Name,
 });
 
@@ -301,7 +236,7 @@ pub struct NamedCommandArgs {
     pub reason: OperatorReason,
 }
 
-crate::wire_request!(NamedCommandArgs {
+perennial_core_model::wire_request!(NamedCommandArgs {
     name: RegisteredName => CallField::Name,
     reason: OperatorReason => CallField::Reason,
 });
@@ -314,7 +249,7 @@ pub fn named(kind: NameKind, name: &RegisteredName) -> SubjectTarget {
     })
 }
 
-crate::wire_choice!(CancelScope {
+perennial_core_model::wire_choice!(CancelScope {
     CancelScope::StopIfRunning => "STOP_IF_RUNNING",
     CancelScope::OnlyIfNotRunning => "ONLY_IF_NOT_RUNNING",
 });
@@ -329,7 +264,7 @@ pub enum RunningSteps {
     LetRunningStepsFinish,
 }
 
-crate::wire_choice!(RunningSteps {
+perennial_core_model::wire_choice!(RunningSteps {
     RunningSteps::StopRunningSteps => "STOP_RUNNING_STEPS",
     RunningSteps::LetRunningStepsFinish => "LET_RUNNING_STEPS_FINISH",
 });

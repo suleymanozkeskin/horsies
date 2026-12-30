@@ -26,8 +26,11 @@ pub(in crate::broker::ops) mod summary;
 
 pub use filter::RunListRequestError;
 pub use filter::{
-    ChildRuns, NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor,
-    RunListRequest, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
+    ChildRuns, RunFilter, RunListCursor, RunListRequest, RunSubject, RunsBefore, TaskTarget,
+    WorkflowTarget,
+};
+pub use perennial_core_model::wire::forms::broker_ops_list_runs_filter::{
+    NothingWanted, OpenTaskState, OpenWorkflowState, Wanted,
 };
 pub use read::{list_runs, ListRunsError, RunPage};
 pub use summary::{RunForm, RunState, RunSummary};

@@ -20,9 +20,11 @@
 use std::time::Duration;
 
 use super::run_work::RunCancelSignal;
-use crate::catalog::BuiltInCode;
-use crate::core::task::error::TaskError;
-use crate::core::task::fn_trait::{BlockingTaskFn, HostSeat, HostSeatStart, RawTaskResult};
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::task::error::TaskError;
+use perennial_core_model::core::task::fn_trait::{
+    BlockingTaskFn, HostSeat, HostSeatStart, RawTaskResult,
+};
 
 /// How the start of the seat of a run stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,8 +169,8 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::core::task::fn_trait::HostSeatRefused;
     use crate::host::running_body::run_work::CancelCause;
+    use perennial_core_model::core::task::fn_trait::HostSeatRefused;
 
     /// Far above the time that a test step needs.
     const NO_BOUND_REACHED: Duration = Duration::from_secs(60);

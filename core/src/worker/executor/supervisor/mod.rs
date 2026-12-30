@@ -58,6 +58,7 @@ pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
 pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]
 pub use exit_watch::POLLED_EXIT_INTERVAL;
+use perennial_core_model::core::child_command::ChildCommand;
 pub use reception::{Reception, ReceptionState};
 pub use relay::{
     admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,
@@ -69,6 +70,6 @@ pub use source::{ChildSource, SpawnFuture};
 #[cfg(test)]
 pub use spawner::KillOutcome;
 pub use spawner::{
-    wait_for_exit, ChildCommand, ChildId, PreloadMode, PreloadPlan, PreloadStart, SpawnError,
-    SpawnedChild, Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
+    wait_for_exit, ChildId, PreloadMode, PreloadPlan, PreloadStart, SpawnError, SpawnedChild,
+    Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
 };

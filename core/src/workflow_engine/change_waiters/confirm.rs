@@ -45,9 +45,9 @@ use super::{
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on};
 use crate::broker::core_rows::{column, query_on, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::TARGETS_CONFIRMED_AT_ONCE;
-use crate::db::{ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
+use perennial_core_db::db::{ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::defaults::TARGETS_CONFIRMED_AT_ONCE;
 
 /// A fact that a member of a wait waits for, with the token that it saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,14 +276,15 @@ fn confirmed_target_of(
 mod tests {
     use super::*;
     use crate::broker::claims::{
-        claim_attempts, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, SkippedTaskNameIds,
+        claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
     };
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::broker::registries::ExecutionMode;
     use crate::broker::workflow_reads::WorkflowRunLocation;
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::workflow_engine::change_waiters::TaskRunLocation;
+    use perennial_core_model::core::config::bounded::ClaimLimit;
+    use perennial_core_model::core::task::execution::ExecutionMode;
 
     /// A claim passes over an entry that is locked against it, and no notice
     /// follows: the task run would wait for the next claim of a worker. The
