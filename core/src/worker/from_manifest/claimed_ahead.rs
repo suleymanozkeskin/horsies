@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
-use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_pass::ClaimedAheadAttempt;
 use crate::worker::executor::slots::FreeCapacity;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// One claim-ahead attempt with the instant the worker began holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]

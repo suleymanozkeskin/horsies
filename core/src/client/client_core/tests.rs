@@ -190,8 +190,11 @@ mod span_sink_tests {
         if !OWN_PROCESS.runs_here() {
             return;
         }
-        let _captured = crate::telemetry::hierarchy::capture_into();
-        assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+        let _captured = perennial_core_telemetry::telemetry::hierarchy::capture_into();
+        assert_eq!(
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint(),
+            None
+        );
         let endpoint =
             crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
                 .expect("an endpoint");
@@ -204,7 +207,7 @@ mod span_sink_tests {
             OtlpEndpoint::Endpoint(endpoint.clone()),
         ));
         assert_eq!(
-            crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint().as_deref(),
             Some(endpoint.as_str())
         );
         let _closed = client.close().await;

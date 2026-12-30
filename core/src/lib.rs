@@ -43,7 +43,6 @@ pub(crate) mod db_test_support;
 pub(crate) mod durable;
 pub(crate) mod history;
 pub(crate) mod live_check;
-pub(crate) mod log_targets;
 pub use perennial_core_model::manifest;
 pub use perennial_core_model::manifest_schema;
 pub mod operations;
@@ -60,7 +59,13 @@ pub use perennial_core_model::scheduler_manifest;
 mod sql_tests;
 #[cfg(test)]
 mod stored_form_vectors;
-pub mod telemetry;
+/// The module of `perennial_core_telemetry`, with the public paths whose code stands higher.
+pub mod telemetry {
+    pub use crate::cluster_gauges::fleet;
+    pub use crate::worker::otlp;
+    pub use crate::worker::telemetry as worker;
+    pub use perennial_core_telemetry::telemetry::*;
+}
 pub(crate) mod test_runtime;
 #[cfg(test)]
 pub(crate) mod test_support;

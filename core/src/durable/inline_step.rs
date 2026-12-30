@@ -2324,7 +2324,7 @@ enum InlineSuccessTxStart {
 fn can_end_success_in_autocommit(pool: &CorePool, begun: &BegunInlineAttempt<'_>) -> bool {
     begun.step == StepAtCall::New
         && begun.req.end_hooks == DeclaredEndHooks::NoHooks
-        && !crate::telemetry::hierarchy::has_sink()
+        && !perennial_core_telemetry::telemetry::hierarchy::has_sink()
         && pool.autocommit_write_allowed()
 }
 

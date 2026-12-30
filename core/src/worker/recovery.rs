@@ -39,7 +39,6 @@ use crate::history::errors::HistoryError;
 use crate::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
 use crate::history::periods::sql_days;
 use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
-use crate::log_targets::STALE_RUNNING_PASS;
 use crate::worker::executor::slots::AttemptLog;
 use crate::worker::relay::{
     log_relay_failures, relay_held_commands, PassLimits, RelayError, RelayInputs, RelayPassReport,
@@ -57,6 +56,7 @@ use perennial_core_model::core::task::retry::{
     evaluate_retry, RetryDecision, StoredOptionsCache, RECLAIM_FLOOR,
 };
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_telemetry::log_targets::STALE_RUNNING_PASS;
 
 pub mod failure_log;
 pub mod owner_gone;

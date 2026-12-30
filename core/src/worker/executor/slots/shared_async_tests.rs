@@ -895,8 +895,8 @@ async fn the_timeout_json_log_line_carries_the_task_run_id() {
     let script = children(&dir, 1, &actions, 1);
     let spawner = Spawner::start().unwrap();
     let buffer = JsonLogBuffer::default();
-    let subscriber = crate::telemetry::logs::LogSubscriber::new(
-        crate::telemetry::logs::LogFormat::Json,
+    let subscriber = perennial_core_telemetry::telemetry::logs::LogSubscriber::new(
+        perennial_core_telemetry::telemetry::logs::LogFormat::Json,
         tracing::Level::INFO,
         buffer.clone(),
     );

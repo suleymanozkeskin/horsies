@@ -37,8 +37,8 @@ use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };
-use crate::telemetry::labels::ClaimReleaseReason;
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// SQLSTATE `data_corrupted`: the server cannot give the stored bytes of a row.
 const DATA_CORRUPTED: &str = "XX001";

@@ -87,7 +87,9 @@ impl ClientCore {
         if let crate::client_calls::config::OtlpEndpoint::Endpoint(endpoint) =
             &checked.config().telemetry.otlp_trace
         {
-            crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+            perennial_core_telemetry::telemetry::hierarchy::install_otlp_sink(
+                endpoint.as_str().to_owned(),
+            );
         }
         let (settings, app) = checked.into_parts();
         ClientCore {
@@ -441,7 +443,7 @@ impl ClientCore {
                 CloseOutcome::Closed { pools }
             }
         };
-        crate::telemetry::hierarchy::flush();
+        perennial_core_telemetry::telemetry::hierarchy::flush();
         outcome
     }
 }

@@ -17,9 +17,9 @@ use uuid::Uuid;
 
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, SqlScript, StatementFailure, Transaction, WorkDeadline};
-use crate::telemetry::hierarchy::id_attribute;
-use crate::telemetry::hierarchy::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
-use crate::telemetry::logs::{FieldForm, IdField};
+use perennial_core_telemetry::telemetry::hierarchy::id_attribute;
+use perennial_core_telemetry::telemetry::hierarchy::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
+use perennial_core_telemetry::telemetry::logs::{FieldForm, IdField};
 
 /// The predicate "the transaction with the 64-bit id `$id` wrote the row `$row`".
 /// `xmin` holds the lower 32 bits of an id, so the predicate compares those: the
@@ -455,8 +455,10 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Comm
         );
     }
 
-    let run_parent =
-        crate::telemetry::hierarchy::parent_span_of_carrier(trace_carrier.as_deref(), trace_id);
+    let run_parent = perennial_core_telemetry::telemetry::hierarchy::parent_span_of_carrier(
+        trace_carrier.as_deref(),
+        trace_id,
+    );
     let run_end = run_text(state);
     let mut run_attrs = vec![
         run_attribute("perennial.workflow.id", run_id),
@@ -673,7 +675,7 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
             }
         }
     }
-    crate::telemetry::hierarchy::submit(spans);
+    perennial_core_telemetry::telemetry::hierarchy::submit(spans);
 }
 
 #[cfg(test)]

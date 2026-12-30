@@ -202,7 +202,7 @@ interface CatalogMetric {
   readonly closedValues: Map<string, Set<string>>;
 }
 
-const CATALOG = new URL("../../../../../core/src/telemetry/catalog_snapshot.txt", import.meta.url);
+const CATALOG = new URL("../../../../../core/telemetry/src/telemetry/catalog_snapshot.txt", import.meta.url);
 const CATALOG_LABEL_RE = /^ {2}label ([a-z_]+) \([^)]*\): (.*)$/u;
 const ID_RE = /(?:tr|wr|wk)_[A-Za-z0-9_-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u;
 

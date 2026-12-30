@@ -112,7 +112,6 @@ use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::broker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
 use crate::db::WakeSubscription;
-use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, UnbegunClaim};
@@ -143,6 +142,9 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::retry::StoredOptionsCache;
 use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_telemetry::telemetry::labels::{
+    ClaimPassResult, ClaimReleaseReason, ListenerEvent,
+};
 
 /// What the serve loops share. A claim step clones it onto its own task; the
 /// clones share the children, the held ends and the dispatched occupants.
@@ -2197,7 +2199,7 @@ async fn stop_serving(
         own_stop,
     };
     log_unfinished_parts(&stopped);
-    crate::telemetry::hierarchy::flush();
+    perennial_core_telemetry::telemetry::hierarchy::flush();
     stopped
 }
 

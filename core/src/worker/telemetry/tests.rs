@@ -12,7 +12,6 @@ use tokio::time::Instant;
 use super::end_points::EndNoted;
 use super::points::QueueWaitFacts;
 use super::*;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::notices::{numbered_notice, numbers_of_encoded};
 use crate::test_support::telemetry::{counted_series_of, worker_registry, WatchedTelemetry};
 use perennial_core_model::catalog::ChildProcessExitKind;
@@ -22,6 +21,7 @@ use perennial_core_model::events::{
     AnyEvent, FeedEventNotice, FeedNotice, IncidentModeNotice, IncidentSuspectsNotice,
     OptionalCount, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
 };
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 fn capacity(events: usize) -> NonZeroUsize {
     NonZeroUsize::new(events).unwrap()
@@ -174,7 +174,6 @@ fn with_no_handler_child_a_point_builds_no_event() {
 
 use std::time::Duration;
 
-use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, RelaySource, ResendCause};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::slots::outcome::ReadEnd;
@@ -186,6 +185,9 @@ use crate::worker::recovery::ReaperPassReport;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_telemetry::telemetry::labels::{
+    ClaimPassResult, ClaimReleaseReason, RelaySource, ResendCause,
+};
 
 /// A plain task of `execution` at attempt 3, on queue `default`.
 fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
@@ -265,9 +267,11 @@ fn placed_after(read: ClaimRead, after: Duration) -> Placed {
 /// A watched telemetry value whose registry declares the queue `default`,
 /// the task `app.tasks.send_email` and the custom code `RATE_LIMITED`.
 fn declaring_telemetry() -> WatchedTelemetry {
-    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-    use crate::telemetry::registry::{ProcessFacts, RegistryLabels, WorkerFacts};
     use perennial_core_model::core::task::DeclaredErrorCodes;
+    use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+    use perennial_core_telemetry::telemetry::registry::{
+        ProcessFacts, RegistryLabels, WorkerFacts,
+    };
     let declared = DeclaredErrorCodes::parse(["RATE_LIMITED"]).unwrap();
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::new(["app.tasks.send_email"]).declared,
@@ -1235,7 +1239,7 @@ fn a_retry_never_counts_with_the_empty_error_code() {
     for error_code in [
         codes.value_of_code("RATE_LIMITED"),
         codes.value_of_code(BuiltInCode::TaskTimeout.as_str()),
-        crate::telemetry::declared::ErrorCodeValue::NO_ERROR_CODE,
+        perennial_core_telemetry::telemetry::declared::ErrorCodeValue::NO_ERROR_CODE,
     ] {
         let noted = EndNoted::Seen {
             seen: Instant::now(),
@@ -1267,7 +1271,7 @@ fn a_retry_never_counts_with_the_empty_error_code() {
 
 #[test]
 fn the_beat_and_listener_points_count_failed_beats_and_listener_events() {
-    use crate::telemetry::labels::ListenerEvent;
+    use perennial_core_telemetry::telemetry::labels::ListenerEvent;
     let watched = WatchedTelemetry::new();
 
     watched.telemetry.beats_failed_read(2);

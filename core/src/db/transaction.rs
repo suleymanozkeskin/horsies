@@ -1092,7 +1092,7 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Option<crate::db::commit_spans::CommitSpanRows> {
         let (run_id, class) = self.span_watch?;
-        if !crate::telemetry::hierarchy::has_sink() {
+        if !perennial_core_telemetry::telemetry::hierarchy::has_sink() {
             return None;
         }
         let TransactionState::Open = self.state else {

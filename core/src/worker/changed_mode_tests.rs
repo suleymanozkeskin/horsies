@@ -38,8 +38,6 @@ use crate::broker::registries::{
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
@@ -59,6 +57,8 @@ use perennial_core_model::core::declarations::{
 };
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// The task of these tests. The build of the fixture declares it `SHARED_ASYNC`
 /// on the `default` queue; the later build declares it `SHARED_THREAD` there.

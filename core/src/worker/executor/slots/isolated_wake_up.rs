@@ -54,7 +54,6 @@ use super::wake_up_end::{ConfirmationBegin, WakeUpAnswer, WakeUpEnd, WakeUpWork}
 use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
 };
-use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
     CancelBell, HeldWakeUp, RegistryClosed, WakeUpFenceKey, WakeUpSignal,
 };
@@ -66,6 +65,7 @@ use crate::worker::executor::supervisor::{
 use crate::worker::probation::{ChildExitTrigger, WakeUpStuck};
 use perennial_core_model::core::reported_work::RssReading;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 /// The time past the time limit and the cancel grace of a wake-up that the
 /// worker waits for its report: the child's last transaction may wait for a

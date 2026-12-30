@@ -76,7 +76,6 @@ use crate::broker::terminalization::RunKey;
 use crate::db::{CorePool, StatementFailure};
 use crate::durable::engine_failure::EngineFailure;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_release::{log_claim_release, ClaimRelease};
 use crate::worker::executor::slots::{AttemptLog, Settlement, TerminalState, WrittenEnd};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
@@ -97,6 +96,7 @@ use perennial_core_model::core::value_codec::{
     decode_owned_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
 use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 #[cfg(test)]
 mod broken_row_tests;

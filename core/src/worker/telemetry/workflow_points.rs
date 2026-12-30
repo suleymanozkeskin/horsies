@@ -20,7 +20,6 @@
 use tokio::time::Instant;
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::telemetry::labels::{RelayResult, RelaySource, WakeUpUnwrittenCause};
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
 use crate::worker::relay::RelayPassReport;
@@ -29,6 +28,7 @@ use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::width::u64_of_usize;
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_telemetry::telemetry::labels::{RelayResult, RelaySource, WakeUpUnwrittenCause};
 
 /// What the end of a wake-up counts as. Pure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

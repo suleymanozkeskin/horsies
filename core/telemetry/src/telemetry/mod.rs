@@ -28,8 +28,8 @@ mod deploy_names_tests;
 #[cfg(feature = "metrics-endpoint")]
 pub mod endpoint;
 pub mod exposition;
-pub use crate::cluster_gauges::fleet;
-pub(crate) mod hierarchy;
+
+pub mod hierarchy;
 pub mod labels;
 pub use perennial_core_model::core::listen_address as listen;
 
@@ -38,16 +38,16 @@ mod logged_step_tests;
 pub mod logs;
 #[cfg(test)]
 mod logs_tests;
-pub use crate::worker::otlp;
+
 pub mod registry;
 #[cfg(test)]
 mod registry_tests;
 #[cfg(test)]
 mod span_tests;
-pub use crate::worker::telemetry as worker;
+
 pub use perennial_core_model::core::trace_carrier;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod log_buffer_in_tests;
+pub mod log_buffer_in_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod series_in_tests;
+pub mod series_in_tests;
 pub mod worker_registry;

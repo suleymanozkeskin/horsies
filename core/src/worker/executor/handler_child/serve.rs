@@ -18,7 +18,6 @@ use super::supervise::Supervision;
 use super::{
     HandlerChildMetrics, StopSignal, EVENT_BATCH_MAX, HANDLER_MAILBOX_FRAMES, STOP_FLUSH_PASSES,
 };
-use crate::telemetry::labels::EventDropCause;
 use crate::worker::executor::protocol::{
     ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame, WireEvent,
     WorkerEndedSpanFrame,
@@ -26,6 +25,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::booting::lost_after_kill;
 use crate::worker::executor::supervisor::{ChildChannel, ChildLost, FrameWait, CHANNEL_LOST_GRACE};
 use crate::worker::telemetry::{EncodedEvent, EventBatch, EventQueue};
+use perennial_core_telemetry::telemetry::labels::EventDropCause;
 
 /// How the service of a ready child ended.
 pub(super) enum Served {

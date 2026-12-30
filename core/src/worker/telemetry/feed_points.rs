@@ -29,7 +29,6 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::feed::health::PendingGroups;
 use crate::history::identity::uuid7::uuid_time_birth_at;
 use crate::history::purge::PinnedRange;
-use crate::telemetry::labels::{RunFamily, SignalOutcome};
 use perennial_core_model::catalog::{
     QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
 };
@@ -37,6 +36,7 @@ use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::core::width::u64_of_usize;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_telemetry::telemetry::labels::{RunFamily, SignalOutcome};
 
 /// How many events of each kind one sequencer pass moved: one entry per
 /// kind that has one or more events, in the order of

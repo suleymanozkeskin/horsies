@@ -11,11 +11,6 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-use crate::telemetry::registry::{
-    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
-};
-use crate::telemetry::series_in_tests::series_of;
 use crate::test_support::notices::{numbered_notice, numbers_of};
 use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::{
@@ -35,6 +30,11 @@ use perennial_core_model::core::reported_work::RssMb;
 use perennial_core_model::core::task::ExecutionMode;
 use perennial_core_model::events::{decode_event, AnyEvent, EventTypeName};
 use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+use perennial_core_telemetry::telemetry::registry::{
+    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
+};
+use perennial_core_telemetry::telemetry::series_in_tests::series_of;
 
 /// The handler names that the registry of a test declares.
 const ON_END: &str = "app.hooks.on_end";

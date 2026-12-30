@@ -45,6 +45,3 @@ operations operations::ops -> core live_check::call
 operations operations::ops -> core live_check::replay_test
 operations operations::wire -> durable durable::wire_context
 store text_forms -> operations client_calls::refusal_of::text_form
-telemetry telemetry -> core cluster_gauges::fleet
-telemetry telemetry -> worker worker::otlp
-telemetry telemetry -> worker worker::telemetry

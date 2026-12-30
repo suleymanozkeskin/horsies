@@ -869,20 +869,6 @@ core/src/operations/wire/schema.rs	FRAME_BYTES	usize	17	no
 core/src/process_runtime.rs	PRODUCER_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
 core/src/process_runtime.rs	PRODUCER_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 core/src/process_runtime.rs	RUNTIME_THREAD_STACK_BYTES	usize	8 * 1024 * 1024	no
-core/src/telemetry/declared.rs	MAX_DECLARED_NAMES	usize	100_000	no
-core/src/telemetry/declared.rs	MAX_FOLDED_NAMES_SHOWN	usize	32	no
-core/src/telemetry/declared.rs	NO_ERROR_CODE	Self	Self(0)	no
-core/src/telemetry/endpoint.rs	ACCEPT_FAILURE_PAUSE	Duration	Duration::from_secs(1)	no
-core/src/telemetry/endpoint.rs	ENDPOINT_MAX_CONNECTIONS	NonZeroUsize	match NonZeroUsize::new(16) {	no
-core/src/telemetry/endpoint.rs	ENDPOINT_MAX_REQUEST_BYTES	RequestBytes	match RequestBytes::new(8 * 1024) {	no
-core/src/telemetry/endpoint.rs	ENDPOINT_REQUEST_TIMEOUT	Duration	Duration::from_secs(5)	no
-core/src/telemetry/endpoint.rs	LEAST_REQUEST_BYTES	usize	8 * 1024	no
-core/src/telemetry/exposition.rs	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
-core/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
-core/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
-core/src/telemetry/hierarchy.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
-core/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
-core/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no
 core/src/test_runtime/attempts.rs	ENDING_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
 core/src/test_runtime/clock.rs	ADVANCE_MAXIMUM_MICROS	u128	i64::MAX as u128	no
 core/src/test_runtime/day_ranges.rs	PLANNED_AT_ONCE	usize	10_000	no
@@ -1163,3 +1149,17 @@ core/src/workflow_engine/start_statement/resolve.rs	FOREVER_KIND	i16	2	no
 core/src/workflow_engine/start_statement/resolve.rs	PERIOD_KIND	i16	1	no
 core/src/workflow_engine/start_statement/resolve.rs	WORKFLOW_FAMILY	i16	2	no
 core/src/workflow_engine/stored_input.rs	FIRST_SEGMENT	i32	1	no
+core/telemetry/src/telemetry/declared.rs	MAX_DECLARED_NAMES	usize	100_000	no
+core/telemetry/src/telemetry/declared.rs	MAX_FOLDED_NAMES_SHOWN	usize	32	no
+core/telemetry/src/telemetry/declared.rs	NO_ERROR_CODE	Self	Self(0)	no
+core/telemetry/src/telemetry/endpoint.rs	ACCEPT_FAILURE_PAUSE	Duration	Duration::from_secs(1)	no
+core/telemetry/src/telemetry/endpoint.rs	ENDPOINT_MAX_CONNECTIONS	NonZeroUsize	match NonZeroUsize::new(16) {	no
+core/telemetry/src/telemetry/endpoint.rs	ENDPOINT_MAX_REQUEST_BYTES	RequestBytes	match RequestBytes::new(8 * 1024) {	no
+core/telemetry/src/telemetry/endpoint.rs	ENDPOINT_REQUEST_TIMEOUT	Duration	Duration::from_secs(5)	no
+core/telemetry/src/telemetry/endpoint.rs	LEAST_REQUEST_BYTES	usize	8 * 1024	no
+core/telemetry/src/telemetry/exposition.rs	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
+core/telemetry/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
+core/telemetry/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
+core/telemetry/src/telemetry/hierarchy.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/telemetry/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
+core/telemetry/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no

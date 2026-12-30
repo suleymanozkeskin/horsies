@@ -105,7 +105,6 @@ use super::shared_wake_up::{
     WakeUpReport, WakeUpStep,
 };
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake, WakeUpFenceKey,
 };
@@ -123,6 +122,7 @@ use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit, ChildExitTrigge
 use perennial_core_model::core::reported_work::RssReading;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::events::LostClaimEnd;
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 mod drain;
 pub(super) mod in_process;
