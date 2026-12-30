@@ -14,6 +14,8 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::wire_forms::sends_values::member;
+use crate::wire::forms::sends_values::unknown_variant;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -32,9 +34,7 @@ use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::wire::scalars::{
     KeyTextWire, RawBytes, SmallInt, Span, Text, UserJson, UserJsonRefused,
 };
-use crate::wire::shape::{
-    Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
-};
+use crate::wire::shape::{Presence, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM};
 use crate::wire::write::{WireOut, WriteWire};
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
@@ -45,15 +45,6 @@ pub(crate) const TAG: &str = "kind";
 /// holds no more (about 285 years). A protocol bound: v9 states no maximum
 /// for a delay, a deadline or a key window.
 pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
-
-/// A member `name` of the wire type `T`.
-pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
-    WireField {
-        name,
-        ty: T::SHAPE,
-        presence: T::PRESENCE,
-    }
-}
 
 /// The object of the variant `variant` of a tagged union: the tag member and
 /// then the members of the variant. Pure.
@@ -95,11 +86,6 @@ pub(crate) fn inner<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W, Rea
         Some(value) => W::read(&value),
         None => W::read_absent().ok_or_else(|| from.member_missing(name)),
     }
-}
-
-/// The failure of a tag that the union of `from` does not name.
-fn unknown_variant(from: &Reader<'_>) -> ReadFailure {
-    from.shape(ShapeCause::VariantUnknown)
 }
 
 /// The days of a period retention: 1 to [`RETENTION_PERIOD_MAXIMUM`].
@@ -367,33 +353,6 @@ impl DueWire {
             TaskSendDue::At(at) => WorkflowStartDue::At(at),
             TaskSendDue::AfterDelay(delay) => WorkflowStartDue::AfterDelay(delay),
         }
-    }
-}
-
-/// The texts of [`DeadlineScope`] on the wire.
-const DEADLINE_SCOPES: &[&str] = &["first_attempt", "every_attempt"];
-
-impl WireShape for DeadlineScope {
-    const SHAPE: WireType = WireType::Choice(DEADLINE_SCOPES);
-}
-
-impl ReadWire for DeadlineScope {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match from.text()? {
-            "first_attempt" => Ok(Self::BeforeFirstAttempt),
-            "every_attempt" => Ok(Self::BeforeEveryAttempt),
-            _ => Err(unknown_variant(from)),
-        }
-    }
-}
-
-impl WriteWire for DeadlineScope {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        let text = match self {
-            Self::BeforeFirstAttempt => "first_attempt",
-            Self::BeforeEveryAttempt => "every_attempt",
-        };
-        Value::String(text.to_owned())
     }
 }
 

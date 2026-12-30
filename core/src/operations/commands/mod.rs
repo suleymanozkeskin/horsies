@@ -46,6 +46,7 @@ pub(crate) mod support;
 pub(crate) mod test_kit;
 pub mod types;
 
+pub use crate::broker::wire_forms::commands_types::{VersionNumber, VersionNumberRefused};
 pub(crate) use limits::ListLimitMembers;
 pub use limits::{ListLimitRuns, MaxOpenChanged, ReadLimitState, RunLimitState, SetMaxOpen};
 pub use queues::{PauseQueue, QueueClaiming, QueueState, ReadQueueState, ResumeQueue};
@@ -62,5 +63,4 @@ pub use schedules::{
 pub use types::{
     AppliedByRepeat, CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow,
     EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason, OperatorReasonRefused,
-    VersionNumber, VersionNumberRefused,
 };

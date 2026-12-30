@@ -19,10 +19,11 @@ use chrono::{DateTime, Utc};
 
 use super::values::{new_command_id, RunningSteps};
 use crate::broker::task_run_cancel::CancelScope;
+use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::client_calls::attempt::AttemptHandle;
 use crate::core::id_texts::QuarantineId;
 use crate::operations::commands::types::CommandEffect;
-use crate::operations::commands::types::{EndWindow, OperatorReason, VersionNumber};
+use crate::operations::commands::types::{EndWindow, OperatorReason};
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, EndRequestRecorded, FailWorkflowRun, MoveWorkflowToVersion,
     NoWait, PauseWorkflowRun, RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,

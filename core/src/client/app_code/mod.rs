@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::broker::wire_forms::feed_ops_kit::NoArguments;
 use crate::check::CheckedApp;
 use crate::client::{CallForm, CallGiveUp, ClientCore, ConnectWait, Connected};
 use crate::client_calls::calls::app_call::{CallTerms, OperationOfCall, OperationSource};
@@ -27,7 +28,7 @@ use crate::live_check::call::CheckLive;
 use crate::live_check::replay_test::ReplayTest;
 use crate::operations::call_list::AppCodeName;
 use crate::operations::operation::EarlierCall;
-use crate::operations::wire::families::feed_ops::{NoArguments, ReplayTestRequest};
+use crate::operations::wire::families::feed_ops::ReplayTestRequest;
 use crate::operations::wire::operation::{
     BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
 };

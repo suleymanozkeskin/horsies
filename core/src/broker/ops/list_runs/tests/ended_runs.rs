@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::super::statements::{ENDED_TASK_RUNS, ENDED_WORKFLOW_RUNS};
 use super::super::{
-    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
+    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, WorkflowTarget,
 };
 use super::{
     buffers_read, claimed_waiting_and_cancelled, few_open_runs_below_many_ended_ones, four_runs,
@@ -16,6 +16,7 @@ use crate::catalog::{EndingTaskPolicy, RunEndKind};
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::partitions::covered_task_range;
+use crate::wire::forms::broker_ops_list_runs_filter::Wanted;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};

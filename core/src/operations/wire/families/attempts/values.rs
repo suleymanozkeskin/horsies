@@ -181,24 +181,6 @@ wire_request!(ReadPublishedFromAttempt {
     name: PublishedValueName => CallField::Published,
 });
 
-impl WireShape for () {
-    const SHAPE: WireType = WireType::Record(&[]);
-}
-
-impl WriteWire for () {
-    /// The answer of a call that answers nothing but its success: `{}`.
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::Object(Map::new())
-    }
-}
-
-impl ReadWire for () {
-    /// The answer of a call that answers nothing but its success: `{}`.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.only_members(&[])
-    }
-}
-
 impl ReadWire for PublishedRead {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let kind = from.member("kind")?;

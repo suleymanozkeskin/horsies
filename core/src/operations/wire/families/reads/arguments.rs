@@ -27,7 +27,7 @@ use crate::catalog::InvalidCallCode;
 use crate::core::defaults::PAGE_MAXIMUM;
 use crate::core::id_texts::ChangeToken;
 use crate::core::id_texts::{ChangeTokenText, PageCursorText, TextFormError, TextFormKind};
-use crate::operations::reads::{ExpectedForm, OutputPosition, OutputStart, PageAsked};
+use crate::operations::reads::{OutputPosition, OutputStart, PageAsked};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
     RegisteredName,
@@ -38,11 +38,11 @@ use crate::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
 use crate::wire::write::{RecordOut, WireOut, WriteWire};
+use crate::wire_request;
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::workflow_engine::signals::SentSignalRef;
-use crate::{wire_choice, wire_request};
 
-use super::codes::{StoredInteger, StoredSmallint};
+use crate::broker::wire_forms::reads_codes::{StoredInteger, StoredSmallint};
 
 /// The most microseconds of a wait. The model states no maximum of `max_wait`
 /// (zero or more, no maximum); the bound is the widest JSON integer, about 285
@@ -510,12 +510,6 @@ const DEFINITION_TASK: &str = "task";
 const DEFINITION_WORKFLOW: &str = "workflow";
 /// The kind of the definition of a signal wait node.
 const DEFINITION_SIGNAL: &str = "signal";
-
-wire_choice!(ExpectedForm {
-    ExpectedForm::Any => "ANY",
-    ExpectedForm::Graph => "GRAPH",
-    ExpectedForm::DurableFunction => "DURABLE_FUNCTION",
-});
 
 /// The definition that a step read expects of its step, by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
