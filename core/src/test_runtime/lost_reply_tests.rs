@@ -862,10 +862,9 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for InstallOutbo
 impl crate::client::TestFaultHooks for InstallOutboxLostReply {
     fn guard_crash<'a>(
         &'a self,
-        apply: crate::operations::OperationFuture<'a, crate::client::AnyAnswer>,
-    ) -> crate::operations::OperationFuture<'a, crate::client::CrashOr<crate::client::AnyAnswer>>
-    {
-        Box::pin(async move { Ok(crate::client::CrashOr::Completed(apply.await?)) })
+        apply: crate::operations::OperationFuture<'a, ()>,
+    ) -> crate::operations::OperationFuture<'a, crate::client::CrashOr<()>> {
+        Box::pin(async move { apply.await.map(crate::client::CrashOr::Completed) })
     }
 
     fn take_lost_reply(&self, call: CallName) -> crate::client::LostReplyArm {

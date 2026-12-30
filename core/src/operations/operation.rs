@@ -64,7 +64,7 @@ impl WaitTry {
 }
 
 /// What one try of an operation gave to a call that can build its operation again
-/// ([`CoreOperation::apply_or_build_again`]).
+/// ([`CoreOperation::apply_once_into`]).
 #[derive(Debug)]
 pub enum Tried<A> {
     /// The answer of the call.
@@ -75,6 +75,20 @@ pub enum Tried<A> {
     /// be. The call builds its operation again, with a read of the registry, and runs
     /// that value as a new first copy with its own lost call record.
     BuildAgain,
+}
+
+impl<A> Tried<A> {
+    /// Moves the answer into `place`, and tells how the try ended. A try that asks for a new
+    /// build leaves `place` as it is.
+    pub fn keep_in(self, place: &mut Option<A>) -> Tried<()> {
+        match self {
+            Tried::Answered(answer) => {
+                *place = Some(answer);
+                Tried::Answered(())
+            }
+            Tried::BuildAgain => Tried::BuildAgain,
+        }
+    }
 }
 
 /// One call of the public API as a typed value. Sealed: only the core
@@ -160,23 +174,28 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sync + Sized + 'static 
     /// other options when the registry gives other ones. It writes nothing and
     /// answers [`Tried::BuildAgain`], and the call builds a new value. Only such
     /// a value gives that answer; the default never does.
-    fn apply_or_build_again<'a>(
+    ///
+    /// The answer goes into `answer`, so the future does not name its type. A try that gives
+    /// no answer leaves `answer` as it is.
+    fn apply_once_into<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        answer: &'a mut Option<Self::Answer>,
+    ) -> OperationFuture<'a, Tried<()>> {
         let applied = self.apply(on, mode);
-        Box::pin(async move { applied.await.map(Tried::Answered) })
+        Box::pin(async move { Ok(Tried::Answered(applied.await?).keep_in(answer)) })
     }
 
-    /// Borrowed counterpart of [`CoreOperation::apply_or_build_again`].
-    fn apply_or_build_again_ref<'a>(
+    /// Borrowed counterpart of [`CoreOperation::apply_once_into`].
+    fn apply_into<'a>(
         &'a self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        answer: &'a mut Option<Self::Answer>,
+    ) -> OperationFuture<'a, Tried<()>> {
         let applied = self.apply_ref(on, mode);
-        Box::pin(async move { applied.await.map(Tried::Answered) })
+        Box::pin(async move { Ok(Tried::Answered(applied.await?).keep_in(answer)) })
     }
 
     /// Whether this value is an outside wait, with its bound.

@@ -291,13 +291,12 @@ impl CoreOperation for SendTask {
         true
     }
 
-    /// Sends the task run as [`SendTask::apply_or_build_again`] does, in a call
+    /// Sends the task run as [`SendTask::apply_once_into`] does, in a call
     /// that cannot build the send again: a value that was made with remembered
     /// options and asks for a new build is a defect there.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SendTaskAnswer> {
-        let tried = self.apply_or_build_again(on, mode);
         Box::pin(async move {
-            match tried.await? {
+            match self.try_once(on, mode).await? {
                 Tried::Answered(answer) => Ok(answer),
                 Tried::BuildAgain => new_build_asked_where_none_follows(),
             }
@@ -310,7 +309,7 @@ impl CoreOperation for SendTask {
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskAnswer> {
         Box::pin(async move {
-            match self.apply_or_build_again_ref(on, mode).await? {
+            match self.try_once(on, mode).await? {
                 Tried::Answered(answer) => Ok(answer),
                 Tried::BuildAgain => new_build_asked_where_none_follows(),
             }
@@ -320,35 +319,44 @@ impl CoreOperation for SendTask {
     /// Sends the task run on the main pool, or, for a repeat, finds the first
     /// copy by the pre-assigned run id. It never checks the sends and starts
     /// rule: the client does.
-    fn apply_or_build_again<'a>(
+    fn apply_once_into<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<SendTaskAnswer>> {
-        Box::pin(async move { self.apply_or_build_again_ref(on, mode).await })
+        answer: &'a mut Option<SendTaskAnswer>,
+    ) -> OperationFuture<'a, Tried<()>> {
+        Box::pin(async move { Ok(self.try_once(on, mode).await?.keep_in(answer)) })
     }
 
-    fn apply_or_build_again_ref<'a>(
+    fn apply_into<'a>(
         &'a self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<SendTaskAnswer>> {
-        Box::pin(async move {
-            match mode.copy {
-                CallCopy::First => self.apply_first(on, mode.origin).await,
-                CallCopy::Repeat => {
-                    let outcome = self.repeat_outcome(on, mode.origin).await?;
-                    let run_ids = [RunId::Task(self.task_run_id())];
-                    tried_of_repeat_in_call(outcome, |outcome| {
-                        repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
-                    })
-                }
-            }
-        })
+        answer: &'a mut Option<SendTaskAnswer>,
+    ) -> OperationFuture<'a, Tried<()>> {
+        Box::pin(async move { Ok(self.try_once(on, mode).await?.keep_in(answer)) })
     }
 }
 
 impl SendTask {
+    /// One try, as a copy of `mode`.
+    async fn try_once(
+        &self,
+        on: &Connected,
+        mode: CallMode,
+    ) -> Result<Tried<SendTaskAnswer>, Failure> {
+        match mode.copy {
+            CallCopy::First => self.apply_first(on, mode.origin).await,
+            CallCopy::Repeat => {
+                let outcome = self.repeat_outcome(on, mode.origin).await?;
+                let run_ids = [RunId::Task(self.task_run_id())];
+                tried_of_repeat_in_call(outcome, |outcome| {
+                    repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
+                })
+            }
+        }
+    }
+
     /// Sends the task run: with the one statement, else with the transaction.
     ///
     /// A send that was made with remembered options writes them only after a
@@ -614,16 +622,15 @@ impl CoreOperation for SendTaskBatch {
         true
     }
 
-    /// Sends the task runs as [`SendTaskBatch::apply_or_build_again`] does, in a
+    /// Sends the task runs as [`SendTaskBatch::apply_once_into`] does, in a
     /// call that cannot build the batch again: as for one send ([`SendTask`]).
     fn apply<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskBatchAnswer> {
-        let tried = self.apply_or_build_again(on, mode);
         Box::pin(async move {
-            match tried.await? {
+            match self.try_once(on, mode).await? {
                 Tried::Answered(answer) => Ok(answer),
                 Tried::BuildAgain => new_build_asked_where_none_follows(),
             }
@@ -636,7 +643,7 @@ impl CoreOperation for SendTaskBatch {
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskBatchAnswer> {
         Box::pin(async move {
-            match self.apply_or_build_again_ref(on, mode).await? {
+            match self.try_once(on, mode).await? {
                 Tried::Answered(answer) => Ok(answer),
                 Tried::BuildAgain => new_build_asked_where_none_follows(),
             }
@@ -645,35 +652,44 @@ impl CoreOperation for SendTaskBatch {
 
     /// Sends every item on the main pool: every item is stored or none is. A
     /// repeat finds the first copy by the run ids.
-    fn apply_or_build_again<'a>(
+    fn apply_once_into<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<SendTaskBatchAnswer>> {
-        Box::pin(async move { self.apply_or_build_again_ref(on, mode).await })
+        answer: &'a mut Option<SendTaskBatchAnswer>,
+    ) -> OperationFuture<'a, Tried<()>> {
+        Box::pin(async move { Ok(self.try_once(on, mode).await?.keep_in(answer)) })
     }
 
-    fn apply_or_build_again_ref<'a>(
+    fn apply_into<'a>(
         &'a self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<SendTaskBatchAnswer>> {
-        Box::pin(async move {
-            match mode.copy {
-                CallCopy::First => self.apply_first(on, mode.origin).await,
-                CallCopy::Repeat => {
-                    let outcome = self.repeat_outcome(on, mode.origin).await?;
-                    let run_ids = self.run_ids();
-                    tried_of_repeat_in_call(outcome, |outcome| {
-                        repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
-                    })
-                }
-            }
-        })
+        answer: &'a mut Option<SendTaskBatchAnswer>,
+    ) -> OperationFuture<'a, Tried<()>> {
+        Box::pin(async move { Ok(self.try_once(on, mode).await?.keep_in(answer)) })
     }
 }
 
 impl SendTaskBatch {
+    /// One try, as a copy of `mode`.
+    async fn try_once(
+        &self,
+        on: &Connected,
+        mode: CallMode,
+    ) -> Result<Tried<SendTaskBatchAnswer>, Failure> {
+        match mode.copy {
+            CallCopy::First => self.apply_first(on, mode.origin).await,
+            CallCopy::Repeat => {
+                let outcome = self.repeat_outcome(on, mode.origin).await?;
+                let run_ids = self.run_ids();
+                tried_of_repeat_in_call(outcome, |outcome| {
+                    repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
+                })
+            }
+        }
+    }
+
     /// Sends the task runs, as [`SendTask`] sends one: a batch that was made
     /// with remembered options writes them only after a compare with the
     /// registry, and asks for a new build when the registry gives other options.
