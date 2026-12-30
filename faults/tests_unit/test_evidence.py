@@ -13,6 +13,7 @@ import pytest
 
 from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, ClientProof, FaultClaim, load_claims
 from faults.evidence.cli import CLAIMS, MANIFEST, main
+from faults.evidence.cli import PAGE as REAL_PAGE
 from faults.evidence.commit_source import GitFailed, SourceDiffers, compare_source
 from faults.evidence.judge import NoResult, NotInManifest, NotPassed, Problem, WrongClient, problem_text, problems
 from faults.evidence.page import BlocksDiffer, write_page
@@ -241,6 +242,16 @@ def test_the_claims_of_the_page_name_entries_of_the_manifest_and_active_promises
     promises = tomllib.loads((CLAIMS.parent / 'promises.toml').read_text(encoding='utf-8'))['promises']
     active = {promise['id'] for promise in promises if promise['status'] != 'retired'}
     assert {name for claim in claims.value.claims for name in claim.promises} <= active
+
+
+def test_the_guarantees_page_has_the_blocks_of_its_claims() -> None:
+    claims, manifest = load_claims(CLAIMS), load_manifest(MANIFEST)
+    assert isinstance(claims, Ok) and isinstance(manifest, Ok)
+    green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries}
+    results = Results(COMMIT, (RUN,), green)
+    written = write_page(REAL_PAGE.read_text(encoding='utf-8'), claims.value, manifest.value, results)
+    assert isinstance(written, Ok), written
+    assert write_page(written.value, claims.value, manifest.value, results) == written
 
 
 def test_a_refused_write_leaves_the_page_as_it_was(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
