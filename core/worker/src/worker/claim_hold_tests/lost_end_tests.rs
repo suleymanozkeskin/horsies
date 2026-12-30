@@ -46,12 +46,13 @@ async fn one_begun() -> (TaskSendFixture, WorkerCoordinator, Uuid, WorkerClaimTu
     (fx, coordinator, run, turn)
 }
 
-/// Settles every claim of `turn` with no end written, as a failover that lost
-/// the commits of the ends leaves them.
-fn lose_the_ends(turn: &WorkerClaimTurn) {
+/// Settles every claim of `turn` with no end written and gives up its hold, as a worker
+/// does after the confirmation of an end that a failover then lost.
+fn lose_the_ends(turn: WorkerClaimTurn) {
     for dispatchable in &turn.ready_to_dispatch {
         dispatchable.attempt.hold.settled();
     }
+    drop(turn);
 }
 
 async fn look(coordinator: &WorkerCoordinator, watch: &mut LostEndWatch, now: Instant) -> u64 {
@@ -64,7 +65,7 @@ async fn look(coordinator: &WorkerCoordinator, watch: &mut LostEndWatch, now: In
 #[tokio::test]
 async fn a_lost_end_is_ended_by_the_second_look_and_not_before_the_confirm_time() {
     let (fx, coordinator, run, turn) = one_begun().await;
-    lose_the_ends(&turn);
+    lose_the_ends(turn);
     let first = Instant::now();
     let mut watch = LostEndWatch::start(rule(&fx).await, first);
     assert_eq!(watch.next_look_at(), first + LOOK_EVERY);
@@ -131,7 +132,7 @@ async fn no_look_reads_the_attempts_of_another_registration_of_the_number() {
     let (fx, coordinator, run, turn) = one_begun().await;
     let start = Instant::now();
     let own = rule(&fx).await;
-    lose_the_ends(&turn);
+    lose_the_ends(turn);
     let _updated = sql::query(
         "UPDATE perennial.perennial_workers SET booted_at = booted_at + interval '1 microsecond' \
          WHERE worker_id = $1",
@@ -154,9 +155,8 @@ async fn no_look_reads_the_attempts_of_another_registration_of_the_number() {
 #[tokio::test]
 async fn a_candidate_that_ended_before_the_second_look_is_forgotten() {
     let (fx, coordinator, run, turn) = one_begun().await;
-    let dispatchable = &turn.ready_to_dispatch[0];
     let own = rule(&fx).await;
-    dispatchable.attempt.hold.settled();
+    lose_the_ends(turn);
     let first = Instant::now();
     let mut watch = LostEndWatch::start(own, first);
     assert_eq!(look(&coordinator, &mut watch, first).await, 0);
@@ -175,7 +175,7 @@ async fn a_candidate_that_ended_before_the_second_look_is_forgotten() {
 #[tokio::test]
 async fn a_failed_look_keeps_its_candidates_and_comes_again_soon() {
     let (fx, coordinator, run, turn) = one_begun().await;
-    lose_the_ends(&turn);
+    lose_the_ends(turn);
     let first = Instant::now();
     let mut watch = LostEndWatch::start(rule(&fx).await, first);
     assert_eq!(look(&coordinator, &mut watch, first).await, 0);
@@ -214,7 +214,7 @@ async fn rename_the_queue(fx: &TaskSendFixture, from: &str, to: &str) {
 #[tokio::test]
 async fn the_stop_ends_a_lost_end_and_then_writes_itself() {
     let (fx, coordinator, run, turn) = one_begun().await;
-    lose_the_ends(&turn);
+    lose_the_ends(turn);
     let first = coordinator.write_own_stop().await;
     assert!(matches!(first, OwnStopWrite::NotMatched), "{first:?}");
 
@@ -239,7 +239,7 @@ async fn the_stop_leaves_an_attempt_that_the_worker_lost_sight_of_to_the_reaper(
 #[tokio::test]
 async fn the_end_of_a_lost_end_does_not_say_that_the_worker_died() {
     let (fx, coordinator, run, turn) = one_begun().await;
-    lose_the_ends(&turn);
+    lose_the_ends(turn);
     let own = rule(&fx).await;
     let ended = coordinator.end_lost_ends_at_the_stop(own.booted_at).await;
     assert_eq!(ended.expect("the end is written"), 1);
@@ -302,7 +302,7 @@ async fn only_a_policy_that_names_the_code_retries_a_lost_end() {
     .await;
     let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
     assert_eq!(dispatched(&turn).len(), 2);
-    lose_the_ends(&turn);
+    lose_the_ends(turn);
 
     let own = rule(&fx).await;
     let ended = coordinator.end_lost_ends_at_the_stop(own.booted_at).await;
@@ -342,7 +342,8 @@ fn a_lost_end_is_no_process_loss_and_a_policy_may_name_it() {
 async fn a_lost_end_with_a_requested_stop_ends_cancelled_by_the_recovery() {
     let (fx, coordinator, run, turn) = one_begun().await;
     registered_code_as(&fx, 7301, BuiltInCode::TaskCancelled).await;
-    lose_the_ends(&turn);
+    let generation = turn.ready_to_dispatch[0].attempt.claim_generation;
+    lose_the_ends(turn);
     let _requested = sql::query(
         "UPDATE perennial.perennial_attempt_queue \
          SET state = 5, stop_cause = 3, stop_requested_at = perennial.perennial_now() \
@@ -359,7 +360,6 @@ async fn a_lost_end_with_a_requested_stop_ends_cancelled_by_the_recovery() {
     assert_eq!(end.0, RunEndKind::Cancelled.to_db_code());
     assert_eq!(end.3, SeatEndCode::NotHeldByWorker.to_db_code());
 
-    let generation = turn.ready_to_dispatch[0].attempt.claim_generation;
     let fence = AttemptFence::new(run, generation, fx.ids.worker_id, 1).expect("a fence");
     let class = fx.period_14d_class;
     let again = EndTaskRunItem::lost_attempt(fence, class, None, LostWorkCause::NotHeldByWorker);
