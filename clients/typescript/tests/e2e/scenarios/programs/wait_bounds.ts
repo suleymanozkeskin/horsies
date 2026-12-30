@@ -10,7 +10,7 @@
 //
 // Nothing comes before the test sends it or opens the gate, so only its bound can end the first wait. The second wait is
 // for the same event, but the PUBLISHED_VALUE desk waits for the signal `Call`: a worker looks for the changes of other
-// runs only in its recovery turn (every 30 s, `check_interval_micros` of `core/src/core/config/recovery.rs`), and that
+// runs only in its recovery turn (every 30 s, `check_interval_micros` of `core/model/src/core/config/recovery.rs`), and that
 // delay says nothing about a bound.
 //
 // The task `tick` does nothing: the test sends it while the first waits run, because its notice starts a claim pass of the
@@ -50,7 +50,7 @@ import {
 import { gatedTask, type Done, type Label } from "./gated.ts";
 
 /** The bound of the first wait. It is above the linger time of a worker that names none (2 s,
- * `DEFAULT_WAKE_UP_LINGER_MICROS` of `core/src/core/defaults.rs`), so the wake-up of the desk with an open step ends
+ * `DEFAULT_WAKE_UP_LINGER_MICROS` of `core/model/src/core/defaults.rs`), so the wake-up of the desk with an open step ends
  * before the bound. */
 export const SHORT_BOUND_MS = 3_000;
 export const SHORT_BOUND = Duration.milliseconds(SHORT_BOUND_MS);

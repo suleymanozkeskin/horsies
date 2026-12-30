@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::feed::packed::FeedEventKind;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
@@ -36,6 +35,7 @@ use crate::feed::support::{
 };
 use crate::test_support::partitions::covered_feed_leaf;
 use crate::test_support::TestDatabase;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// How long the unrelated transaction of D1 stays open.
 const D1_OPEN_SECONDS: u64 = 10;
@@ -47,7 +47,11 @@ const D4_HOLD: Duration = Duration::from_millis(1_500);
 /// holds its transaction open.
 const D4_NO_WAIT_LIMIT: Duration = Duration::from_secs(1);
 
-async fn read_after(core: &crate::db::CorePool, reader: &FeedReaderName, after: i64) -> Vec<i64> {
+async fn read_after(
+    core: &perennial_core_db::db::CorePool,
+    reader: &FeedReaderName,
+    after: i64,
+) -> Vec<i64> {
     let saves = FeedPositionSaves::of_design();
     let context = FeedReadContext {
         pool: core,
@@ -71,7 +75,7 @@ async fn read_after(core: &crate::db::CorePool, reader: &FeedReaderName, after: 
     }
 }
 
-async fn register(core: &crate::db::CorePool, name: &str) -> FeedReaderName {
+async fn register(core: &perennial_core_db::db::CorePool, name: &str) -> FeedReaderName {
     let reader = FeedReaderName::parse(name).expect("a name");
     let _registered = register_reader(
         core,
@@ -85,7 +89,7 @@ async fn register(core: &crate::db::CorePool, name: &str) -> FeedReaderName {
     reader
 }
 
-async fn sequence(core: &crate::db::CorePool) -> SequencerOutcome {
+async fn sequence(core: &perennial_core_db::db::CorePool) -> SequencerOutcome {
     sequence_once(core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer")
@@ -230,7 +234,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     ));
 
     // The fixture database holds a leaf of the design width; the missing leaf needs its own database.
-    let own = TestDatabase::create().await;
+    let own = crate::test_support::installed_database().await;
     let core = session_core_pool_for_test_url(own.url(), 4);
     let _leaf = covered_feed_leaf(&core, 1, 5).await;
     let writer = own.connect().await;

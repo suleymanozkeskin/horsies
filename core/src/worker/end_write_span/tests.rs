@@ -15,19 +15,19 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::terminalization::{EndTaskRunBatchOutcome, EndTaskRunKind};
-use crate::catalog::BuiltInCode;
-use crate::core::config::ByteSize;
-use crate::core::lifecycle::AttemptFence;
-use crate::db::{
-    CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
-    WorkDeadline,
-};
-use crate::failure_cause::FailureCause;
-use crate::test_support::raised_server_error;
 use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
+use perennial_core_db::db::failure_cause::FailureCause;
+use perennial_core_db::db::{
+    CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
+    WorkDeadline,
+};
+use perennial_core_db::db_test_support::errors::raised_server_error;
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// `T_self` of the stores of these tests.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(10);
@@ -1393,7 +1393,7 @@ impl EndBatchWriter for WriteBehindALockForAQuarter {
 /// the lock is gone.
 #[tokio::test(start_paused = true)]
 async fn the_ends_of_one_locked_run_are_all_written_once_the_lock_is_gone() {
-    use crate::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
+    use perennial_core_model::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
 
     let lock_is_gone = Instant::now() + SELF_STOP_AFTER * 5;
     let write = WriteBehindALockForAQuarter { lock_is_gone };

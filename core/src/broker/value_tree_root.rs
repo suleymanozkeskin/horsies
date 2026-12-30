@@ -1,6 +1,6 @@
 //! The reads that give a task run its codec root.
 //!
-//! The rule is [`crate::core::value_codec::value_tree_root`]. A task run row
+//! The rule is [`perennial_core_model::core::value_codec::value_tree_root`]. A task run row
 //! holds two of its three terms: its owning workflow run
 //! (`workflow_run_id`) and its rerun chain root. The third term, the root
 //! workflow run of the owning workflow run, is a column of the workflow run
@@ -22,10 +22,11 @@ use crate::broker::claims::{
     is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{read_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::core::value_codec::{value_tree_root, CodecRoot};
-use crate::db::{ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_model::core::value_codec::{value_tree_root, CodecRoot};
 
 /// The name of the statement that reads the tree facts of a task run.
 pub(crate) const TASK_RUN_TREE_FACTS_STATEMENT: &str = "value_tree_root_task_run_facts";
@@ -91,7 +92,7 @@ pub(crate) fn root_of_task_run(
 }
 
 fn decode_uuid_option(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<Option<Uuid>, BrokerError> {
@@ -329,7 +330,7 @@ pub(crate) async fn owner_root_of_facts_on(
     log: StatementLog,
     task_run_id: Uuid,
     retention_class_id: i16,
-    meta: crate::broker::claims::RetentionClassMeta,
+    meta: perennial_core_db::db::retention_class_cache::RetentionClassMeta,
     facts: TaskRunTreeFacts,
     deadline: WorkDeadline,
 ) -> Result<CodecRoot, BrokerError> {

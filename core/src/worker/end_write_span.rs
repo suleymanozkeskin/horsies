@@ -96,9 +96,7 @@ use uuid::Uuid;
 
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry};
-use crate::catalog::BuiltInCode;
-use crate::core::config::ByteSize;
-use crate::events::SpanEndState;
+use crate::durable::inline_step::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
 use crate::worker::executor::slots::outcome::retry_after_refused_result;
 use crate::worker::executor::slots::ClaimedTask;
 use crate::worker::finalize_batch::{
@@ -111,9 +109,9 @@ use crate::worker::held_ends::{
 };
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
-pub use crate::workflow_engine::durable::inline_step::{
-    END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT,
-};
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::events::SpanEndState;
 
 mod storable_end;
 #[cfg(test)]
@@ -217,11 +215,11 @@ enum ResendCause {
 
 impl ResendCause {
     /// The label of this cause. Pure.
-    const fn label(&self) -> crate::telemetry::labels::ResendCause {
+    const fn label(&self) -> perennial_core_telemetry::telemetry::labels::ResendCause {
         match self {
-            Self::Failed(_) => crate::telemetry::labels::ResendCause::SendFailed,
-            Self::LockHeld => crate::telemetry::labels::ResendCause::LockHeld,
-            Self::QueueFull => crate::telemetry::labels::ResendCause::QueueFull,
+            Self::Failed(_) => perennial_core_telemetry::telemetry::labels::ResendCause::SendFailed,
+            Self::LockHeld => perennial_core_telemetry::telemetry::labels::ResendCause::LockHeld,
+            Self::QueueFull => perennial_core_telemetry::telemetry::labels::ResendCause::QueueFull,
         }
     }
 

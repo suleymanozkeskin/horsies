@@ -15,7 +15,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::refusal::RefusalCode;
+use perennial_core_model::refusal::RefusalCode;
 
 /// The codes of the class `TransientError`.
 pub const TRANSIENT_CODES: &[RefusalCode] = &[
@@ -237,9 +237,9 @@ pub const fn union_of<const LEN: usize>(parts: &[&[RefusalCode]]) -> [RefusalCod
 #[macro_export]
 macro_rules! refusal_set {
     ($($part:expr),+ $(,)?) => {{
-        const PARTS: &[&[$crate::refusal::RefusalCode]] = &[$($part),+];
+        const PARTS: &[&[perennial_core_model::refusal::RefusalCode]] = &[$($part),+];
         const LEN: usize = $crate::operations::refusal_sets::union_len(PARTS);
-        const JOINED: [$crate::refusal::RefusalCode; LEN] =
+        const JOINED: [perennial_core_model::refusal::RefusalCode; LEN] =
             $crate::operations::refusal_sets::union_of::<LEN>(PARTS);
         &JOINED
     }};
@@ -248,7 +248,7 @@ macro_rules! refusal_set {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+    use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
 
     #[test]
     fn each_class_list_has_the_members_of_its_catalog() {

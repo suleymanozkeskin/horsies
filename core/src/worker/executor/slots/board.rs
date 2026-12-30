@@ -25,17 +25,18 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::budgets::{DrainingSeats, SlotService};
-use super::dispatch::ExecutionMode;
 use super::unseen_exit::{SeatLeaseBound, UnseenExits};
-use crate::telemetry::worker::WorkerTelemetry;
-use crate::worker::executor::protocol::{ProcessId, RssReading};
+use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildLost, ExitState, PoolAtFailure,
 };
-use crate::worker::liveness::WorkerLivenessTiming;
+use crate::worker::telemetry::WorkerTelemetry;
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 
 /// A slot that is down after a boot failure that can clear.
 #[derive(Debug, Clone, PartialEq, Eq)]

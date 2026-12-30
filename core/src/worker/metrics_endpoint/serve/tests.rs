@@ -8,8 +8,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::*;
-use crate::telemetry::endpoint::bind_loopback_free_port;
-use crate::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
 use crate::test_support::telemetry::worker_registry;
 use crate::worker::executor::handler_child::HandlerChildState;
 use crate::worker::executor::protocol::ProcessId;
@@ -17,6 +15,8 @@ use crate::worker::executor::slots::{ChildLayout, PoolBoard, SlotPhase};
 use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::probes::{LiveAnswer, ServingFacts, LIVEZ_TURN_ALLOWANCE};
+use perennial_core_telemetry::telemetry::endpoint::bind_loopback_free_port;
+use perennial_core_telemetry::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
 use tokio_util::sync::CancellationToken;
 
 /// The longest a test waits for a state of the endpoint or for an answer.

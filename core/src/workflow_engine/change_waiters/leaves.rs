@@ -14,10 +14,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use uuid::Uuid;
 
-use crate::broker::claims::{retention_leaf_name, RetentionClassMeta};
+use crate::broker::claims::retention_leaf_name;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// The runs of one leaf table: one retention class, and ids of one id range.
 #[derive(Debug, Clone, PartialEq, Eq)]

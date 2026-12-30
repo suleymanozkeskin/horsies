@@ -8,20 +8,20 @@ use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
 use crate::broker::claims::ClaimedAttempt;
-use crate::catalog::ChildProcessExitKind;
-use crate::core::lifecycle::ExitFacts;
-use crate::core::value_codec::CodecRoot;
-use crate::events::{
-    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
-    SpanEndState,
-};
-use crate::telemetry::logged_step::LoggedStep;
-use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ReportedResult, RunEnd, TaskInputText,
     TaskTimeoutMicros,
 };
-use crate::worker::retry::StoredOptions;
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::task::retry::StoredOptions;
+use perennial_core_model::core::trace_carrier::StoredTraceId;
+use perennial_core_model::core::value_codec::CodecRoot;
+use perennial_core_model::events::{
+    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
+    SpanEndState,
+};
 
 /// Where a failed attempt's retry should be placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,11 +35,11 @@ pub enum RetryPlacement {
 /// The execution mode of a task row: the mode that the claim reads, the
 /// budget that claims it and the kind of child that runs it. It is the one
 /// execution mode type of the core, so a claimed row needs no conversion.
-pub use crate::core::task::ExecutionMode;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// Whether a task is a node of a workflow: one type with the frames. A
 /// workflow task owes phase 2 after its terminal write.
-pub use crate::worker::executor::protocol::RunWorkflow;
+use crate::worker::executor::protocol::RunWorkflow;
 
 /// The retry facts of a claimed row. They cannot change inside one claim
 /// generation: only the two retry writers change `retry_count`, and both end
@@ -121,18 +121,18 @@ pub struct ClaimedTask {
     /// the attempt.
     pub trace_id: StoredTraceId,
     /// The codec root of the task run's tree
-    /// ([`crate::core::value_codec::value_tree_root`]): the root of every
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]): the root of every
     /// value that the attempt's end writes.
     pub tree_root: CodecRoot,
     /// The idempotency key of the task run, for its end.
     pub key: crate::broker::terminalization::RunKey,
     /// The first task run of the operation chain of the run
-    /// ([`crate::core::task::fencing::operation_chain_root`]): the run frame
+    /// ([`perennial_core_model::core::task::fencing::operation_chain_root`]): the run frame
     /// carries it to the body, which gives it as its operation key.
     pub operation_chain_root: Uuid,
     /// The rerun epoch, the origin and the root origin of the task run: the
     /// run frame carries them to the body.
-    pub lineage: crate::core::task::AttemptLineage,
+    pub lineage: perennial_core_model::core::task::AttemptLineage,
 }
 
 impl ClaimedTask {

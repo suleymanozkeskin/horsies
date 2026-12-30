@@ -1,5 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[cfg(test)]
+pub(crate) mod attempt_end_sql_tests;
 pub mod attempt_writes;
 pub(crate) mod caller_transaction;
 pub mod claim_plan;
@@ -14,6 +16,7 @@ pub(crate) mod connect_inputs;
 pub(crate) mod connected;
 pub mod contract_breach;
 pub mod core_rows;
+pub(crate) mod doorbells;
 #[cfg(test)]
 mod end_kind_tests;
 pub mod enqueue_task;
@@ -25,8 +28,9 @@ mod first_send_race_tests;
 pub mod good_reads;
 pub mod history_reads;
 pub mod incident_suspects;
+#[cfg(test)]
+mod install_lock_tests;
 pub mod installation;
-pub mod lifecycle_operations;
 pub mod migrations;
 pub mod ops;
 pub mod outbox;
@@ -39,6 +43,7 @@ pub mod paused_queue_timers;
 mod pgbouncer_contract_tests;
 pub mod pools;
 pub mod process_listener;
+pub mod public_state;
 pub mod published_values;
 pub mod queue_pauses;
 pub(crate) mod range_absence;
@@ -46,14 +51,12 @@ pub mod registries;
 pub mod repeat;
 pub mod repeat_signal;
 pub mod result_types;
-pub(crate) mod retention_class_cache;
 #[cfg(test)]
 pub(crate) mod round_trip_ceilings;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;
 pub mod schema_admission;
-pub(crate) mod send_defaults_cache;
 #[cfg(test)]
 mod send_equivalence_tests;
 #[cfg(test)]
@@ -70,6 +73,10 @@ pub(crate) mod test_clock;
 pub(crate) mod value_tree_root;
 pub mod wait_limit;
 pub(crate) mod wait_wakes;
+pub(crate) mod wire_forms;
+#[cfg(test)]
+mod worker_manifest_tests;
+pub(crate) mod worker_state;
 #[cfg(test)]
 mod worker_state_read_tests;
 pub mod workflow_history;
@@ -80,12 +87,12 @@ pub mod workflow_start;
 mod workflow_start_bounds_tests;
 pub mod workflow_waits;
 
-pub use core_rows::RowDecodeError;
 pub use error::{is_retryable_statement_failure, BrokerError};
+use perennial_core_db::db::row_decode::RowDecodeError;
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,
 };
-pub use result_types::{DatabaseErrorCode, StoredEnvelopeRefused, StoredEnvelopeText};
+pub use result_types::{StoredEnvelopeRefused, StoredEnvelopeText};
 pub use row::heartbeat::HeartbeatRow;
 pub use row::task::TaskInfoRow;

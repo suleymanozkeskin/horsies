@@ -24,15 +24,16 @@ use uuid::Uuid;
 use crate::broker::claims::{poll_attempt_stop_states, AttemptStopState};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-pub use crate::broker::process_listener::CANCEL_CHANNEL;
-use crate::core::task::AttemptStopCause;
-use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
+use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::worker::executor::protocol::{
-    BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMicros, MAX_RUN_LEASE_MICROS,
+    CancelRunCause, ProcessId, RunLease, RunLeaseMicros, MAX_RUN_LEASE_MICROS,
 };
-use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::Admission;
 use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, SelfStopReason};
+use perennial_core_db::db::{CorePool, PayloadEvent, PayloadSubscription};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::AttemptStopCause;
 
 #[cfg(test)]
 mod router_tests;
@@ -1352,7 +1353,7 @@ mod live_wake_ups_index_tests {
     /// `by_run` / `entries` hash index with 0 heap allocations.
     #[test]
     fn live_wake_ups_wake_run_and_route_signal_make_zero_heap_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let live = LiveWakeUps::default();
         let mut held = Vec::with_capacity(64);

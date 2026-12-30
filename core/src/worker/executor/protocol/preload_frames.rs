@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::header::{pack, EncodedFrame, FrameEncodeError, NO_BODY};
 use super::metadata::{no_body, parse_metadata, Fields, MalformedFrame};
-use super::values::{PreloadReason, ProcessId};
+use perennial_core_model::core::frame_values::{PreloadReason, ProcessId};
 
 /// The byte of a spawn request (Python `SPAWN_REQUEST`).
 pub const SPAWN_REQUEST_BYTE: u8 = b'S';

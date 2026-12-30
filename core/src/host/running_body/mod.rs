@@ -9,11 +9,10 @@
 //! - [`wake_up_report`], [`reported_work`], [`bounded_values`]: the values that
 //!   these give to the process that runs the body.
 
-pub(crate) mod bounded_values;
 pub(crate) mod end_path;
 pub(crate) mod host_seat;
 pub(crate) mod latch_watcher;
-pub(crate) mod reported_work;
+
 pub(crate) mod run_work;
 pub(crate) mod wake_up_body_scope;
 pub mod wake_up_host;

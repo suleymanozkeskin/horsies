@@ -38,8 +38,8 @@ use super::test_child::{
     LEAF_FLOW, PAUSE_TASK,
 };
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, until, worker_manifest_on, BOOT_WAIT,
-    END_WAIT, POLL, TASK_NAME,
+    definitions, ended_run, registered_class, until, worker_manifest_on, BOOT_WAIT, END_WAIT, POLL,
+    TASK_NAME,
 };
 use super::wake_up_seat_tests::{
     app_definitions, manifest_document_of, manifest_of, Children, TestWorker, Workflow,
@@ -59,28 +59,35 @@ use crate::broker::enqueue_task::{
 use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest,
-    TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowForm, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
-use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::detail::DecodedValue;
-use crate::db::CorePool;
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::reads::detail::DecodedValue;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::partitions::{covered_task_range, covered_workflow_range};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_never_ready, process_ended,
-    runs_by_child_log, TestDir,
+    runs_by_child_log,
 };
 use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use perennial_core_db::db::CorePool;
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, TaskOptionsSpec, WaitTarget, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of a shared async task that times out after one
 /// second and retries a timeout once, one second later.
@@ -995,7 +1002,8 @@ async fn entry_of(database: &TestDatabase, run: Uuid) -> Option<(i16, i16, bool)
 
 /// The definitions of the scripted task whose retry policy retries the
 /// loss in a reused child.
-fn definitions_retrying_a_reused_child_loss() -> crate::worker::from_manifest::AppDefinitions {
+fn definitions_retrying_a_reused_child_loss(
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let mut definitions = definitions();
     for task in &mut definitions.tasks {
         assert_eq!(task.name, TASK_NAME);
@@ -1152,7 +1160,7 @@ fn step_definitions(
     flow_mode: ExecutionMode,
     task: &'static str,
     options: &str,
-) -> crate::worker::from_manifest::AppDefinitions {
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let tasks = [(task, ExecutionMode::Isolated)];
     let workflows = vec![Workflow {
         name: flow,
@@ -1696,7 +1704,7 @@ const CLOCK_TOLERANCE: Duration = Duration::from_millis(250);
 /// Less [`CLOCK_TOLERANCE`].
 fn kill_at_max_drain_time_floor() -> Duration {
     let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
-        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS
+        + crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS
         + super::wake_up_seat_tests::SHARED_MAX_DRAIN_TIME_MICROS;
     Duration::from_micros(total_micros).saturating_sub(CLOCK_TOLERANCE)
 }
@@ -1707,7 +1715,7 @@ fn kill_at_max_drain_time_floor() -> Duration {
 fn stuck_wake_up_definitions(
     tasks: &[(&str, ExecutionMode)],
     options: &str,
-) -> crate::worker::from_manifest::AppDefinitions {
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let workflows = vec![Workflow {
         name: STUCK_ONCE_FLOW,
         form: WorkflowForm::DurableFunction,
@@ -1729,7 +1737,7 @@ fn stuck_wake_up_worker(
     database: &TestDatabase,
     pid_directory: &TestDir,
     tasks: &[(&str, ExecutionMode)],
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
 ) -> RunningWorker {
     let command = core_test_child_command(pid_directory.path());
     let children = Children {
@@ -1927,7 +1935,9 @@ const WALK_TEST_ATTEMPTS: i16 = FRESH_RULE_PROBE_DEPTH + 4;
 pub(super) const LOST_WORKER_CLAIM_LEASE: Duration = Duration::from_secs(60);
 
 /// The definitions of the scripted task with the stored options `options`.
-fn definitions_with_options(options: &str) -> crate::worker::from_manifest::AppDefinitions {
+fn definitions_with_options(
+    options: &str,
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let mut definitions = definitions();
     for task in &mut definitions.tasks {
         task.options = TaskOptionsSpec::from_encoded(options.as_bytes().to_vec());
@@ -1958,7 +1968,7 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -1966,7 +1976,8 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     register_worker(&mut client, &request)
@@ -2051,7 +2062,7 @@ async fn begin_the_retry_on_a_worker_that_is_lost(
     let request = ClaimAttemptsRequest {
         worker_id,
         routes: vec![attempt_route_of(database, run).await],
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -2394,7 +2405,7 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
     let request = ClaimWakeUpsRequest {
         worker_id,
         routes: vec![wake_up_route_of(database, run).await],
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let claimed = claim_wake_ups(pool, StatementLog::Off, &request)
@@ -2581,7 +2592,7 @@ async fn until_the_wake_up_runs(database: &TestDatabase, run: Uuid) {
 /// grace, less [`CLOCK_TOLERANCE`].
 fn own_stuck_report_floor() -> Duration {
     let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
-        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+        + crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
     Duration::from_micros(total_micros).saturating_sub(CLOCK_TOLERANCE)
 }
 
@@ -2591,7 +2602,7 @@ fn own_stuck_report_floor() -> Duration {
 /// own bound of the report is past it.
 fn own_stuck_report_bound() -> Duration {
     let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
-        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+        + crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
     Duration::from_micros(total_micros).saturating_add(WAKE_UP_REPORT_MARGIN / 2)
 }
 
@@ -2709,7 +2720,7 @@ async fn a_wake_up_past_its_time_limit_at_a_draining_kill_is_recorded_with_seat_
 /// report of the child at the end of that grace would come before the drain
 /// deadline.
 pub(super) const DRAIN_PAST_THE_CANCEL_GRACE_MICROS: u64 =
-    crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS + 3_000_000;
+    crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS + 3_000_000;
 
 /// A durable function whose code holds its thread once, and the seats of its
 /// wake-ups.

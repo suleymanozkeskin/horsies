@@ -45,8 +45,8 @@ use crate::broker::outbox::{
     REFUSAL_TAG_SIGNAL, REFUSAL_TAG_TASK_RUN_ID_CONFLICT, REFUSAL_TAG_VALUE_ERASED,
     REFUSAL_TAG_WORKFLOW_KEY_CONFLICT, REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::events::{
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::events::{
     HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice,
     RunRefNotice,
 };

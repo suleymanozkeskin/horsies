@@ -16,15 +16,17 @@ use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, idle_child, isolated_config, isolated_init,
     printf_bytes, process_ended, read_frame, reported, result_frame, send, serving, serving_pid,
     shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, task, ticket,
-    tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    tickets, timeout_micros, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, ResultFrame, RssMb, RssReading,
-    RunEnd,
+    encode_child_frame, ChildFrame, NoLeftWork, ResultFrame, RunEnd,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
     let _ = pool.stop(Duration::from_secs(5)).await;
@@ -507,7 +509,7 @@ fn logging_children(dir: &TestDir, tasks: &[ClaimedTask], runs: usize, rss: RssR
             let result = ChildFrame::Result(ResultFrame {
                 task_id: task.task_id,
                 end: RunEnd::Result(super::scripted::ok_envelope(value)),
-                started_at: crate::events::AttemptStart::Reported {
+                started_at: perennial_core_model::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 },
                 rss,

@@ -20,7 +20,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
+use perennial_core_model::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 
 /// The longest that a core thread waits for one host callback. It is above the
 /// sum of the two waits of the loop watch of a child (5 s and 5 s), so in a

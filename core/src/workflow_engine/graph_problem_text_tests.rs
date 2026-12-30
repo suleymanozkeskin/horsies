@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::broker::registries::{EndHookDeadline, StoredLengthError};
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_runtime::{
     GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphValidationProblem as P,
 };
+use perennial_core_model::core::declarations::{EndHookDeadline, StoredLengthError};
 
 /// A graph with node 1 `first` and node 2 `second`.
 fn graph_of(first: &str, second: &str) -> GraphBlueprint {

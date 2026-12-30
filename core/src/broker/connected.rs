@@ -25,9 +25,9 @@ use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::owed_notices::{NoticePump, WatchStart};
 use crate::broker::pools::{CloseWaitsFor, OpenPools, PoolSettingsError};
 use crate::broker::process_listener::ProcessListener;
-use crate::core::history::rerun::caller::CallerTransactionId;
-use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
+use crate::history::rerun::caller::CallerTransactionId;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 mod cut_outputs;
 mod schema_watch;
@@ -338,14 +338,14 @@ impl Connected {
     /// A client scope on the migrated test database at `url`, with plain
     /// values.
     pub(crate) async fn for_test_url(url: &str) -> Connected {
-        use crate::broker::client_family::ClientFamily;
         use crate::broker::connect::{connect_process, ConnectingProcess};
-        use crate::core::value_codec::NoValueCodec;
+        use perennial_core_model::core::client_family::ClientFamily;
+        use perennial_core_model::core::value_codec::NoValueCodec;
 
-        let mut config = crate::core::PostgresConfig::from_database_url(url);
+        let mut config = perennial_core_model::core::PostgresConfig::from_database_url(url);
         config.pool_size = 4;
         config.max_overflow = 0;
-        let inputs = crate::client::ConnectInputs::parse_config(
+        let inputs = crate::broker::connect_inputs::ConnectInputs::parse_config(
             config,
             crate::broker::PoolProfile::Producer,
         )

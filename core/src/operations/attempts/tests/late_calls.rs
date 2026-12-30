@@ -15,13 +15,13 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::support::{plain_codec, started_attempt, StartedAttempt};
-use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::{AttemptHandle, ClientCore, SendsAndStarts};
-use crate::core::history::enqueue::{
+use crate::client::ClientCore;
+use crate::client_calls::attempt::AttemptHandle;
+use crate::client_calls::config::CheckedWorker;
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
 };
 use crate::operations::repeat::{FirstCall, Repeat, RepeatAnswer};
@@ -30,8 +30,10 @@ use crate::operations::wire::families::repeat::{LostCallArgument, RepeatRequest}
 use crate::operations::wire::families::sends::test_support::{task, task_item, whole};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CoreOperation, LostReplyRepair};
-use crate::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 use crate::test_support::sql;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 
 /// The task that the calls send and cancel.
 const TASK: &str = "plain_task";

@@ -11,8 +11,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_postgres::Client;
 
+use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::test_support::{connect, listening_connection, ReceivedNotice};
-use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// The channel of the marker that ends a read.
 const MARKER_CHANNEL: &str = "perennial_test_route_doorbells_marker";

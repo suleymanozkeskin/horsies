@@ -15,7 +15,7 @@ use super::drain::{
     drain_worker, DrainError, DrainOutcome, DrainWorkerRequest, OPERATOR_COMMAND_WORKER_DRAIN,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn request(worker_id: i32, command_id: Uuid) -> DrainWorkerRequest {

@@ -29,15 +29,15 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::WorkflowForm;
-use crate::core::history::enqueue::TaskSendItem;
-use crate::workflow_engine::durable::recorded_calls::RecordedSend;
-use crate::workflow_engine::durable::{
+use crate::durable::recorded_calls::RecordedSend;
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::history::enqueue::TaskSendItem;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// The durable function that records the sends.
 const SENDER: &str = "dur.measure.sender";

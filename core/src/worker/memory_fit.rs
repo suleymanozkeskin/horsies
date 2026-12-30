@@ -35,11 +35,11 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use crate::core::config::worker_profile::{
+use crate::worker::connection_fit::BootLogLevel;
+use perennial_core_model::core::config::worker_profile::{
     quoted_profile_name, IsolatedSetting, MemoryLimitSetting, SharedAsyncSetting,
     SharedThreadSetting, WorkerProfile,
 };
-use crate::worker::connection_fit::BootLogLevel;
 
 #[cfg(test)]
 mod tests;

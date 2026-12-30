@@ -24,10 +24,8 @@ use super::{
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::BuiltInCode;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask};
+use crate::durable::DurableStepOutcome;
+use crate::host::running_body::run_work::run_cancel_signal;
 use crate::host::{
     DatabaseStepCall, DatabaseStepConfig, DurableBody, DurableBodyError, DurableBodyFuture,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableSleepRequest,
@@ -35,8 +33,10 @@ use crate::host::{
     RecordedStart, TaskRunLocation, TaskSendItem, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil, WorkflowCode, WorkflowRunCommandAction, WorkflowStartItem,
 };
-use crate::worker::executor::child_host::run_cancel_signal;
-use crate::workflow_engine::durable::DurableStepOutcome;
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask};
 
 /// The durable function that makes one call of each kind and returns
 /// [`FLOW_OUTPUT`]: recorded values, a published value, an inline step, a
@@ -56,7 +56,7 @@ const SHORT_SLEEP: Duration = Duration::from_millis(300);
 /// task bounds it.
 pub(in crate::worker::from_manifest) const UNTIL_STOPPED_TASK: &str = "app.tasks.until_stopped";
 /// A part of the text of each refusal that a walk makes
-/// ([`crate::db::statement_sites`]).
+/// ([`perennial_core_db::db::statement_sites`]).
 const REFUSED_BY_THE_WALK: &str = "the walk refuses this statement";
 
 /// Registers the bodies of this module in the app of the core test child.

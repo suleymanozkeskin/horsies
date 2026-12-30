@@ -8,11 +8,11 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{register_worker, RegistrationRequest};
-use crate::core::history::commands::CoverageOptions;
-use crate::core::history::maintenance::coverage::ensure_partition_coverage_at_boot;
-use crate::db::PING_SQL;
+use crate::history::commands::CoverageOptions;
+use crate::history::maintenance::coverage::ensure_partition_coverage_at_boot;
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{connect, proxied_url, server_address, TestDatabase};
+use perennial_core_db::db::PING_SQL;
 
 /// What a piece of work sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,7 @@ async fn the_create_of_a_runtime_goes_to_the_server_an_exact_number_of_times() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_boot_of_a_worker_goes_to_the_server_an_exact_number_of_times() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let (recorder, url) = recorded(&database).await;
     let request = registration_at(&url);
     let pool = session_core_pool_for_test_url(&url, 4);

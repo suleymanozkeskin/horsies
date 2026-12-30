@@ -295,7 +295,7 @@ Python tests that ran for this page (real Postgres; the first two with real work
 - `test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run` in `clients/python/tests/e2e/test_cluster_live.py`: each execution seat gives the token 1 for the first attempt of its run.
 - `test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same` in `clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py` (test runtime, 3 execution modes): the token of attempt n is n for a run that is not a rerun, and the run id is the same on each attempt.
 
-Core tests of the rule (names in `core/src/core/task/fencing.rs`). They exist and did not run for this page:
+Core tests of the rule (names in `core/model/src/core/task/fencing.rs`). They exist and did not run for this page:
 
 - `a_later_attempt_of_one_task_has_a_greater_value`
 - `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run`

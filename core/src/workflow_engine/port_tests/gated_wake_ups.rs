@@ -1,6 +1,6 @@
 //! Wake-ups that stop between two of their transactions: a wake-up whose
 //! process dies there, and a wake-up that other work overtakes there. The step
-//! gate of the core (`crate::db::step_gate`) holds the statement that comes
+//! gate of the core (`perennial_core_db::db::step_gate`) holds the statement that comes
 //! next, so the order is fixed and no sleep decides it.
 
 #![deny(
@@ -18,14 +18,14 @@ use tokio::sync::mpsc;
 use tokio_postgres::Client;
 
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::SeatEndCode;
-use crate::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
-use crate::db::COMMIT_STATEMENT_NAME;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
-    WakeUpFailureKind, WakeUpReleaseOutcome,
+use crate::durable::wake_up::{
+    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_db::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
+use perennial_core_db::db::COMMIT_STATEMENT_NAME;
+use perennial_core_model::catalog::SeatEndCode;
 
 /// The one gated session of a test: the wake-up.
 const WAKE_UP: SessionIndex = SessionIndex(0);

@@ -20,7 +20,7 @@ pub(crate) mod runs;
 
 // The requests of the feed and ops calls.
 pub use super::outbox::InstallOutboxRequest;
-pub use kit::NoArguments;
+pub use crate::broker::wire_forms::feed_ops_kit::NoArguments;
 pub use ops::{
     DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
 };
@@ -32,7 +32,7 @@ mod tests;
 use std::sync::Arc;
 
 use self::ops::mint_command_id;
-use crate::client::ConnectWait;
+use crate::client_calls::connect_stage::ConnectWait;
 use crate::operations::feed::{
     ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
@@ -43,7 +43,7 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::CallName;
-use crate::refusal::{NameKind, SubjectTarget};
+use perennial_core_model::refusal::{NameKind, SubjectTarget};
 
 impl WireOperation for RegisterFeedReader {
     const NAME: &'static str = "register_feed_reader";

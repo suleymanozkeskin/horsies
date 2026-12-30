@@ -24,9 +24,9 @@ use crate::broker::pools::{
 use crate::broker::schedules::{
     create_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest, ScheduleTarget,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 
 /// The longest time the loop may take to end after its last transaction.
 const LOOP_END_LIMIT: Duration = Duration::from_secs(20);

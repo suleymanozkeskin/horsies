@@ -16,16 +16,16 @@ use uuid::Uuid;
 use crate::broker::error::BrokerError;
 use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError};
 use crate::broker::published_values::{PublishTaskValueOutcome, PublishedValueError};
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::value_codec::{
-    CodecCrash, CodecOperation, CodecRole, CodecRoot, ValueCodecError, ValueErased,
-    STORED_VALUE_MAXIMUM,
-};
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::attempts::convert::{output_answer, publish_answer};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::{
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::value_codec::{
+    CodecCrash, CodecOperation, CodecRole, CodecRoot, ValueCodecError, ValueErased,
+};
+use perennial_core_model::refusal::{
     CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalKind,
-    RefusalOf,
 };
 
 const SITE: CallSite = CallSite {
@@ -146,7 +146,7 @@ fn a_database_failure_of_a_chunk_follows_the_database_rule_of_the_call() {
     let error = OutputChunkError::Broker(BrokerError::ConnectionFailed("refused".to_owned()));
     assert_eq!(
         refused_kind(error.failure(&SITE)),
-        RefusalKind::Transient(crate::catalog::TransientCode::DatabaseUnreachable)
+        RefusalKind::Transient(perennial_core_model::catalog::TransientCode::DatabaseUnreachable)
     );
 }
 

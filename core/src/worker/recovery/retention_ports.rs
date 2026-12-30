@@ -27,12 +27,11 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::SendOnce;
+use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -40,6 +39,8 @@ use crate::worker::recovery::{
     run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperRelayInputs,
     TaskEndDeadWorkerReleaser,
 };
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::task::SendOnce;
 
 /// One day on the test clock.
 const DAY: Duration = Duration::from_secs(86_400);
@@ -65,7 +66,7 @@ fn declaring_nothing() -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -73,14 +74,13 @@ fn declaring_nothing() -> RegistrationRequest {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
 
-async fn maintenance_pass(
-    fx: &TaskSendFixture,
-) -> crate::core::history::outcomes::MaintenancePassReport {
+async fn maintenance_pass(fx: &TaskSendFixture) -> crate::history::outcomes::MaintenancePassReport {
     run_partition_maintenance_pass(
         &fx.core,
         StatementLog::Off,
@@ -188,7 +188,7 @@ async fn the_pass_opens_the_leaves_of_the_declared_periods() {
 /// A registration that declares nothing registers no class.
 #[tokio::test]
 async fn declaring_nothing_registers_nothing_extra() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let mut client = database.connect().await;
     let _ids = register_worker(&mut client, &declaring_nothing())
         .await

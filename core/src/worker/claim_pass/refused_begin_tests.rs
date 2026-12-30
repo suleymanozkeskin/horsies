@@ -21,9 +21,9 @@ use uuid::Uuid;
 use super::unreadable_record_tests::{
     begun, due_now, end_of, entry_of, pass_of, sent_run, PLAIN_TASK,
 };
-use crate::catalog::{AttemptEndedBy, BuiltInCode};
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use crate::test_support::LogCapture;
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
 
 const THE_REFUSAL: &str = "the row of the run is refused";
 

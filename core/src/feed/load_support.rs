@@ -19,7 +19,7 @@ use chrono::Utc;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::packed::{decode_group, FeedEventKind};
+use super::packed::decode_group;
 use super::position::FeedPosition;
 use super::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
@@ -28,7 +28,8 @@ use super::reader::{
 use super::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use super::support::{event_of, send_plain_on, write_group};
 use crate::broker::core_rows::StatementLog;
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// The writers of a load run and what each does.
 #[derive(Debug, Clone, Copy)]

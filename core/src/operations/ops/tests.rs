@@ -13,17 +13,16 @@ use std::sync::Arc;
 
 use super::*;
 use crate::broker::ops::health::HealthCheckName;
-use crate::broker::ops::list_runs::{
-    RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted,
-};
-use crate::catalog::InvalidCallCode;
+use crate::broker::ops::list_runs::{RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget};
 use crate::feed::support::send_plain;
 use crate::operations::commands::test_kit::{
     app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
 };
-use crate::refusal::CallField;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::refusal::CallField;
+use perennial_core_model::wire::forms::broker_ops_list_runs_filter::Wanted;
 
 fn reason() -> OperatorReason {
     OperatorReason::new("an ops test".to_owned()).expect("a reason")
@@ -241,7 +240,7 @@ async fn the_registered_versions_of_a_workflow_are_read_and_a_name_or_version_th
 
 #[test]
 fn the_default_decode_sample_is_a_valid_sample_of_one_hundred() {
-    use crate::broker::ops::check_live::{DecodeSample, DEFAULT_DECODE_SAMPLE};
+    use crate::live_check::findings::{DecodeSample, DEFAULT_DECODE_SAMPLE};
     assert_eq!(DEFAULT_DECODE_SAMPLE, 100);
     assert_eq!(
         DecodeSample::new(DEFAULT_DECODE_SAMPLE).map(DecodeSample::values),

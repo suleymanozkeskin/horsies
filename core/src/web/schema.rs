@@ -16,8 +16,8 @@
 use serde::Serialize;
 
 use crate::broker::migrations::expected_schema_version;
-use crate::catalog::DeployCode;
-use crate::refusal::{Refusal, RefusalKind, SubjectTarget};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::refusal::{Refusal, RefusalKind, SubjectTarget};
 
 /// What the ledger of the database says. One variant per cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

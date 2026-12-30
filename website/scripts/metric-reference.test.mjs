@@ -134,7 +134,7 @@ describe('seriesBound', () => {
 
 describe('renderPage', () => {
 	test('the page names each metric, its Prometheus name, its labels and their values', () => {
-		const page = renderPage(parsed(TWO_METRICS), 'core/src/telemetry/catalog_snapshot.txt');
+		const page = renderPage(parsed(TWO_METRICS), 'core/telemetry/src/telemetry/catalog_snapshot.txt');
 		expect(page).toContain('### perennial.task.attempts');
 		expect(page).toContain('| Prometheus name | `perennial_task_attempts_total` |');
 		expect(page).toContain('| `outcome` / `perennial.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE` |');
@@ -153,7 +153,7 @@ describe('the committed page', () => {
 	test('is the page of the committed catalog snapshot', () => {
 		const snapshot = readSnapshot(SNAPSHOT_PATH);
 		if (snapshot.kind !== 'read') throw new Error(snapshot.cause);
-		const page = renderPage(parsed(snapshot.text), 'core/src/telemetry/catalog_snapshot.txt');
+		const page = renderPage(parsed(snapshot.text), 'core/telemetry/src/telemetry/catalog_snapshot.txt');
 		expect(readFileSync(PAGE_PATH, 'utf-8')).toBe(page);
 	});
 });

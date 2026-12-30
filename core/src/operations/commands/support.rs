@@ -15,16 +15,17 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::connected::Connected;
 use crate::broker::pools::OpenPools;
-use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::{CallName, CallOrigin, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::database::defect;
-use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, NonEmptyRunIds,
-    PerennialDefect, RefusalKind, RefusalOf, RunId, RunsToReconcile,
-};
 use crate::workflow_engine::lifecycle::CommandIssuer;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, NonEmptyRunIds,
+    PerennialDefect, RefusalKind, RunId, RunsToReconcile,
+};
 
 /// The site of a command: its statements may write, and the same call again
 /// repairs a lost reply, because it acts on the state that it finds.
@@ -121,10 +122,8 @@ pub(crate) async fn no_op_time(
 }
 
 /// The argument that a page refusal names: the size, or the cursor. Pure.
-pub(crate) fn page_field(
-    error: &crate::core::history::reads::pages::PageRequestError,
-) -> CallField {
-    use crate::core::history::reads::pages::PageRequestError;
+pub(crate) fn page_field(error: &crate::history::reads::pages::PageRequestError) -> CallField {
+    use crate::history::reads::pages::PageRequestError;
     match error {
         PageRequestError::SizeOutOfRange { .. } => CallField::PageSize,
         PageRequestError::InvalidCursor(_) | PageRequestError::CursorOfAnotherList => {
@@ -139,7 +138,7 @@ mod tests {
 
     #[test]
     fn a_command_of_a_run_issues_as_a_task_run_from_an_attempt_and_as_an_operator_from_the_app() {
-        use crate::core::lifecycle::AttemptFence;
+        use perennial_core_model::core::lifecycle::AttemptFence;
         let id = uuid::Uuid::from_u128(7);
         let fence = AttemptFence::new(id, 1, 1, 1).expect("a fence");
         assert!(matches!(

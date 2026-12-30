@@ -41,13 +41,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::client::SendsAndStarts;
-use crate::core::config::worker_profile::{
-    ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
-    ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
-    TaskLimitSetting, WorkerProfile,
-};
-use crate::telemetry::worker::WorkerTelemetry;
+use crate::broker::claim_plan::ClaimPlan;
+use crate::broker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::ChildCpus;
@@ -55,17 +50,16 @@ use crate::worker::executor::placement::{
     plan_own_core, CpuPlacement, PlacementRefused, WorkerThreads,
 };
 use crate::worker::executor::protocol::{
-    AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-    DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMicros,
-    NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
-    StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
+    ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseStepConnections,
+    ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMicros, NoticeForwarding, PoolMaxSize,
+    PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild, StartHookLimit,
+    StoredValueLimitBytes, WakeUpFrame,
 };
 use crate::worker::executor::slots::board::{
     DrainClockRun, DrainingChild, OnDemandSlot, SlotChildren,
 };
 use crate::worker::executor::slots::on_demand::{OnDemandSeat, WaitingWork};
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
-use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 #[cfg(test)]
 use crate::worker::executor::slots::ChildRss;
@@ -75,20 +69,30 @@ use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
     children_failure_while_serving, dispatch_route, start_children, AttemptConfirmationRun,
     AttemptEnd, BaselineLimits, BeginOnReady, ChildLayout, ChildOfRun, ChildrenServeFailed,
-    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, ExecutionMode, FreeCapacity,
-    IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch,
-    PoolBoard, PoolService, PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig,
-    SharedSlotService, SlotPhase, Submitted, TaskLimit, WaitWithoutChild,
+    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, FreeCapacity, IsolatedPool,
+    IsolatedPoolConfig, IsolatedRunPlan, NotRunCause, PlacementWatch, PoolBoard, PoolService,
+    PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase,
+    Submitted, TaskLimit, WaitWithoutChild,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
-    ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
+    PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::HeldEndsCapacity;
-use crate::worker::served_app::ServedApp;
-use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
-use crate::worker_manifest::WorkerEndedSpans;
+use crate::worker::telemetry::WorkerTelemetry;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
+use perennial_core_model::core::config::worker_profile::{
+    ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
+    ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
+    TaskLimitSetting, WorkerProfile,
+};
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 #[cfg(test)]
 mod tests;
@@ -193,7 +197,7 @@ pub fn child_spawn_path(
     }
 }
 
-use crate::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::bounded::ClaimLimit;
 
 /// The claim budget of the worker (`B`): `max(seats + prefetch_buffer,
 /// claimed_per_worker)`, with no claimed limit as 0. One claim pass claims

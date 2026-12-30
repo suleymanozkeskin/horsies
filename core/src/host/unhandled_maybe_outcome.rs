@@ -17,10 +17,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::BuiltInCode;
-use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
-use crate::core::task::TaskError;
-use crate::workflow_engine::durable::DurableBodyResult;
+use crate::durable::DurableBodyResult;
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use perennial_core_model::core::task::TaskError;
 
 /// Which name of an [`UnhandledMaybeOutcome`] a client gave wrongly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,11 +110,11 @@ impl UnhandledMaybeOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::SeatEndCode;
-    use crate::worker::retry::{
+    use chrono::Utc;
+    use perennial_core_model::catalog::SeatEndCode;
+    use perennial_core_model::core::task::retry::{
         evaluate_retry_with_jitter, stored_retry_of, RetryDecision, RetryRejection,
     };
-    use chrono::Utc;
 
     fn outcome() -> UnhandledMaybeOutcome {
         UnhandledMaybeOutcome::new("run_step", "MaybeSent").expect("names")

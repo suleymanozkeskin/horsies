@@ -1099,7 +1099,7 @@ jobs:
 
       # The core's tests create one database per test, copied from a
       # template that each test process installs, on the server of
-      # PERENNIAL_TEST_DATABASE_URL (core/src/test_support/database.rs).
+      # PERENNIAL_TEST_DATABASE_URL (core/db/src/db_test_support/databases.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
 
@@ -1321,4 +1321,4 @@ jobs:
         run: .github/scripts/add-swap.sh
 
       - name: Test the strict codec of the core with the flag on
-        run: .github/scripts/cargo-test.sh -p perennial-core --lib --features arbitrary-precision -- core::codec
+        run: .github/scripts/cargo-test.sh -p perennial-core-model --lib --features arbitrary-precision -- core::codec

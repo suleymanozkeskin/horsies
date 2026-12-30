@@ -29,10 +29,10 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, RunKey,
     TerminalizationError,
 };
-use crate::catalog::SeatEndCode;
-use crate::core::lifecycle::{AttemptFence, ExitFacts};
-use crate::core::value_codec::{CodecRoot, ValueCodec};
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::lifecycle::{AttemptFence, ExitFacts};
+use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
 
 /// Request to finish a running attempt as succeeded (`RunEndKind::Completed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +235,7 @@ pub async fn resolve_published_value_slot(
 mod tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 

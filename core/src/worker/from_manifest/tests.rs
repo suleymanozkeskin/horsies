@@ -24,30 +24,34 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::history_reads::read_task_run_end;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ClusterSettingsDeclaration, ExecutionMode, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
-};
-use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::client::AttemptApp;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
-use crate::core::history::reads::result::TaskEndRead;
-use crate::db::CorePool;
+use crate::client_calls::attempt::AttemptApp;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::reads::detail::{DecodedValue, TaskReadOutcome};
+use crate::history::reads::result::TaskEndRead;
 use crate::test_support::LogCapture;
 use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::slots::scripted::{
-    child_answering_every_run, idle_child_recording_pid, process_ended, TestDir,
+    child_answering_every_run, idle_child_recording_pid, process_ended,
 };
-use crate::worker::executor::slots::{PoolStopReport, RunWorkflow};
-use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
-use crate::worker::retry::StoredOptions;
+use crate::worker::executor::slots::PoolStopReport;
+use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::runner_beats::FnSelfStopHook;
 use crate::worker::worker::EndsAtStop;
-pub(super) use crate::worker_manifest::tests::parsed;
-use crate::worker_manifest::tests::{manifest, named};
+use perennial_core_db::db::CorePool;
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::StoredOptions;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_model::model_test_support::worker_manifests::{manifest, named};
 
 /// The longest wait for the worker to register and open its partitions.
 pub(super) const BOOT_WAIT: Duration = Duration::from_secs(60);
@@ -144,7 +148,7 @@ pub(super) fn definitions() -> AppDefinitions {
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -152,7 +156,8 @@ pub(super) fn definitions() -> AppDefinitions {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -217,7 +222,7 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
 pub(super) async fn ended_run(
     pool: &CorePool,
     task_run_id: Uuid,
-) -> crate::core::history::reads::detail::TaskRunEndRecord {
+) -> crate::history::reads::detail::TaskRunEndRecord {
     tokio::time::timeout(END_WAIT, async {
         loop {
             let read = read_task_run_end(pool, StatementLog::Off, task_run_id, None, None, None)
@@ -542,7 +547,7 @@ async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_ref
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("worker::from_manifest::tests::span_sink_tests", "sw_");
@@ -559,17 +564,22 @@ mod span_sink_tests {
         if !OWN_PROCESS.runs_here() {
             return;
         }
-        let _captured = crate::telemetry::hierarchy::capture_into();
-        assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+        let _captured = perennial_core_telemetry::telemetry::hierarchy::capture_into();
+        assert_eq!(
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint(),
+            None
+        );
         let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
         let mut manifest =
             worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command);
-        let endpoint =
-            crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
-                .expect("an endpoint");
-        manifest.worker_ended_spans = crate::worker_manifest::WorkerEndedSpans::MakeSpans {
-            endpoint: endpoint.clone(),
-        };
+        let endpoint = perennial_core_model::client_settings::app_settings::OtlpEndpointText::new(
+            "http://127.0.0.1:1/v1/traces".to_owned(),
+        )
+        .expect("an endpoint");
+        manifest.worker_ended_spans =
+            perennial_core_model::worker_manifest::WorkerEndedSpans::MakeSpans {
+                endpoint: endpoint.clone(),
+            };
         let self_stopped = Arc::new(AtomicBool::new(false));
         let schedule = StartRetrySchedule::of_values(
             Duration::from_millis(10),
@@ -593,7 +603,7 @@ mod span_sink_tests {
             WorkerStartRefused::DatabaseStart(DatabaseStartFailed::RetriesUsed { .. })
         ));
         assert_eq!(
-            crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint().as_deref(),
             Some(endpoint.as_str())
         );
     }
@@ -643,7 +653,7 @@ fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root()
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(workflow_id),
         step_seq: Some(4),
-        tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(root_id),
         key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
@@ -652,7 +662,8 @@ fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root()
         claimed_workflow_of(&attempt),
         RunWorkflow::InWorkflow {
             workflow_id,
-            step_seq: crate::events::StepNumber::try_from(4).expect("4 is a step number"),
+            step_seq: perennial_core_model::events::StepNumber::try_from(4)
+                .expect("4 is a step number"),
             root_workflow_id: root_id,
         }
     );
@@ -667,7 +678,7 @@ fn a_claim_of_a_node_of_a_child_workflow_names_the_root_of_the_tree() {
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(child_workflow),
         step_seq: Some(1),
-        tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(root_id),
         key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
@@ -703,7 +714,9 @@ fn a_claim_with_a_workflow_run_and_no_step_number_is_a_defect() {
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: None,
-        tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
+            Uuid::from_u128(0x2222),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
@@ -727,7 +740,9 @@ fn a_claim_of_a_workflow_node_with_a_task_run_as_tree_root_is_a_defect() {
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: Some(2),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
+            42,
+        )),
         key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
@@ -741,7 +756,9 @@ fn a_claim_of_a_workflow_node_with_step_number_zero_is_a_defect() {
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: Some(0),
-        tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
+            Uuid::from_u128(0x2222),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
@@ -754,7 +771,9 @@ fn a_claim_of_a_workflow_node_with_a_negative_step_number_is_a_defect() {
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: Some(-1),
-        tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
+            Uuid::from_u128(0x2222),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
@@ -784,7 +803,7 @@ fn a_claimed_task_carries_the_chain_root_of_its_row_as_its_operation_key() {
 /// origin) reaches the claimed task and, with it, the run frame.
 #[test]
 fn a_claimed_task_carries_the_lineage_of_its_row() {
-    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
+    use perennial_core_model::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
 
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
     let lineage = AttemptLineage::new(
@@ -823,7 +842,7 @@ fn options_that_are_not_text_read_as_unreadable() {
 /// claims with no carrier.
 #[test]
 fn a_stored_trace_carrier_reaches_the_task_only_within_its_bound_and_shape() {
-    use crate::events::{RunTrace, MAX_EVENT_TRACE_CARRIER_CHARS};
+    use perennial_core_model::events::{RunTrace, MAX_EVENT_TRACE_CARRIER_CHARS};
 
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
     let trace_of = |stored: String| {
@@ -852,8 +871,8 @@ fn a_stored_trace_carrier_reaches_the_task_only_within_its_bound_and_shape() {
 /// carrier, and the log line names the task run.
 #[test]
 fn a_stored_carrier_that_is_not_an_object_of_texts_gives_no_parent_and_logs_the_task_run() {
-    use crate::events::RunTrace;
     use crate::test_support::LogCapture;
+    use perennial_core_model::events::RunTrace;
 
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
     for stored in [
@@ -955,8 +974,10 @@ fn begun_attempt() -> PreparedBegunAttempt {
         trace_id: None,
         trace_carrier: None,
         rerun_root_task_run_id: None,
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
+            42,
+        )),
         key: crate::broker::terminalization::RunKey::NotRead,
         options_id: 0,
         options_encoded: br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#.to_vec(),
@@ -1119,11 +1140,11 @@ async fn first_task_leaf_of_the_registered_class(database: &TestDatabase) -> Str
         .get(0);
     let today = chrono::NaiveDate::parse_from_str(&today_text, "%Y-%m-%d")
         .expect("parse the database date");
-    let (lower_date, _) = *crate::core::history::periods::aligned_ranges_ahead(today, 1, 2)
+    let (lower_date, _) = *crate::history::periods::aligned_ranges_ahead(today, 1, 2)
         .last()
         .expect("a coverage window");
-    crate::core::history::ddl::runtime_names::period_leaf_name(
-        crate::core::history::names::TASK_FACT_TABLES[0].table_name,
+    crate::history::ddl::runtime_names::period_leaf_name(
+        crate::history::names::TASK_FACT_TABLES[0].table_name,
         1,
         lower_date,
     )
@@ -1138,7 +1159,10 @@ async fn hold_ddl_lock(url: &str, relation: &str) -> tokio_postgres::Client {
     let got: bool = holder
         .query_one(
             "SELECT pg_try_advisory_lock($1::integer, hashtext($2::text))",
-            &[&crate::core::defaults::LOCK_NS_PARTITION_DDL, &relation],
+            &[
+                &perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL,
+                &relation,
+            ],
         )
         .await
         .expect("take the DDL lock")
@@ -1159,7 +1183,7 @@ async fn wait_for_worker_held_at_coverage(database: &TestDatabase) {
                 .query_one(
                     "SELECT count(*) FROM pg_locks \
                  WHERE locktype = 'advisory' AND NOT granted AND classid = $1::integer::oid",
-                    &[&crate::core::defaults::LOCK_NS_PARTITION_DDL],
+                    &[&perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL],
                 )
                 .await
                 .map(|row| row.get::<_, i64>(0) >= 1)
@@ -1258,7 +1282,7 @@ async fn a_worker_reports_its_first_state_only_after_its_coverage_pass() {
     use crate::broker::ops::health::{read_health, HealthReadSettings};
     use crate::broker::ops::health_facts::FeedSequencerWatch;
 
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     database
@@ -1300,7 +1324,7 @@ async fn a_worker_reports_its_first_state_only_after_its_coverage_pass() {
         .query_one(
             "SELECT pg_advisory_unlock($1::integer, hashtext($2::text))",
             &[
-                &crate::core::defaults::LOCK_NS_PARTITION_DDL,
+                &perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL,
                 &leaf.as_str(),
             ],
         )
@@ -1373,7 +1397,7 @@ async fn a_start_stopped_while_children_boot_stops_its_spawned_children() {
 /// options cache parses `task_options` once and shares the retry rule slices.
 #[test]
 fn dispatching_100_attempts_with_one_options_id_parses_task_options_once() {
-    use crate::worker::retry::{
+    use perennial_core_model::core::task::retry::{
         reset_top_level_parse_count, top_level_parse_count, StoredOptions, StoredOptionsCache,
         StoredRetry,
     };

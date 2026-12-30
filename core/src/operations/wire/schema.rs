@@ -15,11 +15,11 @@ use serde_json::Value;
 use crate::operations::wire::operation::{
     ReachedFrom, WireCallKind, WireCallerOperation, WireOperation,
 };
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{CallName, CallerOperation, CoreOperation};
-use crate::refusal::RefusalCode;
+use perennial_core_model::refusal::RefusalCode;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// Which entry of the client runs an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

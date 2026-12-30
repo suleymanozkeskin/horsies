@@ -26,9 +26,11 @@ use chrono::{DateTime, Utc};
 
 use super::day_ranges::follow_the_clock;
 use crate::broker::core_rows::{column, one_row};
-pub(crate) use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
-use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
+
 use crate::HistoryError;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement,
+};
 
 /// The comment that marks the schema `perennial` as the schema of a test
 /// runtime.
@@ -82,7 +84,7 @@ pub enum ClockError {
     },
     /// The row of the answer did not read.
     #[error("the answer of the clock statement did not read: {0}")]
-    Answer(crate::broker::core_rows::RowDecodeError),
+    Answer(perennial_core_db::db::row_decode::RowDecodeError),
 }
 
 /// The database clock of a test runtime.
@@ -135,7 +137,7 @@ impl TestClock {
     async fn read(
         &self,
         statement: &'static TypedStatement,
-        bound: crate::db::BoundStatement<'_>,
+        bound: perennial_core_db::db::BoundStatement<'_>,
     ) -> Result<DateTime<Utc>, ClockError> {
         let rows = self
             .pool

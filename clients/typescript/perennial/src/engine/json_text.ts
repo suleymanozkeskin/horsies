@@ -6,7 +6,7 @@
 // - An object with a key that JavaScript lists first (`"10"`, `"2"`) carries its key order under `KEY_ORDER`: a
 //   `number`-like key moves to the front of `Object.keys`, and a stored map keeps the order of its text.
 //
-// The reader follows the strict read rule of the core (`core/src/core/codec/strict_read.rs`): no repeated key, no
+// The reader follows the strict read rule of the core (`core/model/src/core/codec/strict_read.rs`): no repeated key, no
 // `NaN` or `Infinity`, no number outside the finite binary64 range, no lone surrogate escape, no data after the value.
 // The reader takes the depth and the integer length bounds of the core, and it reads one time from the start: a text with
 // several faults is refused for the first one in the order of the text. The reader and the writer use no recursion, so a
@@ -17,11 +17,11 @@ import { WalkWork, atOnce } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
 
 /** The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH`
- * (core/src/core/codec/strict_read.rs). */
+ * (core/model/src/core/codec/strict_read.rs). */
 export const MAX_STORED_JSON_DEPTH = 300;
 
 /** The most digits of an integer of a stored value, the sign not counted: the core `MAX_INT_DIGITS`
- * (core/src/core/codec/strict_read.rs). */
+ * (core/model/src/core/codec/strict_read.rs). */
 export const MAX_STORED_INTEGER_DIGITS = 4300;
 
 /** Whether only the engine writes this object key: the rule of a user value (core `is_engine_key`). */

@@ -14,7 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::refusal::RefusalCode;
+use perennial_core_model::refusal::RefusalCode;
 
 /// The codes of the class `TransientError`.
 pub(super) const TRANSIENT_CODES: &[RefusalCode] = &[

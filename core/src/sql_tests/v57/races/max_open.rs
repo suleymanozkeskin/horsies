@@ -29,9 +29,9 @@ use crate::broker::run_limits::{
     DEFAULT_GROW_BATCH,
 };
 use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::core::lifecycle::AttemptFence;
-use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// The waiters behind the holder in each race.
 const WAITERS: usize = 3;

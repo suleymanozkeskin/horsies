@@ -21,19 +21,8 @@ use crate::broker::outbox::{
     SignalRefusedAtApply,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
-use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-};
-use crate::db::{IsolationLevel, TypedStatement};
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands, RelayPassReport};
 use crate::workflow_engine::port_tests::support::{
@@ -43,6 +32,17 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, WorkflowStartBatch, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("held_calls_tests_checkout", "SELECT 1", &[]);
@@ -698,8 +698,8 @@ async fn a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack(
     let item = keyed_item(&h, "dur.peer", "peer-stack");
     let call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let held = hold_signal_or_start(&h, None, &call).await;
-    let report = crate::test_support::stack::block_on_with_stack(
-        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+    let report = perennial_core_db::db_test_support::stack::block_on_with_stack(
+        perennial_core_db::db_test_support::stack::HALF_RUNTIME_STACK_BYTES,
         relay(&h, None),
     );
     assert_eq!(report.applied, 1, "{report:?}");
@@ -910,7 +910,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
 /// (kind 6), a signal (kind 2) and a signal-or-start (kind 5).
 async fn write_outbox_calls(
     h: &GraphTestHarness,
-    app_pool: &crate::db::CorePool,
+    app_pool: &perennial_core_db::db::CorePool,
     codec: &RecordingCodec,
     run: Uuid,
 ) -> Vec<DeferredCallRecord> {
@@ -1048,8 +1048,10 @@ const LOCK_NS_ID_RANGE: i32 = 1_213_354_825;
 async fn fixture_with_classes_below() -> GraphTestHarness {
     let cfg = HarnessConfig::default()
         .with_workflow(durable("dur.sig").with_signal("approval", 2))
-        .with_workflow_class_below(crate::broker::registries::RetentionKind::Period { days: 7 })
-        .with_workflow_class_below(crate::broker::registries::RetentionKind::Forever)
+        .with_workflow_class_below(
+            perennial_core_model::core::declarations::RetentionKind::Period { days: 7 },
+        )
+        .with_workflow_class_below(perennial_core_model::core::declarations::RetentionKind::Forever)
         .observing_all_definitions();
     GraphTestHarness::new(cfg).await
 }

@@ -63,6 +63,8 @@ mod attempt_points_tests;
 #[cfg(test)]
 mod boot_tests;
 #[cfg(test)]
+mod cancel_policy_tests;
+#[cfg(test)]
 mod cancel_tests;
 #[cfg(test)]
 mod child_rss_tests;
@@ -135,6 +137,11 @@ mod timeout_order_tests;
 #[cfg(test)]
 mod worker_children_tests;
 
+#[cfg(test)]
+use crate::broker::claim_plan::ClaimPlan;
+#[cfg(test)]
+use crate::broker::claim_plan::ClaimRoute;
+use crate::worker::executor::protocol::RunWorkflow;
 pub use attempt_begin::{
     AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady, AttemptConfirmationRun,
 };
@@ -156,8 +163,7 @@ pub use child_exit::{
 };
 pub use dispatch::TimeoutSeen;
 pub use dispatch::{
-    AttemptEnd, AttemptLog, Claimed, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts,
-    RunWorkflow, Settlement,
+    AttemptEnd, AttemptLog, Claimed, ClaimedTask, NotRunCause, RetryFacts, Settlement,
 };
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};
@@ -165,16 +171,18 @@ pub use dispatch::{CancelEnd, TimeoutCancel};
 pub use dispatch::{CancelledEnd, ReportedEnd, RetryPlacement};
 pub use dispatch::{TerminalState, WrittenEnd};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::task::execution::ExecutionMode;
 pub(crate) use pool::watched_placement;
 pub use pool::{
     ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
-    MemoryLimit, Placed, PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
+    Placed, PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
 };
 #[cfg(test)]
-pub use route::{describe_claim_plan, unserved_classes_line, ClaimRoute};
+pub use route::{describe_claim_plan, unserved_classes_line};
 pub use route::{dispatch_route, DispatchRoute};
 #[cfg(test)]
-pub use route::{ClaimPlan, IsolatedCancelStop, IsolatedDeadline, UnservedClass};
+pub use route::{IsolatedCancelStop, IsolatedDeadline, UnservedClass};
 pub use shared::{SharedPool, SharedPoolConfig};
 #[cfg(test)]
 pub use start::{check_memory_baselines, guard_new_kind_baselines};

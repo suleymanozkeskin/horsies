@@ -40,24 +40,12 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredVerb, Keying, RunDefinition, FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::DeployCode;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, ValueErased,
-};
-use crate::db::{CorePool, IsolationLevel, PooledConnection, TypedStatement};
+use crate::history::identity::uuid7::mint_task_id;
+use crate::history::rerun::caller::OwnTransaction;
 use crate::operations::caller::runner::CallerRun;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::port_tests::support::{
@@ -69,6 +57,18 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
+};
+use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection, TypedStatement};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 
 static TEST_CHECKOUT: TypedStatement =
@@ -361,7 +361,7 @@ fn signal_to(h: &GraphTestHarness, run: Uuid) -> PreparedSignal {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             WORKFLOW.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),
@@ -685,7 +685,7 @@ fn only_a_property_of_the_value_ends_the_command() {
                 role,
                 root,
                 operation,
-                crash: crate::core::value_codec::CodecCrash::Panicked,
+                crash: perennial_core_model::core::value_codec::CodecCrash::Panicked,
             },
             None,
         ),

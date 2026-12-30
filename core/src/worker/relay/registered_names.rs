@@ -23,9 +23,9 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::call_names::{OutboxRetention, OutboxStartItem, OutboxTaskItem};
-use crate::broker::registries::{RetentionFamily, RetentionKind};
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
 
 /// The registered tasks among the names `$1`, each with its stored options and
 /// the priority of its queue. A task without a queue is not in the answer.
@@ -332,7 +332,7 @@ mod wk03_registered_names_tests {
     /// without allocating a `String` on every lookup.
     #[test]
     fn start_names_version_class_lookup_makes_zero_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut version_classes = HashMap::new();
         version_classes.insert("orders.flow".to_owned(), vec![(1, 10), (2, 20)]);

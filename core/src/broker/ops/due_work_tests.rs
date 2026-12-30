@@ -67,7 +67,7 @@ async fn the_caps_leave_some_work_for_the_seats_and_a_paused_queue_has_none() {
 
 #[tokio::test]
 async fn the_count_reads_the_claim_indexes_and_no_queue_whole() {
-    let database = crate::test_support::TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = crate::test_support::connect(database.url()).await;
     fill_attempt_queue(&client).await;
 

@@ -11,17 +11,18 @@ use super::scripted::{
     idle_child, isolated_config, isolated_init, layout, loop_blocked, read_frame, reported,
     result_frame, run_ref, send, serving, shared_async_init, shared_cancelled, shared_config,
     shared_thread_init, shell, short_of_descriptors, start_shared, start_shared_with_live,
-    submit_isolated, submit_shared, task, thread_work, ticket, tickets, until, Shown, TestDir,
+    submit_isolated, submit_shared, task, thread_work, ticket, tickets, until, Shown,
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::events::LostClaimEnd;
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{CancelledBody, LoopCulprit, CORE_STOPPED_EXIT_CODE};
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::events::LostClaimEnd;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// An isolated pool of one slot on a board that tells `watched`.
 fn watched_pool(

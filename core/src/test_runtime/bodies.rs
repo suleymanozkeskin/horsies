@@ -31,21 +31,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
-use crate::core::codec::JsonText;
-use crate::core::task::lineage::{AttemptOrigin, RerunEpoch};
-use crate::core::task::{
+use crate::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
+use crate::host::running_body::run_work::{
+    run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
+};
+use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::codec::JsonText;
+use perennial_core_model::core::task::lineage::{AttemptOrigin, RerunEpoch};
+use perennial_core_model::core::task::{
     AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
     RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
 };
-use crate::events::AttemptNumber;
-use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
-use crate::refusal::RunId;
-use crate::worker::executor::child_host::{
-    run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
-};
-use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
+use perennial_core_model::events::AttemptNumber;
+use perennial_core_model::refusal::RunId;
 
 /// What a stand-in body sees of its attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]

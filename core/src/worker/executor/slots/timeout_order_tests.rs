@@ -22,13 +22,12 @@ use super::scripted::{
     shell, start_isolated, submit_isolated, task, SPAWNER_STOP_WAIT,
 };
 use super::*;
-use crate::catalog::RunEndKind;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::{
-    BodyEnd, BodyReturnedFrame, ChildFrame, LeftoverName, LoopHoldsTasks,
-};
+use crate::worker::executor::protocol::{BodyEnd, BodyReturnedFrame, ChildFrame};
 use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
 
 // ---------------------------------------------------------------------------
 // Bounds
@@ -41,7 +40,7 @@ use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
 fn the_wait_for_the_exit_of_a_killed_child_has_the_kill_bound() {
     assert_eq!(
         CHILD_KILL_WAIT,
-        Duration::from_micros(crate::core::defaults::CHILD_KILL_WAIT_MICROS)
+        Duration::from_micros(perennial_core_model::core::defaults::CHILD_KILL_WAIT_MICROS)
     );
     assert_eq!(CHILD_KILL_WAIT, Duration::from_secs(5));
 }
@@ -52,8 +51,9 @@ fn the_wait_for_the_exit_of_a_killed_child_has_the_kill_bound() {
 fn the_leftover_backstop_is_the_longest_child_end_and_the_margin() {
     use super::isolated::{isolated_leftover_backstop, longest_leftover_end};
     use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-    use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
-    use crate::worker::executor::protocol::{CancelGraceMicros, STUCK_REPORT_DELAY};
+    use crate::worker::executor::protocol::CancelGraceMicros;
+    use perennial_core_model::core::reported_work::STUCK_REPORT_DELAY;
+    use perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS;
 
     for micros in [DEFAULT_CANCEL_GRACE_MICROS, 3_000_000, 5_000_000] {
         let grace = CancelGraceMicros::new(micros).unwrap();
@@ -75,8 +75,8 @@ fn the_leftover_backstop_is_the_longest_child_end_and_the_margin() {
 fn the_leftover_backstop_keeps_its_time() {
     use super::isolated::{isolated_leftover_backstop, longest_leftover_end};
     use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-    use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
     use crate::worker::executor::protocol::CancelGraceMicros;
+    use perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS;
 
     let default_grace = CancelGraceMicros::new(DEFAULT_CANCEL_GRACE_MICROS).unwrap();
     let one_second_grace = CancelGraceMicros::new(1_000_000).unwrap();

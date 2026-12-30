@@ -2,6 +2,7 @@ const CODE_CATALOGS
 enum CallForms
 enum EnumValues
 enum TerminalStates
+mod database_error_code
 struct CatalogMember
 struct CodeCatalog
 trait CodeEnum
@@ -11,6 +12,8 @@ use CancelCause
 use ChildProcessExitKind
 use DeadlineCause
 use DeployCode
+use ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH
+use ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD
 use EndedBy
 use EndingTaskPolicy
 use GraphBuildStage
@@ -36,4 +39,5 @@ use WorkflowOrigin
 use WorkflowRunState
 use WorkflowRunStateCode
 use WorkflowStateChangeCause
+use each_engine_written_error_code
 use engine_written_error_codes

@@ -17,7 +17,7 @@ use super::run_table::RunAnswer;
 use super::run_world::{RunSubject, RunWorld};
 use super::task_table::{EndOfBody, Stop, TaskAnswer};
 use crate::broker::claims::BeginAttemptItem;
-use crate::catalog::RunEndKind;
+use perennial_core_model::catalog::RunEndKind;
 
 /// The attempt of the step that the worker of the walk runs.
 #[derive(Debug, Clone)]

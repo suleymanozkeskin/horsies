@@ -27,13 +27,9 @@ use super::remembered_options_tests::{
     answer_of, causes_of_no_write, lost_and_repeated, lost_before_any_write, refusal_of_the_repeat,
     repeated_by_its_text, text_of_the_lost_call, PAST_THE_WINDOW_OF_AN_ID,
 };
-use crate::broker::registries::{
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
-};
-use crate::caught_future::{caught, Panicked};
-use crate::client::{ClientCore, Connected, FaultSeam};
-use crate::core::history::identity::uuid7::mint_task_id_at;
-use crate::core::task::SendOnce;
+use crate::broker::connected::Connected;
+use crate::client::ClientCore;
+use crate::history::identity::uuid7::mint_task_id_at;
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::workflow_start::fixture::GRAPH;
 use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
@@ -43,7 +39,6 @@ use crate::operations::wire::families::sends::test_support::{
 };
 use crate::operations::wire::test_support::answered;
 use crate::operations::{dispatch, CallMode, CoreOperation};
-use crate::refusal::{RefusalCode, RefusalKind, WhyUnknown};
 use crate::test_support::LogCapture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -51,6 +46,13 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
+use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::declarations::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
+};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::refusal::{RefusalCode, RefusalKind, WhyUnknown};
 
 /// The retention of the second workflow class of a harness: the class of each deploy.
 const DEPLOYED: RetentionClassDeclaration = RetentionClassDeclaration {

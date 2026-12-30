@@ -7,8 +7,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::ops::database_time::read_database_time;
-use crate::catalog::WorkflowEventKind;
-use crate::db::{CheckoutClass, IsolationLevel};
+use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -17,9 +16,11 @@ use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction}
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 use crate::workflow_engine::quarantine::detail::tests::sample_detail;
 use crate::workflow_engine::quarantine::{
-    quarantine_run_in, render_quarantine_detail, QuarantineRequest, QuarantineWrite, WakeUpFence,
+    quarantine_run_in, render_quarantine_detail, QuarantineRequest, QuarantineWrite,
 };
-use crate::workflow_engine::steps::GraphWakeUpOutcome;
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
+use perennial_core_model::catalog::WorkflowEventKind;
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 /// Starts a run of `workflow` and quarantines it from its first wake-up with
 /// the sample detail of `reason`.
@@ -45,7 +46,7 @@ async fn quarantined_run(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -185,7 +186,7 @@ async fn a_run_quarantined_while_paused_is_listed_with_its_state_and_its_stored_
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h

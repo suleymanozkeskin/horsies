@@ -17,12 +17,14 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::repeat::{
-    decode_text_form, read_deadline, read_due, read_trace, write_deadline, write_due,
-    write_len_prefixed, write_trace, BinaryReader, CheckedTextForm, TextFormError, TextFormKind,
+    read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed, write_trace,
 };
-use crate::core::history::rerun::TaskRerunRequest;
-use crate::core::SendOnce;
+use crate::history::rerun::TaskRerunRequest;
 use crate::text_forms::LostCallSubtag;
+use perennial_core_model::core::id_texts::{
+    decode_text_form, BinaryReader, CheckedTextForm, TextFormError, TextFormKind,
+};
+use perennial_core_model::core::SendOnce;
 
 /// The request of a lost task rerun, as its text form holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,15 +51,18 @@ fn write_option_uuid(buf: &mut Vec<u8>, value: Option<Uuid>) {
     }
 }
 
-fn write_option_codec_root(buf: &mut Vec<u8>, value: Option<crate::core::value_codec::CodecRoot>) {
+fn write_option_codec_root(
+    buf: &mut Vec<u8>,
+    value: Option<perennial_core_model::core::value_codec::CodecRoot>,
+) {
     match value {
         None => buf.push(0),
         Some(root) => {
             let kind: u8 = match root {
-                crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
-                crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
-                crate::core::value_codec::CodecRoot::Schedule(_) => 3,
-                crate::core::value_codec::CodecRoot::HeldCall(_) => 4,
+                perennial_core_model::core::value_codec::CodecRoot::TaskRun(_) => 1,
+                perennial_core_model::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
+                perennial_core_model::core::value_codec::CodecRoot::Schedule(_) => 3,
+                perennial_core_model::core::value_codec::CodecRoot::HeldCall(_) => 4,
             };
             buf.push(kind);
             buf.extend_from_slice(root.uuid().as_bytes());
@@ -67,21 +72,21 @@ fn write_option_codec_root(buf: &mut Vec<u8>, value: Option<crate::core::value_c
 
 fn read_option_codec_root(
     reader: &mut BinaryReader<'_>,
-) -> Result<Option<crate::core::value_codec::CodecRoot>, TextFormError> {
+) -> Result<Option<perennial_core_model::core::value_codec::CodecRoot>, TextFormError> {
     match reader.read_u8()? {
         0 => Ok(None),
-        1 => Ok(Some(crate::core::value_codec::CodecRoot::task_run(
-            reader.read_uuid()?,
-        ))),
-        2 => Ok(Some(crate::core::value_codec::CodecRoot::workflow_run(
-            reader.read_uuid()?,
-        ))),
-        3 => Ok(Some(crate::core::value_codec::CodecRoot::Schedule(
-            reader.read_uuid()?,
-        ))),
-        4 => Ok(Some(crate::core::value_codec::CodecRoot::HeldCall(
-            reader.read_uuid()?,
-        ))),
+        1 => Ok(Some(
+            perennial_core_model::core::value_codec::CodecRoot::task_run(reader.read_uuid()?),
+        )),
+        2 => Ok(Some(
+            perennial_core_model::core::value_codec::CodecRoot::workflow_run(reader.read_uuid()?),
+        )),
+        3 => Ok(Some(
+            perennial_core_model::core::value_codec::CodecRoot::Schedule(reader.read_uuid()?),
+        )),
+        4 => Ok(Some(
+            perennial_core_model::core::value_codec::CodecRoot::HeldCall(reader.read_uuid()?),
+        )),
         _ => Err(malformed("unknown codec root kind")),
     }
 }
@@ -291,8 +296,8 @@ impl OutcomeUnknownTaskRerun {
 mod tests {
     use super::*;
     use crate::broker::workflow_reads::WorkflowRunLocation;
-    use crate::core::history::enqueue::TaskSendDue;
-    use crate::core::history::rerun::{RerunKey, WorkflowRerunRequest};
+    use crate::history::enqueue::TaskSendDue;
+    use crate::history::rerun::{RerunKey, WorkflowRerunRequest};
     use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 
     #[test]
@@ -345,7 +350,7 @@ mod tests {
             definition: crate::broker::outbox::WorkflowDefinition {
                 workflow_name: "wf.rerun".to_owned(),
                 version: 1,
-                form: crate::broker::registries::WorkflowForm::Graph,
+                form: perennial_core_model::core::declarations::WorkflowForm::Graph,
             },
         };
         let encoded_wf = wf_rerun.to_text().expect("encode workflow rerun");

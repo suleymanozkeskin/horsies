@@ -10,10 +10,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::defaults::OUTPUT_CHUNK_BYTES_MAXIMUM;
-use crate::operations::list::OPERATION_SCHEMAS;
-use crate::operations::wire::shape::{ValueSlot, WireField, WireType};
-use crate::values::STORED_VALUE_MAXIMUM;
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use perennial_core_model::core::defaults::OUTPUT_CHUNK_BYTES_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::wire::shape::{ValueSlot, WireField, WireType};
 
 /// The answer shape of the operation `name`.
 fn answer_of(name: &str) -> &'static WireType {

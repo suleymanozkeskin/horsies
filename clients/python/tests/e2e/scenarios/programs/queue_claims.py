@@ -64,7 +64,7 @@ LONG_CLAIM_LEASE: Final = timedelta(minutes=10)
 worker."""
 PATIENT_SELF_STOP_AFTER: Final = timedelta(minutes=2)
 """Above the time between two full recovery passes of a worker (30 s, the default `check_interval` of
-core/src/core/config/recovery.rs) and the claim lease together. The death span is above it."""
+core/model/src/core/config/recovery.rs) and the claim lease together. The death span is above it."""
 PATIENT_SHUTDOWN_WAIT_LIMIT: Final = timedelta(seconds=2)
 """Shorter than the gate wait of `hold`: a patient worker that stops ends the held attempt soon."""
 

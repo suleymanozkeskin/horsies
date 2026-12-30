@@ -41,12 +41,6 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::SIGNAL_OR_START_TRIES;
-use crate::core::value_codec::ValueCodec;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::workflow_engine::signals::apply::{
     apply_signal_locked_in_tx, apply_signal_with_target_in_tx, probe_dedup_row,
     wait_for_replication, LockedSignalTarget, SignalApplyOutcome,
@@ -65,6 +59,12 @@ use crate::workflow_engine::start_statement::{
     apply_locked_start_items_on_tx, lock_start_items_on_tx, LockedStarts, StartLimitDisposition,
     StartLineage, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 static READ_KEY_ROW: TypedStatement = TypedStatement::new(
     "signal_or_start_read_key_row",
@@ -210,14 +210,14 @@ pub enum SignalOrStartError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::broker::core_rows::RowDecodeError> for SignalOrStartError {
-    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+impl From<perennial_core_db::db::row_decode::RowDecodeError> for SignalOrStartError {
+    fn from(error: perennial_core_db::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }
 
-impl From<crate::db::StatementFailure> for SignalOrStartError {
-    fn from(failure: crate::db::StatementFailure) -> Self {
+impl From<perennial_core_db::db::StatementFailure> for SignalOrStartError {
+    fn from(failure: perennial_core_db::db::StatementFailure) -> Self {
         Self::Broker(BrokerError::from(failure))
     }
 }
@@ -319,7 +319,7 @@ pub fn prepare_signal_or_start(
     let signal = prepare_signal(
         SignalSendRequest {
             target: new_run,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 request.start.workflow_name.clone(),
             ),
             signal_name: request.signal_name,

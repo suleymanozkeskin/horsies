@@ -104,16 +104,13 @@ use super::shared_wake_up::{
     finish_with_exit, HeldSeat, SeatWakeUp, SeatWakeUps, WakeUpFrameNotSent, WakeUpOutOfTurn,
     WakeUpReport, WakeUpStep,
 };
-use crate::broker::registries::ExecutionMode;
-use crate::events::LostClaimEnd;
-use crate::telemetry::labels::ReplaceReason;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake, WakeUpFenceKey,
 };
 use crate::worker::executor::protocol::{
-    AttemptOccupant, CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame,
-    FailureDetail, HostSeatFrame, ParentFrame, ProcessId, RssReading, RunRef, SharedResultFrame,
-    STOOD_STILL_AFTER,
+    AttemptOccupant, CancelRunCause, CancelTarget, ChildFrame, EndProgressFrame, FailureDetail,
+    HostSeatFrame, ParentFrame, ProcessId, RunRef, SharedResultFrame, STOOD_STILL_AFTER,
 };
 #[cfg(test)]
 use crate::worker::executor::supervisor::ChildExit;
@@ -122,6 +119,10 @@ use crate::worker::executor::supervisor::{
     LossCause, MailboxBound, RunFenceFacts, SendFailure,
 };
 use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit, ChildExitTrigger};
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::events::LostClaimEnd;
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 mod drain;
 pub(super) mod in_process;
@@ -2377,8 +2378,8 @@ fn warn_lost_shared_child(pid: ProcessId, held: usize, lost: &ChildLost) {
 #[cfg(test)]
 mod replace_reason_tests {
     use super::*;
-    use crate::worker::executor::protocol::DispatchNumber;
     use crate::worker::executor::supervisor::PartialFrame;
+    use perennial_core_model::core::reported_work::DispatchNumber;
 
     fn run() -> RunRef {
         RunRef {
@@ -2408,7 +2409,7 @@ mod replace_reason_tests {
         KillReason::BlockedLoop(BlockedLoop {
             holder,
             blocked_micros: 5_200_000,
-            location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
+            location: perennial_core_model::core::reported_work::BlockedWhere::cut("holder"),
         })
     }
 
@@ -2502,7 +2503,7 @@ mod replace_reason_tests {
 
         let expected_cause = Some(super::super::child_exit::BlockedLoopCause {
             blocked_micros: 5_200_000,
-            location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
+            location: perennial_core_model::core::reported_work::BlockedWhere::cut("holder"),
         });
         assert_eq!(
             culprit_and_cause(LoopHolder::Run(run())),

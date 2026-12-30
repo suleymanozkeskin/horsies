@@ -12,19 +12,19 @@
 
 use uuid::Uuid;
 
-use crate::broker::registries::WorkflowForm;
+use crate::broker::connected::Connected;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::client::Connected;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::rerun::{RerunKey, WorkflowRerunRequest};
-use crate::core::task::SendOnce;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
+use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::rerun::{RerunKey, WorkflowRerunRequest};
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::SendOnce;
 
 /// A graph workflow that tests start.
 pub(crate) const GRAPH: &str = "wf.start.graph";

@@ -10,21 +10,23 @@ use std::time::Duration;
 use super::scripted::{
     answer_of, async_work, boot, ended, layout, read_frame, run_ref, seat_end_of, send, serving,
     shared_async_init, shared_config, shell, start_shared, started_at, submit_shared, task, ticket,
-    tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::catalog::SeatEndCode;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, FailureDetail, RssReading, RunEnd, RunRef, SeatEnd,
-    SharedResultFrame,
+    ChildFrame, FailureDetail, RunEnd, RunRef, SeatEnd, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A task whose shared run frame cannot be encoded: its metadata is over
 /// the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
         ..task(number, ExecutionMode::SharedAsync)
     }
 }
@@ -106,7 +108,7 @@ fn worker_failure(run: RunRef) -> ChildFrame {
         end: SeatEnd::Finished(RunEnd::WorkerFailure(FailureDetail::cut(
             "the seat threads of the child cannot take the run",
         ))),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,

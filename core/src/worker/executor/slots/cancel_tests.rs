@@ -8,8 +8,8 @@
 //! that the slot sends.
 
 use super::scripted::{exit_of, seat_end_of};
-use crate::catalog::SeatEndCode;
 use crate::worker::probation::ChildExitTrigger;
+use perennial_core_model::catalog::SeatEndCode;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,24 +22,26 @@ use super::scripted::{
     shared_async_init, shared_cancelled, shared_config, shared_result, shared_thread_init, shell,
     start_isolated_with_live, start_shared_with_live, started_at, submit_isolated,
     submit_isolated_with_a_short_grace, submit_isolated_with_cancel_stop, submit_shared, task,
-    ticket, tickets, timeout_micros, until, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    ticket, tickets, timeout_micros, until, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     BodyClock, CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn, RunStopReport,
     RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
 };
 use super::*;
-use crate::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildKind,
-    InitFrame, LeftoverName, LoopHoldsTasks, MaxDrainTimeMicros, NoLeftWork, ProcessId, RssReading,
-    SeatEnd, SharedResultFrame,
+    CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, ChildKind, InitFrame,
+    MaxDrainTimeMicros, NoLeftWork, ProcessId, SeatEnd, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
-use crate::worker::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks, RssReading};
+use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.
@@ -534,7 +536,7 @@ async fn a_deadline_after_the_cancel_kills_with_a_cancelled_end() {
         answer_of(receiver).await,
         AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
     );
-    let last_bound = 1_000_000 + crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+    let last_bound = 1_000_000 + perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS;
     let took = sent_at.elapsed();
     assert!(took >= Duration::from_micros(last_bound), "{took:?}");
     stop_isolated(pool, spawner).await;

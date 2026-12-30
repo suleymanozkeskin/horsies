@@ -65,18 +65,21 @@ use super::dispatch::{
     AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, ReportedEnd, SecondCancelAfterSignal,
     TimeoutCancel, TimeoutSeen,
 };
-use super::pool::{MemoryLimit, TaskLimit};
+use super::pool::TaskLimit;
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
 use super::shared_stop::{BlockedLoop, DeadlineState, LoopHolder};
-use crate::events::{AttemptStart, LostClaimEnd};
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
-    HostSeatReport, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
-    RssReading, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMicros,
-    HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
+    CancelGraceMicros, CancelledBody, EndProgressFrame, FailureDetail, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, SharedWork, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::{DispatchNumber, RssReading, STUCK_REPORT_DELAY};
+use perennial_core_model::events::{AttemptStart, LostClaimEnd};
 
 /// The time past the block limit that the parent leaves for the report of a
 /// blocked loop to reach it (Python `LOOP_BLOCK_REPORT_WAIT_S`).

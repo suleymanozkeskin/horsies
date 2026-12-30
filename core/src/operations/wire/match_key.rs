@@ -14,34 +14,19 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_model::wire::forms::match_key::{NOT_TAKEN, REQUIRED};
 use serde_json::{json, Value};
 
-use crate::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
-use crate::operations::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::Text;
-use crate::operations::wire::shape::{WireField, WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::workflow_engine::signals::{MatchKeyRule, SignalMatchKey};
+use crate::workflow_engine::signals::SignalMatchKey;
+use perennial_core_model::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_model::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::scalars::Text;
+use perennial_core_model::wire::shape::{WireField, WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The text of a match key.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
-
-const NOT_TAKEN: &str = "NOT_TAKEN";
-const REQUIRED: &str = "REQUIRED";
-
-impl WireShape for MatchKeyRule {
-    const SHAPE: WireType = WireType::Choice(&[NOT_TAKEN, REQUIRED]);
-}
-
-impl ReadWire for MatchKeyRule {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match from.text()? {
-            NOT_TAKEN => Ok(Self::NotTaken),
-            REQUIRED => Ok(Self::Required),
-            _ => Err(from.shape(ShapeCause::VariantUnknown)),
-        }
-    }
-}
 
 /// The match key of one send or one wait, in the form of its declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,8 +89,8 @@ impl From<MatchKeyWire> for SignalMatchKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::InvalidCallCode;
-    use crate::operations::wire::read::ValueArea;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::wire::read::ValueArea;
 
     fn read(value: &Value) -> Result<MatchKeyWire, ReadFailure> {
         MatchKeyWire::read(&Reader::root(value, ValueArea::new(&[])))

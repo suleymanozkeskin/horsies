@@ -13,14 +13,25 @@ import tomllib
 from typing import cast
 
 _REPO = pathlib.Path(__file__).resolve().parents[4]
+# The crates of the core, from the list that the scripts of the repository read.
+_CORE_CRATES = tuple(
+    (str(crate['package']), str(crate['folder']))
+    for crate in tomllib.loads((_REPO / 'core/tests/fixtures/crates.toml').read_text(encoding='utf-8'))['crate']
+)
 _PUBLISHED_CRATE_MANIFESTS = (
-    'core/Cargo.toml',
+    *(f'{folder}/Cargo.toml' for _package, folder in _CORE_CRATES),
     'core/derive/Cargo.toml',
     'core/check-rules/Cargo.toml',
     'clients/rust/perennial/Cargo.toml',
     'clients/rust/macros/Cargo.toml',
 )
-_ENDORSED_CRATES = ('perennial-engine', 'perennial-core', 'perennial-core-derive', 'perennial-derive', 'perennial-check-rules')
+_ENDORSED_CRATES = (
+    *(package for package, _folder in _CORE_CRATES),
+    'perennial-engine',
+    'perennial-core-derive',
+    'perennial-derive',
+    'perennial-check-rules',
+)
 _NPM_MANIFESTS = ('clients/typescript/perennial/package.json', 'clients/typescript/eslint-plugin/package.json')
 _CARGO_VERSION_FIELD = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
 _LOCK_ENTRY = re.compile(r'^name = "([^"]+)"\nversion = "([^"]+)"$', re.MULTILINE)
@@ -58,13 +69,10 @@ def _disagreements() -> list[str]:
         package = _table(_toml(manifest)['package'])
         if package['version'] != {'workspace': True}:
             found[manifest] = str(package['version'])
-    for manifest, dependency in (
-        ('core/Cargo.toml', 'perennial-core-derive'),
-        ('clients/rust/perennial/Cargo.toml', 'perennial-core'),
-        ('clients/rust/perennial/Cargo.toml', 'perennial-derive'),
-    ):
-        dependencies = _table(_toml(manifest)['dependencies'])
-        found[f'{manifest} dependency {dependency}'] = str(_table(dependencies[dependency])['version'])
+    for manifest in _PUBLISHED_CRATE_MANIFESTS:
+        for dependency, wanted in _table(_toml(manifest).get('dependencies', {})).items():
+            if dependency in _ENDORSED_CRATES:
+                found[f'{manifest} dependency {dependency}'] = str(_table(wanted)['version'])
     for manifest in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.toml')):
         relative = str(manifest.relative_to(_REPO))
         if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and match[1].startswith('0.9'):

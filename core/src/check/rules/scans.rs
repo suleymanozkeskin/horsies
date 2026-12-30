@@ -14,12 +14,13 @@
 
 use super::found::Found;
 use super::DefinitionsUnderCheck;
-use crate::broker::registries::{ExecutionMode, WaitTarget};
-use crate::check::declared::{DeclaredTask, DeclaredWorkflowVersion};
 use crate::check::{
     BodyKind, CheckProblemCode, DurableBodyScan, ProblemLocation, ScannedCall, WakeUpTimeLimit,
     CHECK_INPUT_LIST_MAXIMUM,
 };
+use perennial_core_model::check_words::declared::{DeclaredTask, DeclaredWorkflowVersion};
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// Why a body does not fit the execution mode of its definition, or none when
 /// it fits. Pure.

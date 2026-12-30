@@ -25,10 +25,10 @@ FAKETIME_RC_FILENAME: Final = 'l19_faketime.rc'
 REINIT_FAKETIME_MARKER: Final = '.tier2_reinit_faketime'
 L19_SCHEDULE_INTERVAL_S: Final = 5
 ONE_DAY_S: Final = 86_400
-# core/src/core/defaults.rs LEAF_LEAD_TIME_LEAVES: the leaves that a coverage
+# core/model/src/core/defaults.rs LEAF_LEAD_TIME_LEAVES: the leaves that a coverage
 # pass keeps ahead of the current leaf of each retention class.
 LEAVES_AHEAD: Final = 3
-# core/src/core/defaults.rs LEAF_LEAD_TIME_REQUIRED_LEAVES: the health check
+# core/model/src/core/defaults.rs LEAF_LEAD_TIME_REQUIRED_LEAVES: the health check
 # FUTURE_ID_RANGES fails below this count of leaves ahead.
 LEAVES_AHEAD_REQUIRED: Final = 2
 
@@ -354,7 +354,7 @@ _SCHEDULE_SLOT_STATUS_BY_OUTCOME: Final = {1: 'COMPLETED', 2: 'FAILED', 3: 'CANC
 def schedule_slot_task_id(schedule_name: str, fire_time: datetime) -> str:
     """Deterministic schedule fire UUIDv7 for ``(schedule_name, fire_time)``. Pure.
 
-    Mirrors ``try_mint_schedule_fire_id`` in ``core/src/core/history/identity/uuid7.rs``.
+    Mirrors ``try_mint_schedule_fire_id`` in ``core/src/history/identity/uuid7.rs``.
     """
     timestamp_ms = int(fire_time.timestamp() * 1000)
     ts_bytes = struct.pack('>q', timestamp_ms)

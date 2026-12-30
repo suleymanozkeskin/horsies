@@ -17,11 +17,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::BuiltInCode;
-use crate::core::codec::JsonText;
-use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM};
-use crate::core::task::TaskError;
-use crate::workflow_engine::durable::DurableBodyResult;
+use crate::durable::DurableBodyResult;
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::codec::JsonText;
+use perennial_core_model::core::defaults::{DEFINITION_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM};
+use perennial_core_model::core::task::TaskError;
 
 /// Which name of an [`UnhandledFailedOutcome`] a client gave wrongly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,11 +254,11 @@ impl ReturnedFailedOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::SeatEndCode;
-    use crate::worker::retry::{
+    use chrono::Utc;
+    use perennial_core_model::catalog::SeatEndCode;
+    use perennial_core_model::core::task::retry::{
         evaluate_retry_with_jitter, stored_retry_of, RetryDecision, RetryRejection,
     };
-    use chrono::Utc;
 
     fn outcome() -> UnhandledFailedOutcome {
         UnhandledFailedOutcome::new("run_step", "TransientError").expect("names")
@@ -488,7 +488,7 @@ mod tests {
     /// `into_body_result` move it without re-parsing or re-copying.
     #[test]
     fn returned_failed_outcome_parses_once_and_moves_json_text_without_copy() {
-        use crate::test_support::allocator::{
+        use perennial_core_model::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
 

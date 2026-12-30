@@ -20,33 +20,34 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::core::workflow::WorkflowVersionNumber;
-use crate::events::{encode_event, AnyEvent, FeedNotice};
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskRequest,
+};
 use crate::host::{
     AppCode, AppCodeParts, DurableBody, DurableBodyFuture, DurableContextHandle, WorkflowCode,
     WorkflowCodeKey,
 };
-use crate::process_exit::ProcessExit;
-use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
-    ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
-    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
-    HostCoreState, HostCoreStop, HostCoreWatch, CHILD_MODE_ARGUMENT,
-};
-use crate::worker::executor::supervisor::ChildCommand;
-use crate::worker::from_manifest::AppCodec;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
-    DurableTaskRequest,
+    ChildLogSetup, ChildMode, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet,
+    EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreState, HostCoreStop,
+    HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
     GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::events::{encode_event, AnyEvent, FeedNotice};
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::refusal::RegisteredName;
 use std::collections::BTreeMap;
 
 pub(super) mod app_relay_bodies;
@@ -239,7 +240,8 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     record_pid(&arguments);
     fail_boot_when_flagged(&arguments);
     wait_while_boots_are_held(&arguments);
-    let _sites = crate::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
+    let _sites =
+        perennial_core_db::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {
@@ -333,7 +335,7 @@ fn test_app() -> ChildApp {
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: host_core(),
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         },
     }
 }
