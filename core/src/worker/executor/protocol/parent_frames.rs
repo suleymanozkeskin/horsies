@@ -225,7 +225,7 @@ pub struct ChildConnection {
     pub server_sessions: ServerSessions,
     /// Whether the child logs each statement that it runs, as the worker does
     /// ([`PostgresConfig::echo`]).
-    pub statement_log: StatementLog,
+    pub(crate) statement_log: StatementLog,
 }
 
 impl ChildConnection {
