@@ -232,6 +232,26 @@ rust.tests = [
 rust.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness). That the worker keeps running for 6 s: the test checks it when the log line comes."
 
 [[claim]]
+id = "behind-a-transaction-pooler"
+area = "Task Execution"
+promises = ["P12"]
+guarantee = "Behind PgBouncer in transaction mode, a worker runs a task and a graph to their results. Calls in a transaction of the application commit and roll back with it, a signal at a suspend starts the next wake-up, a database step survives the kill of its worker, and a cancel stops a running task."
+precondition = "`pooler_session_url` names a direct or session-mode URL of the same database."
+python.tests = [
+  "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results",
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction",
+  "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up",
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction",
+  "clients/python/tests/e2e/scenarios/test_ctl_04_reviews.py::test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made",
+]
+python.not_covered = "Every other feature behind a pooler."
+typescript.tests = [
+  "clients/typescript/tests/e2e/pooler_smoke_live.test.ts::a worker behind a transaction pooler with a direct session URL runs a task and a graph to their results",
+  "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction",
+]
+typescript.not_covered = "A signal at a suspend, a database step, a cancel, and every other feature behind a pooler."
+
+[[claim]]
 id = "end-write-losses"
 area = "Task Execution"
 promises = ["E3", "L5", "L2"]

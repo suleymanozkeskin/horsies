@@ -1,20 +1,20 @@
 ---
 title: Guarantees
 section: shared
-summary: The guarantees of Perennial 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
+summary: The guarantees of Perennial 0.9.1 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
 related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres, ../benchmarks]
 tags: [guarantees, proof, tests, durable functions, replay, signals, caller transaction, outbox, fault harness, preconditions]
 ---
 
 # Guarantees
 
-This page states a guarantee only when a test proves it. Each row gives the guarantee, its precondition and the name of the test. The tests are in this repository, and you can run the Python ones.
+This page states a guarantee only when a test proves it. Each row gives the guarantee, its precondition and the name of the test. The tests are in this repository, and you can run them.
 
 ## Why and When
 
 Read this page before you depend on a guarantee. Read it again before a change to your replication, failover or worker stop settings.
 
-A guarantee holds only under its precondition. The section [Proven by Core Tests](#proven-by-core-tests) has claims about the engine itself. The section [Proven by the Fault Harness](#proven-by-the-fault-harness) gives the behaviour in an outage and a failover. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
+A guarantee holds only under its precondition. The section [Proven by Core Tests](#proven-by-core-tests) has claims about the engine that all clients share. The section [Proven by the Fault Harness](#proven-by-the-fault-harness) gives the behaviour in an outage and a failover. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
 
 ## What the Guarantees Cover
 
@@ -38,20 +38,22 @@ Each row has these columns:
 - **Promise ids**: the promise ids from `spec/model/promises.toml` that the row states.
 - **Guarantee**: what Perennial claims.
 - **Precondition**: what must be true for the claim to hold.
-- **Python proof**: the status, and the Python tests that ran. The [Proof Index](#proof-index) lists them with their result.
-- **Not covered by the proof**: intended behaviour near the guarantee that the listed tests do not check. Do not depend on it.
+- **Proof**: the status for each client, and the number of its tests. The [Proof Index](#proof-index) lists the tests with their result.
+- **Not covered by the proof**: what the tests of a client do not check of the claim and of the behaviour near it. Do not depend on it.
 
 Words for the status:
 
 | Status | Meaning |
 | ------ | ------- |
-| Proven | Every listed test exists by name in this tree, ran, and passed. The column "Not covered by the proof" is empty |
-| Partly proven | Every listed test ran and passed. The column "Not covered by the proof" lists intended behaviour that no test checks |
-| Proven by scenario | The listed live-worker scenario tests (`tests/e2e/scenarios/`) assert the claim. They were not rerun for this page |
+| Proven | Every listed test of the client ran and passed. They cover the whole claim |
+| Partly proven | Every listed test of the client ran and passed. The column "Not covered by the proof" says what they do not check |
+| No proof | No test of this client is listed for the claim. Another client can have one |
+
+"Engine (all clients)" stands for tests of the core. All clients run the same core, so these tests count for each client.
 
 A claim with no test that ran and passed is not in a table. It is in [Not Proven](#not-proven).
 
-The status states the Python client only. Core tests that ran are under [Proven by Core Tests](#proven-by-core-tests). Other tests of the core, and the tests of the Rust client and of the TypeScript client, are named under [Named, Not Run](#named-not-run). They give no status.
+A program writes the tables, the Proof Index and the results from one test run. It writes nothing when a listed test did not pass, or when two results are from different commits.
 
 ## Kinds of Proof
 
@@ -179,7 +181,7 @@ The tests create and drop databases with the prefix `PERENNIAL_TEST_DATABASE_PRE
 
 ## Proof Index
 
-Each entry lists the Python tests of one row with the result of the run that this page states. A path is relative to `clients/python/`.
+Each entry lists the tests of one row, by client. A path starts at the root of the repository. A core test and a Rust test are named by their crate and their test path.
 
 <!-- evidence: proofs -->
 
@@ -468,65 +470,9 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 <!-- evidence end -->
 
-## Named, Not Run
-
-These tests exist by name in this tree. They did not run for this page, so they give no status. Run them to extend a row.
-
-### Core (`cargo test -p perennial-core`)
-
-| Area | Test | File |
-| ---- | ---- | ---- |
-| Fencing token | `a_later_attempt_of_one_task_has_a_greater_value` | `core/src/core/task/fencing.rs` |
-| Fencing token | `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` | `core/src/core/task/fencing.rs` |
-| Fencing token | `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64` | `core/src/core/task/fencing.rs` |
-| Operation key | `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain` | `core/src/core/task/fencing.rs` |
-| Operation key | `a_steps_operation_key_is_the_same_on_every_replay_and_retry` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/src/workflow_engine/durable/exactly_once_tests.rs` |
-| Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/src/workflow_engine/durable/host_contract_tests.rs` |
-| Replay | `replay_cursor_classifies_all_divergences_and_bounds` | `core/src/workflow_engine/durable/tests.rs` |
-| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/workflow_engine/durable/replay_test_op_tests.rs` |
-| Patches | `a_patch_added_after_a_runs_history_answers_false_on_its_replay` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Signals | `a_signal_to_a_paused_run_is_buffered` | `core/src/workflow_engine/durable/run_end_tests.rs` |
-| Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/src/broker/outbox.rs` |
-| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/src/broker/outbox.rs` |
-| Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/src/broker/outbox.rs` |
-| Outbox | `sweep_mark_applies_to_held_calls_only_and_not_inline_calls` | `core/src/broker/outbox.rs` |
-| Outbox | `only_the_outbox_of_a_listening_relay_notifies_at_commit` | `core/src/broker/outbox/app_outbox.rs` |
-
-### Rust Client
-
-| Area | Test | File |
-| ---- | ---- | ---- |
-| Crash | `crash_mid_body_fails_once_and_worker_stays_healthy` | `clients/rust/tests/worker/tests/child_model.rs` |
-| Durable function | `test_durable_function_signal_reply_publish_and_end_hook` | `clients/rust/tests/worker/tests/layer6_workflow_advanced.rs` |
-| Durable function | `test_durable_function_rejection_and_cancel` | `clients/rust/tests/worker/tests/layer6_workflow_advanced.rs` |
-| Graph and durable function | `test_durable_parent_runs_child_graph_success_and_failure` | `clients/rust/tests/worker/tests/layer7_subworkflows.rs` |
-
-### TypeScript Client
-
-| Area | Test title | File |
-| ---- | ---------- | ---- |
-| Durable function | `durable function: waitFirst (step vs signal vs timer), signal+reply+waitReply, publish+published+waitPublished, ChangeOf.end & ChangeOf.published` | `clients/typescript/tests/integration/durable_and_graph.test.ts` |
-| Durable function | `durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error` | `clients/typescript/tests/integration/durable_and_graph.test.ts` |
-| Caller transaction | `CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + HeldCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)` | `clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts` |
-| Live worker | `durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)` | `clients/typescript/tests/e2e/spec_programs_live.test.ts` |
-
 ## Proven by Core Tests
 
-These rows are about the engine, so they hold for the three clients. Each test runs the engine on a real PostgreSQL server. The tests of `inline-step-lost` also run a real worker with its child processes. The row `worker-stops-before-takeover` also has three rows of the [fault harness](#proven-by-the-fault-harness), which run whole workers in containers.
-
-| Condition | Value |
-| --------- | ----- |
-| Run | 2026-12-29, `cargo test -p perennial-core --lib` with the names below. All passed |
-| Commit | `d7e438b9ef` of the branch `0.9.1` |
-| Servers | PostgreSQL 18.7 on Linux x86_64 |
-| Compiler | rustc 1.100.1 |
-| Fault rows | `L21`, `L25-past-bound` and `L49-past-span` on the same commit and day: Python workers, `self_stop_after` 150 s (the default is 120 s). All `GREEN` |
+These rows are about the engine, so they hold for all clients. Each test runs the engine on a real PostgreSQL server. The tests of `inline-step-lost` also run a real worker with its child processes. The row `worker-stops-before-takeover` also has rows of the [fault harness](#proven-by-the-fault-harness), which run whole workers in containers.
 
 <!-- evidence: claims Engine -->
 
@@ -538,51 +484,14 @@ These rows are about the engine, so they hold for the three clients. Each test r
 
 <!-- evidence end -->
 
-The tests of `inline-step-lost` are in `core/src/worker/from_manifest/loss_tests.rs`:
-
-- `an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss`
-- `an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once`
-- `an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown`
-- `an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown`
-
-The tests of `late-write-refused` are below `core/src/`:
-
-- `broker/end_kind_tests.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
-- `broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
-- `sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
-- `workflow_engine/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
-- `workflow_engine/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
-- `sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
-
-The tests of `worker-stops-before-takeover` are below `core/src/worker/`:
-
-- `liveness/tests.rs`: `watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy`
-- `from_manifest/death_span_tests.rs`: `the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals` and `a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval`
-
-In the three fault rows the database is away for longer than the worker can wait. Each worker had to stop between 119 s and 152.75 s after the start of the outage:
-
-| Row | Fault | Workers stopped after | Then |
-| --- | ----- | --------------------- | ---- |
-| `L21` | The database refuses connections | 147.1 s | No other worker recovered an attempt before the stop |
-| `L25-past-bound` | The primary is killed and its synchronous standby is promoted, with an outage of 160.0 s | 132.0 s | Recovery ended the 2 attempts after the stop and after the failover |
-| `L49-past-span` | A failover under load, with an outage of 182.9 s | 147.7 s to 148.4 s, 4 workers | Recovery ended all 32 attempts, and each task had one attempt |
-
 ## Proven by the Fault Harness
 
-A row of the harness puts a fault into real processes, shows that the fault happened, and then checks the result. These results are from one run.
+A row of the harness puts a fault into real processes, shows that the fault happened, and then checks the result. [What Ran for This Page](#what-ran-for-this-page) names the run and the commit.
 
-| Condition | Value |
-| --------- | ----- |
-| Run | CI run [52396623062](https://github.com/suleymanozkeskin/perennial/actions/runs/52396623062), 2026-12-28 |
-| Commit | `a7aeeb1440`. The folders `core/src` and `faults` are the same as in the tag `v0.9.0`. Some files of the client packages differ |
-| Servers | PostgreSQL 18; PgBouncer 1.24.1 in transaction mode, where a row names it |
-| Settings | `self_stop_after` 150 s (the default is 120 s) and an outage tolerance of 60 s and 256 MiB. The harness calls this profile `default-bounds` |
-| Client | Python. The kill of a worker during an end write also ran with Rust and TypeScript workers |
-| Result | 99 rows: 96 `GREEN`, 3 `AMBER`, 0 `RED` |
-
-`AMBER` means that the row holds with a limit that the documentation states. The three rows are `L2`, `L37-rust-L2` and `L37-ts-L2`: a worker that is killed during an end write loses the result, and the attempt ends as lost with its worker.
-
-The numbers in the table are the values of this run. They are no bounds for other settings.
+- The rows run Python workers, except where a line names another client.
+- A row counts only with the settings that the harness calls `default-bounds`: `self_stop_after` is 150 s (the default is 120 s), and a worker holds results through an outage of 60 s and up to 256 MiB.
+- `AMBER` means that the row holds with a limit that the documentation states. A worker that is killed during an end write loses the result, and the attempt ends as lost with its worker.
+- The numbers in a line belong to the test. They are no bounds for other settings.
 
 ### A Loss of the Database During an End Write
 
@@ -637,14 +546,14 @@ Each row used a direct session URL for the work that needs a session.
 
 ## Not Proven
 
-Each item is the intended behaviour. No test that ran for this page checks it. A named test (core, Rust or TypeScript) exists for some items. It did not run.
+Each item is the intended behaviour. No test of this page checks it.
 
-- **Every client feature behind a transaction pooler.** The rows above run tasks. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` runs a task and a graph. It is skipped unless `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler, and it did not run for this page.
-- **A signal at the moment of a suspend.** The signal is not lost and not used twice. Core tests race the two writes in both orders, for example `a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds` in `core/src/sql_tests/v57/races/suspend.rs`: not run for this page. The live-worker scenario tests send signals around the suspend, not into the suspend commit.
-- **More losses during one end write.** No row cuts the connection again while the worker repeats the write, kills the PostgreSQL server at that moment, or cuts the database from the worker that recovers the attempt.
-- **A signal across a failover.** The rows above check sends, keyed sends, task ends and steps of a graph.
-- **Two primaries.** No row lets the old primary accept connections after its standby was promoted. In `L26` it is paused.
-- **The fencing token across a rerun.** The token of a rerun is greater than every attempt before it. Core tests `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` and `the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain`: not run. The live rerun scenarios do not read the token of a rerun.
+- **Every client feature behind a transaction pooler.** The row `behind-a-transaction-pooler` names the features that a test covers. The other features have no test through a pooler.
+- **A machine that loses its power or is suspended.** The tests kill and freeze processes and containers, not machines.
+- **A rolling deploy under load.** No test replaces the workers of a fleet one by one while work arrives.
+- **Behaviour at a large scale.** No test of this page saturates a server with load.
+
+The column "Not covered by the proof" lists what is missing near each claim.
 
 ## The Fault Harness
 
@@ -656,19 +565,14 @@ The directory `faults/` holds a Docker harness. It injects a kill, a pause, a ne
 
 <!-- evidence end -->
 
-In this tree:
-
-- Every `pytest` entry names a test file and function that exist.
-- Every `cargo` entry names a test function that a file of `core/` or `clients/rust/` defines.
-
-A verdict of a fault row is a proof only for the code and the settings that the row ran against. Do not read an entry of the manifest as a proof: only the rows under [Proven by the Fault Harness](#proven-by-the-fault-harness) have a result on this page.
+A verdict of a fault row is a proof only for the code and the settings that the row ran against. Do not read an entry of the manifest as a proof: only the tests of the [Proof Index](#proof-index) and the rows under [Proven by the Fault Harness](#proven-by-the-fault-harness) have a result on this page.
 
 ## Stated Limits
 
 - **A repeated effect after a lost attempt.** A body that ran when its worker was lost can run again, on another worker, when its retry policy retries a lost attempt. A write of the body to another system happens again. Use the [fencing token and the operation key](/perennial/concepts/fencing-token/). Proof: `attempt-lost-with-worker`.
 - **A side effect outside a recorded call.** A durable function runs again from its first line on each turn. A helper that has a side effect and does not go through a recorded call repeats on each replay. Put the effect in a step. No test runs this case.
 - **A step that an outside system saw.** A step that loses its claim stops at its next recorded call. An effect between the last record and the stop can repeat once. The operation key of the step lets the outside system drop the repeat. No test runs this case.
-- **A send with an unknown outcome.** `MaybeSent` and `MaybeKeyedSent` mean that the send may have committed. A keyed send (`MaybeKeyedSent`) is repaired by the same call again or by `app.repeat(maybe)`. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/perennial/quick-start/getting-started/). No test of this page runs a lost reply.
+- **A send with an unknown outcome.** `MaybeSent` and `MaybeKeyedSent` mean that the send may have committed. A keyed send (`MaybeKeyedSent`) is repaired by the same call again or by `app.repeat(maybe)`. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/perennial/quick-start/getting-started/). The fault row `L28-peered` gives `MaybeSent`. No test of this page repeats such a send.
 - **What joins your transaction.** A plain send commits alone. A send, a start or a rerun with no key in your transaction joins it when the Perennial tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed call and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`; the outbox, unkeyed and held cases are in `outbox-relay`, `unkeyed-send-in-transaction` and `keyed-send-start-signal-in-transaction`.
 - **A guarantee that reads a record.** It holds only while the record exists. A key replays only inside its keep window.
 
@@ -680,4 +584,4 @@ A verdict of a fault row is a proof only for the code and the settings that the 
 
 **Don't read a test-runtime proof as a live-worker proof.** A test-runtime test has no worker process and no real kill.
 
-**Don't read a named test as a proof.** A test that did not run for this page gives no status.
+**Don't read the proof of one client as a proof of another.** Only the tests of the engine count for all clients.
