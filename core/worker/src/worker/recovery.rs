@@ -23,6 +23,7 @@ use crate::worker::relay::{
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::{
     END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
 };
@@ -502,6 +503,7 @@ impl TaskEndDeadWorkerReleaser {
     /// many it ended. An entry that another actor ended meanwhile is passed by.
     ///
     /// Errors: [`BrokerError`] of a read or a batch; the batches before it stay.
+    #[compiled_once]
     pub(crate) async fn end_lost_attempts(
         &self,
         pool: &CorePool,

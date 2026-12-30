@@ -26,6 +26,7 @@ use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     CorePool, ParameterType, StatementFailure, Transience, TypedStatement,
 };
+use perennial_core_model::compiled_once::compiled_once;
 
 #[cfg(test)]
 mod tests;
@@ -211,6 +212,7 @@ pub(crate) static RESET_INSTALLATION: TypedStatement = TypedStatement::new(
 /// Errors: [`InstallationQueryFailure::Statement`] for every other failed
 /// statement, [`InstallationQueryFailure::RowUndecodable`] for a column that
 /// does not decode.
+#[compiled_once]
 pub async fn read_installation_on(
     pool: &CorePool,
 ) -> Result<RecordedInstallation, InstallationQueryFailure> {

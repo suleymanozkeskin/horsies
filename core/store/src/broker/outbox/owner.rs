@@ -25,6 +25,7 @@ use crate::broker::core_rows::{checkout_batch, column, query_on, read_on, Statem
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{read_installation_on, InstallationId, RecordedInstallation};
 use perennial_core_db::db::CorePool;
+use perennial_core_model::compiled_once::compiled_once;
 
 /// Which installation an outbox table belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub enum OutboxOwner {
 /// Reads the owner of `outbox` on `app_pool`.
 ///
 /// Errors: [`OutboxError::Broker`] for a failed read.
+#[compiled_once]
 pub async fn read_outbox_owner(
     app_pool: &CorePool,
     outbox: &AppOutbox,

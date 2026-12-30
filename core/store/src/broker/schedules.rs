@@ -61,6 +61,7 @@ use perennial_core_db::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection, SqlScript,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::SchedulePattern;
 use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
 use perennial_core_model::core::defaults::{
@@ -3614,6 +3615,7 @@ struct ExistingFireRun {
 }
 
 /// The retention classes of `family` (task or workflow runs), ascending.
+#[compiled_once]
 async fn load_family_retention_classes_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3672,6 +3674,7 @@ async fn load_family_retention_classes_in_tx(
 /// `perennial_workflow_runs_<leaf>`) across its retention classes (current class
 /// first) using leaf-named PK queries (`(id, retention_class_id)`) guarded by a
 /// `SAVEPOINT` for `42P01` safety.
+#[compiled_once]
 async fn probe_existing_fire_run_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
