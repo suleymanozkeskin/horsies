@@ -561,8 +561,12 @@ fn growth_of(kind: TaskChild, sessions: &ServerSessions) -> Growth {
                 free_size: shared_async_connections_opened_at_once(seats).into(),
                 rule: NeedRule {
                     interval: SHARED_ASYNC_POOL_INTERVAL,
-                    grows_above: IntervalShare { parts: SHARED_ASYNC_POOL_GROW_SHARE_PARTS },
-                    shrinks_below: IntervalShare { parts: SHARED_ASYNC_POOL_SHRINK_SHARE_PARTS },
+                    grows_above: IntervalShare {
+                        parts: SHARED_ASYNC_POOL_GROW_SHARE_PARTS,
+                    },
+                    shrinks_below: IntervalShare {
+                        parts: SHARED_ASYNC_POOL_SHRINK_SHARE_PARTS,
+                    },
                     intervals_before_shrink: SHARED_ASYNC_POOL_INTERVALS_BEFORE_SHRINK,
                 },
             }

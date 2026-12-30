@@ -176,8 +176,12 @@ async fn assert_no_free_place(pool: &CorePool) {
 async fn a_waiting_commit_holds_its_place_in_a_pool_that_grows_by_need() {
     let rule = NeedRule {
         interval: Duration::from_millis(400),
-        grows_above: IntervalShare { parts: NonZeroU32::new(2).expect("above 0") },
-        shrinks_below: IntervalShare { parts: NonZeroU32::new(8).expect("above 0") },
+        grows_above: IntervalShare {
+            parts: NonZeroU32::new(2).expect("above 0"),
+        },
+        shrinks_below: IntervalShare {
+            parts: NonZeroU32::new(8).expect("above 0"),
+        },
         intervals_before_shrink: NonZeroU32::MAX,
     };
     let held = HeldCommits::new().await;

@@ -17,8 +17,12 @@ use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 /// less than 25 ms in which every place was held.
 const RULE: NeedRule = NeedRule {
     interval: Duration::from_millis(100),
-    grows_above: IntervalShare { parts: NonZeroU32::new(2).expect("above 0") },
-    shrinks_below: IntervalShare { parts: NonZeroU32::new(4).expect("above 0") },
+    grows_above: IntervalShare {
+        parts: NonZeroU32::new(2).expect("above 0"),
+    },
+    shrinks_below: IntervalShare {
+        parts: NonZeroU32::new(4).expect("above 0"),
+    },
     intervals_before_shrink: NonZeroU32::new(2).expect("above 0"),
 };
 
