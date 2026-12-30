@@ -472,7 +472,7 @@ core/model/src/core/defaults.rs	RELAY_BATCH	usize	64	no
 core/model/src/core/defaults.rs	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
 core/model/src/core/defaults.rs	SIGNAL_OR_START_TRIES	u32	8	no
 core/model/src/core/defaults.rs	STOP_STEPS_MAXIMUM	usize	1_000	no
-core/model/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	268_435_456	no
+core/model/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	267_386_880	no
 core/model/src/core/defaults.rs	STORED_VALUE_WRAPPER_MARGIN	u64	1_048_576	no
 core/model/src/core/defaults.rs	TARGETS_CONFIRMED_AT_ONCE	usize	1_000	no
 core/model/src/core/defaults.rs	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
