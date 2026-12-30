@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
+use crate::broker::terminalization::stored_error_message;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -121,6 +122,19 @@ pub const STEP_VALUE_COLUMNS: &str = "s.kind AS value_step_kind, s.state AS valu
      coalesce(s.outcome_error_code_id, e.error_code_id) AS value_error_code_id, \
      vc.code AS value_error_code";
 
+/// The columns that [`StepValueRead::of_step_row`] reads, from a step row `s` and the error
+/// code `vc` of its `outcome_error_code_id`.
+pub const STEP_ROW_VALUE_COLUMNS: &str = "s.envelope AS value_envelope, \
+     s.outcome_signal_seq AS value_signal_seq, \
+     s.outcome_error_code_id AS value_error_code_id, vc.code AS value_error_code";
+
+/// The columns that [`StepValueRead::of_end_row`] reads, from an end row `e` and the error
+/// code `vc` of its `error_code_id`.
+pub const END_ROW_VALUE_COLUMNS: &str = "e.outcome AS value_end_outcome, \
+     e.result AS value_result, e.error_message AS value_error_message, \
+     e.error_data AS value_error_data, e.error_code_id AS value_error_code_id, \
+     vc.code AS value_error_code";
+
 /// The joins from the step row `s` to the parts of its value: the end row `e` of
 /// `ends_leaf`, and the error code `vc`.
 ///
@@ -178,7 +192,6 @@ impl StoredStepValue<'_> {
             Self::Succeeded(result) => HeldStepValue::Succeeded(result.to_vec().into()),
             Self::TookSignal { signal_seq } => HeldStepValue::TookSignal { signal_seq },
             Self::Failed(error) => HeldStepValue::Failed(HeldStepError {
-                error_code_id: error.error_code_id,
                 code: error.code.into_owned(),
                 message: error.message.map(Cow::into_owned),
                 data: error.data.map(|data| data.into_owned().into()),
@@ -202,10 +215,21 @@ pub enum HeldStepValue {
 /// The error of a step that a turn keeps in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldStepError {
-    pub error_code_id: i32,
     pub code: String,
     pub message: Option<String>,
     pub data: Option<SharedBytes>,
+}
+
+impl HeldStepError {
+    /// The error that a turn writes now, as a later read of its row gives it: the
+    /// message has its stored form ([`stored_error_message`]). `data` is as stored.
+    pub fn as_stored(code: &str, message: Option<&str>, data: Option<Vec<u8>>) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.map(stored_error_message),
+            data: data.map(SharedBytes::new),
+        }
+    }
 }
 
 /// Stored bytes with several holders. A clone copies no byte.
@@ -249,10 +273,33 @@ impl<'row> StepValueRead<'row> {
             .ok_or_else(|| shape(statement, format!("unknown workflow step kind {kind_code}")))?;
         match StepValueHome::of(kind, read(row, statement, "value_task_run_id")?) {
             StepValueHome::OnTheEndRow { task_run_id } => {
-                value_of_the_end_row(row, statement, task_run_id)
+                match read::<Option<i16>>(row, statement, "value_end_outcome")? {
+                    Some(_) => Self::of_end_row(row, statement, task_run_id),
+                    None => without_an_end_row(row, statement, task_run_id),
+                }
             }
-            StepValueHome::OnTheStepRow => value_of_the_step_row(row, statement),
+            StepValueHome::OnTheStepRow => Self::of_step_row(row, statement),
         }
+    }
+
+    /// Reads the value from `row` of `statement`, the end row of `task_run_id`, which is
+    /// the work of a step. The statement selects [`END_ROW_VALUE_COLUMNS`].
+    ///
+    /// Errors: as [`Self::of_row`].
+    pub fn of_end_row(
+        row: &'row Row,
+        statement: &'static str,
+        task_run_id: Uuid,
+    ) -> Result<Self, BrokerError> {
+        value_of_the_end_row(row, statement, task_run_id)
+    }
+
+    /// Reads the value from `row` of `statement`, a step row that is the home of its value.
+    /// The statement selects [`STEP_ROW_VALUE_COLUMNS`].
+    ///
+    /// Errors: as [`Self::of_row`].
+    pub fn of_step_row(row: &'row Row, statement: &'static str) -> Result<Self, BrokerError> {
+        value_of_the_step_row(row, statement)
     }
 }
 
@@ -261,9 +308,7 @@ fn value_of_the_end_row<'row>(
     statement: &'static str,
     task_run_id: Uuid,
 ) -> Result<StepValueRead<'row>, BrokerError> {
-    let Some(outcome_code) = read::<Option<i16>>(row, statement, "value_end_outcome")? else {
-        return without_an_end_row(row, statement, task_run_id);
-    };
+    let outcome_code: i16 = read(row, statement, "value_end_outcome")?;
     let outcome = RunEndKind::from_db_code(outcome_code).ok_or_else(|| {
         shape(
             statement,

@@ -148,6 +148,7 @@ use perennial_core_store::broker::core_rows::{
     StatementLog,
 };
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::HeldStepError;
 use perennial_core_store::broker::terminalization::{
     end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx,
     end_direct_step_task_with_writes_unnamed_in_tx, DirectStepTaskEnd, EndBatchTime,
@@ -437,7 +438,8 @@ pub enum InlineStepOutcome {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
-        stored_envelope: Vec<u8>,
+        /// The same error as its stored row gives it.
+        stored_error: HeldStepError,
         seat_end: SeatEndCode,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
@@ -449,7 +451,8 @@ pub enum InlineStepOutcome {
         task_run_id: Uuid,
         ended_at: DateTime<Utc>,
         ended_rank: Option<i32>,
-        stored_envelope: Option<Vec<u8>>,
+        /// The error of the step when it ended; none when a retry follows.
+        stored_error: Option<HeldStepError>,
         retry_scheduled: bool,
     },
     /// Attempt failed and scheduled a retry on a later wake-up.
@@ -1435,10 +1438,7 @@ async fn write_attempt_end(
                 InlineFailureWrite::Ended {
                     ended_at,
                     ended_rank,
-                } => {
-                    let envelope = stored_error.unwrap_or_else(|| failure.envelope());
-                    begun.failed(failure, envelope, ended_at, ended_rank)
-                }
+                } => begun.failed(failure, ended_at, ended_rank),
                 InlineFailureWrite::Retried {
                     ended_at,
                     next_attempt,
@@ -2740,24 +2740,30 @@ impl BegunInlineAttempt<'_> {
         }
     }
 
-    /// The step that ended with `failure` and its already-encoded
-    /// `stored_envelope`, taking ownership without copying. Pure.
+    /// The step that ended with `failure`, taking ownership of the values. Copies the
+    /// error code and the message, which the outcome holds twice. Pure.
     fn failed(
         &self,
         failure: InlineFailure,
-        stored_envelope: Vec<u8>,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
     ) -> InlineStepOutcome {
         let step_seq = self.req.step_seq;
         let task_run_id = self.task_run_id;
+        let (plain_data, stored_data) = match failure.error_data {
+            Some(data) => (Some(data.plain), Some(data.stored)),
+            None => (None, None),
+        };
+        let message = failure.error_message.as_deref();
+        let stored_error =
+            HeldStepError::as_stored(failure.error_code.as_str(), message, stored_data);
         match failure.cause {
             InlineFailureCause::WakeUpStopped => InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
                 task_run_id,
                 ended_at,
                 ended_rank: Some(ended_rank),
-                stored_envelope: Some(stored_envelope),
+                stored_error: Some(stored_error),
                 retry_scheduled: false,
             },
             InlineFailureCause::BodyEnded | InlineFailureCause::AttemptTimeout => {
@@ -2766,8 +2772,8 @@ impl BegunInlineAttempt<'_> {
                     task_run_id,
                     error_code: failure.error_code.to_string(),
                     error_message: failure.error_message,
-                    error_data: failure.error_data.map(|data| data.plain),
-                    stored_envelope,
+                    error_data: plain_data,
+                    stored_error,
                     seat_end: failure.cause.seat_end(),
                     ended_at,
                     ended_rank,
@@ -2793,7 +2799,7 @@ impl BegunInlineAttempt<'_> {
                 task_run_id,
                 ended_at,
                 ended_rank: None,
-                stored_envelope: None,
+                stored_error: None,
                 retry_scheduled: true,
             },
             InlineFailureCause::BodyEnded | InlineFailureCause::AttemptTimeout => {
@@ -5062,7 +5068,7 @@ mod zero_copy_end_tests {
     }
 
     #[test]
-    fn inline_failed_moves_failure_and_reuses_single_envelope_without_copy() {
+    fn inline_failed_moves_the_failure_and_copies_only_its_code_and_message() {
         let req = sample_request();
         let begun = sample_begun(&req, StepAtCall::New);
         let failure = InlineFailure {
@@ -5075,32 +5081,30 @@ mod zero_copy_end_tests {
             }),
             after: AfterFailure::EndStep,
         };
-        let envelope = failure.envelope();
-        let envelope_ptr = envelope.as_ptr();
+        let stored_ptr = failure.error_data.as_ref().expect("data").stored.as_ptr();
         let msg_ptr = failure.error_message.as_ref().expect("msg").as_ptr();
         let plain_ptr = failure.error_data.as_ref().expect("data").plain.as_ptr();
 
         let before = alloc_count_of_this_thread();
-        let outcome = begun.failed(failure, envelope, req.wake_up_claimed_at, 12);
+        let outcome = begun.failed(failure, req.wake_up_claimed_at, 12);
         let allocs = alloc_count_of_this_thread() - before;
 
-        assert!(
-            allocs <= 1,
-            "begun.failed must not re-encode the envelope or clone message/error_data (allocs={allocs})"
-        );
+        // The code twice, the stored message (its text, then its bound), and the holder
+        // of the shared data.
+        assert!(allocs <= 5, "begun.failed copies more than the code and the message ({allocs})");
         match outcome {
             InlineStepOutcome::Failed {
                 error_code,
                 error_message,
                 error_data,
-                stored_envelope,
+                stored_error,
                 ended_rank,
                 ..
             } => {
                 assert_eq!(error_code, "BOOM");
                 assert_eq!(error_message.as_deref().expect("msg").as_ptr(), msg_ptr);
                 assert_eq!(error_data.as_deref().expect("data").as_ptr(), plain_ptr);
-                assert_eq!(stored_envelope.as_ptr(), envelope_ptr);
+                assert_eq!(stored_error.data.expect("data").as_ptr(), stored_ptr);
                 assert_eq!(ended_rank, 12);
             }
             other => panic!("expected Failed, got {other:?}"),

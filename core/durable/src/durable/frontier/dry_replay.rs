@@ -30,8 +30,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::segment_values::{load_segment_values_in, SegmentSteps};
 use super::{
-    durable_run_input, load_active_segment_outcomes_in, load_active_segment_steps_in,
+    durable_run_input, load_active_segment_steps_in,
     load_durable_run_row_in, DurableContext, DurableRunInput, LeafNames, VersionMeta,
     LOAD_VERSION_META,
 };
@@ -342,7 +343,7 @@ type Journal = (
     super::DurableRunWithInput,
     VersionMeta,
     Vec<super::RecordedStepRow>,
-    Vec<super::RecordedStepOutcomeRow>,
+    Vec<super::RecordedStepValue>,
     CancelledCauses,
     usize,
 );
@@ -411,15 +412,12 @@ async fn read_journal(
         return Ok(None);
     };
     loaded.run = loaded.run.with_the_counters_of_now(&steps);
-    let load = load_active_segment_outcomes_in(
-        tx,
-        log,
-        leaves,
-        run.workflow_run_id,
-        run.retention_class_id,
-        loaded.run.segment_first_seq,
-        deadline,
-    );
+    let segment = SegmentSteps {
+        run,
+        after_seq: loaded.run.segment_first_seq,
+        steps: &steps,
+    };
+    let load = load_segment_values_in(tx, log, leaves, &segment, deadline);
     let LeafAnswer::Answered(outcomes) = load.await? else {
         return Ok(None);
     };

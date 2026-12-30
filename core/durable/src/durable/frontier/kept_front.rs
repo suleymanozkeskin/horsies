@@ -27,7 +27,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::durable::replay::{RecordedStepOutcomeRow, RecordedStepRow, SharedBytes};
+use crate::durable::replay::{RecordedStepRow, RecordedStepValue, SharedBytes};
 
 /// The ended front that the turns of one wake-up share. A new one is empty.
 #[derive(Debug, Clone, Default)]
@@ -52,7 +52,7 @@ struct EndedFront {
     /// The last step of the front; [`Self::segment_first_seq`] when it is empty.
     through: i32,
     steps: Vec<RecordedStepRow>,
-    outcomes: Vec<RecordedStepOutcomeRow>,
+    outcomes: Vec<RecordedStepValue>,
 }
 
 impl EndedFront {
@@ -103,8 +103,8 @@ impl KeptFront {
     pub(super) fn outcomes_with(
         &self,
         segment_first_seq: i32,
-        later: Vec<RecordedStepOutcomeRow>,
-    ) -> Vec<RecordedStepOutcomeRow> {
+        later: Vec<RecordedStepValue>,
+    ) -> Vec<RecordedStepValue> {
         let front = self.lock();
         match front.is_of(segment_first_seq) {
             true => front.outcomes.iter().cloned().chain(later).collect(),
@@ -120,7 +120,7 @@ impl KeptFront {
         segment_first_seq: i32,
         through: i32,
         steps: &[RecordedStepRow],
-        outcomes: &[RecordedStepOutcomeRow],
+        outcomes: &[RecordedStepValue],
     ) {
         let mut front = self.lock();
         if !front.is_of(segment_first_seq) {
@@ -191,14 +191,10 @@ mod tests {
         }
     }
 
-    fn outcome(step_seq: i32) -> RecordedStepOutcomeRow {
-        RecordedStepOutcomeRow {
+    fn outcome(step_seq: i32) -> RecordedStepValue {
+        RecordedStepValue {
             step_seq,
-            outcome_kind: 1,
-            error_code_id: None,
-            error_code: None,
-            envelope: Some(step_seq.to_be_bytes().to_vec().into()),
-            signal: None,
+            value: crate::durable::replay::RecordedValue::Succeeded(step_seq.to_be_bytes().to_vec().into()),
         }
     }
 
@@ -252,7 +248,7 @@ mod tests {
     fn linger_turns_share_outcome_envelopes_and_signals_without_copying() {
         use chrono::{DateTime, Utc};
 
-        use crate::durable::replay::{OutcomeSignal, StoredSignal};
+        use crate::durable::replay::{OutcomeSignal, RecordedValue, StoredSignal};
 
         let kept = KeptFront::default();
         let mut steps = Vec::with_capacity(51);
@@ -263,13 +259,9 @@ mod tests {
             let payload = vec![u8::try_from(seq).expect("seq fits u8"); 64 * 1024];
             let shared = crate::durable::replay::SharedBytes::new(payload);
             expected_ptrs.push(shared.as_ptr());
-            outcomes.push(RecordedStepOutcomeRow {
+            outcomes.push(RecordedStepValue {
                 step_seq: seq,
-                outcome_kind: 1,
-                error_code_id: None,
-                error_code: None,
-                envelope: Some(shared),
-                signal: None,
+                value: RecordedValue::Succeeded(shared),
             });
         }
         let signal = Arc::new(StoredSignal {
@@ -283,13 +275,9 @@ mod tests {
         });
         let expected_signal_ptr = signal.payload.as_ptr();
         steps.push(step(51, ENDED));
-        outcomes.push(RecordedStepOutcomeRow {
+        outcomes.push(RecordedStepValue {
             step_seq: 51,
-            outcome_kind: 1,
-            error_code_id: None,
-            error_code: None,
-            envelope: None,
-            signal: Some(OutcomeSignal::Read(signal)),
+            value: RecordedValue::TookSignal(OutcomeSignal::Read(signal)),
         });
 
         kept.keep(0, 51, &steps, &outcomes);
@@ -297,10 +285,14 @@ mod tests {
             let replayed = kept.outcomes_with(0, Vec::new());
             assert_eq!(replayed.len(), 51);
             for (index, expected_ptr) in expected_ptrs.iter().enumerate() {
-                let env = replayed[index].envelope.as_ref().expect("outcome envelope");
-                assert_eq!(env.as_ptr(), *expected_ptr);
+                let RecordedValue::Succeeded(ref stored) = replayed[index].value else {
+                    panic!("expected a result");
+                };
+                assert_eq!(stored.as_ptr(), *expected_ptr);
             }
-            let Some(OutcomeSignal::Read(ref replayed_signal)) = replayed[50].signal else {
+            let RecordedValue::TookSignal(OutcomeSignal::Read(ref replayed_signal)) =
+                replayed[50].value
+            else {
                 panic!("expected OutcomeSignal::Read");
             };
             assert_eq!(replayed_signal.payload.as_ptr(), expected_signal_ptr);

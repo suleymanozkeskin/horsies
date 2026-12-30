@@ -341,7 +341,6 @@ fn a_held_value_keeps_every_part_and_a_clone_shares_its_bytes() {
     assert_eq!(
         held,
         HeldStepValue::Failed(HeldStepError {
-            error_code_id: TIMED_OUT,
             code: "TIMED_OUT".to_owned(),
             message: Some("late".to_owned()),
             data: Some(vec![0, b'1'].into()),

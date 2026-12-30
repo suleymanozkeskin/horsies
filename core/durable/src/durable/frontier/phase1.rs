@@ -28,6 +28,7 @@ use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
 use super::kept_front::{ended_through, KeptFront};
 use super::phase1_reads::ReadsBehindTheLock;
+use super::segment_values::{load_segment_values_in, SegmentSteps};
 use super::*;
 use crate::durable::child_cascade::{
     is_pause_of_the_parent, keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
@@ -69,7 +70,7 @@ pub enum AfterPhase1 {
 /// stored value can be large, and a run can have many: phase 1 reads them only when
 /// the body runs.
 pub struct BodyJournal {
-    pub outcomes: Vec<RecordedStepOutcomeRow>,
+    pub outcomes: Vec<RecordedStepValue>,
     pub(super) cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
 }
 
@@ -681,8 +682,8 @@ async fn recover_lost_inline_steps(
 
 /// Reads the stored facts that the replay of the body needs beside the steps. An
 /// empty segment has none; the first body of a segment stores the step limit of
-/// the segment in their place. [`LeafAnswer::LeafGone`]: the leaf of the outcomes
-/// is gone, or as [`causes_of_cancelled_steps_in`].
+/// the segment in their place. [`LeafAnswer::LeafGone`]: a leaf of the values is
+/// gone, or as [`causes_of_cancelled_steps_in`].
 ///
 /// Errors: a statement failed, or a cancelled step has no cause.
 async fn read_body_journal_in(
@@ -705,15 +706,12 @@ async fn read_body_journal_in(
         retention_class_id: cx.begun.retention_class_id,
     };
     let first_seq = state.run.segment_first_seq;
-    let load = load_active_segment_outcomes_in(
-        tx,
-        cx.log,
-        cx.leaves,
-        run.workflow_run_id,
-        run.retention_class_id,
-        cx.kept_front.through(first_seq),
-        cx.deadline,
-    );
+    let segment = SegmentSteps {
+        run,
+        after_seq: cx.kept_front.through(first_seq),
+        steps: &state.steps,
+    };
+    let load = load_segment_values_in(tx, cx.log, cx.leaves, &segment, cx.deadline);
     let LeafAnswer::Answered(later) = load.await? else {
         return Ok(LeafAnswer::LeafGone);
     };

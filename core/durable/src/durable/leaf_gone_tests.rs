@@ -378,10 +378,10 @@ async fn a_failed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
 }
 
 /// An inline step of the run waits for its next attempt, so the replay of the
-/// body needs the outcomes. Their leaf is gone:
-/// `durable_load_active_segment_outcomes` meets it.
+/// body needs the values of its steps, and the signals that its waits took. The leaf of
+/// the signals is gone: `durable_load_segment_values_on_step_rows` meets it.
 #[tokio::test]
-async fn a_turn_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent() {
+async fn a_turn_whose_signals_leaf_is_gone_at_its_replay_answers_that_the_run_is_absent() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let waits = turn(&fx, &long_wake_up(&fx), |ctx| {
@@ -411,7 +411,7 @@ async fn a_turn_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent() {
     );
     pass_a_minute(&fx).await;
 
-    let outcome = turn_without_the_leaf(&fx, run, OUTCOMES).await;
+    let outcome = turn_without_the_leaf(&fx, run, SIGNALS).await;
 
     assert_run_absent(&outcome);
 }
@@ -1438,15 +1438,15 @@ async fn a_dry_replay_whose_steps_leaf_is_gone_answers_that_the_run_is_gone() {
     assert_replay_finds_the_run_gone(&fx, run, STEPS).await;
 }
 
-/// The run has a cancelled step, so the replay reads a cause after the outcomes.
-/// The leaf of the outcomes is gone: `durable_load_active_segment_outcomes`
+/// The run has a cancelled step, so the replay reads a cause after the values of the
+/// steps. The leaf of the signals is gone: `durable_load_segment_values_on_step_rows`
 /// meets it, and no cause is read.
 #[tokio::test]
-async fn a_dry_replay_whose_outcomes_leaf_is_gone_answers_that_the_run_is_gone() {
+async fn a_dry_replay_whose_signals_leaf_is_gone_answers_that_the_run_is_gone() {
     let fx = DurableFixture::new().await;
     let run = run_with_a_stopped_step(&fx).await;
 
-    assert_replay_finds_the_run_gone(&fx, run, OUTCOMES).await;
+    assert_replay_finds_the_run_gone(&fx, run, SIGNALS).await;
 }
 
 /// The run has a cancelled step, whose cause is in the end of its task run. The leaf of

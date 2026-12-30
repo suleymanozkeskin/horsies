@@ -78,8 +78,9 @@ const HELD_LEAF_STATEMENT_TEXTS: &[&str] = &[
     "durable_waits_load_open_wait",
     // The read of the steps of the active segment.
     "durable_load_active_segment_steps",
-    // The read of the outcomes of the active segment.
-    "durable_load_active_segment_outcomes",
+    // The two reads of the values of the active segment.
+    "durable_load_segment_values_on_step_rows",
+    "durable_load_segment_values_on_end_rows",
     // The write of the step limit of a segment.
     "durable_phase1_store_segment_step_limit",
     // The update of the step rows that end.

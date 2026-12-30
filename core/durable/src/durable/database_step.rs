@@ -154,6 +154,7 @@ use perennial_core_store::broker::core_rows::{
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::outbox::task_caller::send_in_caller_with_origin;
 use perennial_core_store::broker::outbox::{CallerSendOutcome, OutboxError};
+use perennial_core_store::broker::step_value_home::HeldStepError;
 use perennial_core_store::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
     EndTaskRunRetry, ErrorDataOverLimit,
@@ -783,7 +784,8 @@ pub enum DatabaseStepOutcome {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
-        stored_envelope: Vec<u8>,
+        /// The same error as its stored row gives it.
+        stored_error: HeldStepError,
         seat_end: SeatEndCode,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
@@ -2172,11 +2174,10 @@ struct FailedEnd<'f> {
 enum WrittenFailure {
     /// The superseded attempt row; the step stays started.
     RetryDueAt(DateTime<Utc>),
-    /// The failed end of the step, with its error envelope.
+    /// The failed end of the step.
     StepEnded {
         ended_at: DateTime<Utc>,
         ended_rank: i32,
-        envelope: Vec<u8>,
     },
 }
 
@@ -2215,14 +2216,17 @@ async fn end_failed(
         WrittenFailure::StepEnded {
             ended_at,
             ended_rank,
-            envelope,
         } => Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
             step_seq: call.req.step_seq,
             task_run_id: step.task_run_id,
+            stored_error: HeldStepError::as_stored(
+                failure.error_code.as_str(),
+                failure.error_message.as_deref(),
+                error_data,
+            ),
             error_code: failure.error_code.to_string(),
             error_message: failure.error_message,
             error_data: failure.error_data,
-            stored_envelope: envelope,
             seat_end: failure.seat_end,
             ended_at,
             ended_rank,
@@ -2283,7 +2287,6 @@ async fn write_failed_end_in(
     Ok(WrittenFailure::StepEnded {
         ended_at: ended.ended_at,
         ended_rank,
-        envelope,
     })
 }
 

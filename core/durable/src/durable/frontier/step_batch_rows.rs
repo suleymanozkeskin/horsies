@@ -174,6 +174,7 @@ impl StepEntry {
 /// The failure of a step at its start.
 pub struct RefusedAtStart {
     pub code: &'static str,
+    pub message: String,
     pub envelope: Vec<u8>,
     pub ended_rank: i32,
 }
@@ -185,6 +186,7 @@ impl BatchPlace {
         *next_rank += 1;
         Self::Refused(RefusedAtStart {
             code,
+            message: message.to_owned(),
             envelope: encode_step_error_envelope(code, Some(message), None),
             ended_rank,
         })
@@ -197,7 +199,7 @@ pub(super) struct WrittenGroup {
     pub refused: i32,
     pub owes_notices: bool,
     /// The step rows with the outcomes of the refused ones, in step order.
-    pub record: Vec<(RecordedStepRow, Option<RecordedStepOutcomeRow>)>,
+    pub record: Vec<(RecordedStepRow, Option<RecordedStepValue>)>,
 }
 
 /// The statement that writes the step rows of a group into `steps_leaf`, a leaf name of
@@ -276,7 +278,7 @@ impl DurableContext {
             owes_notices: first_claimable.is_some() || hook_plan.is_some(),
             record: placed
                 .iter()
-                .map(|placed| self.record_of(placed, &meta, now, &code_ids))
+                .map(|placed| self.record_of(placed, &meta, now))
                 .collect(),
         })
     }
@@ -626,8 +628,7 @@ impl DurableContext {
         placed: &PlacedStep<'_>,
         meta: &DurableStepMetadata,
         now: DateTime<Utc>,
-        code_ids: &BTreeMap<&'static str, i32>,
-    ) -> (RecordedStepRow, Option<RecordedStepOutcomeRow>) {
+    ) -> (RecordedStepRow, Option<RecordedStepValue>) {
         let step_seq = placed.step.step_seq;
         let (state, task_run_id, ended_at, ended_rank, outcome) = match &placed.place {
             BatchPlace::Starts(_) => {
@@ -635,13 +636,10 @@ impl DurableContext {
                 (DurableStepState::Started, task_run_id, None, None, None)
             }
             BatchPlace::Refused(refusal) => {
-                let outcome = RecordedStepOutcomeRow {
+                let error = HeldStepError::as_stored(refusal.code, Some(&refusal.message), None);
+                let outcome = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 2,
-                    error_code_id: code_ids.get(refusal.code).copied(),
-                    error_code: Some(refusal.code.to_owned()),
-                    envelope: Some(refusal.envelope.clone().into()),
-                    signal: None,
+                    value: RecordedValue::Failed(error),
                 };
                 let rank = Some(refusal.ended_rank);
                 (

@@ -268,7 +268,6 @@ fn a_failed_run_and_a_failed_step_give_their_error_with_the_decoded_data_and_no_
     let failed_step = step_end(
         ResolvedStepState::Failed,
         ResolvedStepOutcome::Failed(HeldStepError {
-            error_code_id: 40,
             code: "PLAIN".to_owned(),
             message: None,
             data: None,
