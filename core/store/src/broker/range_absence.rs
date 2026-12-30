@@ -16,6 +16,7 @@ use crate::broker::BrokerError;
 use crate::history::partitions::lost_rows::loss_reaches;
 use crate::history::reads::{absence_of_ranges, RangeAbsenceObservation, TaskAbsenceReason};
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 
 /// The columns that [`RangeSeen::of_row`] reads from the range `p`: the one list for
 /// each statement that asks why a run is absent.
@@ -87,6 +88,7 @@ pub(crate) fn absence_after_the_look(ranges: &[RangeSeen]) -> TaskAbsenceReason 
 ///
 /// Errors: a failed statement. `40001` says that the range changed after the snapshot of
 /// `tx`: `tx` is aborted, and a new run of it sees why the leaf is gone.
+#[compiled_once]
 pub async fn absence_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

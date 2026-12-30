@@ -63,6 +63,7 @@ use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
 use perennial_core_model::core::value_codec::ValueCodec;
 
@@ -712,6 +713,7 @@ pub async fn read_key_unlocked_in(
     read_key_row(tx, log, &READ_KEY_ROW, key_digest, deadline).await
 }
 
+#[compiled_once]
 async fn read_key_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -832,6 +834,7 @@ async fn answer_of_closed_run(
     answer_of_closed_run_with_target(tx, log, codec, prepared, target, closed, deadline).await
 }
 
+#[compiled_once]
 async fn answer_of_closed_run_with_target(
     tx: &mut Transaction<'_>,
     log: StatementLog,
