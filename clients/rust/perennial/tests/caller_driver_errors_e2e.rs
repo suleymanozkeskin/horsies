@@ -48,3 +48,36 @@ async fn a_refused_statement_gives_the_message_the_detail_and_the_hint_through_e
         (expected().sqlstate, expected().message)
     );
 }
+
+/// A parameter text that does not fit its type, as the contract of `CallerConnection` states: the server refuses it through
+/// `tokio-postgres` and the transaction is aborted; the `sqlx` adapter refuses it before the statement, and the
+/// transaction goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parameter_text_that_does_not_fit_its_type_is_refused_as_the_contract_states() {
+    const READ_NUMBER: &str = "SELECT $1::bigint AS n";
+    let database = TestDatabase::create().await;
+
+    let mut client = database.connect().await;
+    let mut transaction = client.transaction().await.expect("begin");
+    let refused = CallerConnection::query(&mut transaction, READ_NUMBER, &["seven"])
+        .await
+        .expect_err("the server refuses the text");
+    assert_eq!(refused.sqlstate, "22P02");
+    let after = CallerConnection::query(&mut transaction, READ_NUMBER, &["7"])
+        .await
+        .expect_err("the transaction is aborted");
+    assert_eq!(after.sqlstate, "25P02");
+
+    let mut connection = sqlx::PgConnection::connect(database.url())
+        .await
+        .expect("the sqlx connection");
+    let mut transaction = connection.begin().await.expect("begin");
+    let refused = CallerConnection::query(&mut transaction, READ_NUMBER, &["seven"])
+        .await
+        .expect_err("the adapter refuses the text");
+    assert_eq!(refused.sqlstate, "");
+    let after = CallerConnection::query(&mut transaction, READ_NUMBER, &["7"])
+        .await
+        .expect("the transaction goes on");
+    assert_eq!(after, vec![vec![Some("7".to_owned())]]);
+}

@@ -1042,7 +1042,7 @@ mod tests {
     use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError};
     use crate::graph::{AllOf, AnyOf, NodeValue, QuorumOf, outcomes_of, values_of};
     use crate::json_values::input_text_of;
-    use crate::registry::CallSpecs;
+    use crate::registry::{CallSpecs, TaskCallSpec, WorkflowCallSpec};
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Fetch {
@@ -1071,12 +1071,16 @@ mod tests {
     }
 
     fn specs() -> CallSpecs {
-        CallSpecs {
-            tasks: Vec::new(),
-            database_steps: Vec::new(),
-            workflows: Vec::new(),
-            stored_value_limit: StoredValueLimit::Bytes(1 << 20),
-        }
+        specs_of(Vec::new(), Vec::new())
+    }
+
+    fn specs_of(tasks: Vec<TaskCallSpec>, workflows: Vec<WorkflowCallSpec>) -> CallSpecs {
+        CallSpecs::new(
+            tasks,
+            Vec::new(),
+            workflows,
+            StoredValueLimit::Bytes(1 << 20),
+        )
     }
 
     fn builder() -> GraphBuilder {
@@ -1206,15 +1210,14 @@ mod tests {
 
     #[test]
     fn a_task_node_with_a_static_input_gets_its_keyed_limit_from_that_input() {
-        let mut call_specs = specs();
-        call_specs.tasks.push(crate::registry::TaskCallSpec {
+        let work = TaskCallSpec {
             name: "work",
             run_limit: Some(limit_by_tenant()),
             timeout: std::time::Duration::from_secs(1),
             stored_options: None,
             queue_name: "default",
-        });
-        let mut g = builder_of(call_specs);
+        };
+        let mut g = builder_of(specs_of(vec![work], Vec::new()));
         let work = g.task(
             "work",
             NodeCall::<TenantWork, String, NoError>::new("work", work_of_acme()),
@@ -1228,16 +1231,13 @@ mod tests {
 
     #[test]
     fn a_child_node_with_a_static_input_gets_its_keyed_limit_from_that_input() {
-        let mut call_specs = specs();
-        call_specs
-            .workflows
-            .push(crate::registry::WorkflowCallSpec {
-                name: "work_flow",
-                version: 1,
-                deadline: None,
-                run_limit: Some(limit_by_tenant()),
-            });
-        let mut g = builder_of(call_specs);
+        let work_flow = WorkflowCallSpec {
+            name: "work_flow",
+            version: 1,
+            deadline: None,
+            run_limit: Some(limit_by_tenant()),
+        };
+        let mut g = builder_of(specs_of(Vec::new(), vec![work_flow]));
         let work = g.child(
             "work",
             crate::definitions::DurableChildCall::<TenantWork, String, NoError>::new(

@@ -519,13 +519,49 @@ pub(crate) enum StoredValueLimit {
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
 #[derive(Debug, Clone)]
 pub struct CallSpecs {
-    pub(crate) tasks: Vec<TaskCallSpec>,
-    pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
-    pub(crate) workflows: Vec<WorkflowCallSpec>,
+    tasks: Vec<TaskCallSpec>,
+    database_steps: Vec<DatabaseStepCallSpec>,
+    workflows: Vec<WorkflowCallSpec>,
+    task_index: std::collections::HashMap<&'static str, usize>,
+    database_step_index: std::collections::HashMap<&'static str, usize>,
+    workflow_index: std::collections::HashMap<(&'static str, u16), usize>,
     pub(crate) stored_value_limit: StoredValueLimit,
 }
 
 impl CallSpecs {
+    /// Builds an indexed lookup table over `tasks`, `database_steps`, and `workflows`.
+    pub(crate) fn new(
+        tasks: Vec<TaskCallSpec>,
+        database_steps: Vec<DatabaseStepCallSpec>,
+        workflows: Vec<WorkflowCallSpec>,
+        stored_value_limit: StoredValueLimit,
+    ) -> CallSpecs {
+        let mut task_index = std::collections::HashMap::with_capacity(tasks.len());
+        for (idx, entry) in tasks.iter().enumerate() {
+            let _ = task_index.entry(entry.name).or_insert(idx);
+        }
+        let mut database_step_index =
+            std::collections::HashMap::with_capacity(database_steps.len());
+        for (idx, entry) in database_steps.iter().enumerate() {
+            let _ = database_step_index.entry(entry.name).or_insert(idx);
+        }
+        let mut workflow_index = std::collections::HashMap::with_capacity(workflows.len());
+        for (idx, entry) in workflows.iter().enumerate() {
+            let _ = workflow_index
+                .entry((entry.name, entry.version))
+                .or_insert(idx);
+        }
+        CallSpecs {
+            tasks,
+            database_steps,
+            workflows,
+            task_index,
+            database_step_index,
+            workflow_index,
+            stored_value_limit,
+        }
+    }
+
     /// These specs for a graph builder that runs on a check input ([`StoredValueLimit::JudgedByTheCheck`]). Pure.
     pub(crate) fn for_check_inputs(&self) -> CallSpecs {
         CallSpecs {
@@ -535,17 +571,19 @@ impl CallSpecs {
     }
 
     pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
-        self.tasks.iter().find(|entry| entry.name == name)
+        self.task_index.get(name).map(|&idx| &self.tasks[idx])
     }
 
     pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepCallSpec> {
-        self.database_steps.iter().find(|entry| entry.name == name)
+        self.database_step_index
+            .get(name)
+            .map(|&idx| &self.database_steps[idx])
     }
 
     pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowCallSpec> {
-        self.workflows
-            .iter()
-            .find(|entry| entry.name == name && entry.version == version)
+        self.workflow_index
+            .get(&(name, version))
+            .map(|&idx| &self.workflows[idx])
     }
 }
 
@@ -705,12 +743,7 @@ impl Registry {
                 run_limit: entry.run_limit().cloned(),
             })
             .collect();
-        CallSpecs {
-            tasks,
-            database_steps,
-            workflows,
-            stored_value_limit,
-        }
+        CallSpecs::new(tasks, database_steps, workflows, stored_value_limit)
     }
 }
 

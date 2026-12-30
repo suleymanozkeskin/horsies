@@ -51,7 +51,7 @@ use crate::broker::claims::{is_undefined_table, load_classes_on, retention_leaf_
 use crate::broker::claims::{retention_meta_of, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, read_on, read_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -260,7 +260,7 @@ async fn probe_live(
     known_retention_class_id: Option<i16>,
 ) -> Result<Option<CheckedEndRead>, BrokerError> {
     let statement = &PROBE_ATTEMPT_QUEUE_BY_ID;
-    let rows = query_on(
+    let rows = read_on(
         conn,
         request.log,
         &statement.bind().value(&request.task_run_id).finish(),
@@ -274,13 +274,15 @@ async fn probe_live(
     if known_retention_class_id.is_some_and(|known| known != live_class_id) {
         return Ok(None);
     }
-    let name: String = decode_col(&live_row, statement.name(), "task_name")?;
-    Ok(Some(match request.expected.accepts(&name) {
+    let name: &str = decode_col(&live_row, statement.name(), "task_name")?;
+    Ok(Some(match request.expected.accepts(name) {
         true => CheckedEndRead::Read(TaskEndRead::Pending {
             retention_class_id: live_class_id,
             state: live_facts,
         }),
-        false => CheckedEndRead::OfAnotherDefinition { found_name: name },
+        false => CheckedEndRead::OfAnotherDefinition {
+            found_name: name.to_owned(),
+        },
     }))
 }
 
@@ -294,9 +296,13 @@ async fn probe_ends(
     missing_leaf_classes: &mut HashSet<i16>,
 ) -> Result<Option<ProbedRun>, TaskReadError> {
     let candidates = candidate_classes(conn, request, family, known_retention_class_id).await?;
-    let mut tried: HashSet<i16> = HashSet::with_capacity(candidates.classes.len());
+    let mut tried: Option<HashSet<i16>> = candidates
+        .may_miss_new_classes
+        .then(|| HashSet::with_capacity(candidates.classes.len()));
     for (class_id, meta) in candidates.classes {
-        tried.insert(class_id);
+        if let Some(tried) = &mut tried {
+            tried.insert(class_id);
+        }
         match probe_class(conn, request, class_id, meta).await? {
             ClassProbe::Found(run) => return Ok(Some(run)),
             ClassProbe::NoRow => {}
@@ -305,9 +311,9 @@ async fn probe_ends(
             }
         }
     }
-    if !candidates.may_miss_new_classes {
+    let Some(mut tried) = tried else {
         return Ok(None);
-    }
+    };
     for (class_id, class) in load_family_on(conn, request, family).await? {
         if !tried.insert(class_id) {
             continue;
@@ -378,7 +384,7 @@ async fn load_family_on(
     let statement = &LOAD_FAMILY_RETENTION_CLASSES;
     let family_code = family.as_i16();
     let all_classes: Option<i16> = None;
-    let rows = query_on(
+    let rows = read_on(
         conn,
         request.log,
         &statement
@@ -412,7 +418,7 @@ async fn probe_class(
     let ends_leaf = retention_leaf_name("perennial_task_run_ends", task_run_id, class_id, meta)?;
     let runs_leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
     let sql = build_task_run_end_probe_sql(&ends_leaf, &runs_leaf);
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         request.log,
         END_PROBE_STATEMENT,
@@ -434,7 +440,7 @@ async fn probe_class(
         .into());
     };
     let ended: Option<Uuid> = decode_col(&row, END_PROBE_STATEMENT, "task_run_id")?;
-    let name: Option<String> = decode_col(&row, END_PROBE_STATEMENT, "task_name")?;
+    let name: Option<&str> = decode_col(&row, END_PROBE_STATEMENT, "task_name")?;
     let name = match (name, ended) {
         (Some(name), _) => name,
         (None, None) => return Ok(ClassProbe::NoRow),
@@ -442,8 +448,10 @@ async fn probe_class(
             return Err(ContractBreach::row_missing(ended_run(task_run_id), &runs_leaf).into());
         }
     };
-    if !request.expected.accepts(&name) {
-        let other = CheckedEndRead::OfAnotherDefinition { found_name: name };
+    if !request.expected.accepts(name) {
+        let other = CheckedEndRead::OfAnotherDefinition {
+            found_name: name.to_owned(),
+        };
         return Ok(ClassProbe::Found(ProbedRun::Answered(other)));
     }
     if ended.is_none() {

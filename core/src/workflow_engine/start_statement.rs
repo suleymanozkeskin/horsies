@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, query_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, one_row, query_in, read_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd, ScheduleFireLineage};
 use crate::broker::error::BrokerError;
@@ -764,7 +764,7 @@ async fn wait_for_replication_autocommit(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), StartWorkflowError> {
-    let _ = query_on(
+    let _ = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),

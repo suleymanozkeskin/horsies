@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_batch, column, first_row, query_in, query_unnamed_in, read_on, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -40,6 +40,7 @@ use crate::broker::range_absence::{
     absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
 };
 use crate::broker::registries::RetentionFamily;
+use crate::broker::retention_class_cache::CachedClass;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::value_tree_root::{
     owner_of_task_run, root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql,
@@ -452,6 +453,16 @@ pub(crate) async fn load_candidate_classes_in(
     known_class_id: Option<i16>,
     deadline: WorkDeadline,
 ) -> Result<Vec<(i16, RetentionClassMeta)>, BrokerError> {
+    if let Some(class_id) = known_class_id {
+        let (found, _) = tx.retention_class_cache().find(&[class_id]);
+        if let Some(cached) = found.get(&class_id) {
+            if cached.family == family {
+                return Ok(vec![(class_id, cached.meta)]);
+            }
+            return Ok(Vec::new());
+        }
+    }
+
     let family_code = family.as_i16();
     let rows = query_in(
         tx,
@@ -466,6 +477,7 @@ pub(crate) async fn load_candidate_classes_in(
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
+    let mut cached = Vec::with_capacity(rows.len());
     for row in &rows {
         let class_id: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "retention_class_id")?;
         let kind: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "kind")?;
@@ -492,6 +504,12 @@ pub(crate) async fn load_candidate_classes_in(
             }
         };
         out.push((class_id, meta));
+        cached.push((class_id, CachedClass { family, meta }));
+    }
+    if known_class_id.is_none() {
+        tx.retention_class_cache().remember_family(family, &cached);
+    } else if !cached.is_empty() {
+        tx.retention_class_cache().remember(&cached);
     }
     Ok(out)
 }
@@ -674,7 +692,7 @@ pub(crate) async fn classify_absent_task_run_on(
     deadline: WorkDeadline,
 ) -> Result<TaskAbsenceReason, BrokerError> {
     let family_code = family.as_i16();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_COVERING_RANGES
@@ -817,7 +835,7 @@ fn decode_task_run_row(
     let (mut record, raw_key) = decode_task_run_row_raw(row)?;
     record.idempotency_key = match raw_key {
         Some(bytes) => Some(decode_run_key_bytes(
-            &bytes,
+            bytes,
             "history_reads_task_run_by_id",
             record.task_run_id,
             record.rerun_root_task_run_id,
@@ -848,7 +866,9 @@ fn decode_run_key_bytes(
     }
 }
 
-fn decode_task_run_row_raw(row: &Row) -> Result<(TaskRunRecord, Option<Vec<u8>>), BrokerError> {
+fn decode_task_run_row_raw<'a>(
+    row: &'a Row,
+) -> Result<(TaskRunRecord, Option<&'a [u8]>), BrokerError> {
     const STMT: &str = "history_reads_task_run_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
     let origin = TaskRunOrigin::from_db_code(origin_raw)
@@ -928,7 +948,7 @@ fn decode_task_run_row_raw(row: &Row) -> Result<(TaskRunRecord, Option<Vec<u8>>)
         deadline: decode_col(row, STMT, "deadline")?,
         deadline_scope,
     };
-    let raw_key: Option<Vec<u8>> = decode_col(row, STMT, "key_text")?;
+    let raw_key: Option<&'a [u8]> = decode_col(row, STMT, "key_text")?;
     Ok((record, raw_key))
 }
 
@@ -1008,7 +1028,7 @@ fn decode_task_run_end_row(
     record.result = match raw_result {
         Some(bytes) => Some(decode_value_with_codec(
             codec,
-            &bytes,
+            bytes,
             CodecRole::Output,
             codec_root,
         )?),
@@ -1017,7 +1037,7 @@ fn decode_task_run_end_row(
     record.error_data = match raw_error_data {
         Some(bytes) => Some(decode_value_with_codec(
             codec,
-            &bytes,
+            bytes,
             CodecRole::ErrorData,
             codec_root,
         )?),
@@ -1026,9 +1046,9 @@ fn decode_task_run_end_row(
     Ok(record)
 }
 
-type RawTaskRunEndRow = (TaskRunEndRecord, Option<Vec<u8>>, Option<Vec<u8>>);
+type RawTaskRunEndRow<'a> = (TaskRunEndRecord, Option<&'a [u8]>, Option<&'a [u8]>);
 
-fn decode_task_run_end_row_raw(row: &Row) -> Result<RawTaskRunEndRow, BrokerError> {
+fn decode_task_run_end_row_raw<'a>(row: &'a Row) -> Result<RawTaskRunEndRow<'a>, BrokerError> {
     const STMT: &str = "history_reads_task_run_end_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
     let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
@@ -1052,8 +1072,8 @@ fn decode_task_run_end_row_raw(row: &Row) -> Result<RawTaskRunEndRow, BrokerErro
         })
     })?;
 
-    let raw_result: Option<Vec<u8>> = decode_col(row, STMT, "result")?;
-    let raw_error_data: Option<Vec<u8>> = decode_col(row, STMT, "error_data")?;
+    let raw_result: Option<&'a [u8]> = decode_col(row, STMT, "result")?;
+    let raw_error_data: Option<&'a [u8]> = decode_col(row, STMT, "error_data")?;
     let error_code: Option<String> = decode_col(row, STMT, "error_code")?;
     let record = TaskRunEndRecord {
         task_run_id: decode_col(row, STMT, "task_run_id")?,
@@ -1095,11 +1115,11 @@ fn decode_superseded_attempt_row(
             reason: format!("unknown superseded attempt ended_by {ended_by_raw}"),
         })
     })?;
-    let raw_error_data: Option<Vec<u8>> = decode_col(row, STMT, "error_data")?;
+    let raw_error_data: Option<&[u8]> = decode_col(row, STMT, "error_data")?;
     let error_data = match raw_error_data {
         Some(bytes) => Some(decode_value_with_codec(
             codec,
-            &bytes,
+            bytes,
             CodecRole::ErrorData,
             codec_root,
         )?),
@@ -1529,7 +1549,7 @@ async fn read_stored_task_run_parts_in(
                 limit_place: live_facts.limit_place,
                 key_codec_root,
                 value_codec_root: key_codec_root,
-                stored_key_text,
+                stored_key_text: stored_key_text.map(<[u8]>::to_vec),
                 stored_result: None,
                 stored_error_data: None,
             },
@@ -1541,7 +1561,7 @@ async fn read_stored_task_run_parts_in(
         &run,
         public_run,
         key_codec_root,
-        stored_key_text,
+        stored_key_text.map(<[u8]>::to_vec),
         class_id,
         meta,
         deadline,
@@ -1600,26 +1620,29 @@ async fn read_stored_non_queued_task_state_in_tx(
     };
     let value_codec_root =
         tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?;
-    let (mut end, mut stored_result, mut stored_error_data) =
-        decode_task_run_end_row_raw(&end_row)?;
-    if let step_values::StepValuesSource::OutcomeRow(owner) =
-        step_values::values_source_of(&end, facts)?
-    {
-        let outcome_row = step_values::read_step_outcome_in(
-            tx,
-            log,
-            task_run_id,
-            owner,
-            class_id,
-            meta,
-            deadline,
-        )
-        .await?;
-        let raw_values = step_values::step_run_values_raw(task_run_id, end.outcome, &outcome_row)?;
-        stored_result = raw_values.result;
-        end.error_message = raw_values.error_message;
-        stored_error_data = raw_values.error_data;
-    }
+    let (mut end, raw_result, raw_error_data) = decode_task_run_end_row_raw(&end_row)?;
+    let (stored_result, stored_error_data) = match step_values::values_source_of(&end, facts)? {
+        step_values::StepValuesSource::OutcomeRow(owner) => {
+            let outcome_row = step_values::read_step_outcome_in(
+                tx,
+                log,
+                task_run_id,
+                owner,
+                class_id,
+                meta,
+                deadline,
+            )
+            .await?;
+            let raw_values =
+                step_values::step_run_values_raw(task_run_id, end.outcome, &outcome_row)?;
+            end.error_message = raw_values.error_message;
+            (raw_values.result, raw_values.error_data)
+        }
+        step_values::StepValuesSource::EndRow => (
+            raw_result.map(<[u8]>::to_vec),
+            raw_error_data.map(<[u8]>::to_vec),
+        ),
+    };
     let limit_place = match run.run_limit_id {
         Some(_) => LimitPlace::PlaceReleased,
         None => LimitPlace::NoRunLimit,
@@ -2427,7 +2450,7 @@ pub(crate) async fn read_recent_task_runs(
     let mut conn = checkout_batch(pool, stmt, deadline).await?;
     let limit = i64::from(limit);
     let bound = stmt.bind().value(&limit).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     rows.iter()
         .map(|row| {
             let live_state: Option<i16> = column(row, stmt, "live_state")?;
@@ -2465,7 +2488,7 @@ pub async fn list_task_runs(
 
     let rows = if request.live_only {
         let live_cap = i64::try_from(LIVE_SCAN_MAXIMUM).unwrap_or(10_000);
-        query_on(
+        read_on(
             &mut conn,
             log,
             &LIST_TASK_RUNS_LIVE_ONLY
@@ -2483,7 +2506,7 @@ pub async fn list_task_runs(
         .await
         .map_err(BrokerError::from)?
     } else {
-        query_on(
+        read_on(
             &mut conn,
             log,
             &LIST_TASK_RUNS_ALL
@@ -2556,7 +2579,7 @@ pub async fn read_task_run_for_key(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_TASK_KEY_ROW, deadline).await?;
     let stmt = PROBE_TASK_KEY_ROW.bind().value(&key_digest).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline)
+    let rows = read_on(&mut conn, log, &stmt, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
@@ -3906,5 +3929,137 @@ mod tests {
         assert_eq!(step_detail.run.step_seq, Some(1));
         assert_reads_as_on_the_pool(&h.pool, step_task_id, None, None).await;
         h.teardown().await;
+    }
+
+    /// Proves that `decode_task_run_end_row_raw` borrows `result` and
+    /// `error_data` directly from `tokio_postgres::Row` without allocating
+    /// temporary `Vec<u8>` buffers before codec decoding.
+    #[tokio::test]
+    async fn decode_task_run_end_row_borrows_stored_bytes_directly_from_row() {
+        let fx = TaskSendFixture::new().await;
+        let task_run_id = Uuid::new_v4();
+        let mut stored_result = Vec::with_capacity(64 * 1024 + 1);
+        stored_result.push(crate::core::value_codec::CODEC_HEADER_PLAIN);
+        stored_result.extend_from_slice(&vec![b'r'; 64 * 1024]);
+        let mut stored_error_data = Vec::with_capacity(16 * 1024 + 1);
+        stored_error_data.push(crate::core::value_codec::CODEC_HEADER_PLAIN);
+        stored_error_data.extend_from_slice(&vec![b'e'; 16 * 1024]);
+
+        let stmt = crate::db::TypedStatement::new(
+            "test_task_end_row_borrow",
+            "SELECT $1::uuid AS task_run_id, \
+                    1::smallint AS retention_class_id, \
+                    1::bigint AS xact_id, \
+                    1::smallint AS origin, \
+                    1::smallint AS outcome, \
+                    1::smallint AS ended_by, \
+                    now() AS ended_at, \
+                    1::smallint AS final_attempt, \
+                    1::smallint AS claims, \
+                    NULL::integer AS worker_id, \
+                    NULL::bigint AS claim_generation, \
+                    NULL::timestamptz AS claimed_at, \
+                    NULL::timestamptz AS began_at, \
+                    NULL::smallint AS ended_how, \
+                    NULL::smallint AS exit_kind, \
+                    NULL::integer AS exit_value, \
+                    NULL::integer AS error_code_id, \
+                    NULL::text AS error_code, \
+                    NULL::text AS error_message, \
+                    $2::bytea AS result, \
+                    $3::bytea AS error_data",
+            &[
+                ParameterType::Uuid,
+                ParameterType::Bytea,
+                ParameterType::Bytea,
+            ],
+        );
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .await
+            .expect("checkout");
+        let rows = conn
+            .query(
+                &stmt
+                    .bind()
+                    .value(&task_run_id)
+                    .value(&stored_result)
+                    .value(&stored_error_data)
+                    .finish(),
+                deadline,
+            )
+            .await
+            .expect("query synthetic task end row");
+        let row = &rows[0];
+        let expected_result_ptr = row.get::<_, &[u8]>("result").as_ptr();
+        let expected_error_ptr = row.get::<_, &[u8]>("error_data").as_ptr();
+
+        let (_record, raw_result, raw_error_data) =
+            decode_task_run_end_row_raw(row).expect("decode task end raw row");
+        assert_eq!(
+            raw_result.expect("borrowed result").as_ptr(),
+            expected_result_ptr
+        );
+        assert_eq!(
+            raw_error_data.expect("borrowed error_data").as_ptr(),
+            expected_error_ptr
+        );
+    }
+
+    /// A warm `load_candidate_classes_in` lookup with `known_class_id: Some(..)`
+    /// serves the class from `RetentionClassCache` with 0 SQL statements.
+    #[tokio::test]
+    async fn load_candidate_classes_in_with_known_class_hits_cache_without_query() {
+        let fx = TaskSendFixture::new().await;
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(crate::db::IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin tx");
+
+        // First call populates the pool's RetentionClassCache.
+        let first = load_candidate_classes_in(
+            &mut tx,
+            StatementLog::Off,
+            RetentionFamily::Task,
+            Some(fx.period_14d_class),
+            deadline,
+        )
+        .await
+        .expect("first class load");
+        assert_eq!(first.len(), 1);
+
+        // Second call hits cache with zero SQL statements.
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        let second = load_candidate_classes_in(
+            &mut tx,
+            StatementLog::Info,
+            RetentionFamily::Task,
+            Some(fx.period_14d_class),
+            deadline,
+        )
+        .await
+        .expect("cached class load");
+        assert_eq!(second, first);
+
+        let sql_calls = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "perennial.sql")
+            .filter(|event| event.field("statement") == Some("history_reads_load_family_classes"))
+            .count();
+        assert_eq!(
+            sql_calls, 0,
+            "warm known-class lookup must not query perennial_retention_classes"
+        );
+        let _ = tx.rollback(deadline).await;
     }
 }

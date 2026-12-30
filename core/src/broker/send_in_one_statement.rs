@@ -537,41 +537,42 @@ pub(crate) async fn send_in_one_statement(
         .map(|row| sent_of_row(statement, row))
         .collect::<Result<_, _>>()?;
     match doorbells {
-        Doorbells::RungWithTheSend => drain.told_by_the_write(),
+        Doorbells::RungWithTheWrite => drain.told_by_the_write(),
         Doorbells::OwedInTheOutbox => drain.after_commit(),
     }
     Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }))
 }
 
-/// How the doorbells of the routes of a committed send reach the workers.
+/// How the doorbells of the routes of a committed send, or of a committed start of a
+/// workflow run (`workflow_engine::start_statement::one_statement`), reach the workers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Doorbells {
-    /// A second statement rings the doorbell after the commit of the send
+pub(crate) enum Doorbells {
+    /// A second statement rings the doorbell after the commit of the write
     /// ([`one_item`]): nothing is owed, and no drain follows.
-    RungWithTheSend,
-    /// The commit of the send owes them in the outbox, and a drain sends them.
+    RungWithTheWrite,
+    /// The commit of the write owes them in the outbox, and a drain sends them.
     OwedInTheOutbox,
 }
 
 impl Doorbells {
-    /// The way of a send of one item on a pool that sends its statements with `protocol`.
-    /// Pure.
+    /// The way of a send of one item, or of a start of one run, on a pool that sends its
+    /// statements with `protocol`. Pure.
     ///
-    /// A pool that keeps its sessions rings with the send. A pool for a transaction pooler
+    /// A pool that keeps its sessions rings with the write. A pool for a transaction pooler
     /// owes: the pair is two statements in one write, each with its own `Sync`, and a
     /// pooler must answer both in order on one server connection. Perennial asks a pooler
     /// for one statement in one write only.
-    fn of_one_item(protocol: StatementProtocol) -> Self {
+    pub(crate) fn of_one_item(protocol: StatementProtocol) -> Self {
         match protocol {
-            StatementProtocol::PreparedPerConnection => Self::RungWithTheSend,
+            StatementProtocol::PreparedPerConnection => Self::RungWithTheWrite,
             StatementProtocol::UnnamedOnly => Self::OwedInTheOutbox,
         }
     }
 
-    /// Whether the statement of the send owes the notices in the outbox.
-    fn are_owed(self) -> bool {
+    /// Whether the statement of the write owes the notices in the outbox. Pure.
+    pub(crate) fn are_owed(self) -> bool {
         match self {
-            Self::RungWithTheSend => false,
+            Self::RungWithTheWrite => false,
             Self::OwedInTheOutbox => true,
         }
     }

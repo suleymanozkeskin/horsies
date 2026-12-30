@@ -82,7 +82,7 @@ use uuid::Uuid;
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
 use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
-use super::claimed::{child_run_of, ChildRun, QueueNames};
+use super::claimed::{child_run_of_cached, ChildRun, QueueNames};
 use super::claimed_ahead::{ClaimedAhead, NotBegunAhead, TakenAhead, WaitsOfABegin};
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::freed_seats::{FreedSeats, LeftEntry, LeftOfRun};
@@ -135,6 +135,7 @@ use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::probes::ServingFacts;
 use crate::worker::recovery::purge_turns::purge_turns;
 use crate::worker::recovery::NextSettlement;
+use crate::worker::retry::StoredOptionsCache;
 use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
@@ -149,6 +150,7 @@ pub(super) struct Serving {
     pub(super) children: WorkerChildren,
     pub(super) held_ends: HeldEnds,
     queue_names: QueueNames,
+    options_cache: Arc<StoredOptionsCache>,
     pub(super) claim_plan: ClaimPlan,
     /// The attempts that the worker claims ahead of its free seats (the
     /// profile's claim-ahead option); they wait claimed, not begun, in
@@ -306,6 +308,7 @@ fn serving_of(
         children: parts.children.clone(),
         held_ends: parts.held_ends.clone(),
         queue_names: parts.queue_names.clone(),
+        options_cache: Arc::new(StoredOptionsCache::default()),
         claim_plan: parts.claim_plan,
         claim_ahead: parts.claim_ahead,
         ahead: Arc::clone(shared.ahead),
@@ -1495,6 +1498,7 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
             children: &serving.children,
             held_ends: &serving.held_ends,
             queue_names: &serving.queue_names,
+            options_cache: &serving.options_cache,
             settle_tasks: &serving.settle_tasks,
             dispatched: &serving.dispatched,
             freed: &serving.freed,
@@ -1583,7 +1587,12 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
         input,
         requires_fresh_isolated_process,
     } = dispatchable;
-    match child_run_of(&attempt, input, &serving.queue_names) {
+    match child_run_of_cached(
+        &attempt,
+        input,
+        &serving.queue_names,
+        &serving.options_cache,
+    ) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
             serving.telemetry.telemetry.claimed(&QueueWaitFacts {

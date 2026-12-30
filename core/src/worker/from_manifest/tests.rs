@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::boot::{capabilities_of, end_batch_options_of, plan_of};
-use super::claimed::{child_run_of, claimed_task_of, ChildRun, QueueNames};
+use super::claimed::{child_run_of, child_run_of_cached, claimed_task_of, ChildRun, QueueNames};
 use super::*;
 use crate::broker::claims::ReplacedAttempt;
 use crate::broker::core_rows::StatementLog;
@@ -958,6 +958,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
         key: crate::broker::terminalization::RunKey::NotRead,
+        options_id: 0,
         options_encoded: br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#.to_vec(),
         stop_requested_before_launch: None,
     }
@@ -1366,4 +1367,58 @@ async fn a_start_stopped_while_children_boot_stops_its_spawned_children() {
         "child {pid} must be stopped when boot ends stopped"
     );
     database.drop().await;
+}
+
+/// Dispatching 100 attempts that share one `options_id` through the worker's
+/// options cache parses `task_options` once and shares the retry rule slices.
+#[test]
+fn dispatching_100_attempts_with_one_options_id_parses_task_options_once() {
+    use crate::worker::retry::{
+        reset_top_level_parse_count, top_level_parse_count, StoredOptions, StoredOptionsCache,
+        StoredRetry,
+    };
+
+    let queues = QueueNames::of_registered(&std::collections::HashMap::from([(
+        "default".to_owned(),
+        3,
+    )]));
+    let cache = StoredOptionsCache::default();
+    let options_json = br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000, "retry_policy": {"max_retries": 3, "intervals_micros": [1000000], "backoff_strategy": "exponential", "jitter_percent": 10, "retry_for": ["TRANSIENT_FAILURE"]}}"#;
+    let attempt = PreparedBegunAttempt {
+        options_id: 77,
+        options_encoded: options_json.to_vec(),
+        ..begun_attempt()
+    };
+
+    reset_top_level_parse_count();
+    let mut first_retry_for_ptr: Option<*const String> = None;
+    for _ in 0..100 {
+        let ChildRun::Ready(claimed) =
+            child_run_of_cached(&attempt, b"{}".to_vec(), &queues, &cache)
+        else {
+            panic!("valid UTF-8 input is ready");
+        };
+        let StoredOptions::Readable {
+            retry: StoredRetry::Policy(rule),
+            ..
+        } = &claimed.task.options
+        else {
+            panic!("expected readable options with retry policy");
+        };
+        let ptr = rule.retry_for().as_ptr();
+        match first_retry_for_ptr {
+            None => first_retry_for_ptr = Some(ptr),
+            Some(expected) => assert_eq!(
+                ptr, expected,
+                "cached retry_for slice must be shared without cloning"
+            ),
+        }
+    }
+
+    assert_eq!(cache.parse_count(), 1, "cache must parse options_id once");
+    assert_eq!(
+        top_level_parse_count(),
+        1,
+        "100 dispatches of one options_id must run 1 top-level JSON parse"
+    );
 }

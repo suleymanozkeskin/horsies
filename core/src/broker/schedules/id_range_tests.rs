@@ -646,3 +646,94 @@ async fn a_fire_by_hand_of_a_fire_time_whose_range_opens_later_says_that_it_is_n
     }
     h.teardown().await;
 }
+
+async fn hourly_schedule(fx: &TaskSendFixture, name: &str, catch_up: i32) -> i32 {
+    let request = CreateDataScheduleRequest {
+        name: name.to_owned(),
+        command_id: fx.mint_id_at_db_now().await,
+        operator_reason: "br04 fire list cutoff test".to_owned(),
+        pattern: every(HOUR),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Task {
+            task_name: "plain_task".to_owned(),
+            priority: None,
+            deadline_after: None,
+        },
+        plain_input: b"{}".to_vec(),
+        retention_class_id: fx.period_14d_class,
+        catch_up,
+    };
+    match create_data_schedule(&fx.core, StatementLog::Off, &request, None)
+        .await
+        .expect("create hourly schedule")
+    {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id, ..
+        } => schedule_name_id,
+        other @ (CreateDataScheduleOutcome::AlreadyApplied { .. }
+        | CreateDataScheduleOutcome::SameDefinitionExists { .. }) => {
+            panic!("expected new schedule, got {other:?}")
+        }
+    }
+}
+
+/// Exact-count test: `list_fires` stops querying older period leaves
+/// once the newest leaves have already supplied `size + 1` rows.
+#[tokio::test]
+async fn list_fires_stops_reading_older_leaves_once_page_limit_is_filled() {
+    use crate::test_support::LogCapture;
+
+    let fx = TaskSendFixture::new().await;
+    at_noon(&fx).await;
+    let schedule_id = hourly_schedule(&fx, "br04.cutoff.leaves", 4).await;
+
+    let _ = fx.advance_clock(HOUR + MINUTE).await;
+    let (day0_slots, _, _) = fire(&fx.core, schedule_id).await;
+    assert_eq!(day0_slots.len(), 1);
+
+    for _ in 0..5 {
+        let _ = fx.advance_clock(DAY).await;
+        fx.ensure_coverage_now().await;
+    }
+    let _ = fx.advance_clock(3 * HOUR + MINUTE).await;
+    let (newest_slots, _, _) = fire(&fx.core, schedule_id).await;
+    assert!(newest_slots.len() >= 3, "{newest_slots:?}");
+
+    let open_period_leaves: i64 = sql::query_scalar(
+        "SELECT count(*) \
+         FROM perennial.perennial_partition_ranges p \
+         JOIN perennial.perennial_retention_classes rc ON rc.retention_class_id = p.retention_class_id \
+         WHERE rc.family = 1 AND rc.kind = 1 AND p.state IN (1, 2, 5)",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count open task period leaves");
+    assert!(open_period_leaves >= 8, "got {open_period_leaves}");
+
+    let capture = LogCapture::new();
+    let page = {
+        let _installed = capture.set_default();
+        list_fires(
+            &fx.core,
+            StatementLog::Info,
+            &ScheduleFiresPageRequest::first("br04.cutoff.leaves", 2).expect("page size"),
+        )
+        .await
+        .expect("list fires")
+    };
+    assert_eq!(page.entries.len(), 2);
+    assert!(page.has_more);
+
+    let task_leaf_queries = capture
+        .events()
+        .iter()
+        .filter(|event| event.target == "perennial.sql")
+        .filter(|event| event.field("statement") == Some("schedules_list_fires_task_leaf"))
+        .count();
+    let max_expected = usize::try_from(open_period_leaves).expect("fits usize") - 4;
+    assert!(
+        task_leaf_queries <= max_expected,
+        "queried {task_leaf_queries} task leaves out of {open_period_leaves} open period \
+         leaves; expected early cutoff to skip at least 4 older daily leaves"
+    );
+}

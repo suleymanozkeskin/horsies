@@ -9,8 +9,8 @@ use sqlx::{
 use uuid::Uuid;
 
 use crate::caller_adapter::{
-    format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
-    parse_pg_timestamptz, server_error_text,
+    format_pg_array_text_elem, parse_pg_array, parse_pg_bool, parse_pg_bytea, parse_pg_timestamptz,
+    pg_bytea_array_text, pg_bytea_text, server_error_text,
 };
 use crate::client::{CallerConnection, CallerStatementError};
 
@@ -166,9 +166,9 @@ fn read_cell(
             .map_err(sqlx_err)?
             .map(|v| v.to_string()),
         "BYTEA" => row
-            .try_get::<Option<Vec<u8>>, _>(idx)
+            .try_get::<Option<&[u8]>, _>(idx)
             .map_err(sqlx_err)?
-            .map(|b| format!("\\x{}", hex_encode(&b))),
+            .map(pg_bytea_text),
         "UUID" => row
             .try_get::<Option<Uuid>, _>(idx)
             .map_err(sqlx_err)?
@@ -196,12 +196,7 @@ fn read_cell(
         "BYTEA[]" => row
             .try_get::<Option<Vec<Vec<u8>>>, _>(idx)
             .map_err(sqlx_err)?
-            .map(|vs| {
-                format_array(
-                    vs.iter()
-                        .map(|b| format_pg_array_text_elem(&format!("\\x{}", hex_encode(b)))),
-                )
-            }),
+            .map(|vs| pg_bytea_array_text(&vs)),
         "UUID[]" => row
             .try_get::<Option<Vec<Uuid>>, _>(idx)
             .map_err(sqlx_err)?

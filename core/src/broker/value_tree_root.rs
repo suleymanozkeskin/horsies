@@ -22,7 +22,7 @@ use crate::broker::claims::{
     is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{read_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::{ParameterType, PooledConnection, WorkDeadline};
@@ -125,7 +125,7 @@ async fn read_tree_facts_on(
     task_runs_leaf: &str,
     deadline: WorkDeadline,
 ) -> Result<FactsRead, BrokerError> {
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         log,
         TASK_RUN_TREE_FACTS_STATEMENT,
@@ -181,7 +181,7 @@ async fn read_owner_root_on(
     workflow_runs_leaf: &str,
     deadline: WorkDeadline,
 ) -> Result<OwnerRootRead, BrokerError> {
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         log,
         WORKFLOW_RUN_ROOT_STATEMENT,

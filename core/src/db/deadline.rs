@@ -5,7 +5,8 @@
 //! checkout of the unit ([`crate::db::CorePool::checkout_before`]), and the
 //! same value is passed to every statement of the unit. A statement that is
 //! still running at the deadline gets a cancel request; the connection that
-//! carried a cancel request is discarded ([`crate::db::PooledConnection`]).
+//! carried a cancel request is discarded ([`crate::db::PooledConnection`]). A
+//! `COMMIT` gets none: at the deadline its outcome is unknown.
 //!
 //! A deadline is built by the constructor of its class, one per class of
 //! work. No constructor takes a free bound for unclassed work: a new kind of

@@ -12,11 +12,9 @@
 
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, one_row, query_on, StatementLog,
+    checkout_batch, column, count_column, one_row, read_on, StatementLog,
 };
-use crate::broker::ops::worker_facts::{
-    read_worker_facts, WorkerEntry, WorkerFacts, WorkerStateOfRow,
-};
+use crate::broker::ops::worker_facts::{WorkerFacts, WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::outbox::{
     outbox_schema_difference, read_outbox_schema, verify_separate_app_database, OutboxError,
 };
@@ -53,10 +51,11 @@ pub(super) async fn database_findings(
     pool: &CorePool,
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
+    worker_facts: &WorkerFactsRead,
 ) -> Result<Vec<LiveFinding>, CheckLiveError> {
     let mut findings = outbox_findings(pool, log, inputs).await;
     findings.extend(connection_findings(pool, log, inputs).await);
-    findings.extend(lock_table_findings(pool, log, inputs).await?);
+    findings.extend(lock_table_findings(pool, log, inputs, worker_facts).await?);
     Ok(findings)
 }
 
@@ -222,23 +221,19 @@ async fn lock_table_findings(
     pool: &CorePool,
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
+    facts: &WorkerFactsRead,
 ) -> Result<Vec<LiveFinding>, CheckLiveError> {
-    let facts = read_worker_facts(pool, log).await?;
-    let live: Vec<WorkerFacts> = facts
-        .workers
-        .into_iter()
-        .filter_map(|entry| match entry {
-            WorkerEntry::Reported(worker) => Some(worker),
-            WorkerEntry::NotYetReported(_) => None,
-        })
+    let worker_entries: u64 = facts
+        .reported()
         .filter(|worker| match worker.state {
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
             WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. } => false,
         })
-        .collect();
+        .map(worker_lock_entries)
+        .sum();
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_TABLE_SIZE, deadline).await?;
-    let rows = query_on(&mut conn, log, &LOCK_TABLE_SIZE.bind().finish(), deadline)
+    let rows = read_on(&mut conn, log, &LOCK_TABLE_SIZE.bind().finish(), deadline)
         .await
         .map_err(crate::broker::error::BrokerError::from)?;
     let row = one_row(rows, &LOCK_TABLE_SIZE).map_err(crate::broker::error::BrokerError::from)?;
@@ -247,7 +242,7 @@ async fn lock_table_findings(
     let table_entries: u64 = count_column(LOCK_TABLE_SIZE.name(), "entries", entries)
         .map_err(crate::broker::error::BrokerError::from)?;
     let margin = inputs.config.lock_entries_for_other_apps;
-    let needed = needed_lock_entries(&live, inputs.config.batches_at_once);
+    let needed = worker_entries + u64::from(inputs.config.batches_at_once) * LOCK_ENTRIES_PER_BATCH;
     Ok(
         match needed > table_entries.saturating_sub(u64::from(margin)) {
             true => vec![LiveFinding::SharedLockTableSmallForBatches {
@@ -306,6 +301,7 @@ mod tests {
             checkout_wait: timeout,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
+            idle_close: crate::db::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         };
         CorePool::on_checkout_runtime(plan, Arc::new(connect))

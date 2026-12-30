@@ -22,14 +22,14 @@ use super::statements::{
     STEPS_OF, TASK_RERUNS, WORKFLOW_RERUNS,
 };
 use super::summary::{decode_summary, RunForm, RunState, RunSummary};
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunState};
 use crate::core::history::periods::boundary_uuid_from_time;
 use crate::core::history::reads::pages::PageRequestError;
 use crate::core::lifecycle::AttemptQueueState;
-use crate::db::{BoundStatement, CorePool, TypedStatement};
+use crate::db::{BoundStatement, CorePool, Row, TypedStatement};
 use crate::workflow_engine::quarantine::list::{
     list_quarantined_runs, QuarantinedBefore, QuarantinedRunListRequest, ReasonFilter,
     VersionFilter,
@@ -54,17 +54,12 @@ pub enum ListRunsError {
     Broker(#[from] BrokerError),
 }
 
-/// The decoded rows of one statement.
-struct PageRows {
-    position: i64,
-    rows: Vec<KeyedSummary>,
-}
-
-struct KeyedSummary {
-    summary: RunSummary,
-    key_time: Option<DateTime<Utc>>,
-    key_xact: Option<i64>,
-    key_seq: Option<i32>,
+/// How a page builds the cursor after its last decoded row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageCursorKind {
+    RunId,
+    EndedRun,
+    Step,
 }
 
 /// Reads one page of the list that `request` names.
@@ -128,19 +123,19 @@ fn fetch_rows(request: &RunListRequest) -> i64 {
         .unwrap_or_else(|_| panic!("page size {} passes i64", request.size()))
 }
 
-fn name_of_task(target: &TaskTarget) -> Option<String> {
+fn name_of_task(target: &TaskTarget) -> Option<&str> {
     match target {
         TaskTarget::EveryTask => None,
-        TaskTarget::Task { name } => Some(name.clone()),
+        TaskTarget::Task { name } => Some(name.as_str()),
     }
 }
 
 /// The name and version that a workflow target names.
-fn name_of_workflow(target: &WorkflowTarget) -> (Option<String>, Option<i16>) {
+fn name_of_workflow(target: &WorkflowTarget) -> (Option<&str>, Option<i16>) {
     match target {
         WorkflowTarget::EveryWorkflow => (None, None),
-        WorkflowTarget::AllVersions { name } => (Some(name.clone()), None),
-        WorkflowTarget::OneVersion { name, version } => (Some(name.clone()), Some(*version)),
+        WorkflowTarget::AllVersions { name } => (Some(name.as_str()), None),
+        WorkflowTarget::OneVersion { name, version } => (Some(name.as_str()), Some(*version)),
     }
 }
 
@@ -159,110 +154,101 @@ fn place_before(before: RunsBefore) -> RunPlace {
     }
 }
 
-/// Runs `bound` of `statement` and decodes its rows.
-async fn fetch(
+/// Runs `bound` of `statement` and decodes at most `size` rows straight into
+/// one pre-sized `RunPage`, checking any `(size + 1)`-th row only for presence
+/// and reading cursor key columns only on the last kept row when more follow.
+async fn fetch_page(
     pool: &CorePool,
     log: StatementLog,
     statement: &'static TypedStatement,
     bound: BoundStatement<'_>,
-) -> Result<PageRows, BrokerError> {
+    size: usize,
+    cursor_kind: PageCursorKind,
+) -> Result<RunPage, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or(RowDecodeError::Shape {
         statement: statement.name(),
         reason: "no feed counter row: the feed was never seeded".to_owned(),
     })?;
     let position: i64 = column(first, statement, "feed_position")?;
-    let mut decoded = Vec::new();
+    let mut items = Vec::with_capacity(rows.len().min(size));
+    let mut last_row: Option<&Row> = None;
+    let mut more = false;
     for row in &rows {
+        if items.len() == size {
+            let run_id: Option<Uuid> = column(row, statement, "run_id")?;
+            if run_id.is_some() {
+                more = true;
+                break;
+            }
+            continue;
+        }
         if let Some(summary) = decode_summary(statement, row)? {
-            decoded.push(KeyedSummary {
-                summary,
-                key_time: column(row, statement, "key_time")?,
-                key_xact: column(row, statement, "key_xact")?,
-                key_seq: column(row, statement, "key_seq")?,
-            });
+            items.push(summary);
+            last_row = Some(row);
         }
     }
-    Ok(PageRows {
-        position,
-        rows: decoded,
+    let next_after = match (more, items.last(), last_row) {
+        (true, Some(last), Some(row)) => Some(cursor_of_row(statement, row, last, cursor_kind)?),
+        (true | false, _, _) => None,
+    };
+    Ok(RunPage {
+        items,
+        next_after,
+        position: FeedPositionText::end_of_group(position),
     })
 }
 
-/// Splits `rows` into the page and the flag of a further page.
-fn split_page(rows: Vec<KeyedSummary>, size: usize) -> (Vec<KeyedSummary>, bool) {
-    let more = rows.len() > size;
-    let page = rows.into_iter().take(size).collect();
-    (page, more)
-}
-
-fn finish_page(
-    position: i64,
-    page: Vec<KeyedSummary>,
-    next_after: Option<RunListCursor>,
-) -> RunPage {
-    RunPage {
-        items: page.into_iter().map(|keyed| keyed.summary).collect(),
-        next_after,
-        position: FeedPositionText::end_of_group(position),
-    }
-}
-
-/// The cursor after the last row of `page`, by `after`, when `more` rows
-/// follow.
-fn next_cursor(
-    page: &[KeyedSummary],
-    more: bool,
-    after: fn(&KeyedSummary) -> RunListCursor,
-) -> Option<RunListCursor> {
-    match (more, page.last()) {
-        (true, Some(last)) => Some(after(last)),
-        (true, None) | (false, _) => None,
-    }
-}
-
-fn subject_id(keyed: &KeyedSummary) -> Uuid {
-    match keyed.summary.subject {
+fn subject_id(summary: &RunSummary) -> Uuid {
+    match summary.subject {
         RunSubject::TaskRun(id) | RunSubject::WorkflowRun(id) => id,
     }
 }
 
-fn after_id(keyed: &KeyedSummary) -> RunListCursor {
-    RunListCursor::RunId {
-        run_id: subject_id(keyed),
-        class: keyed.summary.retention_class_id,
-    }
-}
-
-fn after_end(keyed: &KeyedSummary) -> RunListCursor {
-    RunListCursor::EndedRun {
-        ended_at: keyed.key_time.unwrap_or_else(|| {
-            panic!(
-                "run {} of a list of ended runs has no end time",
-                subject_id(keyed)
-            )
+fn cursor_of_row(
+    statement: &'static TypedStatement,
+    row: &Row,
+    summary: &RunSummary,
+    kind: PageCursorKind,
+) -> Result<RunListCursor, BrokerError> {
+    match kind {
+        PageCursorKind::RunId => Ok(RunListCursor::RunId {
+            run_id: subject_id(summary),
+            class: summary.retention_class_id,
         }),
-        end_position: keyed.key_xact.unwrap_or_else(|| {
-            panic!(
-                "run {} of a list of ended runs has no end position",
-                subject_id(keyed)
-            )
-        }),
-        run_id: subject_id(keyed),
-        class: keyed.summary.retention_class_id,
-    }
-}
-
-fn after_step(keyed: &KeyedSummary) -> RunListCursor {
-    RunListCursor::Step {
-        step_seq: keyed.key_seq.unwrap_or_else(|| {
-            panic!(
-                "run {} of a step list has no step number",
-                subject_id(keyed)
-            )
-        }),
+        PageCursorKind::EndedRun => {
+            let key_time: Option<DateTime<Utc>> = column(row, statement, "key_time")?;
+            let key_xact: Option<i64> = column(row, statement, "key_xact")?;
+            Ok(RunListCursor::EndedRun {
+                ended_at: key_time.unwrap_or_else(|| {
+                    panic!(
+                        "run {} of a list of ended runs has no end time",
+                        subject_id(summary)
+                    )
+                }),
+                end_position: key_xact.unwrap_or_else(|| {
+                    panic!(
+                        "run {} of a list of ended runs has no end position",
+                        subject_id(summary)
+                    )
+                }),
+                run_id: subject_id(summary),
+                class: summary.retention_class_id,
+            })
+        }
+        PageCursorKind::Step => {
+            let key_seq: Option<i32> = column(row, statement, "key_seq")?;
+            Ok(RunListCursor::Step {
+                step_seq: key_seq.unwrap_or_else(|| {
+                    panic!(
+                        "run {} of a step list has no step number",
+                        subject_id(summary)
+                    )
+                }),
+            })
+        }
     }
 }
 
@@ -341,10 +327,15 @@ async fn open_task_runs(
         .value(&class)
         .value(&limit)
         .finish();
-    let rows = fetch(pool, log, &OPEN_TASK_RUNS, bound).await?;
-    let (page, more) = split_page(rows.rows, request.size());
-    let next = next_cursor(&page, more, after_id);
-    Ok(finish_page(rows.position, page, next))
+    Ok(fetch_page(
+        pool,
+        log,
+        &OPEN_TASK_RUNS,
+        bound,
+        request.size(),
+        PageCursorKind::RunId,
+    )
+    .await?)
 }
 
 async fn open_workflow_runs(
@@ -376,10 +367,15 @@ async fn open_workflow_runs(
         .value(&class)
         .value(&limit)
         .finish();
-    let rows = fetch(pool, log, &OPEN_WORKFLOW_RUNS, bound).await?;
-    let (page, more) = split_page(rows.rows, request.size());
-    let next = next_cursor(&page, more, after_id);
-    Ok(finish_page(rows.position, page, next))
+    Ok(fetch_page(
+        pool,
+        log,
+        &OPEN_WORKFLOW_RUNS,
+        bound,
+        request.size(),
+        PageCursorKind::RunId,
+    )
+    .await?)
 }
 
 /// A place in a list of ended runs: the end time, the end position, the run and
@@ -436,10 +432,15 @@ async fn ended_task_runs(
         .value(&class)
         .value(&limit)
         .finish();
-    let rows = fetch(pool, log, &ENDED_TASK_RUNS, bound).await?;
-    let (page, more) = split_page(rows.rows, request.size());
-    let next = next_cursor(&page, more, after_end);
-    Ok(finish_page(rows.position, page, next))
+    Ok(fetch_page(
+        pool,
+        log,
+        &ENDED_TASK_RUNS,
+        bound,
+        request.size(),
+        PageCursorKind::EndedRun,
+    )
+    .await?)
 }
 
 /// What a list of ended workflow runs wants of each version.
@@ -476,10 +477,15 @@ async fn ended_workflow_runs(
         .value(&class)
         .value(&limit)
         .finish();
-    let rows = fetch(pool, log, &ENDED_WORKFLOW_RUNS, bound).await?;
-    let (page, more) = split_page(rows.rows, request.size());
-    let next = next_cursor(&page, more, after_end);
-    Ok(finish_page(rows.position, page, next))
+    Ok(fetch_page(
+        pool,
+        log,
+        &ENDED_WORKFLOW_RUNS,
+        bound,
+        request.size(),
+        PageCursorKind::EndedRun,
+    )
+    .await?)
 }
 
 /// The stored codes of the ended states whose end `wanted` takes. Pure.
@@ -528,10 +534,15 @@ async fn by_step(
         .value(&step)
         .value(&limit)
         .finish();
-    let rows = fetch(pool, log, statement, bound).await?;
-    let (page, more) = split_page(rows.rows, request.size());
-    let next = next_cursor(&page, more, after_step);
-    Ok(finish_page(rows.position, page, next))
+    Ok(fetch_page(
+        pool,
+        log,
+        statement,
+        bound,
+        request.size(),
+        PageCursorKind::Step,
+    )
+    .await?)
 }
 
 async fn reruns(
@@ -553,10 +564,15 @@ async fn reruns(
         .value(&class)
         .value(&limit)
         .finish();
-    let rows = fetch(pool, log, statement, bound).await?;
-    let (page, more) = split_page(rows.rows, request.size());
-    let next = next_cursor(&page, more, after_id);
-    Ok(finish_page(rows.position, page, next))
+    Ok(fetch_page(
+        pool,
+        log,
+        statement,
+        bound,
+        request.size(),
+        PageCursorKind::RunId,
+    )
+    .await?)
 }
 
 async fn quarantined(

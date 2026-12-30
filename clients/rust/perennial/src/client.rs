@@ -71,14 +71,22 @@ impl std::fmt::Debug for SecretUrl {
     }
 }
 
+/// When a pool closes a connection that no call takes: never, or after a wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdleClose {
+    Never,
+    After(Duration),
+}
+
 /// The Perennial database; Perennial never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
-/// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
+/// 30 minutes; `close_idle_after` 10 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
     pub(crate) url: SecretUrl,
     pub(crate) pool_size: Option<u32>,
     pub(crate) acquire_timeout: Option<Duration>,
     pub(crate) recycle_after: Option<Duration>,
+    pub(crate) close_idle_after: Option<IdleClose>,
     pub(crate) tcp_user_timeout: Option<Duration>,
     pub(crate) pooler_session_url: Option<SecretUrl>,
     pub(crate) log_statements: bool,
@@ -91,6 +99,7 @@ impl Database {
             pool_size: None,
             acquire_timeout: None,
             recycle_after: None,
+            close_idle_after: None,
             tcp_user_timeout: None,
             pooler_session_url: None,
             log_statements: false,
@@ -106,6 +115,11 @@ impl Database {
     }
     pub fn recycle_after(mut self, age: Duration) -> Database {
         self.recycle_after = Some(age);
+        self
+    }
+    /// When the pool closes a connection that no call takes.
+    pub fn close_idle_after(mut self, idle_close: IdleClose) -> Database {
+        self.close_idle_after = Some(idle_close);
         self
     }
     pub fn tcp_user_timeout(mut self, timeout: Duration) -> Database {
@@ -878,6 +892,7 @@ pub enum CheckProblemCode {
     ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
+    StatementTimeoutOff,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,
@@ -1162,6 +1177,11 @@ pub struct CallerStatementError {
 }
 
 /// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+///
+/// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
+/// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
+/// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
+/// transaction goes on.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(

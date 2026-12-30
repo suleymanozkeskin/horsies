@@ -73,6 +73,7 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
                 max_overflow: no_overflow,
                 pool_timeout_micros: WholeMicroseconds::from_secs(CHILD_POOL_CHECKOUT_WAIT_SECONDS),
                 pool_recycle: CHILD_POOL_MAX_AGE,
+                pool_idle_close: database.connection.pool_idle_close,
                 echo: database.connection.statement_log.echo(),
                 tcp_keepalives: database.connection.tcp_keepalives,
                 tcp_user_timeout: database.connection.tcp_user_timeout,
@@ -180,6 +181,7 @@ mod tests {
         let connection = ChildConnection {
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
+            pool_idle_close: crate::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::PgBouncerTransactionMode {
                 session_database_url: InitUrl::new(
                     "postgresql://user:secret@direct/app".to_owned(),

@@ -4751,11 +4751,22 @@ export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReaso
 // Configuration: plain objects. `Perennial.create` checks each value; a bad value is a config problem.
 // =====================================================================================================================
 
+/** When a pool closes a connection that no call takes: `IdleClose.after(wait)` or `IdleClose.NEVER`. */
+export interface IdleClose {
+  readonly [brand]: "IdleClose";
+}
+export declare const IdleClose: {
+  readonly NEVER: IdleClose;
+  /** Close a pooled connection that waited this long for a call. */
+  after(wait: Duration): IdleClose;
+};
+
 /** The Perennial database. Perennial never writes `url` to a log.
  * - `url`: required PostgreSQL connection URL.
  * - `poolSize`: the most connections of the pool of the process (default 15).
  * - `acquireTimeout`: max wait to acquire a connection from the pool (default 30 s).
  * - `recycleAfter`: max age before a pooled connection is recycled (default 30 minutes).
+ * - `closeIdleAfter`: when the pool closes a connection that no call takes (default `IdleClose.after` 10 minutes).
  * - `tcpUserTimeout`: TCP retransmit timeout on database sockets (default 30 s).
  * - `poolerSessionUrl`: direct session-mode URL used for advisory locks and notices when a transaction pooler sits in
  *   front of PostgreSQL (absent: direct connection via `url`).
@@ -4766,6 +4777,7 @@ export interface Database {
   readonly poolSize?: number | undefined;
   readonly acquireTimeout?: Duration | undefined;
   readonly recycleAfter?: Duration | undefined;
+  readonly closeIdleAfter?: IdleClose | undefined;
   readonly tcpUserTimeout?: Duration | undefined;
   readonly poolerSessionUrl?: string | undefined;
   readonly logStatements?: boolean | undefined;
@@ -5154,6 +5166,7 @@ export type CheckProblemCode =
   | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
+  | "STATEMENT_TIMEOUT_OFF"
   | "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
   | "VALUE_COMPRESSION_WITHOUT_LZ4"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"

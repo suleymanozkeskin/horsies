@@ -15,7 +15,32 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Added
+- **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
+  the client goes through a transaction pooler and `statement_timeout` is 0.
+  Then nothing ends a statement whose caller waits no more.
+
+### Fixed
+- **A commit that waits for a synchronous standby is never cancelled.** At its
+  deadline the outcome is unknown, and the connection stays in its place of the
+  pool until the server answers. Before, the core cancelled the wait: the commit
+  was then visible on the primary, and a failover could lose it after
+  `app.wait` had given `Completed`. A single statement that writes follows the
+  same rule. The server ends one that still waits for a lock at the
+  `statement_timeout` that the core now sets for each session (40 s with the
+  default settings).
+
 ### Changed
+- **A connection pool closes its idle connections.** A connection that waited
+  for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
+  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
+  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
+  part of the database settings of the three clients, and it holds for the
+  pools of a worker and of its child processes.
+- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
+  trip.** The server, not the adapter, refuses a parameter text that does not
+  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
+  transaction is then aborted. The `sqlx` adapter does not change.
 - **`perennial-core`: the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
@@ -45,6 +70,14 @@ and there is no migration contract between pre-1.0 versions.
   `.log_statements(true)`), a worker logged its own statements only. The
   statements of a durable function and of its steps are on `perennial.sql`
   now too.
+- **A run whose partition is missing does not hold back the deadlines of the
+  other runs.** One waiting task run with a missing partition stopped the
+  deadline of every waiting task run in the database. The pass now ends the
+  others and logs one warning for each missing partition, with the count of
+  its runs. The run waits, and ends at the next pass after the partition is
+  there. The deadline passes also read on behind a full batch of runs that
+  they cannot end, for task runs, for workflow runs that wait at a run limit,
+  and for workflow runs on a paused queue.
 
 ## [0.9.0] - 2026-12-29
 

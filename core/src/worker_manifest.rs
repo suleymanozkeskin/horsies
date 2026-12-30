@@ -50,8 +50,8 @@ use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
-    parse_manifest, DatabaseUrl, ManifestRefused, PoolRecycle, SendManifest, SessionDatabase,
-    WholeMicroseconds,
+    parse_manifest, DatabaseUrl, ManifestRefused, PoolIdleClose, PoolRecycle, SendManifest,
+    SessionDatabase, WholeMicroseconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
@@ -552,6 +552,9 @@ pub struct WorkerDatabaseManifest {
     /// microseconds; 0 does not wait.
     pub pool_timeout_micros: WholeMicroseconds,
     pub pool_recycle: PoolRecycle,
+    /// When every pool of the worker and of its children closes an idle
+    /// connection.
+    pub pool_idle_close: PoolIdleClose,
     /// Log every statement through the log bridge.
     pub echo: bool,
     /// TCP keepalives of every core connection.
@@ -1132,6 +1135,7 @@ impl WorkerManifest {
             retain_rerun_input_default: self.send.retain_rerun_input_default,
             pool_timeout: database.pool_timeout_micros,
             pool_recycle: database.pool_recycle,
+            pool_idle_close: database.pool_idle_close,
             echo: database.echo,
             tcp_keepalives: database.tcp_keepalives.into(),
             tcp_user_timeout: database.tcp_user_timeout.into(),

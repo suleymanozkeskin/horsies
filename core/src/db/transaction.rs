@@ -25,8 +25,9 @@
 //! - `NotSent`: `COMMIT` was not sent, because a statement of the transaction
 //!   failed (the transaction is rolled back) or the connection was discarded.
 //!   Nothing committed.
-//! - `OutcomeUnknown`: the `COMMIT` reply was lost. The transaction may have
-//!   committed.
+//! - `OutcomeUnknown`: the `COMMIT` reply was lost, or did not come before the
+//!   deadline. The transaction may have committed, or can still commit: the core
+//!   does not cancel a `COMMIT` ([`super::pool`]).
 //!
 //! A transaction dropped while open discards its connection: no `ROLLBACK`
 //! can be awaited in a drop, and an open transaction must not wait in the
@@ -45,11 +46,14 @@ use super::ddl::PartitionDdl;
 use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
-use super::idle_transaction::IdleBoundAtBegin;
+use super::idle_transaction::{push_postgres_millis, IdleBoundAtBegin};
 use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
+use super::read_ahead::{AheadAnswers, AheadRead, NextAhead};
 use super::retention_class_cache::RetentionClassCache;
-use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
+use super::statement::{
+    BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SqlScript,
+};
 use crate::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
@@ -66,6 +70,10 @@ pub enum IsolationLevel {
 /// [`StatementFailure::statement`] of a failed [`Transaction::commit`].
 pub const COMMIT_STATEMENT_NAME: &str = "commit";
 
+/// The shortest `statement_timeout` that is a limit: PostgreSQL reads 0 as no
+/// limit, and counts in milliseconds.
+const SHORTEST_STATEMENT_LIMIT: Duration = Duration::from_millis(1);
+
 /// The name of `BEGIN` (each isolation level) in errors and logs.
 pub(crate) const BEGIN_STATEMENT_NAME: &str = "begin";
 
@@ -77,7 +85,8 @@ pub(crate) const ROLLBACK_STATEMENT_NAME: &str = "rollback";
 pub enum FailedTransactionOutcome {
     /// Nothing of the transaction committed.
     NotCommitted,
-    /// The reply to `COMMIT` was lost: the transaction may have committed.
+    /// The reply to `COMMIT` was lost or did not come in time: the transaction
+    /// may have committed, or can still commit.
     Unknown,
 }
 
@@ -218,22 +227,40 @@ impl TransactionCommand {
     /// `deadline`. Where `idle` says so, a `BEGIN` also sets the bound of the idle
     /// transaction, in the same message: the time left of the unit, and the longest
     /// end of a statement after its deadline
-    /// ([`IdleBoundAtBegin::statement_after_begin`]). The two statements are one
+    /// ([`IdleBoundAtBegin::push_statement_after_begin`]). The two statements are one
     /// `Query` message of the simple query protocol, which the server answers with one
     /// `ReadyForQuery`: no pipeline, which a transaction pooler may not keep on one
     /// server session. Reads the monotonic clock.
     pub(crate) fn text(self, idle: IdleBoundAtBegin, deadline: WorkDeadline) -> Cow<'static, str> {
         let sql = self.sql();
-        let set_bound = match self {
+        match self {
             TransactionCommand::Begin(_, _) => {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
-                idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
+                let bound = left.saturating_add(WORST_END_AFTER_DEADLINE);
+                if !idle.needs_statement_after_begin(bound) {
+                    return Cow::Borrowed(sql);
+                }
+                let mut combined = String::with_capacity(sql.len() + 72);
+                combined.push_str(sql);
+                combined.push_str("; ");
+                idle.push_statement_after_begin(bound, &mut combined);
+                Cow::Owned(combined)
             }
-            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => None,
-        };
-        match set_bound {
-            Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
-            None => Cow::Borrowed(sql),
+            // The return of the permits can wait for a lock, and the core cancels no
+            // commit command: the server ends that statement at the deadline. The limit
+            // does not reach the `COMMIT` behind it: PostgreSQL ends no commit by it.
+            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                let left = deadline.statement_left().unwrap_or(Duration::ZERO);
+                let mut combined = String::with_capacity(sql.len() + 56);
+                combined.push_str("SET LOCAL statement_timeout = '");
+                push_postgres_millis(left.max(SHORTEST_STATEMENT_LIMIT), &mut combined);
+                combined.push_str("'; ");
+                combined.push_str(sql);
+                Cow::Owned(combined)
+            }
+            TransactionCommand::Commit(PermitReturns::AtOnce) | TransactionCommand::Rollback(_) => {
+                Cow::Borrowed(sql)
+            }
         }
     }
 }
@@ -370,6 +397,8 @@ pub struct Transaction<'c> {
     /// commit hook reads the end-fact rows this transaction wrote before
     /// `COMMIT` and submits their spans after it succeeds.
     span_watch: Option<(Uuid, i16)>,
+    /// The answers of [`Self::read_ahead`] that no call took yet.
+    ahead: AheadAnswers,
 }
 
 /// How [`Transaction::rollback`] ended.
@@ -418,6 +447,7 @@ impl PooledConnection {
             state: TransactionState::Open,
             permit_returns: PermitReturns::AtOnce,
             span_watch: None,
+            ahead: AheadAnswers::default(),
         })
     }
 
@@ -458,6 +488,7 @@ impl PooledConnection {
                 state: TransactionState::Open,
                 permit_returns: PermitReturns::AtOnce,
                 span_watch: None,
+                ahead: AheadAnswers::default(),
             };
             tx.observe(name, &result);
             return Ok((tx, result));
@@ -503,6 +534,7 @@ impl PooledConnection {
             state: TransactionState::Open,
             permit_returns: PermitReturns::OwedUntilCommit,
             span_watch: None,
+            ahead: AheadAnswers::default(),
         })
     }
 }
@@ -539,6 +571,52 @@ impl Transaction<'_> {
         self.connection.late_cancel()
     }
 
+    /// Sends `reads` in one write, in their order, and keeps their answers for the calls of
+    /// the same statements that follow ([`super::read_ahead`]). It changes no answer of a
+    /// call: where the connection cannot send a group, nothing is sent, and each call sends
+    /// its own statement.
+    ///
+    /// The caller gives reads and locks only, in the order of its calls. A statement that
+    /// takes a lock comes before the reads that must see what committed before the lock came.
+    /// `deadline` bounds the group.
+    ///
+    /// A failure of a read is the answer of its call. The statement log has each statement at
+    /// its call, not here.
+    pub(crate) async fn read_ahead(&mut self, reads: Vec<AheadRead<'_>>, deadline: WorkDeadline) {
+        match self.state {
+            TransactionState::Open => {}
+            TransactionState::Aborted { .. }
+            | TransactionState::Broken
+            | TransactionState::Ended => return,
+        }
+        #[cfg(test)]
+        for read in &reads {
+            self.assert_permit_returns_are_owed(read.name, &read.sql);
+        }
+        if let Some(answers) = self.connection.run_together(&reads, deadline).await {
+            self.ahead = AheadAnswers::of(reads, answers);
+        }
+    }
+
+    /// The answer that was read ahead for the statement `name`; `None`: it is not there, and
+    /// the statement goes to the server.
+    fn answer_read_ahead(
+        &mut self,
+        name: &'static str,
+        (sql, parameter_types): (&str, &[ParameterType]),
+        values: &[&dyn crate::db::SizedValue],
+    ) -> Option<Result<CountedRows, StatementFailure>> {
+        match self.ahead.next(sql, parameter_types, values) {
+            NextAhead::Answered(rows) => Some(Ok(rows)),
+            NextAhead::Failed(failure) => {
+                let failed = Err(failure);
+                self.observe(name, &failed);
+                Some(failed)
+            }
+            NextAhead::NotRead => None,
+        }
+    }
+
     /// Runs one statement in the transaction and reads every row.
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it
@@ -549,10 +627,20 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
-        self.ensure_open(name)?;
+        self.ensure_state_open(name)?;
         #[cfg(test)]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
-        let result = self.connection.query(statement, deadline).await;
+        let text = (
+            statement.statement().sql(),
+            statement.statement().parameter_types(),
+        );
+        if let Some(answer) = self.answer_read_ahead(name, text, statement.values()) {
+            return answer.map(|answer| answer.rows);
+        }
+        let result = self
+            .connection
+            .query_in_transaction(statement, deadline)
+            .await;
         self.observe(name, &result);
         result
     }
@@ -568,7 +656,10 @@ impl Transaction<'_> {
         self.ensure_open(name)?;
         #[cfg(test)]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
-        let result = self.connection.execute(statement, deadline).await;
+        let result = self
+            .connection
+            .execute_in_transaction(statement, deadline)
+            .await;
         self.observe(name, &result);
         result
     }
@@ -589,7 +680,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .query_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -633,7 +731,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .execute_unnamed(name, sql, parameter_types, values, deadline)
+            .execute_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -653,12 +758,22 @@ impl Transaction<'_> {
         values: &[&dyn crate::db::SizedValue],
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
-        self.ensure_open(name)?;
+        self.ensure_state_open(name)?;
         #[cfg(test)]
         self.assert_permit_returns_are_owed(name, sql);
+        if let Some(answer) = self.answer_read_ahead(name, (sql, parameter_types), values) {
+            return answer;
+        }
         let result = self
             .connection
-            .query_leaf(name, sql, parameter_types, values, deadline)
+            .query_leaf(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -787,6 +902,9 @@ impl Transaction<'_> {
             TransactionState::Open | TransactionState::Aborted { .. } => {
                 #[cfg(test)]
                 self.assert_permit_returns_are_owed(name, script.sql());
+                // The savepoint is older than every answer that is left, so its rollback
+                // undoes a refusal among them too.
+                let _undone = self.ahead.drop_all();
                 let result = self.connection.run_script(script, deadline).await;
                 match &result {
                     Ok(()) => self.state = TransactionState::Open,
@@ -821,8 +939,8 @@ impl Transaction<'_> {
     }
 
     /// Commits the transaction within `deadline`. The outcomes are in the
-    /// module documentation; a `COMMIT` with no reply at its deadline and its
-    /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
+    /// module documentation; a `COMMIT` with no reply at its deadline is
+    /// `OutcomeUnknown` and is not cancelled. The failure of the read of a feed tap
     /// is the failure of the commit: nothing committed, and the cause of the
     /// read says whether it may clear.
     ///
@@ -835,6 +953,10 @@ impl Transaction<'_> {
     /// A refused return is a refused commit: nothing committed.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = COMMIT_STATEMENT_NAME;
+        if let Some(failure) = self.ahead.drop_all() {
+            let statement = failure.statement();
+            self.observe::<()>(statement, &Err(failure));
+        }
         let tapped = match self.read_feed_groups(deadline).await {
             Ok(tapped) => tapped,
             Err(failure) => {
@@ -1113,7 +1235,23 @@ impl Transaction<'_> {
         }
     }
 
-    fn ensure_open(&self, statement: &'static str) -> Result<(), StatementFailure> {
+    /// Whether the transaction takes `statement`, which is not one of the reads that go ahead:
+    /// the answers that are left are dropped.
+    ///
+    /// Errors: the transaction is not open, or a read that went ahead was refused.
+    fn ensure_open(&mut self, statement: &'static str) -> Result<(), StatementFailure> {
+        self.ensure_state_open(statement)?;
+        match self.ahead.drop_all() {
+            None => Ok(()),
+            Some(failure) => {
+                let failed = Err(failure);
+                self.observe(statement, &failed);
+                failed
+            }
+        }
+    }
+
+    fn ensure_state_open(&self, statement: &'static str) -> Result<(), StatementFailure> {
         match self.state {
             TransactionState::Open => Ok(()),
             TransactionState::Aborted { by } => Err(StatementFailure::NotSent {
@@ -1326,6 +1464,31 @@ mod tests {
         assert_eq!(
             FailedTransactionOutcome::of(&failure),
             FailedTransactionOutcome::NotCommitted
+        );
+    }
+
+    #[test]
+    fn db_transaction_begin_text_under_pgbouncer_makes_one_alloc() {
+        use crate::db::idle_transaction::ServerIdleLimit;
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let cmd = TransactionCommand::Begin(
+            IsolationLevel::ReadCommitted,
+            PermitReturns::OwedUntilCommit,
+        );
+        let idle = IdleBoundAtBegin::SetForEachTransaction(ServerIdleLimit::NoLimit);
+        let deadline = WorkDeadline::runner_beat(Duration::from_secs(10));
+
+        let before = alloc_count_of_this_thread();
+        let text = cmd.text(idle, deadline);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert!(text.starts_with("BEGIN ISOLATION LEVEL READ COMMITTED"));
+        assert!(text.contains("; SET LOCAL idle_in_transaction_session_timeout = '"));
+        assert!(text.ends_with("ms'"));
+        assert_eq!(
+            allocs, 1,
+            "PgBouncer BEGIN + SET LOCAL text must make 1 String alloc (was 3), got {allocs}"
         );
     }
 }
