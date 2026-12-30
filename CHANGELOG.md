@@ -100,6 +100,8 @@ and there is no migration contract between pre-1.0 versions.
   `NotRead(RunDroppedByRetention)`, and the detail names the task run. A page
   of steps is refused only for a step that it holds. The text of the reason is now
   "Retention removed the run, or a part of its record that this read needs."
+  A cancelled child workflow step had the same fault after retention removed its
+  child: the step now gives the cause that it stored when the child ended.
 - **A Python or TypeScript child always leaves the reason when the lease of its
   runs ended.** The child ends itself in this case, and its log record could be
   lost, because another thread writes the log. The child now writes one line

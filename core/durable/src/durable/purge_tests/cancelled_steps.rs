@@ -8,7 +8,9 @@ use uuid::Uuid;
 use super::main_paths::first_purging_pass;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::durable_test_support::purge_runs::{harness, move_clock_past_the_period, HOLD, MAIN};
+use crate::durable_test_support::purge_runs::{
+    harness, move_clock_past_the_period, CHILD, HOLD, MAIN,
+};
 use perennial_core_model::catalog::{CancelCause, EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::refusal::{Refusal, RefusalKind, RegisteredName, WorkflowRunId};
 use perennial_core_operations::operations::reads::answers::StepsPage;
@@ -27,7 +29,7 @@ use perennial_core_store::broker::workflow_reads::StepSelector;
 use perennial_core_store::history::purge::PurgeOptions;
 use perennial_core_store::workflow_engine::expected_run::ExpectedForm;
 use perennial_core_store::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
@@ -40,6 +42,14 @@ fn three_tasks() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![node(1, "a"), node(2, "b"), node(3, "c")],
         end: GraphEndRule::all_of(None, (1..=3).map(GraphEdge::succeeded).collect()),
+    }
+}
+
+fn one_child() -> GraphBlueprint {
+    let child = GraphChildNodeSpec::new(CHILD);
+    GraphBlueprint {
+        nodes: vec![GraphNodeSpec::child(1, "kid", child, vec![])],
+        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -215,5 +225,44 @@ async fn an_end_that_was_not_removed_by_retention_refuses_only_the_page_of_its_s
         causes,
         vec![Some(CancelCause::CancelledByWorkflowEnding); 2]
     );
+    h.teardown().await;
+}
+
+/// The row of the step keeps the cause of its child, so the read needs no row of the child run.
+#[tokio::test]
+async fn a_cancelled_child_step_keeps_its_cause_when_the_purge_removed_the_child() {
+    let mut h = harness().await;
+    h.register_builder(MAIN, 1, |_| Ok(one_child()));
+    let root = h.start_graph(MAIN, 1, b"{}").await;
+    wake_up(&h, MAIN).await;
+    wake_up(&h, CHILD).await;
+    cancel(&h, root).await;
+    wake_up(&h, MAIN).await;
+    wake_up(&h, CHILD).await;
+    wake_up(&h, MAIN).await;
+    assert_cancelled(&h, root).await;
+
+    let on = connect_plain(h.db.url()).await;
+    let before = first_steps(&on, root, 10).await.expect("the steps");
+    assert_eq!(
+        cancel_cause_of(&before.items[0]),
+        Some(CancelCause::CancelledByParent)
+    );
+    let child = before.items[0].child_workflow_run_id.expect("a child run");
+    purge_the_first_run(&h).await;
+    let count = "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1";
+    let left =
+        h.db.client()
+            .query_one(count, &[&child])
+            .await
+            .expect("count the child");
+    assert_eq!(
+        left.get::<_, i64>(0),
+        0,
+        "the first transaction removes the child run"
+    );
+
+    let after = first_steps(&on, root, 10).await.expect("the steps");
+    assert_eq!(after.items, before.items);
     h.teardown().await;
 }
