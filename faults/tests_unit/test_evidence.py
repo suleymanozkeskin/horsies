@@ -155,6 +155,8 @@ def test_the_recorded_source_is_the_tree_of_the_commit_beside_ignored_build_outp
     (root / 'core' / '_core.so').write_text('built')
     (root / 'core' / 'target').mkdir()
     (root / 'core' / 'target' / 'b.rs').write_text('built')
+    (root / 'faults' / 'tier2' / 'out' / 'run').mkdir(parents=True)
+    (root / 'faults' / 'tier2' / 'out' / 'run' / 'report.json').write_text('a run writes its report here')
     assert set(read_source(root)) == {'Cargo.lock', 'core/a.rs', 'core/link.rs', 'core/_core.so'}
     assert compare_source(root, commit, read_source(root)) == Ok(None)
 
