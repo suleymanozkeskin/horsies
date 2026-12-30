@@ -74,6 +74,10 @@ impl HeldCommits {
 
     /// A pool of `size` connections that pings none.
     fn pool(&self, size: u32) -> CorePool {
+        self.pool_of(PoolSizing::new(size, Reserve::NoReserve).expect("a valid size"))
+    }
+
+    fn pool_of(&self, sizing: PoolSizing) -> CorePool {
         let environment = ConnectionEnvironment::isolated();
         let settings = parse_connection_url(self.database.url(), &environment)
             .expect("the statement layer accepts a test URL");
@@ -86,7 +90,7 @@ impl HeldCommits {
         .expect("the connection plan of a test URL loads");
         let plan = PoolPlan {
             role: PoolRole::Main,
-            sizing: PoolSizing::new(size, Reserve::NoReserve).expect("a valid size"),
+            sizing,
             checkout_wait: LONG_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
@@ -163,6 +167,55 @@ async fn assert_no_free_place(pool: &CorePool) {
         Err(other) => panic!("expected TimedOut, got {other}"),
         Ok(_connection) => panic!("the place of a commit with no answer was free"),
     }
+}
+
+/// A pool that grows by need counts the place of a waiting commit as held: the next checkout waits
+/// until the line has stayed for an interval, and only then a second connection opens. After the
+/// answer the place is free again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_commit_holds_its_place_in_a_pool_that_grows_by_need() {
+    let rule = NeedRule {
+        interval: Duration::from_millis(400),
+        grows_above: IntervalShare {
+            parts: NonZeroU32::new(2).expect("above 0"),
+        },
+        shrinks_below: IntervalShare {
+            parts: NonZeroU32::new(8).expect("above 0"),
+        },
+        intervals_before_shrink: NonZeroU32::MAX,
+    };
+    let held = HeldCommits::new().await;
+    let sizing = PoolSizing::new(3, Reserve::NoReserve)
+        .expect("a valid size")
+        .growing(Growth::ByNeed {
+            free_size: NonZeroU32::new(1).expect("one connection"),
+            rule,
+        });
+    let pool = held.pool_of(sizing);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    assert_commit_not_answered(insert_and_commit(&mut connection, 1).await);
+    drop(connection);
+
+    let asked = Instant::now();
+    let second = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("the pool grows for the call that waits");
+    assert!(asked.elapsed() >= rule.interval, "{:?}", asked.elapsed());
+    assert_eq!(pool.status().open, 2);
+
+    held.release().await;
+    let third = pool
+        .checkout_within(CheckoutClass::Reserved, LONG_WAIT)
+        .await
+        .expect("the place of the commit after its answer");
+    assert_eq!(pool.status().open, 2, "no third connection opened");
+    drop((second, third));
+    pool.close();
+    held.database.drop().await;
 }
 
 /// The commit goes on after its deadline, nobody reads its row before it ends, and

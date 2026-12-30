@@ -51,6 +51,12 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
+  each table are now in two functions, and a session loads the second,
+  `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8
+  child processes and 96 open runs, a session of a child process has 9.0 MB of
+  its own in place of 9.3 MB. A refused row has the same error as before. Its
+  `CONTEXT` in the PostgreSQL log has one more line, for the second function.
 - **An inline step that succeeds at its first attempt makes two row updates
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
@@ -104,6 +110,13 @@ and there is no migration contract between pre-1.0 versions.
   `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
+- **A shared async child process opens its connections by need.** It opens 1 for
+  each 20 seats at once, and 1 more, up to 1 for each 10 seats, after each
+  second in which its calls waited for a connection for more than half of the
+  time. It closes 1 again when all of them were in use for less than an eighth
+  of the time, for 10 seconds in a row. Behind PgBouncer in transaction mode it
+  opens them at once, as in 0.9.0. The most connections of a worker do not
+  change.
 - **Rust: a statement of a caller transaction on `tokio-postgres` is one round
   trip.** The server, not the adapter, refuses a parameter text that does not
   fit its type: the error has the SQLSTATE of the server (`22P02`), and the

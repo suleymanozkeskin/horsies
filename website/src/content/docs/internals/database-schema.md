@@ -20,7 +20,7 @@ A worker installs the schema when it connects. A producer (an app handle with no
 |------|-------|
 | `0000_bookkeeping.sql` | The migration chain, the client family, the replication wait helper, the installation identity |
 | `0001_schema.sql` | The tables, the indexes, the sequences and the CHECK constraints |
-| `0002_row_rules.sql` | Generated. For each table of `0001_schema.sql` that has a CHECK constraint, it puts the CHECK constraints of the table into one function, and the table keeps one CHECK that calls the function ([Rules of the Schema](#rules-of-the-schema)) |
+| `0002_row_rules.sql` | Generated. For each table of `0001_schema.sql` that has a CHECK constraint, it puts the CHECK constraints of the table into two functions, and the table keeps one CHECK that calls the first ([Rules of the Schema](#rules-of-the-schema)) |
 | `0003_bookkeeping_helpers.sql` | The owed-notice functions |
 | `0004_task_functions.sql` | The functions of task runs: attempts, claims, ends, limits |
 | `0005_workflow_functions.sql` | The functions of workflow runs: wake-ups, steps, signals, quarantine |
@@ -72,10 +72,10 @@ A restored copy of a database has the installation id of the original. `perennia
 
 - Two columns have a default: `perennial_run_limits.scope` (`1`) and `perennial_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `perennial_task_run_ends`.
-- Each table of `0001_schema.sql` that has a CHECK constraint (57 tables) holds its CHECK constraints as the rules of one function, `<table>_row_rules`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the function with the columns that a rule reads. The function refuses a row that breaks a rule with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
+- Each table of `0001_schema.sql` that has a CHECK constraint (58 tables) holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. It gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
-- Each function binds `search_path` to `perennial, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names no object of the schema and binds no search path.
+- Each function binds `search_path` to `perennial, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names only its `<table>_refuse_row`, with the schema, and a `<table>_refuse_row` function names no object of the schema. Both bind no search path.
 - Every statement reads time through `perennial_now()` and `perennial_clock_timestamp()`.
 - The run-locked time: an operation that takes the lock of a workflow run reads its time with `perennial_clock_timestamp()` after it holds the lock, once, and writes it in every row. The times of one run follow the order in which its writers held the lock.
 - A partial index predicate never names `state`. It names a column that a CHECK constraint fills in the indexed states only.
@@ -1807,7 +1807,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 131 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 73 are:
+The schema has 190 functions. A function that a client calls is part of the install, not an API. 116 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 74 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`
@@ -1815,6 +1815,7 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_clock_timestamp`
 - `perennial_commit_waits_for_replication`
 - `perennial_count_failed_begin`
+- `perennial_count_refused_wake_up`
 - `perennial_crash_limit_detail`
 - `perennial_crash_limit_event_data`
 - `perennial_database_failure_delay`

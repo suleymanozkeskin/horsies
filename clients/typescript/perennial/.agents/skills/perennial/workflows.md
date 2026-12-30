@@ -114,7 +114,7 @@ Rules of a graph:
 
 - Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`null` is a written choice; a workflow with a `WAIT` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
   `perennial check` runs the builder on each sample and validates the graph, with no database.
-- The builder is pure. It reads no clock, randomness or environment. `check` finds a clock read only (`GRAPH_BUILDER_READS_CLOCK`): randomness and environment are your duty. It returns `g.end(...)`.
+- The builder is pure. It reads no clock, randomness or environment. `check` finds a clock read only (`GRAPH_BUILDER_READS_CLOCK`): randomness and environment are your duty. It reads no database or other outside state either: the builder can run again later for the same run, so such a read can give another graph, and `check` does not see it. It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, task, input, { waitsFor, startBy, queue, priority, publishAs, endHooks })`, `g.child(id, workflow, input, { ..., priority })`,
   `g.signalWait(id, signal, { until, matchKey, waitsFor })`, `g.sleep(id, until, { waitsFor })`, `g.join(id, join)`.

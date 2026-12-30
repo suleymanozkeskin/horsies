@@ -99,13 +99,14 @@ BEGIN
 END $$;
 
 -- the tables with a row rule function: the arguments of the function (the columns that a rule reads) with their
--- types, its source, and the stored text of the CHECK of the table that calls it
+-- types, its source with that of the function that refuses a row, and the stored text of the CHECK of the table that calls it
 CREATE TABLE rrp.tables AS
 SELECT c.relname::text AS tbl, p.proargnames::text[] AS args,
        ARRAY(SELECT format_type(u.t, NULL) FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, o) ORDER BY u.o) AS types,
-       p.prosrc AS source, pg_get_expr(k.conbin, k.conrelid) AS call
+       p.prosrc || refusing.prosrc AS source, pg_get_expr(k.conbin, k.conrelid) AS call
 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = c.relname || '_row_rules'
+JOIN pg_proc refusing ON refusing.pronamespace = n.oid AND refusing.proname = c.relname || '_refuse_row'
 WHERE n.nspname = 'rr' AND k.contype = 'c' AND k.conname = c.relname || '_row_rules' AND NOT c.relispartition;
 
 -- the rules: the stored CHECKs of the readable tables that have a row rule function

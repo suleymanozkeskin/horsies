@@ -60,8 +60,8 @@ if TYPE_CHECKING:
 
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = tuple(BuiltInCode(code.value) for code in _catalog.PROCESS_LOSS_CODES)
-"""Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
-`NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy.
+"""The codes of an attempt that was lost with its process and that did not cause the loss; pass with
+`on=(..., *PROCESS_LOSS_CODES)` in a retry policy.
 """
 
 TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = tuple(BuiltInCode(code.value) for code in _catalog.TIMEOUT_CODES)
