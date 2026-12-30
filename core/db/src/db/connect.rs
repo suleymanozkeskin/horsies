@@ -42,6 +42,7 @@ use perennial_core_model::core::config::socket::{
     DEFAULT_TCP_USER_TIMEOUT,
 };
 use perennial_core_model::core::length::duration_millis_rounded_up;
+use perennial_core_model::own_frame::EntryFuture;
 
 /// The host name a Unix socket connection also matches in `~/.pgpass`.
 const LOCALHOST: &str = "localhost";
@@ -254,7 +255,18 @@ impl ConnectPlan {
 ///
 /// Any other failure is returned as it is. The caller must poll the returned
 /// driver connection.
-pub async fn open_connection(
+///
+/// The future is an [`EntryFuture`]: the code of the connect, of TLS and of the
+/// login stands once in the program, not again in each crate that opens a
+/// connection. It costs one allocation for each call.
+pub fn open_connection(
+    plan: &ConnectPlan,
+) -> EntryFuture<'_, Result<(Client, DriverConnection), ConnectError>> {
+    Box::pin(connect_as_planned(plan))
+}
+
+/// The attempts of [`open_connection`].
+async fn connect_as_planned(
     plan: &ConnectPlan,
 ) -> Result<(Client, DriverConnection), ConnectError> {
     match &plan.attempts {
