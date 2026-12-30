@@ -2327,6 +2327,22 @@ mod tests {
         );
     }
 
+    /// A float, and an integer outside the `i64` and `u64` range, is a number in the
+    /// stored text, with and without `arbitrary-precision`.
+    #[test]
+    fn a_json_schedule_input_with_floats_reads_as_numbers() {
+        let config: ScheduleConfig = serde_json::from_str(
+            r#"{"schedules": [{"name": "a", "task_name": "t",
+                "pattern": {"kind": "interval", "every": "PT30S"},
+                "input": {"rate": 1.5, "all": [0.25, -2.5], "wide": 36893488147419103232}}]}"#,
+        )
+        .expect("a schedule with input reads");
+        assert_eq!(
+            config.schedules[0].input.as_ref().map(JsonText::get),
+            Some(r#"{"rate":1.5,"all":[0.25,-2.5],"wide":3.6893488147419103e+19}"#)
+        );
+    }
+
     /// A config input of `null` is a schedule without input, as no member.
     #[test]
     fn a_config_input_of_null_is_no_input() {

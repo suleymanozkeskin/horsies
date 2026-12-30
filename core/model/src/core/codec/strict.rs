@@ -1217,6 +1217,16 @@ fn token_form() -> TokenForm {
     })
 }
 
+/// Whether a map that a serde_json deserializer gives is a number and not an
+/// object, by its first key. With `arbitrary_precision` in the build,
+/// serde_json gives a float, and an integer outside the `i64` and `u64` range,
+/// as a map with the one key [`NUMBER_TOKEN`], whose value is the number's
+/// text. Without it no map is a number. Each `Visitor` with a `visit_map`
+/// that reads any JSON value asks this. Pure.
+pub fn is_number_map(first_key: &str) -> bool {
+    first_key == NUMBER_TOKEN && matches!(token_form(), TokenForm::Number)
+}
+
 /// A checked number token and how it is written.
 #[derive(Debug, Clone, Copy)]
 enum CheckedNumber {
