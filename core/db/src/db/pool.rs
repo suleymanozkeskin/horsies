@@ -111,6 +111,7 @@ use crate::process_runtime::spawn_on_process_runtime;
 use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::width::usize_of_u32;
+use perennial_core_model::own_frame::EntryFuture;
 
 mod upkeep;
 
@@ -683,11 +684,19 @@ pub struct CoreManager {
     session_limit: Duration,
 }
 
-impl Manager for CoreManager {
-    type Type = CoreConnection;
-    type Error = ConnectError;
+impl CoreManager {
+    /// The open and the setup of one connection, for [`Manager::create`].
+    ///
+    /// The future is an [`EntryFuture`]: each crate that checks a connection out
+    /// compiles the checkout again, but not the code that opens a connection. It
+    /// costs one allocation for each connection that opens, none for a checkout
+    /// of an open one.
+    fn open(&self) -> EntryFuture<'_, Result<CoreConnection, ConnectError>> {
+        Box::pin(self.open_and_set_up())
+    }
 
-    async fn create(&self) -> Result<CoreConnection, ConnectError> {
+    /// Opens one connection and sets its session up.
+    async fn open_and_set_up(&self) -> Result<CoreConnection, ConnectError> {
         let notices = ConnectionNotices::new();
         let (client, driver) = match self.home {
             ConnectionHome::ProcessRuntime => {
@@ -722,6 +731,15 @@ impl Manager for CoreManager {
             session_setup,
             server,
         })
+    }
+}
+
+impl Manager for CoreManager {
+    type Type = CoreConnection;
+    type Error = ConnectError;
+
+    async fn create(&self) -> Result<CoreConnection, ConnectError> {
+        self.open().await
     }
 
     async fn recycle(
@@ -870,15 +888,14 @@ async fn open_on_process_runtime(
 /// the calling task ([`ConnectionHome::CheckoutRuntime`]): the connection
 /// ends with that runtime. The driver writes the notices of the connection
 /// into `notices`. A caller that drops this future before it ends drops the
-/// connection it was opening. The open is boxed: its future is deep, and
-/// inline it would be part of the layout of every checkout future.
+/// connection it was opening.
 ///
 /// Errors: the [`ConnectError`] of the attempt; nothing was connected.
 async fn open_on_checkout_runtime(
     plan: &ConnectPlan,
     notices: ConnectionNotices,
 ) -> Result<(tokio_postgres::Client, JoinHandle<()>), ConnectError> {
-    let (client, connection) = Box::pin(open_connection(plan)).await?;
+    let (client, connection) = open_connection(plan).await?;
     Ok((client, tokio::spawn(drive_connection(connection, notices))))
 }
 
