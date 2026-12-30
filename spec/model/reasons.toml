@@ -67,7 +67,7 @@ meaning = "No run has this id, and its id window is closed: the run never commit
 [reason.RunDroppedByRetention]
 code = "RUN_DROPPED_BY_RETENTION"
 retry = "NEVER"
-meaning = "Retention dropped the id window; if the run existed, its record is gone."
+meaning = "Retention removed the run, or a part of its record that this read needs."
 
 [reason.RunDroppedOutsideRetention]
 code = "RUN_DROPPED_OUTSIDE_RETENTION"

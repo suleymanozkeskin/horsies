@@ -48,7 +48,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::hooks::end_cause::{
     read_run_ending_event_in, read_run_ending_events_in, run_end_cause, task_run_end_cause,
-    ResolvedEndCause, ResolvedStepEndCause, RunEndingEvent,
+    ResolvedEndCause, RunEndingEvent,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::HookRun;
@@ -553,6 +553,34 @@ pub enum SucceededEnvelope {
     RecordedAnswer,
 }
 
+/// What removed a row that was stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowRemover {
+    /// The purge or the drop of its id range by retention.
+    Retention,
+    /// Something other than retention.
+    OutsideRetention,
+}
+
+/// The end of the task run of a cancelled step, which is no longer stored. The
+/// transaction that cancels a step with a task run writes that end, so its absence
+/// always means that the row was removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedTaskRunEnd {
+    pub task_run_id: Uuid,
+    pub remover: RowRemover,
+}
+
+/// What the work of a cancelled step says about the cause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CancelledStepWork {
+    /// The step ran no work (a sleep, a signal wait): the ending of its run cancelled it.
+    NoWork,
+    /// Its task run or child run ended for this cause.
+    Ended(ResolvedEndCause),
+    TaskRunEndRemoved(RemovedTaskRunEnd),
+}
+
 /// How a step ended, typed from its state, its recorded outcome and, for work
 /// that was cancelled, the end of its work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,6 +609,8 @@ pub enum WorkflowStepOutcomeRead {
     Cancelled { cause: CancelCause },
     /// The step's work ended at its deadline.
     DeadlinePassed { cause: DeadlineCause },
+    /// A cancelled task step whose cause cannot be read: the end of its task run is gone.
+    CauseRemoved(RemovedTaskRunEnd),
     /// A child workflow step whose child run ended with an unmet end join.
     EndJoinNotMet {
         not_completed: Vec<String>,
@@ -2197,7 +2227,7 @@ pub async fn read_workflow_step(
         workflow_run_id,
         retention_class_id: matched_class_id,
     };
-    let work_ends = resolve_cancelled_steps_in(
+    let cancelled_work = resolve_cancelled_steps_in(
         &mut tx,
         log,
         location,
@@ -2214,7 +2244,7 @@ pub async fn read_workflow_step(
         resolved_node.as_ref(),
         root_workflow_run_id,
         signal_payload_raw.as_deref(),
-        work_ends.first().and_then(Option::as_ref),
+        cancelled_work.first().and_then(Option::as_ref),
         codec,
     )?;
     Ok(WorkflowStepReadOutcome::Found(record))
@@ -2415,7 +2445,7 @@ pub async fn read_workflow_steps_in_range(
         workflow_run_id,
         retention_class_id: matched_class_id,
     };
-    let work_ends = resolve_cancelled_steps_in(
+    let cancelled_work = resolve_cancelled_steps_in(
         &mut tx,
         log,
         location,
@@ -2427,7 +2457,10 @@ pub async fn read_workflow_steps_in_range(
     roll_back(tx, deadline).await?;
 
     let mut out = Vec::with_capacity(step_rows.len());
-    for ((row, sseq_opt), work_end) in step_rows.iter().zip(row_signal_seqs.iter()).zip(&work_ends)
+    for ((row, sseq_opt), work) in step_rows
+        .iter()
+        .zip(row_signal_seqs.iter())
+        .zip(&cancelled_work)
     {
         let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
         let sig_raw = sseq_opt.and_then(|sseq| signal_payloads.get(&sseq).map(Vec::as_slice));
@@ -2437,7 +2470,7 @@ pub async fn read_workflow_steps_in_range(
             shape.as_ref().and_then(|s| s.node(seq)),
             root_workflow_run_id,
             sig_raw,
-            work_end.as_ref(),
+            work.as_ref(),
             codec,
         )?);
     }
@@ -3395,6 +3428,7 @@ async fn resolve_cancelled_child_causes_in(
 /// How the work of each cancelled step of `rows` ended, in the order of
 /// `rows`; `None` for every other step. Batches all cancelled task steps and
 /// all cancelled child steps instead of issuing per-step hook resolution queries.
+/// One more statement reads the id range when the end of a task run is gone.
 async fn resolve_cancelled_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3402,7 +3436,7 @@ async fn resolve_cancelled_steps_in(
     stmt: &'static str,
     rows: &[Row],
     deadline: WorkDeadline,
-) -> Result<Vec<Option<ResolvedStepEndCause>>, WorkflowReadError> {
+) -> Result<Vec<Option<CancelledStepWork>>, WorkflowReadError> {
     let mut resolved = vec![None; rows.len()];
     let mut task_steps: Vec<(usize, Uuid)> = Vec::new();
     let mut child_steps: Vec<(usize, Uuid)> = Vec::new();
@@ -3411,6 +3445,7 @@ async fn resolve_cancelled_steps_in(
         if WorkflowStepState::from_db_code(state) != Some(WorkflowStepState::Cancelled) {
             continue;
         }
+        resolved[idx] = Some(CancelledStepWork::NoWork);
         let kind: i16 = row_col(row, stmt, "kind")?;
         if !matches!(kind, 1..=4) {
             continue;
@@ -3424,20 +3459,10 @@ async fn resolve_cancelled_steps_in(
         }
     }
     if !task_steps.is_empty() {
-        let task_ids: Vec<Uuid> = task_steps.iter().map(|(_, id)| *id).collect();
-        let causes = resolve_cancelled_task_causes_in(
-            tx,
-            log,
-            location.retention_class_id,
-            &task_ids,
-            deadline,
-        )
-        .await?;
-        for (idx, task_id) in task_steps {
-            resolved[idx] = causes
-                .get(&task_id)
-                .cloned()
-                .map(ResolvedStepEndCause::WorkEnded);
+        let class_id = location.retention_class_id;
+        let work = work_of_cancelled_tasks_in(tx, log, class_id, task_steps, deadline).await?;
+        for (idx, work) in work {
+            resolved[idx] = Some(work);
         }
     }
     if !child_steps.is_empty() {
@@ -3445,13 +3470,76 @@ async fn resolve_cancelled_steps_in(
         let causes =
             resolve_cancelled_child_causes_in(tx, log, location, &child_ids, deadline).await?;
         for (idx, child_id) in child_steps {
-            resolved[idx] = causes
-                .get(&child_id)
-                .cloned()
-                .map(ResolvedStepEndCause::WorkEnded);
+            if let Some(cause) = causes.get(&child_id) {
+                resolved[idx] = Some(CancelledStepWork::Ended(cause.clone()));
+            }
         }
     }
     Ok(resolved)
+}
+
+/// How the task run of each step of `steps` (its place, its task run) ended. The task
+/// runs of one tree are in one id range, so one read of the range serves every end that
+/// is gone.
+async fn work_of_cancelled_tasks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    retention_class_id: i16,
+    steps: Vec<(usize, Uuid)>,
+    deadline: WorkDeadline,
+) -> Result<Vec<(usize, CancelledStepWork)>, WorkflowReadError> {
+    let ids: Vec<Uuid> = steps.iter().map(|(_, id)| *id).collect();
+    let mut causes =
+        resolve_cancelled_task_causes_in(tx, log, retention_class_id, &ids, deadline).await?;
+    let mut known_remover: Option<RowRemover> = None;
+    let mut work = Vec::with_capacity(steps.len());
+    for (idx, task_run_id) in steps {
+        if let Some(cause) = causes.remove(&task_run_id) {
+            work.push((idx, CancelledStepWork::Ended(cause)));
+            continue;
+        }
+        let remover = match known_remover {
+            Some(remover) => remover,
+            None => {
+                let end = (task_run_id, retention_class_id);
+                remover_of_task_run_end_in(tx, log, end, deadline).await?
+            }
+        };
+        known_remover = Some(remover);
+        let end = RemovedTaskRunEnd {
+            task_run_id,
+            remover,
+        };
+        work.push((idx, CancelledStepWork::TaskRunEndRemoved(end)));
+    }
+    Ok(work)
+}
+
+/// What removed the stored end of the task run of `end` (its id and its retention class),
+/// which `tx` did not find. Reads the id range that covers the task run.
+///
+/// Errors: a failed statement; [`BrokerError::ReadContract`] when no id range covers the
+/// task run: only a range loses its rows.
+pub(crate) async fn remover_of_task_run_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    end: (Uuid, i16),
+    deadline: WorkDeadline,
+) -> Result<RowRemover, WorkflowReadError> {
+    // The row was stored, so a range that retention has not reached lost it to something else:
+    // the same state as a missing leaf.
+    let absence = classify_absent_run_in(tx, log, end, LeafPresence::Missing, deadline).await?;
+    match absence {
+        WorkflowAbsenceReason::RunDroppedByRetention => Ok(RowRemover::Retention),
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => Ok(RowRemover::OutsideRetention),
+        WorkflowAbsenceReason::RunNotFound | WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+            Err(ContractBreach::impossible(
+                format!("the end of task run {}, the work of a step", end.0),
+                "it is not stored, and no id range covers it",
+            )
+            .into())
+        }
+    }
 }
 
 fn decode_workflow_step_row(
@@ -3460,7 +3548,7 @@ fn decode_workflow_step_row(
     node: Option<&ShapeNodeMeta>,
     root_workflow_run_id: Uuid,
     signal_payload_raw: Option<&[u8]>,
-    work_end: Option<&ResolvedStepEndCause>,
+    cancelled_work: Option<&CancelledStepWork>,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowStepRecord, WorkflowReadError> {
     let kind_raw: i16 = row_col(row, stmt, "kind")?;
@@ -3590,7 +3678,7 @@ fn decode_workflow_step_row(
         node_id: node.map(|node| node.node_id.as_str()),
         child: child_workflow_run_id,
         ended_at,
-        work_end,
+        cancelled_work,
     };
     let outcome = typed_step_outcome(&ended, outcome)?;
     let end = step_end_kind(state, outcome.as_ref());
@@ -3624,8 +3712,8 @@ struct StepEndInputs<'a> {
     node_id: Option<&'a str>,
     child: Option<Uuid>,
     ended_at: Option<DateTime<Utc>>,
-    /// How the step's work ended, for a step whose work was cancelled.
-    work_end: Option<&'a ResolvedStepEndCause>,
+    /// What the work of the step says about the cause, for a cancelled step.
+    cancelled_work: Option<&'a CancelledStepWork>,
 }
 
 /// The typed outcome of a step from its state and its stored outcome.
@@ -3634,9 +3722,8 @@ struct StepEndInputs<'a> {
 ///   code of its stored error: a code that Perennial wrote, a cancel or
 ///   deadline cause of its work, an unmet end join, or a declared error.
 /// - A skipped step is a skipped node; a kept step is a kept child.
-/// - A cancelled step takes the cause of its work's end; a step with no
-///   resolvable work (a wait that the run's ending cancelled) was cancelled
-///   by the run's ending.
+/// - A cancelled step takes the cause of its work's end; a step with no work (a
+///   wait) was cancelled by the run's ending.
 fn typed_step_outcome(
     ended: &StepEndInputs<'_>,
     stored: Option<WorkflowStepOutcomeRead>,
@@ -3684,7 +3771,9 @@ fn typed_step_outcome(
                 })
             })
             .ok_or_else(|| shape("a skipped step has no node id".to_owned())),
-        (WorkflowStepState::Cancelled, _) => Ok(Some(cancelled_outcome(ended.work_end, &shape)?)),
+        (WorkflowStepState::Cancelled, _) => {
+            Ok(Some(cancelled_outcome(ended.cancelled_work, &shape)?))
+        }
         (WorkflowStepState::KeptRunning, _) => {
             let (Some(child), Some(parent_ended_at)) = (ended.child, ended.ended_at) else {
                 return Err(shape("a kept step names no child or no end".to_owned()));
@@ -3699,22 +3788,28 @@ fn typed_step_outcome(
 
 /// The outcome of a cancelled step from the end of its work.
 fn cancelled_outcome(
-    work_end: Option<&ResolvedStepEndCause>,
+    work: Option<&CancelledStepWork>,
     shape: &dyn Fn(String) -> WorkflowReadError,
 ) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
-    match work_end {
-        None => Ok(WorkflowStepOutcomeRead::Cancelled {
+    match work {
+        Some(CancelledStepWork::NoWork) => Ok(WorkflowStepOutcomeRead::Cancelled {
             cause: CancelCause::CancelledByWorkflowEnding,
         }),
-        Some(ResolvedStepEndCause::WorkEnded(ResolvedEndCause::Cancel(cause))) => {
+        Some(CancelledStepWork::Ended(ResolvedEndCause::Cancel(cause))) => {
             Ok(WorkflowStepOutcomeRead::Cancelled { cause: *cause })
         }
-        Some(ResolvedStepEndCause::WorkEnded(ResolvedEndCause::Deadline(cause))) => {
+        Some(CancelledStepWork::Ended(ResolvedEndCause::Deadline(cause))) => {
             Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause: *cause })
         }
-        Some(other) => Err(shape(format!(
+        Some(CancelledStepWork::TaskRunEndRemoved(end)) => {
+            Ok(WorkflowStepOutcomeRead::CauseRemoved(*end))
+        }
+        Some(CancelledStepWork::Ended(other)) => Err(shape(format!(
             "a cancelled step's work ended with {other:?}"
         ))),
+        None => Err(shape(
+            "a cancelled step was read without its work".to_owned(),
+        )),
     }
 }
 

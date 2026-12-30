@@ -145,7 +145,7 @@ async fn live_tree_kept_ended_purged() {
 
 /// Runs passes until one purged a range with at least one committed batch;
 /// returns that range pass.
-async fn first_purging_pass(
+pub(super) async fn first_purging_pass(
     pool: &CorePool,
     options: &PurgeOptions,
 ) -> perennial_core_store::history::purge::RangePurged {
