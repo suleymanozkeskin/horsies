@@ -692,7 +692,7 @@ class RunNotFound(_RetryNever):
 
 @final
 class RunDroppedByRetention(_RetryNever):
-    """Retention dropped the id window; if the run existed, its record is gone."""
+    """Retention removed the run, or a part of its record that this read needs."""
     @property
     def code(self) -> Literal[ReasonCode.RUN_DROPPED_BY_RETENTION]: ...
 

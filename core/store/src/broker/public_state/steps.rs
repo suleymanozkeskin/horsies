@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::{
-    StepFailureCode, WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepRecord,
-    WorkflowStepState,
+    RemovedTaskRunEnd, StepFailureCode, WorkflowStepKind, WorkflowStepOutcomeRead,
+    WorkflowStepRecord, WorkflowStepState,
 };
 use crate::history::reads::detail::DecodedValue;
 use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind};
@@ -90,9 +90,12 @@ pub struct PublicWorkflowStep {
     pub outcome: Option<PublicStepOutcome>,
 }
 
-impl From<&WorkflowStepOutcomeRead> for PublicStepOutcome {
-    fn from(outcome: &WorkflowStepOutcomeRead) -> Self {
-        match outcome {
+impl TryFrom<&WorkflowStepOutcomeRead> for PublicStepOutcome {
+    /// The outcome has no public form without the removed row.
+    type Error = RemovedTaskRunEnd;
+
+    fn try_from(outcome: &WorkflowStepOutcomeRead) -> Result<Self, RemovedTaskRunEnd> {
+        Ok(match outcome {
             WorkflowStepOutcomeRead::Succeeded { value } => Self::Succeeded {
                 value: value.clone(),
             },
@@ -121,6 +124,7 @@ impl From<&WorkflowStepOutcomeRead> for PublicStepOutcome {
             WorkflowStepOutcomeRead::DeadlinePassed { cause } => {
                 Self::DeadlinePassed { cause: *cause }
             }
+            WorkflowStepOutcomeRead::CauseRemoved(end) => return Err(*end),
             WorkflowStepOutcomeRead::EndJoinNotMet {
                 not_completed,
                 total,
@@ -141,13 +145,17 @@ impl From<&WorkflowStepOutcomeRead> for PublicStepOutcome {
                 child: *child,
                 parent_ended_at: *parent_ended_at,
             },
-        }
+        })
     }
 }
 
-impl From<&WorkflowStepRecord> for PublicWorkflowStep {
-    fn from(step: &WorkflowStepRecord) -> Self {
-        Self {
+impl TryFrom<&WorkflowStepRecord> for PublicWorkflowStep {
+    /// The step has no public outcome without the removed row.
+    type Error = RemovedTaskRunEnd;
+
+    fn try_from(step: &WorkflowStepRecord) -> Result<Self, RemovedTaskRunEnd> {
+        let outcome = step.outcome.as_ref().map(PublicStepOutcome::try_from);
+        Ok(Self {
             workflow_run_id: step.workflow_run_id,
             step_seq: step.step_seq,
             node_id: step.node_id.clone(),
@@ -165,7 +173,7 @@ impl From<&WorkflowStepRecord> for PublicWorkflowStep {
             remaining_dependencies: step.remaining_dependencies,
             succeeded_dependencies: step.succeeded_dependencies,
             failed_dependencies: step.failed_dependencies,
-            outcome: step.outcome.as_ref().map(PublicStepOutcome::from),
-        }
+            outcome: outcome.transpose()?,
+        })
     }
 }

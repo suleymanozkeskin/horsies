@@ -117,12 +117,10 @@ from faults.tier2.harness.held_ends import (
 )
 from faults.tier2.harness.observations import wait_task_read_bounded as _harness_wait_task_read_bounded
 from faults.tier2.harness.replication import (
-    PUBLIC_SCHEMA_NAME,
     REQUIRED_SYNC_STANDBY_NAMES,
     SYNC_STANDBY_APP_NAME,
     fetch_app_backend_pids,
     fetch_node_role_and_timeline,
-    fetch_schema_plpgsql_function_calls,
     fetch_sync_replication_snapshot,
     fetch_worker_liveness_rows,
     find_replica_status,
@@ -185,7 +183,6 @@ REAPER_AND_PRODUCER_PROXIES: Final[tuple[str, ...]] = (
 
 REPL_PROXY_NAME: Final = 'pg-repl'
 REPL_LATENCY_TOXIC_NAME: Final = 'tier2_repl_latency'
-UNHELD_OWNERS_FUNC_NAME: Final = 'perennial_unheld_worker_owners'
 
 PRIMARY_KILL_WAIT_S: Final = 15.0
 STANDBY_PROMOTE_WAIT_S: Final = 30

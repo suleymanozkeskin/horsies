@@ -42,15 +42,11 @@ from faults.tier2.harness.replication import (
     liveness_by_worker_id,
     parse_active_query_count,
     parse_pg_lsn,
-    parse_plpgsql_function_calls_result,
     parse_replica_status_rows,
     parse_timeline_from_walfile,
     parse_worker_liveness_rows,
 )
 from faults.tier2.harness.verdicts import (
-    ASYNC_MAX_ACK_WAIT_S,
-    SYNC_MIN_ACK_WAIT_S,
-    SYNC_REPL_LATENCY_MS,
     AsyncControlObservation,
     L24DeadlineBelowRttObservation,
     L24Observation,
@@ -85,11 +81,14 @@ from faults.tier2.tests.conftest import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+DEFAULT_REPL_LATENCY = derive_sync_repl_latency_bounds(DEFAULT_BOUNDS_TIMING)
+
+
 def _clean_sync_burst() -> SyncCommitBurstObservation:
     return SyncCommitBurstObservation(
-        repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
+        repl_latency_toxic_ms=DEFAULT_REPL_LATENCY.repl_latency_ms,
         repl_latency_toxic_verified=True,
-        min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
+        min_sync_ack_wait_s=DEFAULT_REPL_LATENCY.min_sync_ack_wait_s,
         plain_send_ack_wait_s=2.55,
         keyed_send_ack_wait_s=2.54,
         task_end_ack_wait_s=2.58,
@@ -116,7 +115,7 @@ def _clean_async_control() -> AsyncControlObservation:
         control_error=None,
         async_primary_verified=True,
         repl_latency_toxic_verified=True,
-        max_async_ack_wait_s=ASYNC_MAX_ACK_WAIT_S,
+        max_async_ack_wait_s=DEFAULT_REPL_LATENCY.max_async_ack_wait_s,
         plain_send_ack_wait_s=0.02,
         keyed_send_ack_wait_s=0.03,
         task_end_ack_wait_s=0.08,
@@ -352,10 +351,6 @@ def test_walfile_timeline_lsn_and_sync_async_readiness_rules() -> None:
     assert not is_async_primary_ready(ready)
     assert not is_async_primary_ready(replace(async_ready, synchronous_standby_names=REQUIRED_SYNC_STANDBY_NAMES))
 
-    assert parse_plpgsql_function_calls_result(('pl',), (3,)) == (True, 3)
-    assert parse_plpgsql_function_calls_result(('all',), (None,)) == (True, 0)
-    assert parse_plpgsql_function_calls_result(('none',), (5,)) == (False, 5)
-    assert parse_plpgsql_function_calls_result(None, None) == (False, 0)
 
     assert liveness_by_worker_id(parse_worker_liveness_rows([('w1', 1, True), ('w2', 2, False)])) == {
         'w1': WorkerLivenessRow('w1', 1, True),

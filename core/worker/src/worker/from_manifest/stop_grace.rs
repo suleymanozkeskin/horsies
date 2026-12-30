@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use super::boot::SPAWNER_STOP_BOUND;
 use crate::worker::executor::handler_child::HandlerChildBounds;
+use crate::worker::executor::slots::pool::POOL_STOP_AFTER_DRAIN_DEADLINE;
 use crate::worker::finalize_batch::FINALIZE_BATCH_CLOSE_TIMEOUT;
 use perennial_core_db::db::WORST_END_AFTER_DEADLINE;
 use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
@@ -29,9 +30,10 @@ pub(super) fn stop_grace(timing: &WorkerLivenessTiming, drain_timeout: Duration)
     let steps = [
         // The service loops end the database step that they are in.
         one_database_step,
-        // The children drain, then the ones that still run are killed.
+        // The children drain, then the ones that still run are killed, and the
+        // slot tasks that still wait for them are aborted.
         drain_timeout,
-        timing.child_kill_wait,
+        POOL_STOP_AFTER_DRAIN_DEADLINE,
         // The ends in flight are written, and the end batcher closes.
         timing.self_stop_after,
         FINALIZE_BATCH_CLOSE_TIMEOUT,
@@ -67,7 +69,7 @@ mod tests {
     fn the_stop_grace_of_a_worker_with_the_default_times_is_the_one_of_the_docs() {
         let grace = stop_grace(&WorkerLivenessTiming::default(), DEFAULT_DRAIN_TIMEOUT);
 
-        assert_eq!(grace, Duration::from_secs(557));
+        assert_eq!(grace, Duration::from_secs(562));
     }
 
     /// A longer drain time gives the same time more to the grace.

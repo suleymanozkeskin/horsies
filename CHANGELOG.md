@@ -98,6 +98,15 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **A step read does not make up the cause of a cancel.** Retention removes a large
+  workflow run in parts, and the end of a task step, which holds the cause of its
+  cancel, can go before the run. `app.step` and `app.steps` then answered
+  `CANCELLED_BY_WORKFLOW_ENDING` for each such step. They now give
+  `NotRead(RunDroppedByRetention)`, and the detail names the task run. A page
+  of steps is refused only for a step that it holds. The text of the reason is now
+  "Retention removed the run, or a part of its record that this read needs."
+  A cancelled child workflow step had the same fault after retention removed its
+  child: the step now gives the cause that it stored when the child ended.
 - **A Python or TypeScript child always leaves the reason when the lease of its
   runs ended.** The child ends itself in this case, and its log record could be
   lost, because another thread writes the log. The child now writes one line
@@ -141,6 +150,9 @@ and there is no migration contract between pre-1.0 versions.
   there. The deadline passes also read on behind a full batch of runs that
   they cannot end, for task runs, for workflow runs that wait at a run limit,
   and for workflow runs on a paused queue.
+- **The stop grace that a worker logs at its start is long enough.** It counted
+  one of the two waits for killed children that end a drain. With the default
+  times it is 562 s, not 557 s: give the process supervisor at least that.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

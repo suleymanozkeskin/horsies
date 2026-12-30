@@ -18,6 +18,7 @@ from typing import Final, assert_never
 from faults.tier1.app.config import ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
+from faults.tier1.harness.metrics import FLEET_STATE_GAUGES_ALWAYS_WRITTEN
 from faults.tier1.harness.report import Verdict
 
 
@@ -3068,7 +3069,7 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L15: Mounted monitoring web UI & fleet collector under db.refuse and db.pause
+# L15: Mounted monitoring web UI and its fleet metrics under db.refuse and db.pause
 # --------------------------------------------------------------------------- #
 
 
@@ -3118,7 +3119,11 @@ class L15ColdBootObservation:
 
 @dataclass(frozen=True, slots=True)
 class L15FaultSubcaseObservation:
-    """Warm observe-only mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
+    """Warm mounted web UI and its fleet metrics route under ``db.refuse`` or ``db.pause``.
+
+    Each reading of the fleet metrics comes from the same route of the same process: the last one before the fault, the
+    one in the fault, and the one after it.
+    """
 
     client: str
     mechanism: L15FaultMechanism
@@ -3137,17 +3142,15 @@ class L15FaultSubcaseObservation:
     web_metrics_upper_bound_s: float
     web_metrics_failed_queries_count: int
     expected_fleet_queries: tuple[str, ...]
-    collector_running_during_fault: bool
-    collector_status_during_fault: int | None
-    collector_failed_queries_during_fault: int
-    collector_per_query_errors_delta: tuple[tuple[str, int], ...]
-    collector_stale_gauge_absent: bool
+    per_query_errors_delta: tuple[tuple[str, int], ...]
+    state_gauges_before_fault: frozenset[str]
+    state_gauges_during_fault: frozenset[str]
+    web_running_during_fault: bool
     web_running_after_fault: bool
-    collector_running_after_fault: bool
     post_recovery_read_status: int | None
     post_recovery_meta_schema_state: str | None
-    post_recovery_collector_failed_queries: int
-    post_recovery_collector_schema_gauge_present: bool
+    post_recovery_failed_queries: int
+    post_recovery_state_gauges: frozenset[str]
     setup_failed: bool = False
     cleanup_failed: bool = False
 
@@ -3210,8 +3213,9 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
     - no DB leak (200/409) during the fault;
     - for ``db.pause``, lower-bound latency check so an instant refusal cannot masquerade
       as a frozen server;
-    - per-query collector error counter growth (>= 1 on every expected fleet query),
-      strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
+    - state gauges of the fleet before the fault, else their absence in the fault proves nothing;
+    - growth of the error counter of every query (>= 1), no state gauge of an earlier reading in
+      the fault, strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
       and clean zero-restart recovery. Cleanup errors never hide a proven RED.
     """
     if obs.setup_failed:
@@ -3223,6 +3227,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         or not obs.ddl_trigger_installed
         or not obs.web_requests
         or not obs.expected_fleet_queries
+        or not FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= obs.state_gauges_before_fault
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     # If any read/action request succeeded (HTTP 200) or returned 409 (DB answered
@@ -3245,7 +3250,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     expected_count = len(obs.expected_fleet_queries)
-    delta_map = dict(obs.collector_per_query_errors_delta)
+    delta_map = dict(obs.per_query_errors_delta)
     error_queries = tuple(q for q in obs.expected_fleet_queries if q != 'class_coverage')
     min_query_err_delta = min(
         (delta_map.get(q, 0) for q in error_queries),
@@ -3264,11 +3269,12 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         f'web_metrics={obs.web_metrics_status}@{obs.web_metrics_elapsed_s}s'
         f'in[{obs.web_metrics_lower_bound_s:g},{obs.web_metrics_upper_bound_s:g}]'
         f'(failed={obs.web_metrics_failed_queries_count}/{expected_count}),'
-        f'collector_alive={obs.collector_running_during_fault}/{obs.collector_running_after_fault},'
-        f'collector_failed={obs.collector_failed_queries_during_fault}/{expected_count},'
-        f'collector_per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'web_alive={obs.web_running_during_fault}/{obs.web_running_after_fault},'
+        f'per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'state_gauges={len(obs.state_gauges_before_fault)}->{len(obs.state_gauges_during_fault)}'
+        f'->{len(obs.post_recovery_state_gauges)},'
         f'recovered_read={obs.post_recovery_read_status},'
-        f'recovered_collector_failed={obs.post_recovery_collector_failed_queries}'
+        f'recovered_failed={obs.post_recovery_failed_queries}'
     )
 
     requests_ok = all(
@@ -3290,27 +3296,24 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         <= obs.web_metrics_upper_bound_s
         and obs.web_metrics_failed_queries_count == expected_count
     )
-    collector_fault_ok = (
-        obs.collector_running_during_fault
-        and obs.collector_status_during_fault == 200
-        and obs.collector_failed_queries_during_fault == expected_count
+    fleet_metrics_fault_ok = (
+        obs.web_running_during_fault
         and all(delta_map.get(q, 0) >= 1 for q in error_queries)
-        and obs.collector_stale_gauge_absent
+        and not obs.state_gauges_during_fault
     )
     recovery_ok = (
         obs.web_running_after_fault
-        and obs.collector_running_after_fault
         and obs.post_recovery_read_status == 200
         and obs.post_recovery_meta_schema_state == 'MATCH'
-        and obs.post_recovery_collector_failed_queries == 0
-        and obs.post_recovery_collector_schema_gauge_present
+        and obs.post_recovery_failed_queries == 0
+        and FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= obs.post_recovery_state_gauges
     )
     ok = (
         obs.ddl_events_count == 0
         and requests_ok
         and meta_ok
         and web_metrics_ok
-        and collector_fault_ok
+        and fleet_metrics_fault_ok
         and recovery_ok
     )
     if not ok:
@@ -4661,235 +4664,6 @@ def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> Verdict
 # --------------------------------------------------------------------------- #
 # L1-lock: ACCESS EXCLUSIVE lock on perennial_tasks past EndWriteSpan min(RB, F)
 # --------------------------------------------------------------------------- #
-
-
-@dataclass(frozen=True, slots=True)
-class L1LockObservation:
-    """External observables for ``L1-lock`` (``L4/lock``).
-
-    Measures an ``ISOLATED`` task whose finalize write is blocked by
-    ``LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE`` held past the
-    worker's derived end-write span ``min(RB, F)`` by a named margin.
-    """
-
-    held_span_s: float
-    min_lock_held_s: float
-    span_duration_lower_bound_s: float
-    span_duration_upper_bound_s: float
-    held_1_to_0_lower_bound_s: float
-    held_1_to_0_upper_bound_s: float
-    recovery_upper_bound_s: float
-    lock_granted_initial: bool
-    lock_still_held_before_unlock: bool
-    end_write_blocked_on_lock_seen: bool
-    end_write_blocked_after_lock_start: bool
-    end_write_blocked_statement: str | None
-    mode_proven: bool
-    marker_id_matches_sent: bool
-    returning_marker_matches_sent: bool
-    started_before_lock_proven: bool
-    metrics_scrape_ok_count: int
-    metrics_scrape_failed_count: int
-    held_ends_seen_during_lock: bool
-    held_ends_after_span_ended: int
-    held_1_to_0_duration_s: float | None
-    span_ended_metric_delta: int
-    span_ended_event_seen: bool
-    span_ended_event_last_send: str | None
-    span_ended_event_record_duration_s: float | None
-    span_ended_event_during_lock: bool
-    lock_held_s: float
-    worker_running_throughout: bool
-    worker_running_after: bool
-    worker_exit_code: int | None
-    worker_restart_count: int
-    worker_livez_head_attempts: int
-    worker_livez_head_ok: int
-    worker_livez_head_before_event: int
-    worker_livez_head_after_event: int
-    min_worker_livez_head_samples: int
-    min_worker_livez_before_event: int
-    min_worker_livez_after_event: int
-    worker_livez_tail_attempts: int
-    worker_livez_tail_ok: int
-    min_worker_livez_tail_samples: int
-    worker_livez_ok_after: bool
-    reaper_running_after: bool
-    reaper_restart_count: int
-    recovered: bool
-    recovered_status: str | None
-    recovered_error_code: str | None
-    attempts_count: int
-    recorded_by: str | None
-    recovery_after_unlock_s: float | None
-    worker_recovery_running_failed_delta: int
-    reaper_recovery_running_failed_delta: int
-    recovery_metrics_scraped: bool
-    followup_task_succeeded: bool
-    setup_failed: bool = False
-    post_fault_error: str | None = None
-
-
-def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
-    """Decide ``L1-lock`` (``L4/lock``). Pure.
-
-    Invariant: holding ``ACCESS EXCLUSIVE`` on ``perennial_tasks`` past the worker's
-    end-write span ``min(RB, F)`` by a named margin while an ``ISOLATED`` end write
-    is blocked emits the public
-    ``AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))``
-    event inside the lock window, increments ``perennial_finalize_span_ended_total``
-    by +1, and drops ``perennial_finalize_held_ends`` from >=1 back to 0 within
-    derived bounds; the worker stays alive across head (lock) and tail (recovery
-    wait) ``/livez`` probes with zero restarts and serves a follow-up task; after
-    unlock, recovery (attributed via ``perennial_recovery_tasks_total{action="running_failed"}``
-    across worker and reaper) marks the abandoned attempt ``FAILED (WORKER_CRASHED)``
-    with 1 attempt only (no second attempt; child-exit/overlap check not exercised).
-
-    All harness-proof ``INCONCLUSIVE`` checks execute before any ``RED`` check so
-    an unproven lock, missing source-block proof, unseen held end, or insufficient
-    sampling never produces a false ``RED``.
-    """
-    if obs.setup_failed:
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
-    if obs.post_fault_error is not None:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # External SIGKILL of the worker container -> INCONCLUSIVE (not a product defect).
-    if (
-        not obs.worker_running_throughout or not obs.worker_running_after
-    ) and obs.worker_exit_code == SIGKILL_EXIT_CODE:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # All harness-side fault-injection, source-block, scrape, and sampling proofs
-    # MUST pass before judging product behavior (INCONCLUSIVE before RED).
-    if (
-        not obs.lock_granted_initial
-        or not obs.lock_still_held_before_unlock
-        or not obs.end_write_blocked_on_lock_seen
-        or not obs.end_write_blocked_after_lock_start
-        or not obs.mode_proven
-        or not obs.marker_id_matches_sent
-        or not obs.returning_marker_matches_sent
-        or not obs.started_before_lock_proven
-        or obs.metrics_scrape_ok_count < 1
-        or not obs.held_ends_seen_during_lock
-        or not obs.reaper_running_after
-        or obs.reaper_restart_count != 0
-    ):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # When the worker remained running through the lock, verify the lock was held
-    # past span + named margin and head /livez sampling met its derived minimums.
-    if obs.worker_running_throughout:
-        if obs.lock_held_s < obs.min_lock_held_s:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        head_samples_insufficient = (
-            obs.worker_livez_head_attempts < obs.min_worker_livez_head_samples
-            or obs.worker_livez_head_before_event < obs.min_worker_livez_before_event
-            or (
-                obs.span_ended_event_seen
-                and obs.worker_livez_head_after_event < obs.min_worker_livez_after_event
-            )
-        )
-        if head_samples_insufficient:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    if obs.worker_running_after and (
-        obs.worker_livez_tail_attempts < obs.min_worker_livez_tail_samples
-        or (obs.recovered and not obs.recovery_metrics_scraped)
-    ):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    recovery_counter_total = (
-        obs.worker_recovery_running_failed_delta + obs.reaper_recovery_running_failed_delta
-    )
-    recovery_writer = (
-        'reaper'
-        if obs.reaper_recovery_running_failed_delta == 1
-        and obs.worker_recovery_running_failed_delta == 0
-        else 'worker'
-        if obs.worker_recovery_running_failed_delta == 1
-        and obs.reaper_recovery_running_failed_delta == 0
-        else f'worker={obs.worker_recovery_running_failed_delta},reaper={obs.reaper_recovery_running_failed_delta}'
-    )
-    proof = (
-        f'db_lock_past_span:held_span={obs.held_span_s:g}s,'
-        f'lock_held={obs.lock_held_s}s>={obs.min_lock_held_s:g}s,'
-        f'blocked_stmt={obs.end_write_blocked_statement},'
-        f'held_1_to_0={obs.held_1_to_0_duration_s}s'
-        f'in[{obs.held_1_to_0_lower_bound_s:g},{obs.held_1_to_0_upper_bound_s:g}],'
-        f'held_after={obs.held_ends_after_span_ended},'
-        f'scrapes={obs.metrics_scrape_ok_count}ok/{obs.metrics_scrape_failed_count}fail,'
-        f'span_ended_metric_delta={obs.span_ended_metric_delta},'
-        f'event={obs.span_ended_event_seen}'
-        f'(last_send={obs.span_ended_event_last_send},'
-        f'dur={obs.span_ended_event_record_duration_s}s'
-        f'in[{obs.span_duration_lower_bound_s:g},{obs.span_duration_upper_bound_s:g}],'
-        f'in_lock={obs.span_ended_event_during_lock}),'
-        f'worker_alive={obs.worker_running_throughout}/{obs.worker_running_after}'
-        f'(exit={obs.worker_exit_code},restarts={obs.worker_restart_count},'
-        f'livez_head={obs.worker_livez_head_ok}/{obs.worker_livez_head_attempts}'
-        f'[pre={obs.worker_livez_head_before_event},post={obs.worker_livez_head_after_event}],'
-        f'livez_tail={obs.worker_livez_tail_ok}/{obs.worker_livez_tail_attempts},'
-        f'after={obs.worker_livez_ok_after}),'
-        f'recovered={obs.recovered}'
-        f'({obs.recovered_status}/{obs.recovered_error_code},'
-        f'att={obs.attempts_count},by={obs.recorded_by},writer={recovery_writer},'
-        f'after_unlock={obs.recovery_after_unlock_s}s<={obs.recovery_upper_bound_s:g}s),'
-        f'followup={obs.followup_task_succeeded}'
-    )
-
-    duration_in_bounds = (
-        obs.span_ended_event_record_duration_s is not None
-        and obs.span_duration_lower_bound_s
-        <= obs.span_ended_event_record_duration_s
-        <= obs.span_duration_upper_bound_s
-    )
-    held_1_to_0_in_bounds = (
-        obs.held_1_to_0_duration_s is not None
-        and obs.held_1_to_0_lower_bound_s
-        <= obs.held_1_to_0_duration_s
-        <= obs.held_1_to_0_upper_bound_s
-    )
-    recovery_timing_ok = (
-        obs.recovery_after_unlock_s is not None
-        and 0.0 <= obs.recovery_after_unlock_s <= obs.recovery_upper_bound_s
-    )
-    livez_head_ok = (
-        obs.worker_livez_head_attempts > 0
-        and obs.worker_livez_head_ok == obs.worker_livez_head_attempts
-    )
-    livez_tail_ok = (
-        obs.worker_livez_tail_attempts > 0
-        and obs.worker_livez_tail_ok == obs.worker_livez_tail_attempts
-    )
-    proven_product_failure = (
-        not obs.worker_running_throughout
-        or not obs.worker_running_after
-        or obs.worker_restart_count != 0
-        or not livez_head_ok
-        or not livez_tail_ok
-        or not obs.worker_livez_ok_after
-        or obs.span_ended_metric_delta != 1
-        or obs.held_ends_after_span_ended != 0
-        or not held_1_to_0_in_bounds
-        or not obs.span_ended_event_seen
-        or obs.span_ended_event_last_send != 'ROW_UNCHANGED'
-        or not duration_in_bounds
-        or not obs.span_ended_event_during_lock
-        or not obs.recovered
-        or obs.recovered_status != 'FAILED'
-        or obs.recovered_error_code != 'WORKER_CRASHED'
-        or obs.attempts_count != 1
-        or obs.recorded_by != 'recovery'
-        or not recovery_timing_ok
-        or recovery_counter_total != 1
-        or not obs.followup_task_succeeded
-    )
-    if proven_product_failure:
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
 # --------------------------------------------------------------------------- #

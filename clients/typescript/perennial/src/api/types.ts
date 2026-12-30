@@ -709,7 +709,7 @@ export interface RunLimitFull extends FlatReason<"RUN_LIMIT_FULL", "AFTER_TARGET
 }
 /** No run has this id, and its id window is closed: the run never committed and never will. */
 export interface RunNotFound extends FlatReason<"RUN_NOT_FOUND", "NEVER"> {}
-/** Retention dropped the id window; if the run existed, its record is gone. */
+/** Retention removed the run, or a part of its record that this read needs. */
 export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENTION", "NEVER"> {}
 /** Something other than retention dropped the partition of the run; if the run existed, its record is gone. */
 export interface RunDroppedOutsideRetention extends FlatReason<"RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"> {}

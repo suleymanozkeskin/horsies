@@ -85,11 +85,6 @@ SYNC_MIN_ACK_WAIT_RATIO: Final = 0.8
 ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
 
 # Default-bounds reference constants retained for direct unit tests and documentation.
-SYNC_REPL_LATENCY_MS: Final = SYNC_REPL_LATENCY_CAP_MS
-SYNC_REPL_LATENCY_S: Final = SYNC_REPL_LATENCY_MS / 1_000.0
-SYNC_ACK_WAIT_TOLERANCE_S: Final = round(SYNC_REPL_LATENCY_S * (1.0 - SYNC_MIN_ACK_WAIT_RATIO), 3)
-SYNC_MIN_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * SYNC_MIN_ACK_WAIT_RATIO, 3)
-ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RATIO, 3)
 
 # Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
 # +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
@@ -183,11 +178,9 @@ class Tier2VerdictReason(str, Enum):
     WORKER_OUTAGE_SAMPLE_MISSING = 'worker_outage_sample_missing'
     WORKER_FINAL_SAMPLE_MISSING = 'worker_final_sample_missing'
     WORKER_DRAIN_SAMPLE_MISSING = 'worker_drain_sample_missing'
-    SPAN_EVENTS_NOT_READ = 'span_events_not_read'
     SPAN_STARTS_NOT_READ = 'span_starts_not_read'
     NO_SPAN_ENDED_IN_CUT = 'no_span_ended_in_cut'
     NO_SPAN_OPEN_AFTER_RETURN = 'no_span_open_after_return'
-    OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -3414,53 +3407,6 @@ class L26SendErrorClassification:
     cause_sqlstate: str | None = None
 
 
-def classify_l26_send_error(
-    *,
-    is_enqueue_failed: bool,
-    retryable: bool,
-    cause: object,
-) -> L26SendErrorClassification:
-    """Classify an L26 probe send error using typed ``perennial`` core causes. Pure.
-
-    Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
-    ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
-    reading error text or falling back to ``getattr``.
-    """
-    from perennial import CoreConnectionError, CoreServerError
-
-    cause_class = type(cause).__name__
-    if not is_enqueue_failed:
-        return L26SendErrorClassification(
-            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
-            retryable=False,
-            cause_class=cause_class,
-        )
-    if isinstance(cause, CoreServerError):
-        sqlstate = str(cause.sqlstate)
-        kind = (
-            L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
-            if sqlstate == '57014'
-            else L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
-        )
-        return L26SendErrorClassification(
-            kind=kind,
-            retryable=retryable,
-            cause_class=cause_class,
-            cause_sqlstate=sqlstate,
-        )
-    if isinstance(cause, CoreConnectionError):
-        return L26SendErrorClassification(
-            kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
-            retryable=retryable,
-            cause_class=cause_class,
-        )
-    return L26SendErrorClassification(
-        kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
-        retryable=retryable,
-        cause_class=cause_class,
-    )
-
-
 def classify_l26_send_outcome(outcome: object) -> L26SendErrorClassification:
     """Classify the outcome of a send or a read for L26 without parsing error text. Pure."""
     from perennial import LostReply, MaybeSent, NotRead, NotSent, RetryCondition, TransientError
@@ -4476,15 +4422,6 @@ class L49WorkerObservation:
 
 
 @dataclass(frozen=True, slots=True)
-class L49WorkerEnd:
-    """One worker of the above-budget or past-span sub-case: its lifecycle and final scrape."""
-
-    service: str
-    lifecycle: WorkerLifecycle
-    final: L49FinalSample | L49FinalSampleMissing
-
-
-@dataclass(frozen=True, slots=True)
 class WireTapSummary:
     """What the wire tap saw in one sub-case."""
 
@@ -4898,64 +4835,6 @@ def decide_l49_short_failover_verdict(obs: L49ShortFailoverObservation) -> Tier2
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
 
-class OversizedSendProof(str, Enum):
-    """How the row proves that one oversized end's single send ended inside the outage."""
-
-    SPAN_ENDED_BEFORE_REPOINT = 'span_ended_before_repoint'
-    UNHELD_COUNTED_BEFORE_SEND_BOUND = 'unheld_counted_before_send_bound'
-    NOT_PROVEN = 'not_proven'
-
-
-def prove_oversized_send(
-    *,
-    span_ended_before_repoint: bool,
-    unheld_counted_at_mono: float | None,
-    repoint_mono: float,
-    single_send_end_bound_s: float,
-) -> OversizedSendProof:
-    """Classify the proof that one oversized end's send ended (failed) before the repoint. Pure.
-
-    ``unheld_counted_at_mono`` is when a scrape that returned saw the worker's
-    ``perennial_finalize_unheld_ends_total`` above its baseline (``None``: never seen before the
-    repoint). The end was read before that scrape returned, and its one send ends within
-    ``min(I, F) + E`` of the read; so a repoint at least that long after the scrape comes after
-    the send ended, inside the outage.
-    """
-    if span_ended_before_repoint:
-        return OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT
-    if unheld_counted_at_mono is not None and repoint_mono - unheld_counted_at_mono >= single_send_end_bound_s:
-        return OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND
-    return OversizedSendProof.NOT_PROVEN
-
-
-@dataclass(frozen=True, slots=True)
-class L49OversizedEnd:
-    """One oversized end (one per worker) of ``L49-above-budget``."""
-
-    service: str
-    send_proof: OversizedSendProof
-    sends_on_wire: int
-    span_ended_event: bool
-    recovered_worker_crashed: bool
-    single_attempt: bool
-
-
-@dataclass(frozen=True, slots=True)
-class L49AboveBudgetObservation:
-    """Observables for ``L49-above-budget`` (variant c: payload > M, single send, EndWriteSpanEnded)."""
-
-    bounds: L49Bounds
-    failover: L49FailoverFacts
-    all_64_seats_occupied_pre_fault: bool
-    oversized_ends: tuple[L49OversizedEnd, ...]
-    workers: tuple[L49WorkerEnd, ...]
-    span_events_read: bool
-    wire_tap: WireTapSummary
-    reaper_alive_zero_restarts: bool
-    setup_failed: bool
-    post_fault_error: str | None
-
-
 @dataclass(frozen=True, slots=True)
 class L49HeldBoundExceededObservation:
     """Observables for the 0.9.0 ``L49-above-budget`` row around ``HELD_ENDS_BYTE_BOUND``."""
@@ -5012,70 +4891,6 @@ def decide_l49_held_bound_exceeded_verdict(
         and obs.reaper_alive_zero_restarts
     )
     if ok:
-        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
-    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
-
-
-def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-above-budget``. Pure.
-
-    INCONCLUSIVE when any oversized end's single send is not proven to have ended inside the
-    outage: an end sent after the repoint is outside the fault and may succeed.
-    """
-    if obs.setup_failed:
-        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
-    if obs.post_fault_error is not None:
-        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
-    if not obs.failover.pre_sync_primary_ready:
-        return _inconclusive(Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET)
-    if (
-        not obs.all_64_seats_occupied_pre_fault
-        or len(obs.oversized_ends) != L49_WORKER_COUNT
-        or len(obs.workers) != L49_WORKER_COUNT
-    ):
-        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
-    failover_gate = _failover_gate(obs.failover)
-    if failover_gate is not None:
-        return failover_gate
-    if any(end.send_proof is OversizedSendProof.NOT_PROVEN for end in obs.oversized_ends):
-        return _inconclusive(Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE)
-
-    finals = [w.final for w in obs.workers]
-    sampled = [f for f in finals if isinstance(f, L49FinalSample)]
-    proof = (
-        f'payload={obs.bounds.above_budget_payload_bytes}>M({obs.bounds.held_budget_bytes}), '
-        f'send_proofs={[e.send_proof.value for e in obs.oversized_ends]}, '
-        f'unheld_delta={sum(f.unheld_ends_delta for f in sampled)}/{len(obs.oversized_ends)}, '
-        f'sends_on_wire={[e.sends_on_wire for e in obs.oversized_ends]}, '
-        f'span_ended_events={sum(1 for e in obs.oversized_ends if e.span_ended_event)}, '
-        f'recovered_crashed={sum(1 for e in obs.oversized_ends if e.recovered_worker_crashed)}, '
-        f'queue_full={sum(f.queue_full_delta for f in sampled)}, bad_batches={obs.wire_tap.violating_batches}'
-    )
-    not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
-    if not_up:
-        return Tier2VerdictDecision(
-            Verdict.RED,
-            Tier2VerdictReason.PRODUCT_DEFECT.value,
-            fault_proof=f'workers not up: {not_up}; {proof}',
-        )
-    if _any_final_missing(finals):
-        return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
-    if not obs.span_events_read:
-        return _inconclusive(Tier2VerdictReason.SPAN_EVENTS_NOT_READ)
-    if not _wire_tap_complete(obs.wire_tap):
-        return _inconclusive(Tier2VerdictReason.WIRE_TAP_NOT_PROVEN)
-
-    product_ok = (
-        sum(f.unheld_ends_delta for f in sampled) == len(obs.oversized_ends)
-        and all(
-            e.span_ended_event and e.recovered_worker_crashed and e.single_attempt and e.sends_on_wire <= 1
-            for e in obs.oversized_ends
-        )
-        and all(f.queue_full_delta == 0 and f.held_ends == 0 and f.held_bytes == 0 for f in sampled)
-        and obs.wire_tap.violating_batches == 0
-        and obs.reaper_alive_zero_restarts
-    )
-    if product_ok:
         return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 

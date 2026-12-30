@@ -73,15 +73,12 @@ LIVENESS_LOCK_LOST_EXIT_CODE: Final = 5
 # core/worker/src/worker/executor/protocol/exit_codes.rs RUN_LEASE_ENDED_EXIT_CODE.
 RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
-WEB_POOL_TIMEOUT_FAST_S: Final = 5
-WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
 # Runner-beat retry and fail-closed divisor bounds mirroring core/src
 # (core/model/src/core/config/recovery.rs, core/worker/src/worker/runner_beats.rs,
 # core/worker/src/worker/executor/protocol/exit_codes.rs).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FAIL_CLOSED_WINDOW_DIVISOR: Final = 2
 RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
-BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
 FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
 # Child run-lease watch bounds mirroring core/worker/src/worker/executor/child_host/run_lease.rs.
@@ -294,12 +291,14 @@ class ProfileTiming:
         boot: the same steps in the same order.
         """
         child_kill_wait_ms = core_duration_ms(CoreDuration.CHILD_KILL_WAIT)
+        # POOL_STOP_AFTER_DRAIN_DEADLINE of core/worker/src/worker/executor/slots/pool.rs: two waits for killed children.
+        pool_stop_after_drain_ms = child_kill_wait_ms * 2
         one_database_step_ms = self.runner_heartbeat_interval_ms + WORST_END_AFTER_DEADLINE_MS
         handler_stop_ms = HANDLER_STOP_FLUSH_MS + CHILD_STOP_TIMEOUT_MS + child_kill_wait_ms * HANDLER_STOP_KILL_WAITS
         return (
             one_database_step_ms
             + self.drain_timeout_s * 1_000
-            + child_kill_wait_ms
+            + pool_stop_after_drain_ms
             + self.self_stop_after_ms
             + FINALIZE_BATCH_CLOSE_TIMEOUT_MS
             + handler_stop_ms
@@ -583,11 +582,6 @@ def fault_worker_profiles(
             shared_thread_seats=REAPER_SHARED_THREAD_SEATS,
         ),
     }
-
-
-def resolve_web_pool_timeout_s(timing: ProfileTiming) -> int:
-    """Resolve the monitoring web pool timeout under ``timing``. Pure."""
-    return WEB_POOL_TIMEOUT_DEFAULT_S if timing.name == 'default-bounds' else WEB_POOL_TIMEOUT_FAST_S
 
 
 def _metrics_port() -> int | None:

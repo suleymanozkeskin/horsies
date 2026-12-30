@@ -124,21 +124,16 @@ from faults.tier2.harness.replication import (
 )
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
-    L49AboveBudgetObservation,
     L49FailoverFacts,
     L49HeldBoundExceededObservation,
-    L49OversizedEnd,
     L49PastSpanSelfStopObservation,
     L49PastSpanWorkerStop,
     L49ShortFailoverObservation,
     L49Variant,
-    L49WorkerEnd,
     L49WorkerObservation,
-    OversizedSendProof,
     Tier2VerdictReason,
     WireTapSummary,
     WorkerLifecycle,
-    decide_l49_above_budget_verdict,
     decide_l49_held_bound_exceeded_verdict,
     decide_l49_past_span_self_stop_verdict,
     decide_l49_short_failover_verdict,
@@ -150,7 +145,6 @@ from faults.tier2.harness.verdicts import (
     l49_variant_shape,
     l49_worker_memory_limit_bytes,
     lost_attempt_end_wait_s,
-    prove_oversized_send,
 )
 from faults.tier2.harness.wire_tap import (
     L49WorkerMetricsSnapshot,
