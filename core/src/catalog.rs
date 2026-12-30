@@ -18,7 +18,11 @@
 //! ([`CodeCatalog::member_named`]); the class holds no copy of it.
 
 mod closed_codes;
-pub(crate) use closed_codes::each_engine_written_error_code;
+pub(crate) mod database_error_code;
+pub(crate) use closed_codes::{
+    each_engine_written_error_code, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+};
 pub use closed_codes::{
     engine_written_error_codes, AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind,
     DeadlineCause, DeployCode, EndedBy, EndingTaskPolicy, GraphBuildStage, InvalidCallCode,

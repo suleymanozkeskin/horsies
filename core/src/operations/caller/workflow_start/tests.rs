@@ -521,7 +521,6 @@ async fn a_prelude_that_cannot_reach_the_database_answers_caller_transaction_fai
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     );
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let refusal = run_driver(&h, &unreachable, op, true)

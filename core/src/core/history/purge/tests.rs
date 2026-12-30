@@ -18,9 +18,9 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::test_fixture::{
-    absence_of, harness, members_of, move_clock_past_the_period, purge_until_idle, purged_counts,
-    range_of, rows_of, valid_purge_indexes, Members, PinnedLeaf, DAY_SECONDS, KEEP, MAIN,
-    PASS_LIMIT, PAST_PERIOD_DAYS,
+    absence_of, harness, members_of, move_clock_past_the_day, move_clock_past_the_period,
+    purge_until_idle, purged_counts, range_of, rows_of, seconds_past_the_day, valid_purge_indexes,
+    Members, PinnedLeaf, DAY_SECONDS, KEEP, MAIN, PASS_LIMIT, PAST_PERIOD_DAYS,
 };
 use super::{run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, RangePurgeOutcome, SealOutcome};
 use crate::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
@@ -266,6 +266,20 @@ async fn a_range_closed_late_at_the_seal_is_purged_by_the_next_pass() {
     h.teardown().await;
 }
 
+/// At each hour of the start, the clock stops one hour after the next midnight.
+#[test]
+fn the_clock_moves_to_one_hour_after_the_day() {
+    for (start, seconds) in [
+        ("2026-12-29T00:00:00Z", 25 * 3_600),
+        ("2026-12-29T12:00:00Z", 13 * 3_600),
+        ("2026-12-29T23:03:00Z", 57 * 60 + 3_600),
+        ("2026-12-29T23:59:59Z", 1 + 3_600),
+    ] {
+        let start = start.parse().expect("a time");
+        assert_eq!(seconds_past_the_day(start), seconds, "{start}");
+    }
+}
+
 /// A range that closed at the end of its own window (the close pass ran in
 /// time) is never purged: its rows stay until its leaf drops whole.
 #[tokio::test]
@@ -273,7 +287,7 @@ async fn a_range_that_closed_in_time_is_not_purged_and_drops_whole() {
     let h = harness().await;
     let root = h.start_graph(MAIN, 1, br#"{}"#).await;
     let _ = h.drive_until_quiescent(None, 80).await;
-    h.advance_clock(DAY_SECONDS + 3_600).await;
+    move_clock_past_the_day(&h).await;
     let pool = session_core_pool_for_test_url(h.db.url(), 4);
     let close = close_eligible_ranges(&pool, StatementLog::Off, &CloseOptions::default())
         .await
@@ -502,7 +516,7 @@ async fn workflow_tree_pins_range_until_all_ended() {
         "{:?}",
         parent.run
     );
-    h.advance_clock(DAY_SECONDS + 3_600).await;
+    move_clock_past_the_day(&h).await;
 
     let held = close_eligible_ranges(&pool, StatementLog::Off, &CloseOptions::default())
         .await

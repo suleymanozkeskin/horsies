@@ -397,7 +397,7 @@ async fn a_held_send_is_relayed_at_its_relay_notice_well_before_the_recovery_tur
 /// and commits it; returns its task run and the client, whose watch of the
 /// commit runs on.
 async fn commit_held_send_of_a_client(url: &str, class: i16) -> (Uuid, Connected) {
-    let on = Connected::for_test_url(url, 4).await;
+    let on = Connected::for_test_url(url).await;
     let mut item = TaskSendItem::new(TASK_NAME, class, br#"{"held":2}"#.to_vec());
     item.once = Some(SendOnce::forever("a-held-send-of-a-client").expect("a key"));
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");

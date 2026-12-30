@@ -1516,6 +1516,58 @@ async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alon
     database.drop().await;
 }
 
+/// An outbox call in the caller's transaction that answers the address of the
+/// connected value that it ran on.
+struct OutboxProbe;
+
+impl sealed::Sealed for OutboxProbe {}
+
+impl CallerOperation for OutboxProbe {
+    const CALL: CallName = CallName::Send;
+    const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+    type Answer = usize;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn is_outbox_call(&self) -> bool {
+        true
+    }
+
+    fn apply<'a, T: CallerTransaction>(
+        self,
+        on: &'a Connected,
+        _caller: &'a mut T,
+    ) -> OperationFuture<'a, CallerCommit<usize>> {
+        let address = std::ptr::from_ref(on) as usize;
+        Box::pin(async move { Ok(CallerCommit::new(address, OwedAtCommit::Nothing)) })
+    }
+}
+
+#[tokio::test]
+async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
+    let client = client_on("postgresql://postgres@127.0.0.1:1/perennial_v10r_unused");
+    // Held for the whole test, so no other value can get its address.
+    let detached = client.detached_connected();
+    let expected = Arc::as_ptr(&detached) as usize;
+
+    let held_before = crate::test_support::allocator::held_bytes_of_this_thread();
+    let again = client.detached_connected();
+    let held_after = crate::test_support::allocator::held_bytes_of_this_thread();
+    assert!(Arc::ptr_eq(&detached, &again));
+    assert_eq!(held_after - held_before, 0, "a later call builds no value");
+
+    for _call in 0..3 {
+        let ran_on = client
+            .run_caller(OutboxProbe, &mut NoStatements, CallForm::Async)
+            .await
+            .expect("an outbox call needs no Perennial connection");
+        assert_eq!(ran_on, expected);
+    }
+    assert!(is_not_connected(&client), "an outbox call connects nothing");
+}
+
 // ---- The retry and the repair of a call of the app ----
 
 #[tokio::test]

@@ -230,6 +230,10 @@ impl CoreOperation for StartWorkflow {
         LostReplyRepair::Repeat(self.record.clone())
     }
 
+    fn is_write(&self) -> bool {
+        true
+    }
+
     /// Starts the run as [`StartWorkflow::apply_or_build_again`] does, in a call
     /// that cannot build the start again: a value that was made with a remembered
     /// class and asks for a new build is a defect there.
@@ -243,10 +247,31 @@ impl CoreOperation for StartWorkflow {
         })
     }
 
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Self::Answer> {
+        Box::pin(async move {
+            match self.apply_or_build_again_ref(on, mode).await? {
+                Tried::Answered(answer) => Ok(answer),
+                Tried::BuildAgain => new_build_asked_where_none_follows(),
+            }
+        })
+    }
+
     /// Starts the run on the main pool, or, for a repeat, finds the first copy by
     /// the pre-assigned run id.
     fn apply_or_build_again<'a>(
         self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        Box::pin(async move { self.apply_or_build_again_ref(on, mode).await })
+    }
+
+    fn apply_or_build_again_ref<'a>(
+        &'a self,
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, Tried<Self::Answer>> {
@@ -483,7 +508,19 @@ impl CoreOperation for StartWorkflowBatch {
         LostReplyRepair::Repeat(self.record.clone())
     }
 
+    fn is_write(&self) -> bool {
+        true
+    }
+
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
+        Box::pin(async move { self.apply_ref(on, mode).await })
+    }
+
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Self::Answer> {
         Box::pin(async move {
             match mode.copy {
                 CallCopy::First => self.apply_first(on, mode.origin).await,
