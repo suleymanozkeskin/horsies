@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
 
+import pytest
+
 REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[4]
 REGISTRY_PATH: Final[Path] = REPOSITORY_ROOT / 'crossclient' / 'bounds.toml'
 INVENTORY_PATH: Final[Path] = REPOSITORY_ROOT / 'crossclient' / 'bounds_core_inventory.tsv'
@@ -377,3 +379,50 @@ def test_the_inventory_of_rust_constants_lists_the_current_code_and_the_registry
         'crossclient/bounds_core_inventory.tsv is stale: run '
         '`python3 crossclient/list_rust_constants.py > crossclient/bounds_core_inventory.tsv`'
     )
+
+
+GATES: Final[dict[str, str]] = {
+    'the plain gate': '#[cfg(test)]',
+    'the gate for the tests of another crate': '#[cfg(any(test, feature = "test-support"))]',
+}
+
+
+@pytest.mark.parametrize('gate', GATES.values(), ids=GATES.keys())
+def test_the_list_of_constants_leaves_out_a_gated_item_and_nothing_after_it(tmp_path: Path, gate: str) -> None:
+    source = tmp_path / 'core' / 'src'
+    (source / 'helpers').mkdir(parents=True)
+    (tmp_path / 'crossclient').mkdir()
+    (tmp_path / 'scripts').mkdir()
+    (tmp_path / 'core' / 'tests' / 'fixtures').mkdir(parents=True)
+    (tmp_path / 'core' / 'tests' / 'fixtures' / 'crates.toml').write_text('[[crate]]\nfolder = "core"\n', encoding='utf-8')
+    (tmp_path / 'crossclient' / 'bounds.toml').write_text('bound = []\n', encoding='utf-8')
+    lexer = REPOSITORY_ROOT / 'scripts' / 'move_core_module.py'
+    (tmp_path / 'scripts' / lexer.name).write_text(lexer.read_text(encoding='utf-8'), encoding='utf-8')
+    script = tmp_path / 'crossclient' / INVENTORY_SCRIPT.name
+    script.write_text(INVENTORY_SCRIPT.read_text(encoding='utf-8'), encoding='utf-8')
+    (source / 'lib.rs').write_text(
+        f"""const BEFORE: u32 = 1;
+{gate}
+/// A brace in a text ends nothing: "}}".
+const GATED: u32 = 2;
+{gate}
+mod inline {{
+    const IN_A_GATED_MODULE: u32 = 3;
+}}
+{gate}
+mod helpers;
+struct Held {{
+    {gate}
+    seen: Vec<(u8, u8)>,
+}}
+const AFTER: u32 = 4;
+""",
+        encoding='utf-8',
+    )
+    (source / 'helpers.rs').write_text('mod deeper;\nconst OF_THE_HELPERS: u32 = 5;\n', encoding='utf-8')
+    (source / 'helpers' / 'deeper.rs').write_text('const BELOW_THE_HELPERS: u32 = 6;\n', encoding='utf-8')
+
+    run = subprocess.run([sys.executable, '-I', str(script)], capture_output=True, text=True, check=False)
+
+    assert run.returncode == 0, run.stderr
+    assert [row.split('\t')[1] for row in run.stdout.splitlines()[1:]] == ['AFTER', 'BEFORE']
