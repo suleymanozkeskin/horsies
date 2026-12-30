@@ -5206,7 +5206,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     recovery_rs = (repo_root / 'core/worker/src/worker/recovery.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;' in recovery_rs
 
-    # Verify derived ProfileTiming stop bounds against core/worker/src/worker/stop_bounds.rs.
+    # The sums that the harness allows for a stop. The core has no such sum to compare with.
     assert cfg.STOP_STEPS_AFTER_BATCHER_CLOSE_MS == 77_500
     assert cfg.FAST_TIMING.held_span_s == 25.0
     assert cfg.FAST_TIMING.outcome_write_drain_s == 35.0
