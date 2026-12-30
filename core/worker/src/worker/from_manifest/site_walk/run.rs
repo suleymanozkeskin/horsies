@@ -243,7 +243,7 @@ impl Bench {
 #[derive(Debug)]
 pub(super) struct RunReport {
     /// The time of the work, from its first call to its last end.
-    pub(super) elapsed: Duration,
+    pub elapsed: Duration,
     /// Whether the act of the order was done.
     pub(super) acted: bool,
     /// The rules that did not hold.

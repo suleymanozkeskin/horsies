@@ -549,10 +549,10 @@ The tests of `late-write-refused`:
 
 - `core/durable/src/durable/store_call_tests/end_kind.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
 - `core/store/src/broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
-- `core/src/sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
+- `core/sql-tests/src/sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
 - `core/durable/src/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
 - `core/durable/src/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
-- `core/src/sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
+- `core/sql-tests/src/sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
 
 The tests of `worker-stops-before-takeover` are below `core/worker/src/worker/`:
 
@@ -640,7 +640,7 @@ Each row used a direct session URL for the work that needs a session.
 Each item is the intended behaviour. No test that ran for this page checks it. A named test (core, Rust or TypeScript) exists for some items. It did not run.
 
 - **Every client feature behind a transaction pooler.** The rows above run tasks. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` runs a task and a graph. It is skipped unless `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler, and it did not run for this page.
-- **A signal at the moment of a suspend.** The signal is not lost and not used twice. Core tests race the two writes in both orders, for example `a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds` in `core/src/sql_tests/v57/races/suspend.rs`: not run for this page. The live-worker scenario tests send signals around the suspend, not into the suspend commit.
+- **A signal at the moment of a suspend.** The signal is not lost and not used twice. Core tests race the two writes in both orders, for example `a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds` in `core/sql-tests/src/sql_tests/v57/races/suspend.rs`: not run for this page. The live-worker scenario tests send signals around the suspend, not into the suspend commit.
 - **More losses during one end write.** No row cuts the connection again while the worker repeats the write, kills the PostgreSQL server at that moment, or cuts the database from the worker that recovers the attempt.
 - **A signal across a failover.** The rows above check sends, keyed sends, task ends and steps of a graph.
 - **Two primaries.** No row lets the old primary accept connections after its standby was promoted. In `L26` it is paused.

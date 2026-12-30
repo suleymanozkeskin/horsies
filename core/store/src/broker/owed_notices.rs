@@ -56,7 +56,7 @@ use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
 
 /// The most bytes that the notices of one drain hold in the backend's
 /// memory until its commit.
-pub(crate) const DRAIN_MEMORY_BOUND_BYTES: usize = 8 * 1024 * 1024;
+pub const DRAIN_MEMORY_BOUND_BYTES: usize = 8 * 1024 * 1024;
 
 /// pg_notify refuses a payload of 8000 bytes or more.
 const NOTICE_PAYLOAD_LIMIT_BYTES: usize = 8_000;

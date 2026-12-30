@@ -133,11 +133,11 @@ pub(crate) struct Worker {
     pub(crate) pools: Arc<OpenPools>,
     pub(crate) pool: Arc<CorePool>,
     pub(crate) coordinator: Arc<WorkerCoordinator>,
-    pub(crate) writer: OutcomeWriter,
+    pub writer: OutcomeWriter,
     pub(crate) ids: RegisteredIds,
     pub(crate) queue_names: QueueNames,
     /// The slots whose children run the bodies of the attempts.
-    pub(crate) slots: InProcessSlots,
+    pub slots: InProcessSlots,
     unanswered_begins: Mutex<Vec<ClaimedAheadAttempt>>,
     pub(crate) stop: CancellationToken,
 }

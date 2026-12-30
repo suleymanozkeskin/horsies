@@ -270,7 +270,7 @@ pub(crate) fn family_of_class(
 /// refusal. `closed_range` names the range that covers the run when that range
 /// exists and is not open. With none, no range covers the run: on a new
 /// database, the first worker opens the ranges while it starts. Pure.
-pub(crate) fn no_open_range_text(retention_class_id: i16, closed_range: Option<i32>) -> String {
+pub fn no_open_range_text(retention_class_id: i16, closed_range: Option<i32>) -> String {
     match closed_range {
         Some(range_id) => {
             format!("id range {range_id} of retention class {retention_class_id} is not open")

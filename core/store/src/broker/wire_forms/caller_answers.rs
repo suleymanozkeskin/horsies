@@ -101,7 +101,7 @@ wire_answer_rw!(RerunLineage {
 
 /// A caller rerun that ran: `apply` turns a refused rerun into a refusal of
 /// the call, so an answer never holds `CallerRerunOutcome::Refused`.
-pub(crate) enum CallerRerunRan {
+pub enum CallerRerunRan {
     Written {
         outcome: SendItemOutcome,
         lineage: RerunLineage,
@@ -117,7 +117,7 @@ pub(crate) enum CallerRerunRan {
 
 /// The rerun of `outcome` that ran. A refused outcome raises the defect
 /// `WireAnswerNotWritable`.
-pub(crate) fn ran(outcome: CallerRerunOutcome) -> CallerRerunRan {
+pub fn ran(outcome: CallerRerunOutcome) -> CallerRerunRan {
     match outcome {
         CallerRerunOutcome::Written {
             outcome,

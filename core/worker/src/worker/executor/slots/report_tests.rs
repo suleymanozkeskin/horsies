@@ -330,7 +330,7 @@ pub(super) struct StoredEnd {
     pub(super) outcome: i16,
     pub(super) code: Option<String>,
     pub(super) message: Option<String>,
-    pub(super) ended_how: Option<i16>,
+    pub ended_how: Option<i16>,
 }
 
 type EndRow = (i16, Option<String>, Option<String>, Option<i16>);

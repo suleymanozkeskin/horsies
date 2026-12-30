@@ -289,7 +289,7 @@ id = "retry-count-fence"
 file = "core/migrations/1018_start_refusal.sql"
 find = "AND (p_retry_kind <> 'RETRY' OR t.retry_count = p_expected_retry_count)"
 replace = ""
-command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::charge_refused_start::"
+command = "cargo test -p perennial-core-sql-tests --lib -- sql_tests::terminalization_functions::charge_refused_start::"
 expect = "fail"
 timeout_minutes = 45
 ```

@@ -1804,6 +1804,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "perennial-core-sql-tests"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "perennial-core-db",
+ "perennial-core-durable",
+ "perennial-core-model",
+ "perennial-core-store",
+ "perennial-core-worker",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "perennial-core-store"
 version = "0.9.0"
 dependencies = [

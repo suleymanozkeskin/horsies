@@ -198,7 +198,7 @@ impl LostReplyTable {
 /// What the runtime, its client and its attempts share.
 pub(crate) struct RuntimeShared {
     pub(crate) crash: CrashPlan,
-    pub(crate) lost_replies: LostReplyTable,
+    pub lost_replies: LostReplyTable,
     pub(crate) engine: tokio::sync::Mutex<EngineState>,
     pub(crate) boot: BootFacts,
 }

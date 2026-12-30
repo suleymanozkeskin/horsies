@@ -31,7 +31,7 @@ from tests.e2e.statement_costs import programs
 from tests.e2e.statement_costs.counting_proxy import CountingProxy, SeenTransaction
 from tests.transaction_support import unkeyed_calls
 
-WAL_WORK_SQL: Final = pathlib.Path(__file__).resolve().parents[5] / 'core/src/sql_tests/workflow_measures/wal_work.sql'
+WAL_WORK_SQL: Final = pathlib.Path(__file__).resolve().parents[5] / 'core/sql-tests/src/sql_tests/workflow_measures/wal_work.sql'
 QUIET_SECONDS: Final = 1.5
 """The quiet time of a measurement: a session reports its row counters at most once per second while it works."""
 END_BOUND: Final = timedelta(seconds=90)

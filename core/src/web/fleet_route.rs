@@ -86,7 +86,7 @@ impl FleetReads {
 
     /// Which classes with waiting entries live workers serve, kept as the
     /// reading is. `None`: the read failed; the log has the cause.
-    pub(crate) async fn coverage(&self, pool: &CorePool) -> Option<Arc<ExecutionClassCoverage>> {
+    pub async fn coverage(&self, pool: &CorePool) -> Option<Arc<ExecutionClassCoverage>> {
         let mut last = self.coverage.lock().await;
         if let Some(kept) = last.as_ref() {
             if kept.read_at.elapsed() < FLEET_READ_INTERVAL {

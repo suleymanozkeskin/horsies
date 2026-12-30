@@ -240,8 +240,8 @@ pub(crate) enum RunningSteps {
 }
 
 impl RunningSteps {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 2] = [Self::LetRunningStepsFinish, Self::StopRunningSteps];
+    #[cfg(any(test, feature = "test-support"))]
+    pub const ALL: [Self; 2] = [Self::LetRunningStepsFinish, Self::StopRunningSteps];
 
     const fn policy(self) -> EndingTaskPolicy {
         match self {

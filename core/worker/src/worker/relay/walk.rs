@@ -66,7 +66,7 @@ pub enum PassPosition {
 
 /// What a command that the relay tried left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TriedCommand {
+pub enum TriedCommand {
     /// The Perennial database holds its answer.
     Applied,
     /// It stays queued.

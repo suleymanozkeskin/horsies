@@ -275,7 +275,7 @@ pub trait FromTestRow: Sized {
 ///
 /// Errors: [`Error::Decode`] when the column is absent or does not decode
 /// into `T`.
-pub(crate) fn column<T: FromSqlOwned>(row: &Row, index: usize) -> Result<T, Error> {
+pub fn column<T: FromSqlOwned>(row: &Row, index: usize) -> Result<T, Error> {
     row.try_get::<_, T>(index).map_err(|source| Error::Decode {
         column: index.to_string(),
         source,

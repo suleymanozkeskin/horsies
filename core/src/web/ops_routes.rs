@@ -346,8 +346,8 @@ pub(super) enum StandingView {
 #[derive(Debug, Serialize)]
 pub(crate) struct LimitedRunView {
     pub(super) run: RunSummaryView,
-    pub(super) key_digest: Uuid,
-    pub(super) standing: StandingView,
+    pub key_digest: Uuid,
+    pub standing: StandingView,
     /// The warning line of a limit place that a quarantined run still holds.
     pub(super) line: Option<&'static str>,
 }

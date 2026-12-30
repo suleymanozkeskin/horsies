@@ -34,7 +34,7 @@ pub(super) struct Scenario {
     pub(super) children: Children,
     pub(super) definitions: fn() -> AppDefinitions,
     /// Starts the work and waits for its ends. The walk bounds it.
-    pub(super) drive: for<'a> fn(&'a Bench) -> Work<'a>,
+    pub drive: for<'a> fn(&'a Bench) -> Work<'a>,
 }
 
 /// A workflow that a scenario starts once, with its input.

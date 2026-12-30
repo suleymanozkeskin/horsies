@@ -216,7 +216,7 @@ pub struct TakeFlags {
 }
 
 /// What a claim pass found, before it is put in the outcome of its kind.
-pub(super) struct PassParts<C> {
+pub struct PassParts<C> {
     claimed: Vec<C>,
     worker_live: bool,
     cluster_permits_exhausted: bool,

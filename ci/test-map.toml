@@ -111,11 +111,11 @@ paths = ["core/store/baseline/**"]
 groups = ["core-schema", "core-state-events", "core-contracts"]
 
 [[rules]]
-paths = ["core/src/sql_tests/v57.rs", "core/src/sql_tests/cases/v57/**"]
+paths = ["core/sql-tests/src/sql_tests/v57.rs", "core/sql-tests/src/sql_tests/cases/v57/**"]
 groups = ["core-schema"]
 
 [[rules]]
-paths = ["core/src/sql_tests/state_events.rs", "core/src/sql_tests/state_events/**"]
+paths = ["core/sql-tests/src/sql_tests/state_events.rs", "core/sql-tests/src/sql_tests/state_events/**"]
 groups = ["core-state-events"]
 
 [[rules]]
@@ -756,14 +756,14 @@ targets = ["broker::claims::tests", "durable::store_call_tests::claims_batch_pla
 # Every pair of a state and an event of a task run and of a workflow run. The
 # walks are independent: each one has a database of its own.
 [groups.core-schema]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib sql_tests::v57::v57_ -- --test-threads 8"
+command = "cargo test --offline -p perennial-core-sql-tests --lib sql_tests::v57::v57_ -- --test-threads 8"
 timeout_seconds = 900
 runner = "cargo"
 lane = "live"
 targets = ["sql_tests::v57::v57_"]
 
 [groups.core-state-events]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
+command = "cargo test --offline -p perennial-core-sql-tests --lib sql_tests::state_events:: -- --test-threads 14"
 timeout_seconds = 600
 runner = "cargo"
 lane = "live"
@@ -1028,9 +1028,8 @@ runner = "cargo"
 lane = "live"
 targets = ["feed::"]
 
-# The walks of `sql_tests::state_events` have a group of their own, and the filter matches their path too.
 [groups.core-events]
-command = "cargo test --offline -p perennial-core -p perennial-core-model -p perennial-core-store -p perennial-core-worker --features web,metrics-endpoint --lib -- events:: events::held_call_codes:: events::schema:: events::tests::a_catalog_code_outside_its_catalog_is_refused_with_its_type events::tests::a_missing_or_extra_item_is_an_item_count_refusal events::tests::a_name_outside_a_closed_type_is_refused_with_the_type events::tests::a_number_outside_its_bound_is_refused events::tests::a_retired_lifecycle_event_tag_is_an_unknown_event_type events::tests::a_text_over_its_bound_is_refused_with_its_path events::tests::a_time_outside_the_wire_is_an_encode_refusal events::tests::a_uuid_in_another_form_is_refused events::tests::a_value_that_is_not_an_array_with_a_tag_is_not_an_event events::tests::a_variant_value_without_its_tag_or_items_is_refused events::tests::a_wake_up_end_code_is_a_seat_end_code_that_a_wake_up_holds events::tests::an_event_with_the_longest_reason_of_control_characters_encodes_inside_the_bound events::tests::an_unknown_tag_is_named_and_cut events::tests::contract_names_are_unique_python_identifiers events::tests::every_feed_event_variant_has_a_vector events::tests::every_field_has_a_closed_or_bounded_form events::tests::every_value_type_is_listed_once_after_the_types_it_names_and_is_used events::tests::form_vectors:: events::tests::of_event_gives_the_record_of_its_own_type_only events::tests::the_contract_is_the_snapshot_of_its_version events::tests::the_contract_version_of_the_feed_notice_is_twenty_eight events::tests::the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it events::tests::the_wire_vectors_are_the_encoding_of_the_vector_events feed::notices:: worker::executor::handler_child::largest_event_tests:: --skip sql_tests:: --test-threads 4"
+command = "cargo test --offline -p perennial-core-model -p perennial-core-store -p perennial-core-worker --lib -- events:: events::held_call_codes:: events::schema:: events::tests::a_catalog_code_outside_its_catalog_is_refused_with_its_type events::tests::a_missing_or_extra_item_is_an_item_count_refusal events::tests::a_name_outside_a_closed_type_is_refused_with_the_type events::tests::a_number_outside_its_bound_is_refused events::tests::a_retired_lifecycle_event_tag_is_an_unknown_event_type events::tests::a_text_over_its_bound_is_refused_with_its_path events::tests::a_time_outside_the_wire_is_an_encode_refusal events::tests::a_uuid_in_another_form_is_refused events::tests::a_value_that_is_not_an_array_with_a_tag_is_not_an_event events::tests::a_variant_value_without_its_tag_or_items_is_refused events::tests::a_wake_up_end_code_is_a_seat_end_code_that_a_wake_up_holds events::tests::an_event_with_the_longest_reason_of_control_characters_encodes_inside_the_bound events::tests::an_unknown_tag_is_named_and_cut events::tests::contract_names_are_unique_python_identifiers events::tests::every_feed_event_variant_has_a_vector events::tests::every_field_has_a_closed_or_bounded_form events::tests::every_value_type_is_listed_once_after_the_types_it_names_and_is_used events::tests::form_vectors:: events::tests::of_event_gives_the_record_of_its_own_type_only events::tests::the_contract_is_the_snapshot_of_its_version events::tests::the_contract_version_of_the_feed_notice_is_twenty_eight events::tests::the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it events::tests::the_wire_vectors_are_the_encoding_of_the_vector_events feed::notices:: worker::executor::handler_child::largest_event_tests:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"

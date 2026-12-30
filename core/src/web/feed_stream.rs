@@ -78,7 +78,7 @@ pub(crate) struct StreamLimits {
 }
 
 impl StreamLimits {
-    pub(crate) const DESIGN: StreamLimits = StreamLimits {
+    pub const DESIGN: StreamLimits = StreamLimits {
         window_wait: Duration::from_secs(20),
         poll_interval: Duration::from_secs(1),
         windows_maximum: 64,
@@ -122,7 +122,7 @@ pub(crate) struct EventView {
     pub(super) subject: Option<RunIdView>,
     /// The other run of the event: the run that owns, sent, started or was
     /// the source of the subject. `None`: there is none.
-    pub(super) other: Option<RunIdView>,
+    pub other: Option<RunIdView>,
     pub(super) code: i16,
     pub(super) detail: i16,
     pub(super) number: i64,
