@@ -528,11 +528,15 @@ These rows are about the engine, so they hold for the three clients. Each test r
 | Compiler | rustc 1.100.1 |
 | Fault rows | `L21`, `L25-past-bound` and `L49-past-span` on the same commit and day: Python workers, `self_stop_after` 150 s (the default is 120 s). All `GREEN` |
 
+<!-- evidence: claims Engine -->
+
 | Id | Promise ids | Guarantee | Precondition | Not covered by the proof |
 | -- | -- | --------- | ------------ | ---------------- |
 | <a id="guarantee-inline-step-lost"></a>`inline-step-lost` | `D07p`, `D11p` | When the child process of an inline step dies while the step runs, the next turn of the function records the attempt as lost: with the code of the loss, the worker, the claim and begin times, and the signal that ended the process. The step runs again only when its retry policy names that code. Without such a policy it ends with the code after one attempt, and the function reads the failure. A step that still runs at the drain deadline of a stopping worker is recorded in the same way, as `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`. | A worker that serves the function runs its next turn. | A kill of the whole worker, or a network cut, while an inline step runs. |
 | <a id="guarantee-late-write-refused"></a>`late-write-refused` | `E1`, `C20` | A write to the Perennial tables with a claim that is no longer held changes nothing. This holds for the end of a task, a published value, a send from the body, the end of an inline step, a database step with its SQL, and the return of a durable function. When a worker ends two tasks while recovery ends the work of that worker, each task ends once or is retried once, in every order of their statements with at most two preemptions. | None. | A chunk of live output. A write to another system: use the [fencing token](/perennial/concepts/fencing-token/). |
 | <a id="guarantee-worker-stops-before-takeover"></a>`worker-stops-before-takeover` | `L1`, `L5`, `L17` | A worker that cannot confirm its heartbeat stops itself before recovery gives its attempts to another worker. Recovery declares a worker dead only after the [death span](/perennial/workers/heartbeats-recovery/#the-reaper), which is longer than `self_stop_after`. A worker that keeps beating is not declared dead. | The process of the worker runs. A process that is frozen as a whole, for example by a paused virtual machine, cannot stop itself. When it runs again, its late writes are refused: see `late-write-refused`. | A body that still runs when its worker stops: in the three fault rows the bodies had returned and the worker held their results. |
+
+<!-- evidence end -->
 
 The tests of `inline-step-lost` are in `core/src/worker/from_manifest/loss_tests.rs`:
 

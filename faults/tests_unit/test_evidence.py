@@ -209,8 +209,24 @@ def test_the_page_keeps_the_text_by_hand_and_a_second_write_changes_nothing() ->
     page = written.value
     assert 'old' not in page and page.count('by hand') == 5
     assert COMMIT in page and '[7](https://ci/runs/7)' in page and f'- `{TEST}`: passed' in page
-    assert 'Python: partly proven, 1 test. TypeScript: no proof. Rust: no proof. [Index](#proof-kept) | Python: A power cut. |' in page
+    assert 'Python: partly proven, 1 test. TypeScript: no proof. Rust: no proof. [Index](#proof-kept) | A power cut. |' in page
     assert write_page(page, _claims(not_covered='A power cut.'), _manifest(), _results()) == written
+
+
+def test_a_proof_of_the_engine_counts_for_each_client() -> None:
+    engine = ClientProof(('core --exact a',), '')
+    kept = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.CORE: engine, ClientKind.PYTHON: ClientProof((TEST,), 'A power cut.')})
+    claims = Claims(claims=(kept,), faults=_claims().faults)
+    results = Results(COMMIT, (RUN,), {**_results().verdicts, 'core --exact a': {'fast': Verdict.GREEN}})
+    assert problems(claims, _manifest(), results) == ()
+    written = write_page(PAGE, claims, _manifest(), results)
+    assert isinstance(written, Ok)
+    assert 'Engine (all clients): proven, 1 test. Python: partly proven, 1 test. [Index](#proof-kept) | Python: A power cut. |' in written.value
+
+
+def test_a_claim_of_the_engine_names_only_tests_of_the_core() -> None:
+    kept = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.CORE: ClientProof((TEST,), '')})
+    assert problems(Claims(claims=(kept,), faults=()), _manifest(), _results()) == (WrongClient('kept', TEST, 'core'),)
 
 
 def test_the_page_and_the_claims_have_the_same_blocks() -> None:
