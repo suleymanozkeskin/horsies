@@ -81,6 +81,7 @@ fn app() -> ChildApp {
         host: ChildHostFacts {
             hostname: "boot-without-spans".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: super::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),

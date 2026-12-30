@@ -31,8 +31,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+
 use crate::worker::executor::protocol::{RunLease, RUN_LEASE_ENDED_EXIT_CODE};
+use perennial_core_model::client_settings::app_settings::LogFormat;
 use perennial_core_model::process_exit::exit_after_within;
+use perennial_core_telemetry::telemetry::logs::{render_json, Correlation, LogLevel, LogRecord};
 
 /// How often the watch thread reads the lease.
 ///
@@ -49,6 +53,8 @@ pub(super) const LEASE_WATCH_TICK: Duration = Duration::from_millis(100);
 /// of the 500 ms budget of [`LEASE_WATCH_TICK`].
 pub(super) const LEASE_END_LOG_BOUND: Duration = Duration::from_millis(100);
 const LEASE_WATCH_THREAD_NAME: &str = "perennial-child-lease";
+/// The logger of the JSON line, as the clients name the records of a worker.
+const LEASE_END_LOGGER: &str = "perennial.worker";
 
 /// The lease that the child last received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,15 +171,17 @@ impl Drop for HeldRun {
     }
 }
 
-/// Where the watch writes the cause of its exit.
+/// How a task child writes why it ends when the lease of its runs ended. The
+/// child calls `_exit` directly after it, so nothing that another thread
+/// writes later reaches its output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LeaseEndLog {
-    /// A `tracing` event: the core child host, whose log setup the process
-    /// installed.
-    Tracing,
-    /// One line on the standard error, in one write: a host whose log needs
-    /// a runtime that a body can hold (the GIL of the Python child).
-    StandardError,
+pub enum LeaseEndLog {
+    /// A `tracing` event: for a program whose subscriber writes the record
+    /// before the event returns.
+    TracingEvent,
+    /// One line on the standard error in this format, in one write: for a
+    /// program whose subscriber hands its records to another thread.
+    StandardError(LogFormat),
 }
 
 /// Start the watch thread of `clock` and `held`: it ends the process with
@@ -216,7 +224,7 @@ fn watch_lease(clock: &RunLeaseClock, held: &HeldRuns, log: LeaseEndLog) {
 fn end_at_lease_end(log: LeaseEndLog, runs: usize, overdue: Duration) -> ! {
     let overdue_ms = u64::try_from(overdue.as_millis()).unwrap_or(u64::MAX);
     match log {
-        LeaseEndLog::Tracing => {
+        LeaseEndLog::TracingEvent => {
             let dispatch = tracing::dispatcher::get_default(Clone::clone);
             exit_after_within(
                 move || {
@@ -228,8 +236,8 @@ fn end_at_lease_end(log: LeaseEndLog, runs: usize, overdue: Duration) -> ! {
                 RUN_LEASE_ENDED_EXIT_CODE,
             )
         }
-        LeaseEndLog::StandardError => {
-            let line = lease_end_line(std::process::id(), runs, overdue_ms);
+        LeaseEndLog::StandardError(format) => {
+            let line = lease_end_line(format, Utc::now(), std::process::id(), runs, overdue_ms);
             exit_after_within(
                 move || {
                     // A failed write (a closed stream) is no failure: the
@@ -256,15 +264,35 @@ fn log_lease_end(runs: usize, overdue_ms: u64) {
     );
 }
 
-/// The line on the standard error of the child `pid` whose lease ended
-/// `overdue_ms` ago while it holds `runs` runs, with its final new line.
-/// Shorter than the POSIX `PIPE_BUF` (512 bytes) for every value, so one
-/// write to a pipe writes it whole or not at all. Pure.
-pub(super) fn lease_end_line(pid: u32, runs: usize, overdue_ms: u64) -> String {
-    format!(
-        "Perennial child {pid}: the run lease ended {overdue_ms} ms ago while the child holds \
-         {runs} run(s): the worker confirmed none of their claims within its fail-closed \
-         window, so the reaper may soon recover their rows; the child ends itself with exit \
-         code {RUN_LEASE_ENDED_EXIT_CODE}\n",
-    )
+/// The line of `format` for the child `pid` whose lease ended `overdue_ms`
+/// before `at` while it holds `runs` runs, with its final new line. Shorter
+/// than the POSIX `PIPE_BUF` (512 bytes) for every value, so one write to a
+/// pipe writes it whole or not at all. Pure.
+pub(super) fn lease_end_line(
+    format: LogFormat,
+    at: DateTime<Utc>,
+    pid: u32,
+    runs: usize,
+    overdue_ms: u64,
+) -> String {
+    let cause = format!(
+        "the run lease ended {overdue_ms} ms ago while the child holds {runs} run(s): the worker \
+         confirmed none of their claims within its fail-closed window, so the reaper may soon \
+         recover their rows; the child ends itself with exit code {RUN_LEASE_ENDED_EXIT_CODE}"
+    );
+    match format {
+        LogFormat::Text => format!("Perennial child {pid}: {cause}\n"),
+        LogFormat::Json => {
+            let record = LogRecord {
+                at,
+                level: LogLevel::Error,
+                logger: LEASE_END_LOGGER.to_owned(),
+                message: cause,
+                correlation: Correlation::none(),
+            };
+            let mut line = render_json(&record, pid);
+            line.push('\n');
+            line
+        }
+    }
 }

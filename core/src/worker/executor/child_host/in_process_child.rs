@@ -362,6 +362,7 @@ fn context_of(code: Arc<AppCode>, writer: FrameWriter, relay: ChildRelay) -> Hos
         host: Arc::new(ChildHostFacts {
             hostname: HOSTNAME.to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: super::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
             handler_child: HandlerChildApp::without_handlers(),
             event_loop: EventLoopWatch::RuntimeOnly,

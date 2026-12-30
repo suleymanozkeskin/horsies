@@ -51,6 +51,7 @@ pub(crate) async fn run_isolated_in_process_scoped(
         host: Arc::new(ChildHostFacts {
             hostname: IN_PROCESS_HOSTNAME.to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: super::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::Scope(body_scope.clone()),
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,

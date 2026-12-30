@@ -324,6 +324,7 @@ fn test_app() -> ChildApp {
         host: ChildHostFacts {
             hostname: "core-test-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: crate::host::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
             handler_child: HandlerChildApp {
                 handlers: recording_handlers(),

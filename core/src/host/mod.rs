@@ -109,7 +109,7 @@ pub use crate::worker::executor::child_host::{
     ChildArgs, ChildArgsError, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode,
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused, EventHandlerSet,
     EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreRead, HostCoreState,
-    HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, CHILD_MODE_ARGUMENT,
+    HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LeaseEndLog, CHILD_MODE_ARGUMENT,
     CHILD_START_HOOK_BOUND,
 };
 pub use crate::worker::executor::protocol::RunWorkflow;

@@ -24,6 +24,11 @@ and there is no migration contract between pre-1.0 versions.
   default settings). After a failover that leaves the connections to the old
   server open, such a connection closes when the URL leads to the new server.
 
+- **A Python or TypeScript child always leaves the reason when the lease of its
+  runs ended.** The child ends itself in this case, and its log record could be
+  lost, because another thread writes the log. The child now writes one line
+  directly to the standard error, in the log format of the app.
+
 ### Changed
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a

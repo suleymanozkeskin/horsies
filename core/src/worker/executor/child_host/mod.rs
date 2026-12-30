@@ -69,8 +69,6 @@ mod handler_host;
 mod handlers;
 mod host;
 mod host_core;
-mod host_link;
-mod host_link_queue;
 mod host_seat;
 mod in_process_child;
 mod link;
@@ -104,8 +102,6 @@ mod ended_spans_tests;
 mod frame_writer_tests;
 #[cfg(test)]
 mod handler_tests;
-#[cfg(test)]
-mod host_link_tests;
 #[cfg(test)]
 pub(crate) mod in_process;
 #[cfg(test)]
@@ -156,13 +152,10 @@ pub use host::{
 pub use host_core::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, CORE_STOPPED_FLUSH_BOUND,
 };
-pub use host_link::{
-    start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
-    HOST_LINK_FRAME_BOUND,
-};
 use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
+pub use run_lease::LeaseEndLog;
 
 pub use crate::client_calls::process_role::{
     process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole,

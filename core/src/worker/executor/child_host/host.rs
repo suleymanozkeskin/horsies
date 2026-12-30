@@ -117,6 +117,9 @@ pub struct ChildHostFacts {
     pub hostname: String,
     /// What the child does with the log level of its init frame.
     pub log_setup: ChildLogSetup,
+    /// How a task child writes why it ends when the lease of its runs ended.
+    /// A handler child does not read it: it holds no run.
+    pub lease_end_log: LeaseEndLog,
     /// What the child does around each task body: nothing, or the span that
     /// the client opens for the run ([`super::BodySpans`]), or the span that
     /// the setting of the worker describes ([`BodyScopeSource`]).
@@ -777,7 +780,8 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 /// seat), the run lease watch of `held`, and the control thread, which
 /// records the leases. The writer and the control thread end the process
 /// through `exit`; the lease watch ends it at once
-/// (`run_lease::start_lease_watch`). It publishes how this process hosts
+/// (`run_lease::start_lease_watch`) and writes the cause per
+/// `lease_end_log`. It publishes how this process hosts
 /// its wake-up bodies ([`Serving::body_hosting`]).
 ///
 /// Errors: the first thread that the OS refused, as [`BootThreadsError`];
@@ -790,6 +794,7 @@ fn start_threads(
     event_loop: &EventLoopWatch,
     exit: &ProcessExit,
     held: &HeldRuns,
+    lease_end_log: LeaseEndLog,
 ) -> Result<
     (
         FrameWriter,
@@ -821,7 +826,7 @@ fn start_threads(
         }
     };
     let clock = RunLeaseClock::new();
-    start_lease_watch(clock.clone(), held.clone(), LeaseEndLog::Tracing)?;
+    start_lease_watch(clock.clone(), held.clone(), lease_end_log)?;
     let frames = start_control_thread(
         socket.try_clone()?,
         reader,
@@ -1155,6 +1160,7 @@ fn boot_and_serve_tasks(
         &app.host.event_loop,
         &app.host.exit,
         &held_runs,
+        app.host.lease_end_log,
     ) {
         Ok(threads) => threads,
         Err(error) => {
@@ -2262,6 +2268,7 @@ mod tests {
             host: ChildHostFacts {
                 hostname: "another-app".to_owned(),
                 log_setup: ChildLogSetup::NoSetup,
+                lease_end_log: LeaseEndLog::TracingEvent,
                 body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
                 handler_child: HandlerChildApp::without_handlers(),
                 event_loop: EventLoopWatch::RuntimeOnly,

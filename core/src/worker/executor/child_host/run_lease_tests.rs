@@ -5,7 +5,7 @@
 //! cannot be written, and through the real child host.
 
 use std::future::Future;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -24,8 +24,6 @@ use super::cancel_tests::{
 };
 use super::host::{run_child_host, ChildApp, ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
-use super::host_link::{start_host_frame_link, HostLinkItem};
-use super::host_link_tests::{init_bytes, ISOLATED_KIND};
 use super::link::{read_frame, start_control_thread, LeaseIntake};
 use super::run_lease::{
     lease_end_line, lease_verdict, start_lease_watch, HeldRuns, LeaseEndLog, LeaseState,
@@ -41,6 +39,7 @@ use crate::worker::executor::protocol::{
     PoolMinSize, ProcessId, RunEnd, RunFrame, RunLease, RunLeaseMicros, RunRef, TaskInputText,
     RUN_LEASE_ENDED_EXIT_CODE,
 };
+use perennial_core_model::client_settings::app_settings::LogFormat;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use perennial_core_model::events::{AttemptNumber, AttemptStart, MaxRetries, QueueName, RunTrace};
@@ -327,14 +326,15 @@ struct ProbeChild {
 }
 
 /// Start a control thread that records leases, and the lease watch with
-/// `runs` runs held, both with the immediate exit.
-fn start_probe_child(runs: usize) -> ProbeChild {
+/// `runs` runs held, both with the immediate exit. The watch writes its
+/// cause per `log`.
+fn start_probe_child(runs: usize, log: LeaseEndLog) -> ProbeChild {
     let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
     let (ours, parent) = UnixStream::pair().unwrap();
     let clock = RunLeaseClock::new();
     let held = HeldRuns::default();
     let runs = (0..runs).map(|_| held.hold_one()).collect();
-    start_lease_watch(clock.clone(), held, LeaseEndLog::Tracing).expect("the lease watch starts");
+    start_lease_watch(clock.clone(), held, log).expect("the lease watch starts");
     let frames = start_control_thread(
         ours,
         FrameReader::new(),
@@ -486,7 +486,7 @@ fn serve_probe(kind: ServeKind) {
         start_lease_watch(
             clock.clone(),
             context.held_runs.clone(),
-            LeaseEndLog::Tracing,
+            LeaseEndLog::TracingEvent,
         )
         .expect("the lease watch starts");
         let mut frames = start_control_thread(
@@ -526,55 +526,6 @@ fn serve_probe(kind: ServeKind) {
     });
 }
 
-/// The standard error of the `host-link` probes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LinkProbeStderr {
-    /// As the test gave it.
-    AsGiven,
-    /// Filled first ([`fill_stderr_pipe`]): the line of the watch blocks.
-    Full,
-}
-
-/// The body of the `host-link` probes: the link records the lease, the host
-/// holds one run, and the watch of the link ends the process. With
-/// [`LinkProbeStderr::Full`] the probe never writes to the standard error
-/// itself: when the watch does not end it within [`PROBE_WAIT`], it exits
-/// with [`PROBE_TIMED_OUT_EXIT_CODE`] at once.
-fn host_link_probe(stderr: LinkProbeStderr) {
-    match stderr {
-        LinkProbeStderr::AsGiven => {}
-        LinkProbeStderr::Full => fill_stderr_pipe(),
-    }
-    let (ours, parent) = UnixStream::pair().unwrap();
-    let link = start_host_frame_link(ours).expect("the link starts");
-    write_parent_bytes(&parent, &init_bytes(ISOLATED_KIND));
-    match link.next_item() {
-        HostLinkItem::Frame(frame) => assert!(matches!(*frame, ParentFrame::Init(_))),
-        other => panic!("expected the init frame, got {other:?}"),
-    }
-    link.start_lease_watch().expect("the lease watch starts");
-    link.begin_run();
-    mark_lease_sent();
-    write_parent_frame(
-        &parent,
-        &ParentFrame::RunLease(lease_micros(SHORT_LEASE_MICROS)),
-    );
-    std::thread::sleep(PROBE_WAIT);
-    match stderr {
-        LinkProbeStderr::AsGiven => {
-            drop(parent);
-            panic!("the watch of the link did not end the process");
-        }
-        // SAFETY: `_exit` takes an int and ends the process; no stream is
-        // written, so a full standard error cannot hold it.
-        LinkProbeStderr::Full => unsafe { libc::_exit(PROBE_TIMED_OUT_EXIT_CODE) },
-    }
-}
-
-fn write_parent_bytes(mut parent: &UnixStream, bytes: &[u8]) {
-    parent.write_all(bytes).expect("the parent side writes");
-}
-
 /// The body of the `child-host` probe: the real child host serves on the
 /// socket of [`PROBE_SOCKET_FD_ENV`], with the test process as its worker
 /// parent, and one task of [`TASK_NAME`] whose body sleeps past every
@@ -600,6 +551,7 @@ fn child_host_probe(fast_return: bool) {
         host: ChildHostFacts {
             hostname: "run-lease-probe".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: super::LeaseEndLog::TracingEvent,
             body_scope: super::BodyScopeSource::Scope(super::BodyScope::NoScope),
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,
@@ -821,7 +773,23 @@ fn fill_stderr_pipe() {
 fn stderr_full_probe() {
     tracing::subscriber::set_global_default(BlockingStderrLog).expect("the probe log installs");
     fill_stderr_pipe();
-    let child = start_probe_child(1);
+    let child = start_probe_child(1, LeaseEndLog::TracingEvent);
+    mark_lease_sent();
+    write_parent_frame(
+        &child.parent,
+        &ParentFrame::RunLease(lease_micros(SHORT_LEASE_MICROS)),
+    );
+    std::thread::sleep(PROBE_WAIT);
+    // SAFETY: `_exit` takes an int and ends the process; no stream is
+    // written, so a full standard error cannot hold it.
+    unsafe { libc::_exit(PROBE_TIMED_OUT_EXIT_CODE) }
+}
+
+/// The body of the probes whose watch writes one line of `format`. It never
+/// writes to the standard error itself: when the watch does not end it within
+/// [`PROBE_WAIT`], it exits with [`PROBE_TIMED_OUT_EXIT_CODE`] at once.
+fn line_probe(format: LogFormat) {
+    let child = start_probe_child(1, LeaseEndLog::StandardError(format));
     mark_lease_sent();
     write_parent_frame(
         &child.parent,
@@ -846,14 +814,13 @@ fn stderr_full_probe() {
 ///   [`NO_EXIT_WAIT`].
 /// - `not-enforced`: one run held; the lease is not enforced; the probe
 ///   exits 0 after [`NO_EXIT_WAIT`].
-/// - `host-link`: the frame link of a host that reads its own frames, after
-///   the init frame of a task child, with one run begun and the watch
-///   started; one `run_lease` frame of [`SHORT_LEASE_MICROS`]; no renewal.
-/// - `host-link-stderr-full`: as `host-link`, with a standard error that is
-///   a full pipe: the line of the watch blocks.
 /// - `lease-ends-stderr-full`: as `lease-ends`, with a log that writes each
 ///   error to the standard error with a blocking write, and a standard
 ///   error that is a full pipe ([`stderr_full_probe`]).
+/// - `line-text`, `line-json`: as `lease-ends`, with the cause as one line of
+///   that format on the standard error.
+/// - `line-stderr-full`: as `line-text`, with a standard error that is a full
+///   pipe: the line blocks.
 /// - `serve-isolated`, `serve-shared-async`, `serve-shared-thread`: the
 ///   serve loop of that kind holds the run ([`serve_probe`]).
 /// - `child-host`: the real child host (`run_child_host`) on the socket
@@ -865,7 +832,7 @@ fn run_lease_probe() {
     };
     let _alive = match case.to_str() {
         Some("lease-ends") => {
-            let child = start_probe_child(1);
+            let child = start_probe_child(1, LeaseEndLog::TracingEvent);
             mark_lease_sent();
             write_parent_frame(
                 &child.parent,
@@ -874,13 +841,13 @@ fn run_lease_probe() {
             child
         }
         Some("run-frame-lease") => {
-            let child = start_probe_child(1);
+            let child = start_probe_child(1, LeaseEndLog::TracingEvent);
             mark_lease_sent();
             write_parent_frame(&child.parent, &run_frame(lease_micros(SHORT_LEASE_MICROS)));
             child
         }
         Some("lease-renewed") => {
-            let child = start_probe_child(1);
+            let child = start_probe_child(1, LeaseEndLog::TracingEvent);
             mark_lease_sent();
             let until = Instant::now() + RENEW_FOR;
             while Instant::now() < until {
@@ -893,21 +860,25 @@ fn run_lease_probe() {
             child
         }
         Some("no-run") => {
-            let child = start_probe_child(0);
+            let child = start_probe_child(0, LeaseEndLog::TracingEvent);
             mark_lease_sent();
             write_parent_frame(&child.parent, &ParentFrame::RunLease(lease_micros(1_000)));
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
         Some("not-enforced") => {
-            let child = start_probe_child(1);
+            let child = start_probe_child(1, LeaseEndLog::TracingEvent);
             mark_lease_sent();
             write_parent_frame(&child.parent, &ParentFrame::RunLease(RunLease::NotEnforced));
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
-        Some("host-link") => return host_link_probe(LinkProbeStderr::AsGiven),
-        Some("host-link-stderr-full") => return host_link_probe(LinkProbeStderr::Full),
+        Some("line-text") => return line_probe(LogFormat::Text),
+        Some("line-json") => return line_probe(LogFormat::Json),
+        Some("line-stderr-full") => {
+            fill_stderr_pipe();
+            return line_probe(LogFormat::Text);
+        }
         Some("lease-ends-stderr-full") => return stderr_full_probe(),
         Some("child-host") => return child_host_probe(false),
         Some("child-host-zero-db") => return child_host_probe(true),
@@ -925,6 +896,9 @@ fn run_lease_probe() {
 struct ProbeRun {
     code: Option<i32>,
     after_lease_sent: Duration,
+    /// The text on the standard error, for [`ProbeStderr::ReadAtTheEnd`];
+    /// empty for the others.
+    stderr: String,
 }
 
 /// The standard error of a probe.
@@ -934,6 +908,9 @@ enum ProbeStderr {
     Discarded,
     /// A pipe that the test holds open and never reads.
     UnreadPipe,
+    /// A pipe that the test reads after the end of the probe: the probe
+    /// writes less than the pipe holds.
+    ReadAtTheEnd,
 }
 
 /// Run the probe `case` with the extra environment `env`.
@@ -951,14 +928,14 @@ fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) ->
         .stdout(std::process::Stdio::piped())
         .stderr(match stderr {
             ProbeStderr::Discarded => std::process::Stdio::null(),
-            ProbeStderr::UnreadPipe => std::process::Stdio::piped(),
+            ProbeStderr::UnreadPipe | ProbeStderr::ReadAtTheEnd => std::process::Stdio::piped(),
         });
     for (name, value) in env {
         let _command = command.env(name, value);
     }
     let mut process = command.spawn().expect("the probe process runs");
-    // Held open, never read, until the probe ended.
-    let _unread_stderr = process.stderr.take();
+    // Held open until the probe ended.
+    let stderr_pipe = process.stderr.take();
     let stdout = process.stdout.take().expect("the probe's output is piped");
     let mut lines = std::io::BufReader::new(stdout).lines();
     let mut sent = None;
@@ -990,9 +967,20 @@ fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) ->
     let status = process.wait().expect("the probe process ends");
     let after_lease_sent = Duration::from_nanos(monotonic_nanos().saturating_sub(sent_ns));
     let _drained = drain.join();
+    let mut written = String::new();
+    match (stderr, stderr_pipe) {
+        (ProbeStderr::ReadAtTheEnd, Some(mut pipe)) => {
+            let _length = pipe
+                .read_to_string(&mut written)
+                .expect("the standard error of the probe is text");
+        }
+        (ProbeStderr::ReadAtTheEnd, None) => panic!("the standard error of the probe is piped"),
+        (ProbeStderr::Discarded | ProbeStderr::UnreadPipe, _) => {}
+    }
     ProbeRun {
         code: status.code(),
         after_lease_sent,
+        stderr: written,
     }
 }
 
@@ -1006,16 +994,48 @@ fn probe(case: &str) -> ProbeRun {
 /// or not at all.
 const POSIX_PIPE_BUF: usize = 512;
 
-/// The line that the watch of a host frame link writes is one write to a
-/// pipe for every value: it is never cut in the middle.
+/// The line of the cause is one write to a pipe for every value: it is never
+/// cut in the middle.
 #[test]
 fn the_lease_end_line_is_shorter_than_one_atomic_pipe_write() {
-    let longest = lease_end_line(u32::MAX, usize::MAX, u64::MAX);
-    assert!(longest.len() < POSIX_PIPE_BUF, "{} bytes", longest.len());
-    assert!(longest.ends_with('\n'));
+    let at = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let longest = lease_end_line(format, at, u32::MAX, usize::MAX, u64::MAX);
+        assert!(
+            longest.len() < POSIX_PIPE_BUF,
+            "{format:?}: {} bytes",
+            longest.len()
+        );
+        assert_eq!(longest.matches('\n').count(), 1, "{format:?}");
+        assert!(longest.ends_with('\n'), "{format:?}");
+    }
+}
+
+/// The text that both formats give for a lease that ended while one run was
+/// held.
+const LINE_OF_ONE_RUN: &str = "ms ago while the child holds 1 run(s): the worker confirmed none";
+
+#[test]
+fn a_child_that_writes_its_cause_as_text_leaves_the_line_before_it_exits() {
+    let run = probe_with_stderr("line-text", &[], ProbeStderr::ReadAtTheEnd);
+    assert_ended_at_lease("line-text", &run, Duration::from_micros(SHORT_LEASE_MICROS));
     assert!(
-        lease_end_line(7, 2, 40).starts_with("Perennial child 7: the run lease ended 40 ms ago")
+        run.stderr.starts_with("Perennial child "),
+        "{:?}",
+        run.stderr
     );
+    assert!(run.stderr.contains(LINE_OF_ONE_RUN), "{:?}", run.stderr);
+}
+
+#[test]
+fn a_child_that_writes_its_cause_as_json_leaves_the_line_before_it_exits() {
+    let run = probe_with_stderr("line-json", &[], ProbeStderr::ReadAtTheEnd);
+    assert_ended_at_lease("line-json", &run, Duration::from_micros(SHORT_LEASE_MICROS));
+    let line: serde_json::Value = serde_json::from_str(&run.stderr).expect("one JSON line");
+    assert_eq!(line["level"], "ERROR");
+    assert_eq!(line["logger"], "perennial.worker");
+    let message = line["message"].as_str().expect("the message is a text");
+    assert!(message.contains(LINE_OF_ONE_RUN), "{message:?}");
 }
 
 /// The longest time from the end of a lease to the exit of the child that
@@ -1083,25 +1103,13 @@ fn renewals_keep_the_child_running_until_they_stop() {
     );
 }
 
-/// The frame link of a host that reads its own frames: its watch ends the
-/// process at the end of the lease that the link recorded, within the
-/// budget.
+/// The line of the cause blocks (the standard error is a full pipe): the child
+/// still ends at its lease, within the budget.
 #[test]
-fn the_watch_of_a_host_frame_link_ends_the_child_at_its_lease() {
+fn a_child_whose_line_blocks_still_exits_at_its_lease() {
     assert_ended_at_lease(
-        "host-link",
-        &probe("host-link"),
-        Duration::from_micros(SHORT_LEASE_MICROS),
-    );
-}
-
-/// The line of the watch of a host frame link blocks (the standard error is
-/// a full pipe): the child still ends at its lease, within the budget.
-#[test]
-fn the_watch_of_a_host_frame_link_exits_at_its_lease_when_its_line_blocks() {
-    assert_ended_at_lease(
-        "host-link-stderr-full",
-        &probe_with_stderr("host-link-stderr-full", &[], ProbeStderr::UnreadPipe),
+        "line-stderr-full",
+        &probe_with_stderr("line-stderr-full", &[], ProbeStderr::UnreadPipe),
         Duration::from_micros(SHORT_LEASE_MICROS),
     );
 }
