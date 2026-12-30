@@ -707,7 +707,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     req3.tasks[0].set_queue_name("q2");
     req3.tasks[0].set_execution_mode(ExecutionMode::SharedThread);
     req3.tasks[0].options = new_opts.clone();
-    req3.cluster_settings.stored_value_limit = 4_194_304;
+    req3.cluster_settings.stored_value_limit = perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(4_194_304);
     req3.cluster_settings.batches_at_once = 9;
     req3.code_schedules.listed_mut()[0].pattern = updated_pattern.clone();
 

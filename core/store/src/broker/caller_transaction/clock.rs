@@ -92,8 +92,7 @@ impl<T: CallerTransaction> CallerRun<'_, T> {
                 READ_CALLER_CLOCK.name(),
                 read_opt(&row, &statement, "stored_value_limit_kind")?,
                 read_opt(&row, &statement, "stored_value_limit")?,
-            )
-            .map_err(BrokerError::from)?,
+            )?,
         })
     }
 }

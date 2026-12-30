@@ -940,7 +940,7 @@ fn the_end_writes_of_the_worker_carry_the_declared_stored_value_limit() {
     const REGISTERED_LIMIT: i64 = 65_536;
     let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
     let mut registered = definitions();
-    registered.cluster_settings.stored_value_limit = REGISTERED_LIMIT;
+    registered.cluster_settings.stored_value_limit = perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(REGISTERED_LIMIT);
     let plan = plan_of(
         &worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command),
         &registered,

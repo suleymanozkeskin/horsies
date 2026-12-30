@@ -3,7 +3,8 @@
 
 use tokio_postgres::Row;
 
-use perennial_core_db::db::row_decode::{column, RowDecodeError};
+use crate::broker::core_rows::column;
+use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::TypedStatement;
 use perennial_core_model::core::declarations::StoredValueLimitDeclaration;
 use perennial_core_model::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};

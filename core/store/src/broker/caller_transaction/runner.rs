@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_db::db::row_decode::RowDecodeError;
 use crate::broker::connected::{CallerInstallation, Connected};
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
 use crate::history::rerun::{
@@ -52,6 +53,10 @@ pub enum CallerTxError {
         statement: &'static str,
         column: &'static str,
     },
+    /// The columns of a stored row do not fit together: a row that the CHECKs of
+    /// its table refuse, or one that a later release wrote.
+    #[error(transparent)]
+    StoredRow(#[from] RowDecodeError),
     /// The transaction is on another Perennial database than the client that
     /// makes the call. The call ran the one read that found it.
     #[error(
