@@ -17,52 +17,31 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::public_state::{PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep};
+use crate::broker::wire_forms::reads_answers::PlainValue;
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM, PAGE_MAXIMUM};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::{
-    EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedFact, PublishedRead, ReplyAnswer,
-    Seen, StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
+    EndHooksAnswer, OutputWaitAnswer, Page, PublishedFact, PublishedRead, ReplyAnswer, Seen,
+    StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
     WorkflowWaitAnswer,
 };
 use crate::operations::wire::families::feed_ops::feed::NoticeDocument;
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
-use crate::wire::read::{ReadFailure, ReadWire, Reader};
+
 use crate::wire::scalars::{Int, Items};
-use crate::wire::shape::{ValueSlot, WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
+
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
 use crate::{wire_answer_rw, wire_union_rw};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
-use super::codes::{
-    attempt_of, attempt_wire, count_of, int_of, integer, unsigned, AttemptNumberWire,
-    StoredInteger, UnsignedCount,
+use super::codes::{attempt_of, attempt_wire, AttemptNumberWire};
+use crate::broker::wire_forms::reads_codes::{
+    count_of, int_of, integer, unsigned, StoredInteger, UnsignedCount,
 };
-use crate::operations::wire::families::sends::answers::int4_of;
 use crate::wire::code::Code;
-
-impl WireShape for PlainValue {
-    const SHAPE: WireType = WireType::Slot {
-        kind: ValueSlot::UserJson,
-        max_bytes: crate::core::defaults::STORED_VALUE_MAXIMUM,
-    };
-}
-
-impl WriteWire for PlainValue {
-    fn write(&self, out: &mut WireOut) -> serde_json::Value {
-        out.slot(self.as_bytes())
-    }
-}
-
-impl ReadWire for PlainValue {
-    /// The bytes of the slot, at most the stored value maximum.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.slot(crate::core::defaults::STORED_VALUE_MAXIMUM)
-            .map(|bytes| PlainValue::new(bytes.to_vec()))
-    }
-}
+use crate::wire::forms::sends_answers::int4_of;
 
 /// The publishes of one published value name: 1 at the first publish, at most
 /// the largest stored `integer`.

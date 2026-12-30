@@ -13,15 +13,14 @@
 )]
 
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, DeferredCallStorage};
+use crate::broker::wire_forms::sends_values::member;
 use crate::catalog::InvalidCallCode;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, APP_DATABASE_NAME_MAX_BYTES,
 };
 use crate::operations::caller::database::CallerDatabase;
-use crate::operations::wire::families::sends::values::{
-    inner, member, tagged_json, union_tag, TAG,
-};
+use crate::operations::wire::families::sends::values::{inner, tagged_json, union_tag, TAG};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     RefusalKind,

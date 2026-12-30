@@ -27,11 +27,11 @@ use std::time::Duration;
 
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
 pub use crate::broker::ops::refused_calls::RefusedCallsError;
-use crate::broker::ops::worker_facts::WorkerFactsError;
+
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::app_outbox_relay_pool;
 use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
-use crate::catalog::DeployCode;
+
 use crate::check::{
     CheckPassed, CheckedApp, DeclaredDefinitions, LiveCheckProblems, CHECK_PROBLEM_LIST_MAXIMUM,
 };
@@ -59,8 +59,7 @@ use crate::operations::{
     CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, Failure, RefusalCode, RefusalKind, StoredWhat,
-    SubjectTarget,
+    ContractDefect, CoreComponent, DefectCause, Failure, RefusalCode, StoredWhat, SubjectTarget,
 };
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
@@ -402,24 +401,6 @@ fn connection_of(
         server,
         relay: AppDatabaseRelayConnections::of(database.clone(), declared.relay_wake()),
     })
-}
-
-impl RefusalOf for WorkerFactsError {
-    fn failure(self, site: &CallSite) -> Failure {
-        match self {
-            WorkerFactsError::TooManyWorkers { .. } => Failure::refused(
-                RefusalKind::Deploy(DeployCode::DatabaseConfigurationLimitReached),
-                &self.to_string(),
-            ),
-            WorkerFactsError::StoredFact { .. } => defect(
-                DefectCause::StoredValueCorrupt {
-                    what: StoredWhat::RowShape,
-                },
-                CoreComponent::Conversion,
-            ),
-            WorkerFactsError::Broker(broker) => broker.failure(site),
-        }
-    }
 }
 
 impl RefusalOf for CheckLiveError {

@@ -203,6 +203,21 @@ core/src/broker/send_in_one_statement.rs	CLOCK_SKEW_MICROS	i64	MAX_CLIENT_CLOCK_
 core/src/broker/send_in_one_statement.rs	EXACT_MICROS_MAXIMUM	i64	1 << 53	no
 core/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
+core/src/broker/wire_forms/commands_types.rs	MAXIMUM	u16	i16::MAX as u16	no
+core/src/broker/wire_forms/commands_values.rs	VERSION_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
+core/src/broker/wire_forms/feed_ops_feed.rs	MICROS_PER_SECOND	i64	1_000_000	no
+core/src/broker/wire_forms/feed_ops_health.rs	HEALTH_DETAIL_WIRE_MAXIMUM	usize	64 * 1024	no
+core/src/broker/wire_forms/feed_ops_health.rs	MEMORY_BYTES_MAXIMUM	i64	i64::MAX	no
+core/src/broker/wire_forms/feed_ops_health.rs	OCCUPANTS_MAXIMUM	i64	MAX_CHILD_OCCUPANTS as i64	no
+core/src/broker/wire_forms/feed_ops_kit.rs	VERSION_MAXIMUM	i64	i16::MAX as i64	no
+core/src/broker/wire_forms/reads_task_records.rs	OPERATION_KEY_BYTES	usize	36	no
+core/src/broker/wire_forms/reads_task_records.rs	TRACE_ID_TEXT_BYTES	usize	32	no
+core/src/broker/wire_forms/sends_answers.rs	INT2_HIGHEST	i64	i16::MAX as i64	no
+core/src/broker/wire_forms/sends_answers.rs	INT4_HIGHEST	i64	i32::MAX as i64	no
+core/src/broker/wire_forms/sends_answers.rs	INT4_LOWEST	i64	i32::MIN as i64	no
+core/src/broker/wire_forms/sends_answers.rs	U32_HIGHEST	i64	u32::MAX as i64	no
+core/src/broker/wire_forms/shared.rs	INT2_MAXIMUM	i64	i16::MAX as i64	no
+core/src/broker/wire_forms/shared.rs	INT4_MAXIMUM	i64	i32::MAX as i64	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
 core/src/broker/workflow_waits.rs	DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
@@ -782,7 +797,6 @@ core/src/live_check/replay_test.rs	LIVE_RUN_STATES	[i16; 2]	[1, 2]	no
 core/src/live_check/replay_test.rs	REPLAY_GROUP_SAMPLE	usize	100	no
 core/src/manifest.rs	MAX_POOL_CONNECTIONS	u32	10_000	yes
 core/src/manifest.rs	PRODUCER_MANIFEST_VERSION	u32	1	no
-core/src/operations/commands/types.rs	MAXIMUM	u16	i16::MAX as u16	no
 core/src/operations/commands/types.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/reads/paging.rs	CURSOR_VERSION	u8	1	no
 core/src/operations/reads/paging.rs	HISTORY_CURSOR_TAG	u8	7	no
@@ -791,32 +805,14 @@ core/src/operations/wire/families/attempts/values.rs	RETENTION_CLASS_MAXIMUM	i64
 core/src/operations/wire/families/commands/schedules.rs	SKIPPED_MAXIMUM	i64	u32::MAX as i64	no
 core/src/operations/wire/families/commands/values.rs	CATCH_UP_MAXIMUM	i64	i32::MAX as i64	no
 core/src/operations/wire/families/commands/values.rs	MAX_OPEN_MAXIMUM	i64	RUN_LIMIT_MAXIMUM as i64	no
-core/src/operations/wire/families/commands/values.rs	VERSION_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
-core/src/operations/wire/families/feed_ops/feed.rs	MICROS_PER_SECOND	i64	1_000_000	no
-core/src/operations/wire/families/feed_ops/health.rs	HEALTH_DETAIL_WIRE_MAXIMUM	usize	64 * 1024	no
-core/src/operations/wire/families/feed_ops/health.rs	MEMORY_BYTES_MAXIMUM	i64	i64::MAX	no
-core/src/operations/wire/families/feed_ops/health.rs	OCCUPANTS_MAXIMUM	i64	MAX_CHILD_OCCUPANTS as i64	no
-core/src/operations/wire/families/feed_ops/kit.rs	I32_MAXIMUM	i64	i32::MAX as i64	no
-core/src/operations/wire/families/feed_ops/kit.rs	I32_MINIMUM	i64	i32::MIN as i64	no
-core/src/operations/wire/families/feed_ops/kit.rs	UNSIGNED_COUNT_MAXIMUM	i64	u32::MAX as i64	no
-core/src/operations/wire/families/feed_ops/kit.rs	VERSION_MAXIMUM	i64	i16::MAX as i64	no
 core/src/operations/wire/families/feed_ops/ops.rs	REPLAY_RUNS_WIRE_MAXIMUM	i64	REPLAY_RUNS_MAXIMUM as i64	no
 core/src/operations/wire/families/feed_ops/ops.rs	REPLAY_RUNS_WIRE_MINIMUM	i64	REPLAY_RUNS_MINIMUM as i64	no
 core/src/operations/wire/families/feed_ops/ops.rs	VERSION_NUMBER_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
 core/src/operations/wire/families/feed_ops/runs.rs	PAGE_SIZE_MAXIMUM	i64	PAGE_MAXIMUM as i64	no
 core/src/operations/wire/families/reads/arguments.rs	FIRST_STEP_NUMBER	i32	1	no
-core/src/operations/wire/families/reads/task_records.rs	OPERATION_KEY_BYTES	usize	36	no
-core/src/operations/wire/families/reads/task_records.rs	TRACE_ID_TEXT_BYTES	usize	32	no
-core/src/operations/wire/families/sends/answers.rs	INT2_HIGHEST	i64	i16::MAX as i64	no
-core/src/operations/wire/families/sends/answers.rs	INT4_HIGHEST	i64	i32::MAX as i64	no
-core/src/operations/wire/families/sends/answers.rs	INT4_LOWEST	i64	i32::MIN as i64	no
-core/src/operations/wire/families/sends/answers.rs	U32_HIGHEST	i64	u32::MAX as i64	no
 core/src/operations/wire/families/sends/requests.rs	TASK_PRIORITY_HIGHEST	i64	1	no
 core/src/operations/wire/families/sends/requests.rs	TASK_PRIORITY_LOWEST	i64	100	no
 core/src/operations/wire/schema.rs	FRAME_BYTES	usize	17	no
-core/src/operations/wire/shared.rs	INT2_MAXIMUM	i64	i16::MAX as i64	no
-core/src/operations/wire/shared.rs	INT4_MAXIMUM	i64	i32::MAX as i64	no
-core/src/operations/wire/shared.rs	INT8_MAXIMUM	i64	i64::MAX	no
 core/src/process_exit.rs	EXIT_DRAIN_BOUND	Duration	Duration::from_secs(2)	no
 core/src/process_exit.rs	LATER_EXIT_MARGIN	Duration	Duration::from_secs(1)	no
 core/src/process_runtime.rs	PRODUCER_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
@@ -904,6 +900,10 @@ core/src/web/time_text.rs	MICROSECONDS_PER_SECOND	i32	1_000_000	no
 core/src/web/trace_link.rs	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
 core/src/web/view.rs	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/web/view.rs	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
+core/src/wire/forms/feed_ops_kit.rs	I32_MAXIMUM	i64	i32::MAX as i64	no
+core/src/wire/forms/feed_ops_kit.rs	I32_MINIMUM	i64	i32::MIN as i64	no
+core/src/wire/forms/feed_ops_kit.rs	UNSIGNED_COUNT_MAXIMUM	i64	u32::MAX as i64	no
+core/src/wire/forms/shared.rs	INT8_MAXIMUM	i64	i64::MAX	no
 core/src/wire/shape.rs	INTEGER_TEXT_BYTES	usize	17	no
 core/src/wire/shape.rs	JSON_ESCAPE_BYTES_PER_TEXT_BYTE	usize	6	no
 core/src/wire/shape.rs	JSON_INTEGER_MAXIMUM	i64	(1 << 53) - 1	no

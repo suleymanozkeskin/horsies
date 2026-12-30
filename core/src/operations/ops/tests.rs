@@ -13,9 +13,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::broker::ops::health::HealthCheckName;
-use crate::broker::ops::list_runs::{
-    RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted,
-};
+use crate::broker::ops::list_runs::{RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget};
 use crate::catalog::InvalidCallCode;
 use crate::feed::support::send_plain;
 use crate::operations::commands::test_kit::{
@@ -23,6 +21,7 @@ use crate::operations::commands::test_kit::{
 };
 use crate::refusal::CallField;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::wire::forms::broker_ops_list_runs_filter::Wanted;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 fn reason() -> OperatorReason {

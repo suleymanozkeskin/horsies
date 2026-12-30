@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::task_run_cancel::CancelScope;
+use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::catalog::EndingTaskPolicy;
 use crate::core::id_texts::QuarantineId;
 use crate::core::id_texts::WorkerIdText;
@@ -37,7 +38,7 @@ use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, CommandApplied, CommandEffect, CommandId, FailWorkflowRun,
     MoveWorkflowToVersion, OperatorReason, PauseQueue, PauseSchedule, PauseWorkflowRun,
     ResumeQueue, ResumeSchedule, ResumeWorkflowRun, UnblockWorkflowRun, VersionMoveRecorded,
-    VersionNumber, WorkflowCommandFacts,
+    WorkflowCommandFacts,
 };
 use crate::operations::ops::DrainWorker;
 use crate::operations::reads::{ExpectedDefinition, ExpectedForm};

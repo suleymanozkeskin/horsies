@@ -28,9 +28,8 @@ pub use crate::broker::ops::limits::{
     LimitRunsRequestError, LimitStanding, LimitedRun,
 };
 pub use crate::broker::ops::list_runs::{
-    ChildRuns, NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunForm, RunListCursor,
-    RunListRequest, RunListRequestError, RunPage, RunState, RunSubject, RunSummary, RunsBefore,
-    TaskTarget, Wanted, WorkflowTarget,
+    ChildRuns, RunFilter, RunForm, RunListCursor, RunListRequest, RunListRequestError, RunPage,
+    RunState, RunSubject, RunSummary, RunsBefore, TaskTarget, WorkflowTarget,
 };
 pub use crate::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
 pub use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
@@ -40,6 +39,9 @@ pub use crate::broker::ops::worker_facts::{
 };
 pub use crate::broker::worker_state::{
     ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
+};
+pub use crate::wire::forms::broker_ops_list_runs_filter::{
+    NothingWanted, OpenTaskState, OpenWorkflowState, Wanted,
 };
 pub use install_outbox::{InstallOutbox, OutboxInstallAnswer};
 
@@ -56,6 +58,7 @@ use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
 use crate::broker::ops::health::{read_health, HealthReadSettings};
 use crate::broker::ops::list_runs::list_runs;
 use crate::broker::ops::registered::{read_registered_workflow, RegisteredWorkflowRead};
+use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::catalog::DeployCode;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::defaults::LEAF_LEAD_TIME_REQUIRED_LEAVES;
@@ -64,7 +67,7 @@ use crate::core::operation_form::sealed;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{command_site, open_pools, read_site};
 use crate::operations::commands::types::{
-    CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
+    CommandApplied, CommandEffect, CommandId, OperatorReason,
 };
 use crate::operations::ops::public_runs::PublicRunPage;
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};

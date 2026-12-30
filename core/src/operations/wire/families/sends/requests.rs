@@ -12,6 +12,7 @@
     clippy::unused_result_ok
 )]
 
+pub use crate::broker::wire_forms::sends_requests::WorkflowVersion;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -21,10 +22,8 @@ use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
     QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
 };
-use crate::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
-use crate::core::workflow::definition::{
-    MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
-};
+
+use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::commands::OperatorReason;
 use crate::operations::reads::ExpectedForm;
 use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
@@ -57,8 +56,6 @@ pub type MaxAttempts = Int<{ MAX_ATTEMPTS_MIN as i64 }, { MAX_ATTEMPTS_MAX as i6
 pub type TaskPriority = Int<TASK_PRIORITY_HIGHEST, TASK_PRIORITY_LOWEST>;
 /// The wake-up priority of a workflow run.
 pub type WakeUpPriority = Int<{ MIN_WAKE_UP_PRIORITY as i64 }, { MAX_WAKE_UP_PRIORITY as i64 }>;
-/// The version of a workflow.
-pub type WorkflowVersion = Int<{ MIN_WORKFLOW_VERSION as i64 }, { MAX_WORKFLOW_VERSION as i64 }>;
 
 /// The task of a send: v9 `task`. The queue, the priority and the attempts
 /// that a call does not name are the ones that the registry holds for the task.
@@ -365,25 +362,6 @@ wire_request!(SignalOrStartWorkflowRequest {
     item: WorkflowItem => CallField::Input,
     signal: SignalWire => CallField::Payload,
 });
-
-impl WireShape for KeyText {
-    const SHAPE: WireType = WireType::Text {
-        max_bytes: IDEMPOTENCY_KEY_MAX_BYTES,
-    };
-}
-
-impl ReadWire for KeyText {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        KeyText::new(from.text()?.to_owned())
-            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
-    }
-}
-
-impl WriteWire for KeyText {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::String(self.as_str().to_owned())
-    }
-}
 
 wire_request!(TaskRunForKey {
     task: RegisteredName => CallField::Task,

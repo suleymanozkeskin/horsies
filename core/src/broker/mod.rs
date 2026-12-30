@@ -69,6 +69,7 @@ pub(crate) mod test_clock;
 pub(crate) mod value_tree_root;
 pub mod wait_limit;
 pub(crate) mod wait_wakes;
+pub(crate) mod wire_forms;
 pub(crate) mod worker_state;
 #[cfg(test)]
 mod worker_state_read_tests;
