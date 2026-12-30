@@ -107,10 +107,13 @@ fn split_statements(sql: &str) -> Vec<&str> {
     sql.split(';').collect()
 }
 
-/// Check if an attribute token stream is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` gate.
+/// Check if an attribute token stream is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` gate, or the
+/// gate of a fixture that is open to the tests of another crate.
 fn is_cfg_test_attr(attr_tokens: &str) -> bool {
     let compact: String = attr_tokens.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "cfg(test)" || compact.starts_with("cfg(all(test,")
+    compact == "cfg(test)"
+        || compact == "cfg(any(test,feature=\"test-support\"))"
+        || compact.starts_with("cfg(all(test,")
 }
 
 /// Extract production (non-`#[cfg(test)]`) source text and active out-of-line

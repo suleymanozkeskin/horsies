@@ -471,8 +471,9 @@ fn is_single_colon(tokens: &[Token], index: usize) -> bool {
 // Attributes and items
 // ---------------------------------------------------------------------------
 
-/// Whether the attribute `tokens` (inside `#[...]`) is `cfg(test)` or
-/// `cfg(all(test, ...))`.
+/// Whether the attribute `tokens` (inside `#[...]`) is `cfg(test)`,
+/// `cfg(all(test, ...))`, or the gate `cfg(any(test, feature = "test-support"))` of a
+/// fixture that is open to the tests of another crate.
 fn is_test_cfg(tokens: &[Token]) -> bool {
     let (true, Some(predicate)) = (
         tokens.len() == 2 && is_ident(tokens.first(), "cfg"),
@@ -486,6 +487,14 @@ fn is_test_cfg(tokens: &[Token]) -> bool {
             delim: Delim::Paren,
             tokens: inner,
         }] if name == "all" => inner.iter().any(|token| is_ident(Some(token), "test")),
+        [Token::Ident(name), Token::Group {
+            delim: Delim::Paren,
+            tokens: inner,
+        }] if name == "any" => matches!(
+            inner.as_slice(),
+            [Token::Ident(test), Token::Punct { ch: ',', .. }, Token::Ident(feature), Token::Punct { ch: '=', .. }, Token::Literal(value)]
+                if test == "test" && feature == "feature" && value == "\"test-support\""
+        ),
         _ => false,
     }
 }
