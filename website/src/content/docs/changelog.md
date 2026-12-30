@@ -33,6 +33,13 @@ and there is no migration contract between pre-1.0 versions.
   `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
 
 ### Fixed
+- **A claimed task whose partition is missing in the database says so.** The
+  worker gives the claim back at once, logs a warning that names the partition,
+  the count of the attempts and one task run, and counts them in
+  `perennial.task.claims.released` under the new reason `partition_missing`.
+  Before, the claim and its permits stayed taken until the lease ended, again
+  and again, with no log line. The task run keeps its attempts and begins when
+  the partition is there again.
 - **The statement log reaches the child processes of a worker.** With
   `Database(log_statements=True)` (TypeScript `logStatements`, Rust
   `.log_statements(true)`), a worker logged its own statements only. The

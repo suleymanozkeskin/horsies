@@ -1,7 +1,7 @@
 ---
 title: Deployment Topology
 section: shared
-summary: Where to run the Perennial database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability.
+summary: Where to run the Perennial database relative to the application database, what each topology gives for an application write plus a send, the server settings that matter for durability, and what a failover to an asynchronous standby does to runs.
 related: [send-in-your-transaction, deploying-code-changes, ../configuration/remote-postgres, ../configuration/broker-config, ../troubleshooting/pgbouncer]
 tags: [operations, topology, deployment, postgres, failover, replication]
 ---
@@ -51,9 +51,40 @@ Each connection that keeps its session holds prepared statements in its server p
 ## Dedicated Instance and Durability
 
 - Run the Perennial database on an instance of its own when the application load can compete with it for connections, CPU or vacuum. The queue tables churn (see [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/)).
-- With asynchronous replication, a failover can lose the commits that the standby had not received. `perennial check --live` reports `SYNCHRONOUS_REPLICATION_OFF` when no commit waits for a standby.
+- With asynchronous replication, a failover can lose the commits that the standby had not received. `perennial check --live` reports `SYNCHRONOUS_REPLICATION_OFF` when no commit waits for a standby. For the effect on runs, see [After a Failover to an Asynchronous Standby](#after-a-failover-to-an-asynchronous-standby).
+- With synchronous replication, a commit whose wait for the standby was cancelled is applied on the primary only, and a failover can lose it. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
 - Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit. It frees the locks of a worker that froze inside a Perennial transaction. `perennial check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`, and a value that is not below the wake-up time limit as the problem `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`.
 - A worker that loses its database connection beats late and stops itself after `self_stop_after`. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
+
+## After a Failover to an Asynchronous Standby
+
+An asynchronous standby can lack the last commits of the primary that died. After its promotion, Perennial continues with the rows that the new primary has. A run can be missing there, or open again, although a client had read `Sent` or `Completed`.
+
+The tables apply to a worker that stays alive and connects to the new primary. The **cut** is the last commit that the standby received.
+
+Runs that had not begun at the cut:
+
+| Run | After the failover |
+|-----|--------------------|
+| Sent or started after the cut | The run is gone and does not come back. `app.wait` answers `NotRead` with `RUN_NOT_FOUND_MAY_STILL_COMMIT`. The same call with the same key makes the run again, and its body can run a second time. |
+| Sent before the cut | The run is open and runs by itself. If its body had begun on the old primary, the body runs a second time. |
+
+Work that ran at the cut and ended before the primary died:
+
+| Work | Retry policy | While the worker lives | After a restart of the worker |
+|------|--------------|------------------------|-------------------------------|
+| A task | None | Stays open | Ends with `ATTEMPT_LOST_WITH_WORKER` |
+| A task | `PROCESS_LOSS_CODES` | Stays open | The body runs a second time |
+| A durable function in `run_step` | None | Stays open: the step waits like a task | The step ends with `ATTEMPT_LOST_WITH_WORKER` |
+| A durable function in `run_inline_step` | None | The step ends with `ATTEMPT_LOST_WITH_WORKER`, and the function gets this failure | Not needed |
+| A durable function in `run_inline_step` | `PROCESS_LOSS_CODES` | The body of the step runs a second time, and the function continues | Not needed |
+| A durable function that slept or was in `run_database_step` | None | The lost part runs a second time, and the function continues | Not needed |
+
+- **Restart every worker after such a failover.** Before the restart, the timeout of a task that stays open does not end it, and a cancel does not end it. It also keeps its place under the cap of its queue. After the restart, recovery ends the lost attempts. For the time that this takes, see [The Reaper](/perennial/workers/heartbeats-recovery/#the-reaper).
+- **A lost attempt can have done its work.** Its body can have ended with success before the failover. Before a function takes another way, for example a refund, let it ask the other system for the first effect, or give each effect a key.
+- A second run of a body can return another value than the one that a client had read.
+- Write only through `tx.connection` in a database step. Its body can run a second time, also with `Retry.none()`. A write through `tx.connection` is then stored once. An effect outside of that transaction happens twice.
+- To avoid these cases, let each commit wait for a synchronous standby, and promote that standby. It has every commit that it confirmed.
 
 ## Next Steps
 
