@@ -21,7 +21,7 @@
 use uuid::Uuid;
 
 use super::{AppOutbox, OutboxError};
-use crate::broker::core_rows::{checkout_batch, column, query_on, read_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, repeated_write_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{read_installation_on, InstallationId, RecordedInstallation};
 use perennial_core_db::db::CorePool;
@@ -85,6 +85,10 @@ pub async fn verify_outbox_owner(
 ///
 /// `owner` is the owner that the caller read before.
 ///
+/// The write is repeated until it holds: each walk of a relay over an outbox with no owner
+/// runs it again, and the read after it says who has the outbox. So the core cancels it at
+/// its deadline, and the one connection of a relay pool is free for the next pass.
+///
 /// Errors: as [`verify_outbox_owner`], and [`OutboxError::Broker`] for a failed
 /// write.
 pub async fn take_outbox(
@@ -111,7 +115,7 @@ pub async fn take_outbox(
         // The connection goes back before the read: a relay pool has one.
         let mut conn = checkout_batch(app_pool, statement, deadline).await?;
         let bound = statement.bind().value(&own_id).finish();
-        let _written_or_taken = query_on(&mut conn, log, &bound, deadline)
+        let _written_or_taken = repeated_write_on(&mut conn, log, &bound, deadline)
             .await
             .map_err(BrokerError::from)?;
     }

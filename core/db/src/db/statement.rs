@@ -143,6 +143,18 @@ pub enum CommitOfRun {
     /// synchronous standby, and others then read what a failover takes back. So
     /// the core never cancels it.
     ShowsItsWrites,
+    /// One statement that writes with no transaction around it, and that a later pass
+    /// writes again until it holds. The core cancels it at its deadline: a write that
+    /// waits, for a lock or in a trigger of the user, then gives its connection back.
+    ///
+    /// Only for a write of which both are true:
+    ///
+    /// - A later pass finds what a cancel left, or what a failover took back, and runs
+    ///   the same statement again. A second run changes nothing more.
+    /// - Nobody acts on the write in a way that is wrong when a failover takes it back.
+    ///
+    /// The end of a run is no such write: its reader acts on it at once.
+    RepeatedUntilItHolds,
 }
 
 /// One SQL statement with the types of its parameters (`$1` is the first
