@@ -29,7 +29,7 @@ use crate::worker::executor::protocol::TaskInputText;
 use crate::worker::executor::slots::{
     Claimed, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow,
 };
-use crate::worker::retry::{read_stored_options, StoredOptions};
+use crate::worker::retry::{read_stored_options_bytes, StoredOptions, StoredOptionsCache};
 use crate::workflow_engine::hooks::start::{ORIGIN_RUN_END_HOOK, ORIGIN_STEP_END_HOOK};
 
 /// The names of the queues that the worker registered, by queue id. Only
@@ -88,6 +88,24 @@ pub(crate) enum ChildRun {
 }
 
 /// The child run of `attempt`, whose decoded input is `input`, with the
+/// queue names `queues` and worker `options_cache`. The run takes the bytes
+/// of the input. Pure.
+pub(crate) fn child_run_of_cached(
+    attempt: &PreparedBegunAttempt,
+    input: Vec<u8>,
+    queues: &QueueNames,
+    options_cache: &StoredOptionsCache,
+) -> ChildRun {
+    let Ok(text) = String::from_utf8(input) else {
+        return ChildRun::InputNotText;
+    };
+    ChildRun::Ready(Box::new(Claimed {
+        task: claimed_task_of_cached(attempt, queues, options_cache),
+        input: TaskInputText::new(text),
+    }))
+}
+
+/// The child run of `attempt`, whose decoded input is `input`, with the
 /// queue names `queues`. The run takes the bytes of the input. Pure.
 pub(crate) fn child_run_of(
     attempt: &PreparedBegunAttempt,
@@ -103,8 +121,29 @@ pub(crate) fn child_run_of(
     }))
 }
 
+/// The claimed task of `attempt`, reading options through `options_cache`. Pure.
+pub(crate) fn claimed_task_of_cached(
+    attempt: &PreparedBegunAttempt,
+    queues: &QueueNames,
+    options_cache: &StoredOptionsCache,
+) -> ClaimedTask {
+    claimed_task_with_options(
+        attempt,
+        queues,
+        options_of_cached(options_cache, attempt.options_id, &attempt.options_encoded),
+    )
+}
+
 /// The claimed task of `attempt`. Pure.
 pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
+    claimed_task_with_options(attempt, queues, options_of(&attempt.options_encoded))
+}
+
+fn claimed_task_with_options(
+    attempt: &PreparedBegunAttempt,
+    queues: &QueueNames,
+    options: StoredOptions,
+) -> ClaimedTask {
     ClaimedTask {
         task_id: attempt.task_run_id,
         task_name: attempt.task_name.clone(),
@@ -120,7 +159,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
             retry_count: i32::from(attempt.attempt) - 1,
             max_retries: i32::from(attempt.max_attempts) - 1,
         },
-        options: options_of(&attempt.options_encoded),
+        options,
         trace: trace_of(attempt),
         trace_id: match attempt.trace_id {
             Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
@@ -180,15 +219,20 @@ fn run_workflow_of(attempt: &PreparedBegunAttempt) -> RunWorkflow {
     }
 }
 
+/// The stored options of the encoded options text, served through
+/// `options_cache` keyed by `options_id`. Pure.
+pub(super) fn options_of_cached(
+    options_cache: &StoredOptionsCache,
+    options_id: i32,
+    encoded: &[u8],
+) -> StoredOptions {
+    (*options_cache.get_or_read(options_id, encoded)).clone()
+}
+
 /// The stored options of the encoded options text: unreadable when the
 /// bytes are not UTF-8. Pure.
 pub(super) fn options_of(encoded: &[u8]) -> StoredOptions {
-    match std::str::from_utf8(encoded) {
-        Ok(text) => read_stored_options(Some(text)),
-        Err(refused) => StoredOptions::Unreadable {
-            reason: format!("stored task_options are not UTF-8 text: {refused}"),
-        },
-    }
+    read_stored_options_bytes(encoded)
 }
 
 /// The trace carrier of the run frame: the stored carrier when it is one
