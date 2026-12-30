@@ -2628,7 +2628,7 @@ BEGIN
                        AND v_end.worker_id = v_wid
                        AND (
                            v_end.ended_by = 1
-                           OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how IS DISTINCT FROM 10)
+                           OR (v_end.ended_by IN (3, 4, 6, 7) AND (v_end.ended_how IN (10, 31)) IS NOT TRUE)
                        ) THEN
                         v_out_statuses[v_i] := 'ALREADY_APPLIED';
                     ELSE
@@ -2639,7 +2639,7 @@ BEGIN
                        AND v_end.worker_id = v_wid
                        AND (
                            v_end.ended_by = 2
-                           OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how = 10)
+                           OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how IN (10, 31))
                        ) THEN
                         v_out_statuses[v_i] := 'ALREADY_APPLIED';
                     ELSE

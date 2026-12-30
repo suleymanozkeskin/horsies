@@ -89,7 +89,7 @@ pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
 /// Maximum number of run hooks on a single workflow version.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 
-/// Upper bound on `perennial_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
+/// Upper bound on `perennial_cluster_settings.stored_value_limit` and schedule inputs (255 MiB).
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Maximum number of counter stripes in one queue or cluster permit pool.
