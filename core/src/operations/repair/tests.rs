@@ -1519,7 +1519,7 @@ fn happy_op() -> CountingHappyOp {
 #[tokio::test]
 async fn each_try_of_a_call_takes_two_boxes() {
     let on = scripted_connection();
-    let mut call = CallOf::new(happy_op());
+    let mut call = CallOf::built(happy_op());
     for what in [
         TryOf::Work,
         TryOf::Work,
@@ -1580,7 +1580,7 @@ impl CoreOperation for ProgressOp {
 async fn a_progress_write_gives_its_answer_and_after_a_lost_reply_the_one_of_a_write_not_kept() {
     let on = scripted_connection();
     for (reply_is_lost, answer) in [(false, 7), (true, 0)] {
-        let mut call = CallOf::new(ProgressOp);
+        let mut call = CallOf::built(ProgressOp);
         assert_eq!(call.facts().on_failure, OnFailure::IsNotKept);
         let tried = call
             .run_try(&on, CallMode::FIRST_FROM_APP, TryOf::Work)

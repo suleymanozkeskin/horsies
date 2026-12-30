@@ -69,7 +69,9 @@ use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::catalog::{CodeEnum, RetryCondition, TransientCode};
 use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
-use crate::operations::call_in_place::{AppCall, CallOf, OnFailure, TryOf};
+#[cfg(test)]
+use crate::operations::call_in_place::CallOf;
+use crate::operations::call_in_place::{AppCall, OnFailure, TryOf};
 use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
     apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
@@ -633,7 +635,7 @@ fn as_answer_of_the_call<A>(
 ///
 /// The caller built `op` with no remembered option of the registry, so a try
 /// that asks for a new build is the defect `NewBuildAskedWhereNoneFollows`. A
-/// caller that can build again takes [`dispatch_within_bound_or_build_again`]:
+/// caller that can build again takes [`dispatch_call`]:
 /// every call of the app does, so only a test that dispatches a built
 /// operation takes this form.
 #[cfg(test)]
@@ -650,12 +652,13 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
     }
 }
 
-/// Runs `op` on `on` as [`dispatch_within_bound`] does, for a caller that can
-/// build its operation again from its request.
+/// Runs `op` on `on` as [`dispatch_within_bound`] does, and gives a try that asks for a new
+/// build back. A call of the app takes [`dispatch_call`]; only a test has a built operation.
 ///
 /// [`Dispatched::BuildAgain`]: no try of `op` wrote, and none is left open; the
 /// caller builds the operation with a read of the registry and dispatches that
 /// value inside the same bound.
+#[cfg(test)]
 pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     on: &Connected,
     op: O,
@@ -663,7 +666,7 @@ pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     faults: &FaultSeam,
     within: &CallBound<'_>,
 ) -> Dispatched<O::Answer> {
-    let mut call = CallOf::new(op);
+    let mut call = CallOf::built(op);
     match dispatch_call(on, &mut call, mode, faults, within).await {
         Dispatched::BuildAgain => Dispatched::BuildAgain,
         Dispatched::Ended(Ok(())) => Dispatched::Ended(Ok(call.into_answer())),
@@ -671,10 +674,13 @@ pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     }
 }
 
-/// The tries of `call` inside `within`, and the judgement of the last one. It names no type of
-/// an operation, so it is compiled once. After `Ended(Ok(()))` the call has its answer
-/// ([`CallOf::into_answer`]).
-async fn dispatch_call(
+/// The tries of `call`, which is built, inside `within`, and the judgement of the last one. It
+/// names no type of an operation, so it is compiled once. After `Ended(Ok(()))` the call has its
+/// answer ([`CallOf::into_answer`](crate::operations::call_in_place::CallOf::into_answer)).
+///
+/// [`Dispatched::BuildAgain`]: no try of this build wrote, and none is left open; the caller
+/// builds `call` with a read of the registry and dispatches it inside the same bound.
+pub(crate) async fn dispatch_call(
     on: &Connected,
     call: &mut dyn AppCall,
     mode: CallMode,

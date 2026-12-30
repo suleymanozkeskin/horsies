@@ -1,9 +1,11 @@
 //! One call of the app without the type of its operation.
 //!
-//! The retry loop ([`repair`](crate::operations::repair)) needs little of an operation: a few
-//! constants, what a refusal names, and one try. It never looks into the answer. So it takes
-//! `&mut dyn AppCall` and is compiled once, and not one time for each operation.
-//! [`CallOf`] is the part that each operation has: it keeps the operation and its answer.
+//! The steps of a call (the connect, the build and the retry loop of
+//! [`repair`](crate::operations::repair)) need little of an operation: a few constants, what a
+//! refusal names, one build and one try. They never look into the answer. So they take
+//! `&mut dyn AppCall` and are compiled once, and not one time for each operation.
+//! [`CallOf`] is the part that each operation has: it keeps the source of the operation, the
+//! operation and its answer.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,8 +16,11 @@
     clippy::unused_result_ok
 )]
 
+use crate::client::client_calls::app_call::{BuildOfCall, OperationSource};
+use crate::client::client_calls::ClientCalls;
 use crate::client::Connected;
 use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
+use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::{
     CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -31,6 +36,15 @@ pub(crate) enum OnFailure {
     IsNotKept,
 }
 
+/// What a call answers on a database that was never installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnNeverInstalled {
+    /// The refusal of the connect.
+    Refuses,
+    /// The answer that its operation states ([`CoreOperation::ANSWER_ON_NEVER_INSTALLED`]).
+    Answers,
+}
+
 /// The constants of an operation that the shared steps read.
 #[derive(Debug)]
 pub(crate) struct CallFacts {
@@ -41,6 +55,7 @@ pub(crate) struct CallFacts {
     /// [`CoreOperation::SAME_CALL_AGAIN_RUNS`].
     pub(crate) same_call_again_runs: CallCopy,
     pub(crate) on_failure: OnFailure,
+    pub(crate) on_never_installed: OnNeverInstalled,
 }
 
 /// What one try of a call does.
@@ -53,8 +68,33 @@ pub(crate) enum TryOf {
 }
 
 /// One call of the app. It keeps its operation, and the answer of the last try that gave one.
+///
+/// The methods from [`AppCall::is_write`] on ask the operation, so they come after a build that
+/// ended well; before it they panic.
 pub(crate) trait AppCall: Send {
     fn facts(&self) -> &'static CallFacts;
+
+    /// [`OperationSource::target`].
+    fn target_of_request(&self) -> SubjectTarget;
+
+    /// [`OperationSource::earlier_call`].
+    fn earlier_call_of_request(&self) -> EarlierCall;
+
+    /// Builds the operation, as [`OperationSource::build_into`] says. It drops the operation of
+    /// an earlier build first.
+    fn build<'a>(
+        &'a mut self,
+        core: &'a ClientCalls,
+        connected: &'a Connected,
+        defaults: DefaultsFrom,
+    ) -> BuildOfCall<'a>;
+
+    /// Takes the answer of a call on a database that was never installed. A call that has none
+    /// ([`OnNeverInstalled::Refuses`]) keeps no answer.
+    fn answer_as_never_installed(&mut self);
+
+    /// [`CoreOperation::is_write`].
+    fn is_write(&self) -> bool;
 
     /// [`CoreOperation::target`].
     fn target(&self) -> SubjectTarget;
@@ -81,18 +121,33 @@ pub(crate) trait AppCall: Send {
     fn drop_answer(&mut self);
 }
 
-/// The call of the operation `O`.
-pub(crate) struct CallOf<O: CoreOperation> {
-    operation: O,
-    answer: Option<O::Answer>,
+/// The operation type of the source `S`.
+type OperationOf<S> = <S as OperationSource>::Operation;
+
+/// The answer of the operation that the source `S` gives.
+pub(crate) type AnswerOf<S> = <OperationOf<S> as CoreOperation>::Answer;
+
+/// The call of the operation that the source `S` gives.
+pub(crate) struct CallOf<S: OperationSource> {
+    source: S,
+    /// Empty before the first build that ended well.
+    operation: Option<S::Operation>,
+    answer: Option<AnswerOf<S>>,
 }
 
-impl<O: CoreOperation> CallOf<O> {
-    pub(crate) fn new(operation: O) -> Self {
+impl<S: OperationSource> CallOf<S> {
+    pub(crate) fn new(source: S) -> Self {
         Self {
-            operation,
+            source,
+            operation: None,
             answer: None,
         }
+    }
+
+    fn operation(&self) -> &S::Operation {
+        self.operation
+            .as_ref()
+            .expect("a call builds its operation before a step asks for it")
     }
 
     /// The answer of a call that ended well: the one of its last try, or, for a progress write
@@ -100,42 +155,85 @@ impl<O: CoreOperation> CallOf<O> {
     ///
     /// A call of any other operation that ended well with no answer is a defect of the shared
     /// steps, and it panics.
-    pub(crate) fn into_answer(self) -> O::Answer {
+    pub(crate) fn into_answer(self) -> AnswerOf<S> {
         self.answer
-            .or_else(|| O::PROGRESS_WRITE_ANSWER.map(|answer| answer()))
+            .or_else(|| OperationOf::<S>::PROGRESS_WRITE_ANSWER.map(|answer| answer()))
             .expect("a call that ended well keeps the answer of its last try")
     }
 }
 
-impl<O: CoreOperation> AppCall for CallOf<O> {
+#[cfg(test)]
+impl<O: CoreOperation> CallOf<crate::client::client_calls::app_call::BuiltOperation<O>> {
+    /// The call of `operation`, as it is after its build.
+    pub(crate) fn built(operation: O) -> Self {
+        Self {
+            source: crate::client::client_calls::app_call::BuiltOperation::given(),
+            operation: Some(operation),
+            answer: None,
+        }
+    }
+}
+
+impl<S: OperationSource> AppCall for CallOf<S> {
     fn facts(&self) -> &'static CallFacts {
         const {
             &CallFacts {
-                call: O::CALL,
-                refusals: O::REFUSALS,
-                same_call_again_runs: O::SAME_CALL_AGAIN_RUNS,
-                on_failure: match O::PROGRESS_WRITE_ANSWER {
+                call: OperationOf::<S>::CALL,
+                refusals: OperationOf::<S>::REFUSALS,
+                same_call_again_runs: OperationOf::<S>::SAME_CALL_AGAIN_RUNS,
+                on_failure: match OperationOf::<S>::PROGRESS_WRITE_ANSWER {
                     None => OnFailure::Refuses,
                     Some(_) => OnFailure::IsNotKept,
+                },
+                on_never_installed: match OperationOf::<S>::ANSWER_ON_NEVER_INSTALLED {
+                    None => OnNeverInstalled::Refuses,
+                    Some(_) => OnNeverInstalled::Answers,
                 },
             }
         }
     }
 
+    fn target_of_request(&self) -> SubjectTarget {
+        self.source.target()
+    }
+
+    fn earlier_call_of_request(&self) -> EarlierCall {
+        self.source.earlier_call()
+    }
+
+    fn build<'a>(
+        &'a mut self,
+        core: &'a ClientCalls,
+        connected: &'a Connected,
+        defaults: DefaultsFrom,
+    ) -> BuildOfCall<'a> {
+        self.operation = None;
+        self.source
+            .build_into(core, connected, defaults, &mut self.operation)
+    }
+
+    fn answer_as_never_installed(&mut self) {
+        self.answer = OperationOf::<S>::ANSWER_ON_NEVER_INSTALLED.map(|answer| answer());
+    }
+
+    fn is_write(&self) -> bool {
+        self.operation().is_write()
+    }
+
     fn target(&self) -> SubjectTarget {
-        self.operation.target()
+        self.operation().target()
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        self.operation.lost_reply()
+        self.operation().lost_reply()
     }
 
     fn earlier_call(&self) -> EarlierCall {
-        self.operation.earlier_call()
+        self.operation().earlier_call()
     }
 
     fn outside_wait(&self) -> OutsideWait {
-        self.operation.outside_wait()
+        self.operation().outside_wait()
     }
 
     fn run_try<'a>(
@@ -144,7 +242,12 @@ impl<O: CoreOperation> AppCall for CallOf<O> {
         mode: CallMode,
         what: TryOf,
     ) -> OperationFuture<'a, Tried<()>> {
-        let Self { operation, answer } = self;
+        let Self {
+            operation, answer, ..
+        } = self;
+        let operation = operation
+            .as_ref()
+            .expect("a call builds its operation before its first try");
         match what {
             TryOf::Work => operation.apply_into(on, mode, answer),
             TryOf::Wait(wait_try) => {

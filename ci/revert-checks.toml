@@ -102,7 +102,7 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
 [[check]]
 id = "the-close-of-a-client-waits-for-a-send"
 file = "core/src/client/client_calls/app_call.rs"
-find = '            let _until_the_answer = connected.register_write_call(operation.is_write());'
+find = '            let _until_the_answer = connected.register_write_call(call.is_write());'
 replace = '            let _until_the_answer = connected.register_write_call(false);'
 command = 'cargo test -p perennial-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
 expect = "fail"
