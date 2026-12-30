@@ -37,6 +37,7 @@ use super::deadline::WorkDeadline;
 use super::failure::{RefusalCause, StatementFailure};
 use super::pool::PooledConnection;
 use super::statement::{ParameterType, TypedStatement};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// The SQLSTATE of a claim that is gone: the attempt ended, was released or
@@ -118,6 +119,7 @@ impl ClaimOfCall {
     /// Errors: a refused statement with [`CLAIM_OF_CALL_LOST_SQLSTATE`] when
     /// the claim is gone, or with [`CLAIM_OF_CALL_LOCKED_SQLSTATE`]
     /// ([`HeldByAnother::Fail`]); any other failure of the statement.
+    #[compiled_once]
     pub(super) async fn hold_on(
         &self,
         connection: &mut PooledConnection,
