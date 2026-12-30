@@ -57,5 +57,5 @@ parts = [
 "the public surface of the core" = ["@core"]
 "the snapshot of the metric catalog" = ["@core"]
 "the contract snapshot" = ["@core", "tools/contract-check/**"]
-"the build of the web UI" = ["webui/**", "core/webui-dist/**"]
+"the build of the web UI" = ["webui/**", "core/webui-dist/**", ".gitignore"]
 "the outcomes of the wire answers" = ["@core", "clients/python/bridge/**", "clients/python/perennial/**/*.py", "clients/python/tests/*.py", "clients/python/pyproject.toml", "clients/python/uv.lock", "spec/model/**"]
