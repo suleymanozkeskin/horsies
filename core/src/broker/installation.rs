@@ -214,7 +214,7 @@ pub(crate) async fn read_installation_on(
     let statement = &READ_INSTALLATION;
     let bound = statement.bind().finish();
     let rows = match pool
-        .query(
+        .read(
             crate::db::CheckoutClass::Batch,
             &bound,
             pool.caller_work_deadline(),

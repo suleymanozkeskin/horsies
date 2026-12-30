@@ -15,9 +15,8 @@ use crate::broker::core_rows::{
     column, first_row, one_row, query_in, query_leaf_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::{hold_leaf_read, WorkflowRunLocation};
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::db::read_ahead::AheadRead;
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
 use crate::workflow_engine::durable::{lookup_error_code_id_in, stored_error_code_of};
@@ -126,31 +125,6 @@ fn run_facts_sql(run_leaf: &str) -> String {
                 run_span_id \
          FROM perennial.{run_leaf} WHERE id = $1 AND retention_class_id = $2"
     )
-}
-
-/// The statements that [`read_hook_owner_in`] sends for `run`, whose row is in `run_leaf` and
-/// whose version is `workflow_version_id`, in their order, for a transaction that reads them
-/// ahead.
-pub(crate) fn hook_owner_reads<'v>(
-    run: &'v WorkflowRunLocation,
-    run_leaf: &'v &'v str,
-    workflow_version_id: &'v i32,
-) -> [AheadRead<'v>; 3] {
-    [
-        hold_leaf_read(run_leaf),
-        AheadRead::of_leaf(
-            RUN_FACTS_STATEMENT,
-            run_facts_sql(run_leaf),
-            &RUN_FACTS_PARAMETERS,
-            vec![&run.workflow_run_id, &run.retention_class_id],
-        ),
-        AheadRead::of(
-            &READ_VERSION_HOOKS
-                .bind()
-                .value(workflow_version_id)
-                .finish(),
-        ),
-    ]
 }
 
 async fn read_run_facts_in(
@@ -324,24 +298,17 @@ pub(crate) async fn end_workflow_run_with_plan_in(
         end.run.workflow_run_id
     );
     tx.watch_spans(end.run.workflow_run_id, end.run.retention_class_id);
-    let (status, ended_at) = call_end_function_in(tx, log, end, plan, deadline).await?;
-    match (status.as_str(), ended_at) {
-        ("ENDED", Some(ended_at)) => {
+    match call_end_function_in(tx, log, end, plan, deadline).await? {
+        EndWriteOutcome::Ended(ended_at) => {
             confirm_version_in(tx, log, plan, deadline).await?;
             let hooks = plan.start_in(tx, log, ended_at, deadline).await?;
             Ok(WorkflowRunEndWrite::Ended { ended_at, hooks })
         }
-        ("ALREADY_ENDED", _) => Ok(WorkflowRunEndWrite::AlreadyEnded { same_state: true }),
-        ("ALREADY_ENDED_OTHER_STATE", _) => {
-            Ok(WorkflowRunEndWrite::AlreadyEnded { same_state: false })
+        EndWriteOutcome::AlreadyEnded { same_state } => {
+            Ok(WorkflowRunEndWrite::AlreadyEnded { same_state })
         }
-        ("LOST_CLAIM", _) => Ok(WorkflowRunEndWrite::LostClaim),
-        ("RUN_ABSENT", _) => Ok(WorkflowRunEndWrite::RunAbsent),
-        (other, found_at) => Err(ContractBreach::impossible(
-            format!("the end of workflow run {}", end.run.workflow_run_id),
-            format!("perennial_end_workflow_run answered {other:?} with the end time {found_at:?}"),
-        )
-        .into()),
+        EndWriteOutcome::LostClaim => Ok(WorkflowRunEndWrite::LostClaim),
+        EndWriteOutcome::RunAbsent => Ok(WorkflowRunEndWrite::RunAbsent),
     }
 }
 
@@ -391,13 +358,21 @@ fn is_ending_cause_missing(failure: &StatementFailure) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum EndWriteOutcome {
+    Ended(DateTime<Utc>),
+    AlreadyEnded { same_state: bool },
+    LostClaim,
+    RunAbsent,
+}
+
 async fn call_end_function_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     end: &WorkflowRunEnd,
     plan: &RunHookPlan,
     deadline: WorkDeadline,
-) -> Result<(String, Option<DateTime<Utc>>), BrokerError> {
+) -> Result<EndWriteOutcome, BrokerError> {
     let (worker_id, generation) = match end.wake_up {
         EndingWakeUp::NoWakeUp => (None, None),
         EndingWakeUp::Claimed {
@@ -444,9 +419,36 @@ async fn call_end_function_in(
         Err(failure) => return Err(BrokerError::Statement(failure)),
     };
     let row = one_row(rows, &END_WORKFLOW_RUN)?;
-    let status: String = column(&row, &END_WORKFLOW_RUN, "write_status")?;
+    let status: &str = column(&row, &END_WORKFLOW_RUN, "write_status")?;
     let ended_at: Option<DateTime<Utc>> = column(&row, &END_WORKFLOW_RUN, "ended_at")?;
-    Ok((status, ended_at))
+    match (status, ended_at) {
+        ("ENDED", Some(ended_at)) => Ok(EndWriteOutcome::Ended(ended_at)),
+        ("ALREADY_ENDED", _) => Ok(EndWriteOutcome::AlreadyEnded { same_state: true }),
+        ("ALREADY_ENDED_OTHER_STATE", _) => Ok(EndWriteOutcome::AlreadyEnded { same_state: false }),
+        ("LOST_CLAIM", _) => Ok(EndWriteOutcome::LostClaim),
+        ("RUN_ABSENT", _) => Ok(EndWriteOutcome::RunAbsent),
+        (other, found_at) => Err(ContractBreach::impossible(
+            format!("the end of workflow run {}", end.run.workflow_run_id),
+            format!("perennial_end_workflow_run answered {other:?} with the end time {found_at:?}"),
+        )
+        .into()),
+    }
+}
+
+/// Checks that the run ended with the version from which `plan` read its hooks. Pure.
+fn check_version_matches(plan: &RunHookPlan, ended_version_id: i32) -> Result<(), BrokerError> {
+    match ended_version_id == plan.workflow_version_id {
+        true => Ok(()),
+        false => Err(ContractBreach::impossible(
+            ended_run(plan),
+            format!(
+                "it ended with the version {ended_version_id} and its hooks were read from the \
+                 version {}",
+                plan.workflow_version_id
+            ),
+        )
+        .into()),
+    }
 }
 
 /// The run ended with the version that the plan read: the end holds the run
@@ -462,17 +464,7 @@ async fn confirm_version_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let confirmed = read_ended_run_facts_in(tx, log, plan, deadline).await?;
-    match confirmed.workflow_version_id == plan.workflow_version_id {
-        true => Ok(()),
-        false => Err(ContractBreach::impossible(
-            ended_run(plan),
-            format!(
-                "it ended with the version {} and its hooks were read from the version {}",
-                confirmed.workflow_version_id, plan.workflow_version_id
-            ),
-        )
-        .into()),
-    }
+    check_version_matches(plan, confirmed.workflow_version_id)
 }
 
 /// The run of `plan`, which this transaction ended, as the subject of a breach.
@@ -511,7 +503,7 @@ pub(crate) async fn start_run_hooks_of_ended_run_in(
     let ended_at = facts.ended_at.ok_or_else(|| {
         ContractBreach::fact_missing(ended_run(plan), "end time after a statement ended it")
     })?;
-    confirm_version_in(tx, log, plan, deadline).await?;
+    check_version_matches(plan, facts.workflow_version_id)?;
     plan.start_in(tx, log, ended_at, deadline).await
 }
 

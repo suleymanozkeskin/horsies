@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, one_row, query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, read_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
     run_wake_up_deadline_pass, run_workflow_arrival_pass, sweep_idle_limit_keys, ArrivalPassReport,
@@ -351,7 +351,7 @@ async fn read_lost_task_runs(
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
-        let rows = match query_unnamed_on(
+        let rows = match read_unnamed_on(
             &mut conn,
             log,
             READ_LOST_TASK_RUNS_LEAF,
@@ -1152,7 +1152,8 @@ async fn run_worker_steps(
 }
 
 /// Runs the lease expiry, deadline and arrival steps that `options` turns on,
-/// in pass order.
+/// in pass order. The worker stop cuts the deadline passes, which can hold many batches:
+/// the next pass of any worker goes on with the rest.
 async fn run_task_steps(
     main_pool: &CorePool,
     log: StatementLog,
@@ -1168,15 +1169,24 @@ async fn run_task_steps(
     if !options.run_deadline_expiry {
         run.report.deadline_pass = StepOutcome::Off;
     } else if run.may_run() {
-        let result = run_deadline_pass(main_pool, log, options.deadline_expiry_batch).await;
-        run.report.deadline_pass = run.settle(result);
+        let stop = run.stop;
+        let pass = run_deadline_pass(main_pool, log, options.deadline_expiry_batch);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            ended = pass => run.report.deadline_pass = run.settle(ended),
+        }
     }
     if !options.run_wake_up_deadline_pass {
         run.report.wake_up_deadline_pass = StepOutcome::Off;
     } else if run.may_run() {
-        let result =
-            run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch).await;
-        run.report.wake_up_deadline_pass = run.settle(result);
+        let stop = run.stop;
+        let pass = run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            ended = pass => run.report.wake_up_deadline_pass = run.settle(ended),
+        }
     }
     if !options.run_arrival_pass {
         run.report.arrival_pass = StepOutcome::Off;

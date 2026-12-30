@@ -16,7 +16,7 @@ use std::fmt::Display;
 
 use super::{bound, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
@@ -336,7 +336,7 @@ async fn read_run_limits_and_findings(
     }));
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(wanted.len()));
     let read = RUN_LIMIT_ROWS.bind().value(&wanted).value(&limit).finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut ids = HashMap::with_capacity(rows.len());
     let mut findings = Vec::new();
     for row in &rows {
@@ -402,7 +402,7 @@ async fn task_limit_findings(
     let names = names_of(declared.tasks.iter().map(|task| task.name.as_str()));
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(names.len()));
     let read = TASK_LIMIT_ROWS.bind().value(&names).value(&limit).finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::new();
     for row in &rows {
         let name: String = column(row, &TASK_LIMIT_ROWS, "name")?;
@@ -433,7 +433,7 @@ async fn form_findings(
         .value(&names)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::new();
     for row in &rows {
         let name: String = column(row, &WORKFLOW_FORM_ROWS, "name")?;
@@ -486,7 +486,7 @@ async fn resolve_names<'a>(
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(queue_names.len()));
     let read = QUEUE_ROWS.bind().value(&queue_names).value(&limit).finish();
     let mut queues = HashMap::new();
-    for row in &query_on(conn, log, &read, deadline).await? {
+    for row in &read_on(conn, log, &read, deadline).await? {
         queues.insert(
             column::<String>(row, &QUEUE_ROWS, "name")?,
             column::<i16>(row, &QUEUE_ROWS, "queue_id")?,
@@ -501,7 +501,7 @@ async fn resolve_names<'a>(
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(workflows.len()) * 8);
     let read = SIGNAL_ROWS.bind().value(&workflows).value(&limit).finish();
     let mut signals = HashMap::new();
-    for row in &query_on(conn, log, &read, deadline).await? {
+    for row in &read_on(conn, log, &read, deadline).await? {
         signals.insert(
             (
                 column::<String>(row, &SIGNAL_ROWS, "workflow")?,
@@ -610,7 +610,7 @@ async fn read_declared_versions<'a>(
     );
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(workflows.len()) * 8);
     let read = VERSION_ROWS.bind().value(&workflows).value(&limit).finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut versions = Vec::new();
     for row in &rows {
         let stored = StoredVersion::of_row(row)?;
@@ -635,7 +635,7 @@ async fn read_wait_edges(
     deadline: WorkDeadline,
 ) -> Result<HashMap<i32, BTreeSet<WaitEdgeSpec>>, BrokerError> {
     let read = VERSION_WAIT_EDGES.bind().value(&version_ids).finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut edges: HashMap<i32, BTreeSet<WaitEdgeSpec>> = HashMap::new();
     for row in &rows {
         let version_id: i32 = column(row, &VERSION_WAIT_EDGES, "workflow_version_id")?;
@@ -808,7 +808,7 @@ async fn schedule_findings(
         .value(&names)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::new();
     for row in &rows {
         let name: String = column(row, &SCHEDULE_OWNER_ROWS, "name")?;
@@ -829,7 +829,7 @@ async fn hook_target_findings(
     hook_targets: &HookTargets<'_>,
     deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
-    let rows = query_on(conn, log, &HOOK_TARGET_COUNT.bind().finish(), deadline).await?;
+    let rows = read_on(conn, log, &HOOK_TARGET_COUNT.bind().finish(), deadline).await?;
     let stored_rows: i64 = match rows.first() {
         Some(row) => column(row, &HOOK_TARGET_COUNT, "target_rows")?,
         None => 0,
@@ -931,7 +931,7 @@ async fn read_task_hook_targets_batch<'a>(
         .value(&kinds)
         .value(&micros)
         .finish();
-    for row in &query_on(conn, log, &read, deadline).await? {
+    for row in &read_on(conn, log, &read, deadline).await? {
         let idx: i32 = column(row, &TASK_HOOK_TARGETS_BATCH, "idx")?;
         let id: i32 = column(row, &TASK_HOOK_TARGETS_BATCH, "hook_target_id")?;
         if let Some((spec, _, _, _)) = usize::try_from(idx).ok().and_then(|i| specs.get(i)) {
@@ -965,7 +965,7 @@ async fn read_workflow_hook_targets_batch<'a>(
         .value(&names)
         .value(&versions)
         .finish();
-    for row in &query_on(conn, log, &read, deadline).await? {
+    for row in &read_on(conn, log, &read, deadline).await? {
         let idx: i32 = column(row, &WORKFLOW_HOOK_TARGETS_BATCH, "idx")?;
         let id: i32 = column(row, &WORKFLOW_HOOK_TARGETS_BATCH, "hook_target_id")?;
         if let Some((spec, _, _)) = usize::try_from(idx).ok().and_then(|i| specs.get(i)) {

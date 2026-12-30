@@ -21,7 +21,7 @@
 use uuid::Uuid;
 
 use super::{AppOutbox, OutboxError};
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, query_on, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{read_installation_on, InstallationId, RecordedInstallation};
 use crate::db::CorePool;
@@ -47,7 +47,7 @@ pub(crate) async fn read_outbox_owner(
     let statement = &outbox.statements().read_owner;
     let deadline = app_pool.caller_work_deadline();
     let mut conn = checkout_batch(app_pool, statement, deadline).await?;
-    let rows = match query_on(&mut conn, log, &statement.bind().finish(), deadline).await {
+    let rows = match read_on(&mut conn, log, &statement.bind().finish(), deadline).await {
         Ok(rows) => rows,
         Err(failure) if failure.names_a_missing_object() => return Ok(OutboxOwner::NoOwnerTable),
         Err(failure) => return Err(BrokerError::from(failure).into()),

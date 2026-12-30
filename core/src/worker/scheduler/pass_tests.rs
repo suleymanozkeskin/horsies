@@ -453,8 +453,9 @@ fn logged_service(fx: &TaskSendFixture) -> SchedulerService {
     .expect("a scheduler")
 }
 
-/// The count of the refused fires reads the name of a schedule once, however
-/// many of its fire times the tick refused.
+/// Exact-count test: counting refused fires reuses the schedule name and
+/// owner already joined by `SCAN_DUE_SCHEDULES`, issuing 0 `READ_SCHEDULE_NAME`
+/// queries regardless of how many fire times or schedules were refused.
 #[tokio::test]
 async fn a_tick_that_refuses_many_fire_times_of_one_schedule_reads_its_name_once() {
     let fx = TaskSendFixture::new().await;
@@ -480,7 +481,7 @@ async fn a_tick_that_refuses_many_fire_times_of_one_schedule_reads_its_name_once
         .filter(|event| event.target == "perennial.sql")
         .filter(|event| event.field("statement") == Some("scheduler_read_refused_schedule_name"))
         .count();
-    assert_eq!(name_reads, 1);
+    assert_eq!(name_reads, 0);
 }
 
 #[tokio::test]

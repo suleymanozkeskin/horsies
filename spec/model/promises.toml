@@ -1983,7 +1983,7 @@ promise = "Perennial runs behind a transaction pooler when `pooler_session_url` 
 id = "P13"
 area = "SQL contracts"
 status = "released"
-promise = "With synchronous replication, a failover to the synchronous standby loses no commit that Perennial acknowledged. A write that the standby does not confirm ends at its time limit and is not acknowledged. Such a write can already be on the primary and not on the standby, so a failover can lose it, and a reader of the primary can see it before the failover. With asynchronous replication, a failover can lose the last commits."
+promise = "With synchronous replication, a failover to the synchronous standby loses no commit that Perennial acknowledged. A call whose write the standby does not confirm ends at its time limit and does not acknowledge the write. A failover can lose this write. Perennial does not cancel its wait for the standby, so no reader sees it before the standby has it. When something else ends the wait, for example an operator who cancels it, a reader can see the write, and a failover can then take it back. With asynchronous replication, a failover can lose the last commits."
 
 [[promises]]
 id = "P14"

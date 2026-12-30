@@ -27,7 +27,7 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
+    checkout_batch, column, first_row, one_row, query_in, query_unnamed_in, read_on,
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -56,7 +56,6 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     ValueErased,
 };
-use crate::db::read_ahead::AheadRead;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
@@ -2567,7 +2566,7 @@ pub async fn read_workflow_run_for_key(
     let digest = workflow_key_digest(workflow_name, key);
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_WORKFLOW_KEY_ROW, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &PROBE_WORKFLOW_KEY_ROW.bind().value(&digest).finish(),
@@ -2654,7 +2653,7 @@ pub async fn list_workflow_runs(
 
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_WORKFLOW_RUNS, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_WORKFLOW_RUNS
@@ -3961,11 +3960,6 @@ static HOLD_LEAF: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
-/// The statement of [`hold_leaf_in`] for `leaf`, for a transaction that sends it ahead.
-pub(crate) fn hold_leaf_read<'v>(leaf: &'v &'v str) -> AheadRead<'v> {
-    AheadRead::of(&HOLD_LEAF.bind().value(leaf).finish())
-}
-
 /// Whether the leaf of a run's id exists in its class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LeafPresence {
@@ -4053,7 +4047,7 @@ pub(crate) async fn absence_without_leaf_on(
         .value(&retention_class_id)
         .value(&run_id)
         .finish();
-    let ranges = query_on(conn, log, &bound, deadline)
+    let ranges = read_on(conn, log, &bound, deadline)
         .await?
         .iter()
         .map(|row| RangeSeen::of_row(row, statement, run_id, |_class_id| true))
@@ -4069,7 +4063,7 @@ async fn classify_workflow_absence(
     missing_leaf_classes: &HashSet<i16>,
     deadline: WorkDeadline,
 ) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_WORKFLOW_COVERING_RANGES

@@ -13,7 +13,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
 
@@ -35,7 +35,7 @@ pub async fn read_database_time(
 ) -> Result<DateTime<Utc>, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &DATABASE_TIME, deadline).await?;
-    let rows = query_on(&mut conn, log, &DATABASE_TIME.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &DATABASE_TIME.bind().finish(), deadline).await?;
     let row = one_row(rows, &DATABASE_TIME)?;
     Ok(column(&row, &DATABASE_TIME, "database_time")?)
 }

@@ -133,6 +133,20 @@ pub struct WorkerCoordinatorConfig {
     pub live_wake_ups: LiveWakeUps,
 }
 
+/// Logs that a claim turn gave back wake-ups of the workflow versions
+/// `version_ids`, which this worker does not serve. A run that was moved to
+/// such a version waits until a worker that serves it claims the run.
+fn log_released_unserved_versions(version_ids: &[i32]) {
+    if version_ids.is_empty() {
+        return;
+    }
+    tracing::info!(
+        ?version_ids,
+        "the worker gave back wake-ups of workflow versions that it does not serve; their runs \
+         wait for a worker that serves these versions"
+    );
+}
+
 /// Outcome of one [`WorkerCoordinator::run_wake_up_claim_turn`] execution.
 #[derive(Debug, Clone, Default)]
 pub struct WorkerWakeUpClaimTurn {
@@ -145,7 +159,6 @@ pub struct WorkerWakeUpClaimTurn {
     /// stops: each is to release
     /// ([`WorkerCoordinator::release_unbegun_claim`]).
     pub unbegun: Vec<ClaimedWakeUp>,
-    pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     /// The claims that the turn settled with nothing to run and nothing that is
     /// due again at once ([`WakeUpClaimPassOutcome::settled_without_dispatch`]).
@@ -153,7 +166,6 @@ pub struct WorkerWakeUpClaimTurn {
     /// [`WakeUpClaimPassOutcome::settled_without_dispatch`]: crate::worker::claim_pass::WakeUpClaimPassOutcome::settled_without_dispatch
     pub settled_without_dispatch: usize,
     pub worker_live: bool,
-    pub cut_at_stop: bool,
     /// What the claim of the turn left in its routes.
     pub left: LeftInRoutes,
 }
@@ -244,7 +256,6 @@ pub struct WorkerClaimTurn {
     /// The claims that the turn released to the `ISOLATED` route of their queue,
     /// due as before: the next turn of the isolated children can take them.
     pub moved_to_isolated_route: usize,
-    pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     /// The task runs whose stored record cannot be read
     /// ([`ClaimPassOutcome::unreadable_task_run_ids`]).
@@ -1061,7 +1072,6 @@ impl WorkerCoordinator {
             unbegun: pass.unbegun,
             ends_before_launch,
             moved_to_isolated_route: pass.moved_to_isolated_route,
-            missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
             unreadable_task_run_ids: pass.unreadable_task_run_ids,
             settled_without_dispatch: pass.settled_without_dispatch,
@@ -1266,14 +1276,12 @@ impl WorkerCoordinator {
         let Some(free_seats_nz) = NonZeroUsize::new(free_seats) else {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
-                cut_at_stop: stop.is_cancelled(),
                 ..Default::default()
             });
         };
         if routes.is_empty() {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
-                cut_at_stop: stop.is_cancelled(),
                 left: LeftInRoutes::NoneDue(NextDue::NoneWaits),
                 ..Default::default()
             });
@@ -1306,16 +1314,15 @@ impl WorkerCoordinator {
         self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
             .await;
         self.settle_refused_wake_ups(&pass).await;
+        log_released_unserved_versions(&pass.released_unserved_version_ids);
 
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,
             confirmations: pass.confirmations,
             unbegun: pass.unbegun,
-            released_unserved_version_ids: pass.released_unserved_version_ids,
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
             settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
-            cut_at_stop: pass.cut_at_stop,
             left: pass.left,
         })
     }

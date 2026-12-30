@@ -218,7 +218,7 @@ async fn read_schema_maxima(pool: &CorePool, log: StatementLog) -> ReadOutcome {
     let statement = &READ_SCHEMA_MAXIMA;
     log.log(statement);
     let rows = match pool
-        .query(
+        .read(
             CheckoutClass::Batch,
             &statement.bind().finish(),
             pool.caller_work_deadline(),

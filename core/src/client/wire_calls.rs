@@ -26,6 +26,7 @@ use crate::operations::wire::run::{
 };
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
+use crate::own_frame::EntryFuture;
 use crate::refusal::{PerennialDefect, Refusal};
 
 impl ClientCore {
@@ -86,14 +87,24 @@ impl ClientCore {
     /// Runs one call of the app that the core has read. The reply and the
     /// defects are the ones of [`Self::run_wire`].
     pub async fn run_app_call(&self, call: AppCall, form: CallForm) -> WireReply {
-        self.run_app_call_of(call, form, CallGiveUp::AppDefault)
+        self.reply_of_app_call(call, form, CallGiveUp::AppDefault)
             .await
     }
 
     /// [`Self::run_app_call`] for a client that has a bound of its own
     /// (`with_give_up_after`): `of_the_client` is the bound of a call whose
     /// metadata names none.
-    pub async fn run_app_call_of(
+    pub fn run_app_call_of(
+        &self,
+        call: AppCall,
+        form: CallForm,
+        of_the_client: CallGiveUp,
+    ) -> EntryFuture<'_, WireReply> {
+        Box::pin(self.reply_of_app_call(call, form, of_the_client))
+    }
+
+    /// The body of [`Self::run_app_call_of`].
+    async fn reply_of_app_call(
         &self,
         call: AppCall,
         form: CallForm,

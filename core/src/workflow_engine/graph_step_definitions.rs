@@ -28,7 +28,7 @@
 use std::collections::BTreeSet;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, query_on, StatementLog};
+use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{
@@ -142,7 +142,7 @@ pub(crate) async fn nodes_outside_step_definitions_on(
         .value(&names)
         .value(&EDGE_KIND_STEP)
         .finish();
-    let rows = query_on(conn, log, &statement, deadline).await?;
+    let rows = read_on(conn, log, &statement, deadline).await?;
     let not_listed = rows
         .iter()
         .map(|row| -> Result<NodeDefinition, BrokerError> {

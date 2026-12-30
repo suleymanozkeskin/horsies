@@ -92,6 +92,8 @@ pub mod replay;
 mod replay_test_op_tests;
 mod replay_words;
 #[cfg(test)]
+mod return_encode_count_tests;
+#[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]
 mod run_end_tests;

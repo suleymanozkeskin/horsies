@@ -145,20 +145,28 @@ def _clean_l26_obs(*, profile: str = 'default-bounds') -> L26FrozenPrimaryObserv
         regain_bound_s=bounds.regain_bound_s,
         stmt_min_elapsed_s=bounds.stmt_min_elapsed_s,
         stmt_max_elapsed_s=bounds.stmt_max_elapsed_s,
-        frozen_stmt_elapsed_s=L26_PROBE_STATEMENT_BOUND_S + 6.1,
+        frozen_stmt_elapsed_s=L26_PROBE_STATEMENT_BOUND_S + 0.05,
         frozen_stmt_timed_out=False,
         frozen_stmt_succeeded=False,
         frozen_stmt_failed_retryable=True,
         frozen_stmt_outcome_kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
         frozen_stmt_cause_class='CoreConnectionError',
-        discard_probe_min_elapsed_s=bounds.discard_probe_min_elapsed_s,
-        discard_probe_max_elapsed_s=bounds.discard_probe_max_elapsed_s,
-        discard_probe_elapsed_s=bounds.probe_pool_timeout_s + 0.05,
-        discard_probe_timed_out=False,
-        discard_probe_succeeded=False,
-        discard_probe_failed_retryable=True,
-        discard_probe_outcome_kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
-        discard_probe_cause_class='CoreConnectionError',
+        second_send_min_elapsed_s=bounds.second_send_min_elapsed_s,
+        second_send_max_elapsed_s=bounds.second_send_max_elapsed_s,
+        second_send_elapsed_s=bounds.probe_pool_timeout_s + 0.05,
+        second_send_timed_out=False,
+        second_send_succeeded=False,
+        second_send_failed_retryable=True,
+        second_send_outcome_kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+        second_send_cause_class='CoreConnectionError',
+        second_send_new_connections=0,
+        first_send_max_elapsed_s=bounds.first_send_max_elapsed_s,
+        read_elapsed_s=L26_PROBE_STATEMENT_BOUND_S + 5.1,
+        read_failed_retryable=True,
+        read_outcome_kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+        after_read_elapsed_s=bounds.probe_pool_timeout_s + 0.05,
+        after_read_failed_retryable=True,
+        after_read_new_connections=1,
         post_repoint_same_handle_send_ok=True,
         post_repoint_task_completed=True,
         post_repoint_task_exact=True,
@@ -198,8 +206,8 @@ def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
     assert fast.probe_pool_timeout_s == 1
     assert fast.stmt_min_elapsed_s == 29.75
     assert fast.stmt_max_elapsed_s == 42.0
-    assert fast.discard_probe_min_elapsed_s == 0.75
-    assert fast.discard_probe_max_elapsed_s == 4.5
+    assert fast.second_send_min_elapsed_s == 0.75
+    assert fast.second_send_max_elapsed_s == 4.5
     assert fast.target_worker_outage_s == 6.0
     assert fast.outage_lower_bound_s == 5.75
     assert fast.outage_upper_bound_s == 8.0
@@ -212,8 +220,8 @@ def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
     assert default.probe_pool_timeout_s == 5
     assert default.stmt_min_elapsed_s == 29.75
     assert default.stmt_max_elapsed_s == 42.0
-    assert default.discard_probe_min_elapsed_s == 4.75
-    assert default.discard_probe_max_elapsed_s == 8.5
+    assert default.second_send_min_elapsed_s == 4.75
+    assert default.second_send_max_elapsed_s == 8.5
     assert default.target_worker_outage_s == 47.5
     assert default.outage_lower_bound_s == 40.0
     assert default.outage_upper_bound_s == 60.0
@@ -419,7 +427,7 @@ def test_decide_l26_green_fast_inconclusive_and_setup_failed() -> None:
     assert green.verdict is Verdict.GREEN
     assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
     assert green.fault_proof is not None and 'primary_paused=True' in green.fault_proof
-    assert 'discard_probe=' in green.fault_proof
+    assert 'second_send=' in green.fault_proof
     assert 'outcome=outcome_unknown' in green.fault_proof
     assert 'held_ends_in_pause=held_through_pause(' in green.fault_proof
 
@@ -441,7 +449,7 @@ def test_decide_l26_green_fast_inconclusive_and_setup_failed() -> None:
 
     # A real product defect on fast STILL yields RED (not masked by fast INCONCLUSIVE).
     fast_red = decide_l26_frozen_primary_verdict(
-        replace(_clean_l26_obs(profile='fast'), discard_probe_elapsed_s=6.2),
+        replace(_clean_l26_obs(profile='fast'), second_send_elapsed_s=6.2),
     )
     assert fast_red.verdict is Verdict.RED
     assert fast_red.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
@@ -488,11 +496,11 @@ def test_decide_l26_green_fast_inconclusive_and_setup_failed() -> None:
         ('outage_too_short', {'actual_worker_outage_s': 39.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
         ('outage_at_tolerance_T', {'actual_worker_outage_s': 60.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
         ('probe1_succeeded_while_paused', {'frozen_stmt_succeeded': True, 'frozen_stmt_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
-        ('probe2_succeeded_while_paused', {'discard_probe_succeeded': True, 'discard_probe_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
+        ('probe2_succeeded_while_paused', {'second_send_succeeded': True, 'second_send_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
         ('probe1_failed_too_early', {'frozen_stmt_elapsed_s': 0.2}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
         ('probe1_elapsed_none', {'frozen_stmt_elapsed_s': None}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
-        ('probe2_failed_too_early', {'discard_probe_elapsed_s': 0.2}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
-        ('probe2_elapsed_none', {'discard_probe_elapsed_s': None}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
+        ('probe2_failed_too_early', {'second_send_elapsed_s': 0.2}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
+        ('probe2_elapsed_none', {'second_send_elapsed_s': None}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
     ],
 )
 def test_decide_l26_inconclusive_before_red(
@@ -518,14 +526,18 @@ def test_outage_upper_bound_is_tolerance_not_regain_bound() -> None:
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('probe1_hung_past_safety', {'frozen_stmt_timed_out': True, 'frozen_stmt_elapsed_s': 27.0, 'frozen_stmt_failed_retryable': False, 'frozen_stmt_outcome_kind': None, 'discard_probe_elapsed_s': None}),
+        ('probe1_hung_past_safety', {'frozen_stmt_timed_out': True, 'frozen_stmt_elapsed_s': 27.0, 'frozen_stmt_failed_retryable': False, 'frozen_stmt_outcome_kind': None, 'second_send_elapsed_s': None}),
         ('probe1_non_retryable', {'frozen_stmt_failed_retryable': False}),
         ('probe1_wrong_outcome_kind', {'frozen_stmt_outcome_kind': L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR}),
         ('probe1_past_bound', {'frozen_stmt_elapsed_s': 42.5}),
-        ('probe2_hung_past_safety', {'discard_probe_timed_out': True, 'discard_probe_elapsed_s': 27.0, 'discard_probe_failed_retryable': False, 'discard_probe_outcome_kind': None}),
-        ('probe2_kept_dead_conn_past_threshold', {'discard_probe_elapsed_s': 10.2}),
-        ('probe2_non_retryable', {'discard_probe_failed_retryable': False}),
-        ('probe2_wrong_outcome_kind', {'discard_probe_outcome_kind': L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR}),
+        ('probe2_hung_past_safety', {'second_send_timed_out': True, 'second_send_elapsed_s': 27.0, 'second_send_failed_retryable': False, 'second_send_outcome_kind': None}),
+        ('probe2_kept_dead_conn_past_threshold', {'second_send_elapsed_s': 10.2}),
+        ('first_send_waited_for_a_cancel', {'frozen_stmt_elapsed_s': 40.0}),
+        ('second_send_opened_a_connection', {'second_send_new_connections': 1}),
+        ('read_hung', {'read_elapsed_s': 99.0, 'read_failed_retryable': False, 'read_outcome_kind': None, 'after_read_elapsed_s': None, 'after_read_new_connections': -1}),
+        ('connection_of_the_read_stayed_in_the_pool', {'after_read_new_connections': 0}),
+        ('probe2_non_retryable', {'second_send_failed_retryable': False}),
+        ('probe2_wrong_outcome_kind', {'second_send_outcome_kind': L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR}),
         ('post_send_failed', {'post_repoint_same_handle_send_ok': False}),
         ('post_task_incomplete', {'post_repoint_task_completed': False}),
         ('post_task_wrong_value', {'post_repoint_task_exact': False}),

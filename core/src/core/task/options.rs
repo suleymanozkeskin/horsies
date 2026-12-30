@@ -493,7 +493,6 @@ impl TaskOptions {
 /// stored text holds none of them.
 #[derive(Debug, Clone)]
 pub struct DatabaseStepOptions {
-    pub task_name: String,
     pub retry_for: Option<Vec<TaskErrorCode>>,
     pub retry_policy: Option<RetryPolicy>,
     pub timeout_micros: u64,

@@ -3,6 +3,7 @@
 
 use super::tests::{seed_error_codes, send_and_begin};
 use super::*;
+use crate::broker::core_rows::query_on;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// A value above the working memory of a statement (`work_mem`, 4 MiB by

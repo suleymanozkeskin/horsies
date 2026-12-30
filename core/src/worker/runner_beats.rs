@@ -838,7 +838,7 @@ async fn check_session_path(
     let bound = SESSION_PATH_CHECK.bind().finish();
     args.statement_log.log(&SESSION_PATH_CHECK);
     let _answer = session_pool
-        .query(CheckoutClass::Reserved, &bound, deadline)
+        .read(CheckoutClass::Reserved, &bound, deadline)
         .await?;
     Ok(())
 }
