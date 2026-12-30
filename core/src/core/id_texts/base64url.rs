@@ -15,31 +15,65 @@ pub(super) fn b64url_encoded_len(raw_len: usize) -> usize {
         }
 }
 
-pub(crate) fn encode_base64url_nopad(input: &[u8]) -> String {
-    let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
-        out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
-        out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
-        out.push(B64URL_ALPHABET[(n & 0x3f) as usize]);
+/// Appends the canonical unpadded base64url encoding of `parts` in order to
+/// `out`, without allocating an intermediate raw buffer or string.
+pub(super) fn append_base64url_nopad_parts(out: &mut Vec<u8>, parts: &[&[u8]]) {
+    let mut carry = [0_u8; 3];
+    let mut carry_len = 0_usize;
+
+    for &part in parts {
+        let mut slice = part;
+        if carry_len > 0 {
+            let take = (3 - carry_len).min(slice.len());
+            carry[carry_len..carry_len + take].copy_from_slice(&slice[..take]);
+            carry_len += take;
+            slice = &slice[take..];
+            if carry_len == 3 {
+                let n =
+                    (u32::from(carry[0]) << 16) | (u32::from(carry[1]) << 8) | u32::from(carry[2]);
+                out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
+                out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
+                out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
+                out.push(B64URL_ALPHABET[(n & 0x3f) as usize]);
+                carry_len = 0;
+            }
+        }
+        let mut chunks = slice.chunks_exact(3);
+        for chunk in &mut chunks {
+            let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+            out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
+            out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
+            out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
+            out.push(B64URL_ALPHABET[(n & 0x3f) as usize]);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            carry[..rem.len()].copy_from_slice(rem);
+            carry_len = rem.len();
+        }
     }
-    match chunks.remainder() {
-        [] => {}
-        [a] => {
-            let n = u32::from(*a) << 16;
+
+    match carry_len {
+        0 => {}
+        1 => {
+            let n = u32::from(carry[0]) << 16;
             out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
             out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
         }
-        [a, b] => {
-            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+        2 => {
+            let n = (u32::from(carry[0]) << 16) | (u32::from(carry[1]) << 8);
             out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
             out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
             out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
         }
         _ => {}
     }
+}
+
+#[cfg(test)]
+pub(crate) fn encode_base64url_nopad(input: &[u8]) -> String {
+    let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
+    append_base64url_nopad_parts(&mut out, &[input]);
     // Every pushed byte is guaranteed ASCII from B64URL_ALPHABET.
     String::from_utf8(out).unwrap_or_default()
 }

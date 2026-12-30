@@ -94,10 +94,22 @@ impl CoreOperation for Repeat {
         EarlierCall::LostItsReply(self.call.lost_call())
     }
 
+    fn is_write(&self) -> bool {
+        true
+    }
+
     /// Runs the first call again as a repeat. The copy of `mode` is ignored:
     /// a repeat is always the repeat copy.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, RepeatAnswer> {
-        Box::pin(async move { self.call.apply(on, mode.origin).await })
+        Box::pin(async move { self.call.apply_ref(on, mode.origin).await })
+    }
+
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, RepeatAnswer> {
+        self.call.apply_ref(on, mode.origin)
     }
 }
 

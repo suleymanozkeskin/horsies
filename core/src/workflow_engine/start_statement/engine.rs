@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::insert::{insert_statement, owe_notices_statement, StartNotices};
+use super::insert::{execute_insert_in, owe_notices_statement, StartNotices};
 use super::resolve::{
     closed_range_refusal, forever_classes, period_entries, range_assignments,
     refuse_unopened_classes, registered_limit_of, resolve_items, resolve_timings, stored_limit_of,
@@ -117,7 +117,7 @@ pub(crate) async fn lock_start_items_on_tx<'items>(
     let timings = resolve_timings(items, db_now, limit, mode)?;
     let ranges = run.load_ranges(tx, items).await?;
     let versions = run.load_versions(tx, items).await?;
-    let resolved = resolve_items(items, versions, timings)?;
+    let resolved = resolve_items(items, &versions, timings)?;
     run.lock_root_ids(tx, items).await?;
     run.admit_ranges(tx, items, &ranges).await?;
     run.lock_limit_keys(tx, &resolved).await?;
@@ -994,12 +994,24 @@ impl EngineRun {
         plan: &RowPlan,
         lineage: StartLineage,
     ) -> Result<Vec<i32>, StartWorkflowError> {
-        let insert = insert_statement(items, resolved, &plan.rows, lineage)
-            .unwrap_or_else(|refused| built_wrongly(&refused));
-        let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, self.deadline);
-        if let Err(error) = own.run(&insert).await {
-            return Err(insert_failure(error, &plan.rows, items));
+        if let Err(failure) = execute_insert_in(
+            tx,
+            self.log,
+            items,
+            resolved,
+            &plan.rows,
+            lineage,
+            self.deadline,
+        )
+        .await
+        {
+            return Err(insert_failure(
+                OwnTransactionError::Statement(failure),
+                &plan.rows,
+                items,
+            ));
         }
+        let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, self.deadline);
         let routes: Vec<i32> = plan.routes_with_state1.iter().copied().collect();
         let notices = StartNotices::of(&routes, plan.runs_to_arrive());
         if !notices.is_empty() {
