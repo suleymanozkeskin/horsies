@@ -14,9 +14,10 @@
 # perennial_fleet_workers at each read, 0 for a state with no live worker.
 #
 # The fleet series are aggregated with `max`, so two web processes give
-# one alert. The worker series are added up with `sum` over the workers. One
-# worker gauge is not: every worker counts the same runs in
-# perennial_recovery_runs_waiting_for_partition, so it takes the `max`.
+# one alert. The worker series are added up with `sum` over the workers. Two
+# worker gauges are not: every worker counts the same runs in
+# perennial_recovery_runs_waiting_for_partition and names the same tasks in
+# perennial_tasks_not_shared, so they take the `max`.
 #
 # The thresholds are starting points. Change them for your queues; see
 # README.md for a threshold per queue.
@@ -164,8 +165,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The task {{ $labels.task }} runs alone."
-          description: "The task {{ $labels.task }} crashed its child process, or an operator set it alone. Its runs can wait longer. Repair the task and call app.tasks.share_again, or declare it isolated. app.tasks.state names the cause."
+          summary: "The task {{ $labels.task }} crashed its child process and runs alone. Its runs can wait longer."
+          description: "Repair the task and call app.tasks.share_again, or declare it isolated. app.tasks.state names the cause and the run. It names an operator when a command set the task alone."
 
       - alert: PerennialFeedSequencerStalled
         expr: max(perennial_feed_sequencer_stalled_for_seconds) > 60

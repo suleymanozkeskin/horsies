@@ -459,6 +459,29 @@ tests:
               summary: "3 runs whose timer passed wait for a missing partition (task_deadlines)."
               description: "A partition of these runs is missing in the database, and partition maintenance did not make it again. They do not end before it is there. The log of the worker names the partition: restore it."
 
+  - name: PerennialTaskRunsAlone fires once for two workers that name the same task and stays quiet for a task on test
+    interval: 1m
+    input_series:
+      - series: 'perennial_tasks_not_shared{job="perennial-worker", instance="worker-1:9464", task="resize_image", placement="runs_alone"}'
+        values: '0 1 1 1 1 1 1 1 1'
+      - series: 'perennial_tasks_not_shared{job="perennial-worker", instance="worker-2:9464", task="resize_image", placement="runs_alone"}'
+        values: '0 1 1 1 1 1 1 1 1'
+      - series: 'perennial_tasks_not_shared{job="perennial-worker", instance="worker-1:9464", task="send_mail", placement="on_test"}'
+        values: '0 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PerennialTaskRunsAlone
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PerennialTaskRunsAlone
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              task: resize_image
+            exp_annotations:
+              summary: "The task resize_image crashed its child process and runs alone. Its runs can wait longer."
+              description: "Repair the task and call app.tasks.share_again, or declare it isolated. app.tasks.state names the cause and the run. It names an operator when a command set the task alone."
+
   - name: PerennialSeriesDropped fires for the metric that dropped series and stays quiet for a metric that did not
     interval: 1m
     input_series:
