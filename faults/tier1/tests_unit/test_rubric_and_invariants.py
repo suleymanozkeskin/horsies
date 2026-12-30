@@ -4244,98 +4244,100 @@ def test_decide_l44_socket_verdict(overrides: dict[str, Any], expected: Verdict)
 
 
 def test_parse_fleet_metrics_healthy_and_failed() -> None:
-    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, parse_fleet_metrics
+    from faults.tier1.harness.metrics import (
+        FLEET_QUERY_NAMES,
+        FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
+        parse_fleet_metrics,
+    )
 
     healthy_lines = [
-        '# HELP perennial_exporter_collect_failed 1 when the last read failed.',
-        '# TYPE perennial_exporter_collect_failed gauge',
-        *[f'perennial_exporter_collect_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
-        'perennial_schema_version 1016',
+        '# HELP perennial_fleet_query_failed 1 when the last run of a query failed.',
+        '# TYPE perennial_fleet_query_failed gauge',
+        *[f'perennial_fleet_query_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
+        # A gauge at 0 is there; a family with no series is not.
+        'perennial_fleet_workers{state="RUNNING"} 0',
+        'perennial_workflow_open_waits{kind="SLEEP"} 0',
+        '# HELP perennial_queue_tasks Tasks of a queue.',
+        'perennial_process_start_time_seconds 1',
     ]
     healthy = parse_fleet_metrics('\n'.join(healthy_lines))
     assert healthy.healthy_queries_count == len(FLEET_QUERY_NAMES)
     assert healthy.failed_queries_count == 0
     assert healthy.total_errors == 0
-    assert healthy.schema_version_present is True
-    assert healthy.schema_version_value == 1016
+    assert healthy.state_gauges == FLEET_STATE_GAUGES_ALWAYS_WRITTEN
 
     failed_lines = [
-        *[f'perennial_exporter_collect_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
-        *[f'perennial_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_fleet_query_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_fleet_query_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_fleet_query_duration_seconds_count{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
     ]
     failed = parse_fleet_metrics('\n'.join(failed_lines))
     assert failed.failed_queries_count == len(FLEET_QUERY_NAMES)
     assert failed.healthy_queries_count == 0
     assert failed.total_errors == 2 * len(FLEET_QUERY_NAMES)
-    assert failed.schema_version_present is False
-    assert failed.schema_version_value is None
+    assert failed.state_gauges == frozenset()
 
 
-def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> None:
-    from faults.tier1.app.config import (
-        DEFAULT_BOUNDS_TIMING,
-        FAST_TIMING,
-        WEB_POOL_TIMEOUT_DEFAULT_S,
-        WEB_POOL_TIMEOUT_FAST_S,
-        resolve_web_pool_timeout_s,
+def test_fleet_gauge_names_are_those_of_the_metric_catalog() -> None:
+    from faults.tier1.harness.metrics import (
+        FLEET_QUERY_NAMES,
+        FLEET_STATE_GAUGES,
+        FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
     )
+
+    catalog = (REPO_ROOT / 'core/telemetry/src/telemetry/catalog_snapshot.txt').read_text(encoding='utf-8')
+    fleet_blocks = [
+        block for block in re.split(r'^(?=perennial\.)', catalog, flags=re.MULTILINE)
+        if '  recorder: fleet collector\n' in block
+    ]
+    names = {match[1] for block in fleet_blocks for match in re.finditer(r'^  prometheus: (\S+)$', block, re.MULTILINE)}
+    about_queries = {name for name in names if name.startswith('perennial_fleet_query_')}
+    assert about_queries == {
+        'perennial_fleet_query_duration_seconds',
+        'perennial_fleet_query_errors_total',
+        'perennial_fleet_query_failed',
+    }
+    assert FLEET_STATE_GAUGES == names - about_queries
+    assert FLEET_STATE_GAUGES_ALWAYS_WRITTEN < FLEET_STATE_GAUGES
+    query_label = ' '.join(f'"{query}"' for query in FLEET_QUERY_NAMES)
+    assert f'label query (perennial.collector.query): {query_label}\n' in catalog
+
+
+def test_l15_derived_bounds_follow_the_read_unit_of_the_core() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
     from faults.tier1.tests.test_l15_web_under_db_failure import (
-        CANCEL_GRACE_S,
-        CANCEL_REQUEST_BOUND_S,
         FLEET_COLLECT_INTERVAL_S,
-        FLEET_QUERY_TIMEOUT_S,
         PAUSE_LOWER_TOLERANCE_S,
+        READ_UNIT_END_S,
         derive_l15_bounds,
     )
 
-    # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
-    stmt_src = (REPO_ROOT / 'core/db/src/db/statement.rs').read_text(encoding='utf-8')
     fleet_src = (REPO_ROOT / 'core/src/cluster_gauges/fleet.rs').read_text(encoding='utf-8')
-    assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
-    assert (
-        f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({int(CANCEL_REQUEST_BOUND_S)});'
-        in stmt_src
-    )
     assert (
         f'pub const FLEET_READ_INTERVAL: Duration = Duration::from_secs({int(FLEET_COLLECT_INTERVAL_S)});'
         in fleet_src
     )
+    assert 'let deadline = pool.caller_work_deadline();' in fleet_src
+    assert 'QueryOutcome::Failed { cause, took } => return all_failed(&cause, took),' in fleet_src
 
+    # 30 s of one unit of caller work, then the cancel request and its grace.
+    assert READ_UNIT_END_S == 40.0
     fast = derive_l15_bounds(FAST_TIMING)
-    assert fast.pool_timeout_s == WEB_POOL_TIMEOUT_FAST_S == 5
-    assert fast.connect_timeout_s == 1.0
-    assert fast.cancel_bound_s == 1.0
-    assert fast.refuse_request_upper_bound_s == pytest.approx(14.0)
-    assert fast.pause_request_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert fast.pause_request_upper_bound_s == pytest.approx(15.0)
-    assert fast.web_metrics_pause_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(28.0)
-
+    assert fast.request_upper_bound_s == 44.0
+    assert fast.pause_lower_bound_s == 1.0 - PAUSE_LOWER_TOLERANCE_S
     default_b = derive_l15_bounds(DEFAULT_BOUNDS_TIMING)
-    assert default_b.pool_timeout_s == WEB_POOL_TIMEOUT_DEFAULT_S == 30
-    assert default_b.connect_timeout_s == 10.0
-    assert default_b.cancel_bound_s == 5.0
-    assert default_b.pause_request_lower_bound_s == pytest.approx(10.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert default_b.pause_request_upper_bound_s == pytest.approx(44.0)
-    assert default_b.web_metrics_pause_lower_bound_s == pytest.approx(2.0 - PAUSE_LOWER_TOLERANCE_S)
+    assert default_b.request_upper_bound_s == 44.0
+    assert default_b.pause_lower_bound_s == 10.0 - PAUSE_LOWER_TOLERANCE_S
 
-    # Guard web pool-timeout parity across Python, Rust, and TypeScript.
+    # No fault client declares a wait for a connection that is longer than the unit; then the unit would be that wait.
     rust_src = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(encoding='utf-8')
     ts_src = (TIER1_DIR / 'clients' / 'typescript' / 'app.ts').read_text(encoding='utf-8')
-    assert resolve_web_pool_timeout_s(FAST_TIMING) == WEB_POOL_TIMEOUT_FAST_S
-    assert resolve_web_pool_timeout_s(DEFAULT_BOUNDS_TIMING) == WEB_POOL_TIMEOUT_DEFAULT_S
-    assert (
-        f'Some(if is_default_bounds {{ {WEB_POOL_TIMEOUT_DEFAULT_S} }} else {{ {WEB_POOL_TIMEOUT_FAST_S} }})'
-        in rust_src
-    )
-    assert 'FAULT_WEB_MODE' in rust_src
-    assert f'const WEB_POOL_TIMEOUT_FAST_S = {WEB_POOL_TIMEOUT_FAST_S};' in ts_src
-    assert f'const WEB_POOL_TIMEOUT_DEFAULT_S = {WEB_POOL_TIMEOUT_DEFAULT_S};' in ts_src
-    assert 'FAULT_POOL_TIMEOUT_S' in ts_src
-    assert 'FAULT_WEB_MODE' in ts_src
-    # Guard that Rust and TypeScript reject invalid FAULT_POOL_TIMEOUT_S.
-    assert 'bad FAULT_POOL_TIMEOUT_S' in rust_src
-    assert 'bad FAULT_POOL_TIMEOUT_S' in ts_src
+    assert 'Some(if is_default_bounds { 30 } else { 5 })' in rust_src
+    assert 'const WEB_POOL_TIMEOUT_FAST_S = 5;' in ts_src
+    assert 'const WEB_POOL_TIMEOUT_DEFAULT_S = 30;' in ts_src
+    for source in (rust_src, ts_src):
+        assert 'FAULT_WEB_MODE' in source
+        assert 'bad FAULT_POOL_TIMEOUT_S' in source
 
 
 def _sample_l15_cold_base() -> Any:
@@ -4363,7 +4365,7 @@ def _sample_l15_cold_base() -> Any:
 
 
 def _sample_l15_warm_bases() -> tuple[Any, Any]:
-    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES
+    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, FLEET_STATE_GAUGES_ALWAYS_WRITTEN
     from faults.tier1.harness.verdicts import (
         L15FaultMechanism,
         L15FaultSubcaseObservation,
@@ -4401,17 +4403,15 @@ def _sample_l15_warm_bases() -> tuple[Any, Any]:
         web_metrics_upper_bound_s=20.0,
         web_metrics_failed_queries_count=len(FLEET_QUERY_NAMES),
         expected_fleet_queries=FLEET_QUERY_NAMES,
-        collector_running_during_fault=True,
-        collector_status_during_fault=200,
-        collector_failed_queries_during_fault=len(FLEET_QUERY_NAMES),
-        collector_per_query_errors_delta=per_query_ok,
-        collector_stale_gauge_absent=True,
+        per_query_errors_delta=per_query_ok,
+        state_gauges_before_fault=FLEET_STATE_GAUGES_ALWAYS_WRITTEN | {'perennial_queue_tasks'},
+        state_gauges_during_fault=frozenset(),
+        web_running_during_fault=True,
         web_running_after_fault=True,
-        collector_running_after_fault=True,
         post_recovery_read_status=200,
         post_recovery_meta_schema_state='MATCH',
-        post_recovery_collector_failed_queries=0,
-        post_recovery_collector_schema_gauge_present=True,
+        post_recovery_failed_queries=0,
+        post_recovery_state_gauges=FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
     )
     pause = replace(
         refuse,
@@ -4487,16 +4487,14 @@ def test_decide_l15_cold_boot_verdict_cases(
         ('web_metrics_500_red', False, {'web_metrics_status': 500}, Verdict.RED),
         ('web_metrics_over_bound_red', True, {'web_metrics_elapsed_s': 30.0}, Verdict.RED),
         ('web_metrics_partial_failed_red', False, {'web_metrics_failed_queries_count': 5}, Verdict.RED),
-        ('collector_crashed_during_red', False, {'collector_running_during_fault': False}, Verdict.RED),
-        ('collector_status_500_red', False, {'collector_status_during_fault': 500}, Verdict.RED),
-        ('collector_partial_failed_red', False, {'collector_failed_queries_during_fault': 6}, Verdict.RED),
-        ('collector_stale_gauge_present_red', False, {'collector_stale_gauge_absent': False}, Verdict.RED),
+        ('no_state_gauge_before_the_fault', False, {'state_gauges_before_fault': frozenset({'perennial_queue_tasks'})}, Verdict.INCONCLUSIVE),
+        ('stale_state_gauge_in_the_fault_red', False, {'state_gauges_during_fault': frozenset({'perennial_fleet_workers'})}, Verdict.RED),
+        ('web_dead_during_red', False, {'web_running_during_fault': False}, Verdict.RED),
         ('web_dead_after_red', False, {'web_running_after_fault': False}, Verdict.RED),
-        ('collector_dead_after_red', False, {'collector_running_after_fault': False}, Verdict.RED),
         ('post_recovery_read_503_red', False, {'post_recovery_read_status': 503}, Verdict.RED),
         ('post_recovery_meta_unknown_red', False, {'post_recovery_meta_schema_state': 'UNKNOWN'}, Verdict.RED),
-        ('post_recovery_collector_failed_red', False, {'post_recovery_collector_failed_queries': 1}, Verdict.RED),
-        ('post_recovery_collector_missing_schema_gauge_red', False, {'post_recovery_collector_schema_gauge_present': False}, Verdict.RED),
+        ('post_recovery_query_failed_red', False, {'post_recovery_failed_queries': 1}, Verdict.RED),
+        ('post_recovery_state_gauge_missing_red', False, {'post_recovery_state_gauges': frozenset({'perennial_fleet_workers'})}, Verdict.RED),
     ],
     ids=lambda val: val if isinstance(val, str) else '',
 )
@@ -4515,7 +4513,7 @@ def test_decide_l15_fault_subcase_verdict_cases(
     if expected is Verdict.GREEN:
         assert dec.fault_proof is not None
         assert 'ddl_events=0' in dec.fault_proof
-        assert 'collector_per_query_err_min=1' in dec.fault_proof
+        assert 'per_query_err_min=1' in dec.fault_proof
 
 
 def test_decide_l15_per_query_delta_and_request_edge_cases() -> None:
@@ -4533,7 +4531,7 @@ def test_decide_l15_per_query_delta_and_request_edge_cases() -> None:
         for i, q in enumerate(FLEET_QUERY_NAMES)
     )
     assert decide_l15_fault_subcase_verdict(
-        replace(refuse_ok, collector_per_query_errors_delta=skewed_deltas),
+        replace(refuse_ok, per_query_errors_delta=skewed_deltas),
     ).verdict is Verdict.RED
 
     # A 200 or 409 during fault means DB answered -> fault didn't hold -> INCONCLUSIVE.

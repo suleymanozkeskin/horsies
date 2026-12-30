@@ -640,19 +640,18 @@ def _run_harness_rows_batch(
             'worker-oom',
             'client-direct',
             'web-python',
-            'metrics-python',
         ]
         if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
             build_services.append('worker')
         if (dist_dir / 'rust' / 'perennial-fault-rust').is_file():
             build_services.append('worker-rust')
             create_services.extend(
-                ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust', 'metrics-rust'],
+                ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust'],
             )
         if (dist_dir / 'ts' / 'perennial.linux-x64-gnu.node').is_file():
             build_services.append('worker-ts')
             create_services.extend(
-                ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts', 'metrics-ts'],
+                ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts'],
             )
 
         if build_services:
