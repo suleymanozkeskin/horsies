@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use perennial::{StoredValueLimit, 
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, ChangeOf, Cluster, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, NoError, ReplyAnswer,
-    RunStop, Signal, StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext,
+    RunStop, Signal, StopRequestAnswer, StoredValueLimit, Task, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -260,7 +260,11 @@ macro_rules! async_program {
                     .task::<Hold>()
                     .durable_function::<Seller>()
                     .durable_function::<Buyer>()
-                    .cluster(Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)))
+                    .cluster(
+                        Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(
+                            STORED_VALUE_LIMIT_BYTES,
+                        )),
+                    )
             }
 
             pub fn seller_call(value: SellerIn) -> DurableFunctionCall<SellerIn, Sold, NoError> {

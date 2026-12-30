@@ -16,12 +16,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
-use perennial::{StoredValueLimit, 
+use perennial::{
     AllOf, Attempt, AttemptStop, Cluster, Definitions, DurableFunction, DurableFunctionSpec,
     DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
     NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PerennialError, RunStop,
-    SharedAsyncProcesses, SharedProcessSpec, StepError, Task, TaskCall, TaskRunRef, TaskSpec,
-    Worker, WorkflowContext, WorkflowPolicy,
+    SharedAsyncProcesses, SharedProcessSpec, StepError, StoredValueLimit, Task, TaskCall,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
@@ -843,7 +843,10 @@ pub fn definitions(mode: Mode) -> Definitions {
             .durable_function::<RejectFlow>()
             .durable_function::<BlobSession>()
             .graph::<CustomerImport>()
-            .cluster(Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)))
+            .cluster(
+                Cluster::new()
+                    .stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)),
+            )
             .graph::<BlobRelay>(),
         Mode::Isolated | Mode::SharedThread => panic!("DAT-01 runs on shared_async"),
     }
