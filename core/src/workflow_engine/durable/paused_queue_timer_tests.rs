@@ -300,6 +300,53 @@ async fn a_run_that_entered_ending_on_a_paused_queue_is_not_entered_again_by_the
     h.teardown().await;
 }
 
+/// Two runs whose partition is missing, in batches of one: the pass reads both and enters
+/// none, and it enters both after the partition is there.
+#[tokio::test]
+async fn runs_with_a_missing_partition_wait_for_it_and_then_enter_their_ending() {
+    let h = harness().await;
+    h.install_test_clock().await;
+    let run = start_run_with_timer(&h, Timer::Deadline).await;
+    let _second_run = start_run_with_timer(&h, Timer::Deadline).await;
+    pause_wake_up_queue(&h).await;
+    h.advance_clock(PAST_THE_TIMER_SECONDS).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let partition: String = client
+        .query_one(
+            "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
+             JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the partition of the runs")
+        .get(0);
+    let take = format!("ALTER TABLE perennial.{partition} RENAME TO partition_set_aside");
+    client
+        .batch_execute(&take)
+        .await
+        .expect("take the partition away");
+
+    let without = run_paused_queue_timer_pass(&h.pool, StatementLog::Off, 1)
+        .await
+        .expect("a missing partition is no failure of the pass");
+    let expected = PausedQueueTimerReport {
+        not_entered_partition_missing: 2,
+        ..PausedQueueTimerReport::default()
+    };
+    assert_eq!(without, expected);
+
+    let give_back = format!("ALTER TABLE perennial.partition_set_aside RENAME TO {partition}");
+    client
+        .batch_execute(&give_back)
+        .await
+        .expect("give the partition back");
+    let with = run_paused_queue_timer_pass(&h.pool, StatementLog::Off, PASS_BATCH)
+        .await
+        .expect("the pass after the partition is there");
+    assert_eq!(with.entered_ending_by_deadline, 2);
+    h.teardown().await;
+}
+
 /// Begins the due wake-up of a run that its deadline ends, under the crash
 /// limit; panics when the begin does not begin it.
 async fn begin_the_ending(h: &GraphTestHarness) -> BegunWakeUp {

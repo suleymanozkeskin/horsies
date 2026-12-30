@@ -1152,8 +1152,8 @@ async fn run_worker_steps(
 }
 
 /// Runs the lease expiry, deadline and arrival steps that `options` turns on,
-/// in pass order. The worker stop cuts the deadline pass of task runs, which can hold
-/// many batches: the next pass of any worker goes on with the rest.
+/// in pass order. The worker stop cuts the deadline passes, which can hold many batches:
+/// the next pass of any worker goes on with the rest.
 async fn run_task_steps(
     main_pool: &CorePool,
     log: StatementLog,
@@ -1180,9 +1180,13 @@ async fn run_task_steps(
     if !options.run_wake_up_deadline_pass {
         run.report.wake_up_deadline_pass = StepOutcome::Off;
     } else if run.may_run() {
-        let result =
-            run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch).await;
-        run.report.wake_up_deadline_pass = run.settle(result);
+        let stop = run.stop;
+        let pass = run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            ended = pass => run.report.wake_up_deadline_pass = run.settle(ended),
+        }
     }
     if !options.run_arrival_pass {
         run.report.arrival_pass = StepOutcome::Off;
