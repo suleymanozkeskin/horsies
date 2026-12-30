@@ -3,6 +3,8 @@
 //! These constants mirror the baseline schema CHECK constraints, protocol wire
 //! bounds, and runtime defaults across core and client implementations.
 
+use crate::core::ByteSize;
+
 // ---------------------------------------------------------------------------
 // Storage, values & identifier limits
 // ---------------------------------------------------------------------------
@@ -26,8 +28,27 @@ pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
 
-/// Default cluster `stored_value_limit_bytes` (8 MiB).
-pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = 8_388_608;
+/// The most bytes that one statement may send as parameters, and one row of
+/// a result may carry, on a connection that goes back to its pool. A payload of
+/// exactly the limit keeps the connection.
+///
+/// Engine tuning. A lower limit closes more connections, and the next large
+/// send pays for a new one; a higher limit lets the pool keep more memory.
+/// Correctness does not depend on it.
+///
+/// What a kept connection saves (PostgreSQL 18.7 on the same Linux x86_64 host,
+/// one `bytea` parameter, median): the first send of 5 MiB takes 10 to 11 ms and
+/// a later one 2 ms, of 7.5 MiB 13 to 19 ms and 3 ms. A new connection takes 5 ms
+/// more.
+pub const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
+
+/// Default cluster `stored_value_limit_bytes`: [`PAYLOAD_LIMIT`].
+///
+/// Engine tuning: a value that stays below it, together with the ids of its
+/// statement, travels on a connection that goes back to its pool. A larger limit
+/// is correct; each larger value then costs a new connection, and the memory of its
+/// copies in the worker, the child and PostgreSQL.
+pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = PAYLOAD_LIMIT.size_bytes();
 
 /// Maximum encoded size of a single recorded step value (1 MiB).
 pub const RECORDED_VALUE_MAXIMUM: u64 = 1_048_576;
