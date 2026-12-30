@@ -144,8 +144,7 @@ pub(crate) fn cancel_grace_of(cancel_stop: IsolatedCancelStop) -> CancelGraceMic
 
 /// After a body returned with work left on its loop, the longest time until
 /// a child reports how that work ended: the task's left-work `grace` and the
-/// cancel rounds ([`STUCK_REPORT_DELAY`], 0.3 s). Under Protocol v11 no
-/// database finalizing marker is written by the child.
+/// cancel rounds ([`STUCK_REPORT_DELAY`], 0.3 s).
 pub(crate) fn longest_leftover_end(grace: CancelGraceMicros) -> Duration {
     Duration::from_micros(grace.get()).saturating_add(STUCK_REPORT_DELAY)
 }

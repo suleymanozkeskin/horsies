@@ -111,7 +111,6 @@ core/db/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOST_SQLSTATE	&str	"22H03"	no
 core/db/src/db/ddl.rs	MAX_IDENTIFIER_BYTES	usize	63	no
 core/db/src/db/deadline.rs	CHILD_STATEMENT_BOUND	Duration	Duration::from_secs(10)	no
 core/db/src/db/deadline.rs	CHILD_WRITE_CHECKOUT_WAIT	Duration	Duration::from_secs(30)	no
-core/db/src/db/deadline.rs	FINALIZING_MARKER_BOUND	Duration	Duration::from_secs(10)	no
 core/db/src/db/environment.rs	FIELD_COUNT	usize	5	no
 core/db/src/db/environment.rs	MAX_PASSWORD_FILE_BYTES	u64	1024 * 1024	no
 core/db/src/db/environment.rs	MAX_PASSWORD_FILE_LINES	usize	10_000	no

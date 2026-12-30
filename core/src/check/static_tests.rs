@@ -1892,16 +1892,18 @@ fn run_hooks_that_lead_back_name_the_way_for_each_version() {
     fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d")];
     fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
     let (graph, durable) = ("workflow wf.g version 1", "workflow wf.d version 1");
+    // The order of every check report (`merge_problems`): the code, then the subject. It is
+    // not the order of the definitions, where the graph stands first.
     assert_eq!(
         end_hook_cycles(fixture),
         vec![
             (
-                graph.to_owned(),
-                format!("its end hooks lead back to it: {graph} -> {durable} -> {graph}"),
-            ),
-            (
                 durable.to_owned(),
                 format!("its end hooks lead back to it: {durable} -> {graph} -> {durable}"),
+            ),
+            (
+                graph.to_owned(),
+                format!("its end hooks lead back to it: {graph} -> {durable} -> {graph}"),
             ),
         ]
     );
