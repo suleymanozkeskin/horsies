@@ -57,9 +57,10 @@ fn print_defect_of(info: &PanicHookInfo<'_>, defect: &PerennialDefect) {
 mod tests {
     use super::*;
     use crate::client::client_core::tests::{checked_on, small_config};
-    use crate::client::config::CheckedWorker;
-    use crate::client::{ClientCore, SendsAndStarts};
-    use crate::operations::CallName;
+    use crate::client::ClientCore;
+    use crate::client_calls::config::CheckedWorker;
+    use crate::client_settings::app_settings::SendsAndStarts;
+    use crate::core::call_name::CallName;
     use crate::refusal::{DefectCause, DefectSubject};
 
     /// Set only in the process that

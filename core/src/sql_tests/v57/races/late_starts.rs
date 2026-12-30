@@ -28,7 +28,7 @@ use crate::broker::repeat::{
 use crate::core::defaults::{
     LOCK_NS_CALL, LOCK_NS_ID_RANGE, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
 };
-use crate::core::history::identity::uuid7::mint_task_id_at;
+use crate::history::identity::uuid7::mint_task_id_at;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,

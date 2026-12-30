@@ -10,19 +10,21 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::end_path::{
-    report_until_stopped, AsyncProgress, EndPathEntry, EndPathStep, ProgressReport, ProgressSender,
-    ProgressTicker,
+    report_until_stopped, AsyncProgress, ProgressReport, ProgressSender, ProgressTicker,
 };
 use super::frame_writer::ProgressSet;
-use super::link::FrameWriter;
 use super::run::RunLog;
 use super::run_work::{CancelCause, Fire, RunCancelSignal, SignalState};
 use super::seats::{BodyStart, DeadlineFire, GateCancel, GateEnd, RunGate};
+use crate::core::logged_step::LoggedStep;
+use crate::core::reported_work::DispatchNumber;
 use crate::events::AttemptNumber;
-use crate::telemetry::logged_step::LoggedStep;
+use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
+use crate::host::running_body::end_path::{EndWork, END_WORK_BOUND};
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    CancelRunCause, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, RunRef, SeatEnd,
-    SharedResultFrame, END_PROGRESS_INTERVAL, END_WORK_BOUND,
+    CancelRunCause, ChildFrame, EndProgressFrame, RunRef, SeatEnd, SharedResultFrame,
+    END_PROGRESS_INTERVAL,
 };
 
 /// The lanes of the writers of these tests hold this many frames.
@@ -368,8 +370,8 @@ fn seat_result(number: u64) -> ChildFrame {
         run: run(number),
         end: SeatEnd::TimedOut,
         started_at: crate::events::AttemptStart::NotReported,
-        rss: crate::worker::executor::protocol::RssReading::Unreadable,
-        child: crate::worker::executor::protocol::ChildAfterFrame::ServesOn,
+        rss: crate::core::reported_work::RssReading::Unreadable,
+        child: crate::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
     })
 }
 

@@ -11,9 +11,15 @@ use super::{
     HOUR, PEER, QUARANTINED, STATE_CHANGE, STEP_CHANGE, VERSION_MOVED, VERSION_MOVE_REFUSED,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
-use crate::workflow_engine::durable::{
+use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable::wake_up::{
+    keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
+    FreshConfirmationOutcome, FreshConfirmationRequest, WakeUpCrashRecordRequest,
+    WakeUpFailureKind,
+};
+use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableTaskRequest, DurableTurnOutcome,
 };
@@ -22,12 +28,7 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, RunningTestAttempt, TaskHandlerOutcome,
 };
 use crate::workflow_engine::signals::request_end;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::{
-    keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
-    FreshConfirmationOutcome, FreshConfirmationRequest, StepsRecorded, WakeUpCrashRecordRequest,
-    WakeUpExitFacts, WakeUpFailureKind,
-};
+use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpExitFacts};
 
 fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })

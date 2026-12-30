@@ -22,7 +22,7 @@ use super::event_json::event_json;
 use super::routes::cursor_text;
 use super::time_text::utc;
 use super::view::PageView;
-use crate::broker::repeat::PageCursorText;
+use crate::core::id_texts::PageCursorText;
 use crate::events::FeedEventNotice;
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::history::ReadHistory;

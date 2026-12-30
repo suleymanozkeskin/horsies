@@ -32,13 +32,15 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::dispatch::{Settlement, LOST_CHILD_REASON_PREFIX};
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::ExitFacts;
-use crate::worker::executor::protocol::{BlockedWhere, FailureDetail};
+use crate::core::reported_work::BlockedWhere;
+use crate::core::task::execution::ExecutionMode;
+use crate::durable::wake_up::FreshConfirmationOutcome;
+use crate::worker::executor::protocol::FailureDetail;
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger, WakeUpStuck};
-use crate::workflow_engine::wake_up::{FreshConfirmationOutcome, WakeUpReleaseOutcome};
+use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
 
 /// One occupant of an exited child, as its slot saw it at the exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

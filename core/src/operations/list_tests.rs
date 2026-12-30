@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::operations::list::OPERATION_SCHEMAS;
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use crate::operations::wire::frame_bounds::MAX_META_BYTES;
 use crate::operations::wire::schema::OperationSchema;
-use crate::operations::wire::shape::{WireField, WireType};
 use crate::operations::wire::WIRE_META_MAXIMUM;
 use crate::operations::CallName;
-use crate::worker::executor::protocol::MAX_META_BYTES;
+use crate::wire::shape::{WireField, WireType};
 
 /// The call names that no operation of the wire serves, each with its entry:
 /// `serve` is `ClientCore::serve`; `parse` is a pure text form entry;
@@ -238,7 +238,7 @@ fn wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list() {
 
 #[test]
 fn a_batch_of_a_thousand_keys_of_the_key_bound_fits_the_metadata_bound() {
-    let key_bytes = crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+    let key_bytes = crate::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
     let escaped_keys = crate::core::defaults::BATCH_ITEM_MAXIMUM * key_bytes * 6;
     let batch = schemas_of(CallName::SendBatch)
         .into_iter()

@@ -13,11 +13,12 @@ use super::scripted::{
     start_isolated, take_init, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::core::reported_work::RssReading;
 use crate::worker::executor::placement::{
     allowed_cpus, parse_cpu_list, plan_own_core, ChildCpus, CpuIds, CpuPlacement, WorkerThreads,
     MAX_CPU_ID,
 };
-use crate::worker::executor::protocol::{ChildFrame, ProcessId, ReadyFrame, RssReading};
+use crate::worker::executor::protocol::{ChildFrame, ProcessId, ReadyFrame};
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner, CHILD_BOOT_ATTEMPTS};
 
 const START_WAIT: Duration = Duration::from_secs(30);

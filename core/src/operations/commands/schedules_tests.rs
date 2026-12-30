@@ -23,16 +23,17 @@ use super::test_kit::{
 use super::types::{AppliedByRepeat, CommandEffect, CommandId, OperatorReason};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::CodeScheduleDeclaration;
 use crate::broker::schedules::{
     FiredRun, ScheduleError, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleOwner,
     ScheduleTarget,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
+use crate::core::declarations::CodeScheduleDeclaration;
 use crate::operations::{CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess};
 use crate::refusal::{
-    CallField, Failure, PerennialDefect, RefusalCode, RefusalKind, RefusalOf, RegisteredName, RunId,
+    CallField, Failure, PerennialDefect, RefusalCode, RefusalKind, RegisteredName, RunId,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

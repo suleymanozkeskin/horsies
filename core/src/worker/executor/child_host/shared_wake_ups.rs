@@ -46,8 +46,9 @@ use super::wake_up_seat::{
     give_signal, run_wake_up_turn, tell_commits, ChildWakeUpCore, TurnEnd, WakeUpDatabase,
     WakeUpKey, WakeUpSeat, WAKE_UP_CONTROL_SIGNALS,
 };
-use crate::worker::executor::protocol::{ChildFrame, DispatchNumber, WakeUpFrame};
-use crate::worker::executor::wake_up_host::{WakeUpControlSignal, WakeUpEnginePanic};
+use crate::core::reported_work::DispatchNumber;
+use crate::host::running_body::wake_up_host::{WakeUpControlSignal, WakeUpEnginePanic};
+use crate::worker::executor::protocol::{ChildFrame, WakeUpFrame};
 
 /// Whether a shared child took a wake-up on a seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

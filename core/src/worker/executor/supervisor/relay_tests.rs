@@ -28,13 +28,14 @@ use super::relay::{
     RelayViolation, ReplyLine, ReplyNotSent,
 };
 use crate::core::lifecycle::AttemptFence;
+use crate::core::logged_step::LoggedStep;
+use crate::core::reported_work::DispatchNumber;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
-use crate::telemetry::logged_step::LoggedStep;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
-    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    DispatchNumber, ParentFrame, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ParentFrame,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
 
 /// The reply that the fake runner gives.

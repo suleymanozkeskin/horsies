@@ -14,31 +14,32 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::core::history::identity::uuid7::Uuid7Error;
+use crate::history::identity::uuid7::Uuid7Error;
 
 use super::fixture::{
     connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
     rerun_request, GRAPH,
 };
 use super::*;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     LeftOutOptions, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{RetryCondition, WorkflowRunState};
-use crate::client::FaultSeam;
-use crate::core::history::rerun::{
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::declarations::WorkflowForm;
+use crate::core::fault_seam::FaultSeam;
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
+use crate::history::rerun::{
     RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
 };
-use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::operations::dispatch::dispatch;
 use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
 use crate::refusal::WhyUnknown;
-use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, WorkflowRunId};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, WorkflowRunId};
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::workflow_engine::start::{
     PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem, WorkflowStartValidationError,
@@ -530,8 +531,8 @@ fn a_rerun_whose_record_is_lost_to_retention_names_the_new_run() {
     assert_eq!(run_ids.ids().len(), 1);
 }
 
-fn rerun_request_for_unit(command: Uuid) -> crate::core::history::rerun::WorkflowRerunRequest {
-    crate::core::history::rerun::WorkflowRerunRequest {
+fn rerun_request_for_unit(command: Uuid) -> crate::history::rerun::WorkflowRerunRequest {
+    crate::history::rerun::WorkflowRerunRequest {
         command_id: command,
         source: crate::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: Uuid::from_u128(9),
@@ -649,7 +650,7 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
 fn the_lost_reply_of_a_keyed_workflow_rerun_repeats_the_same_call_and_of_an_unkeyed_one_only_as_a_repeat(
 ) {
     let retry_of = |key: RerunKey| {
-        let command = crate::core::history::identity::uuid7::mint_workflow_id().expect("an id");
+        let command = crate::history::identity::uuid7::mint_workflow_id().expect("an id");
         let mut request = rerun_request_for_unit(command);
         request.key = key;
         let rerun = RerunWorkflowRun::new(request, rerun_definition()).expect("a rerun");
@@ -699,7 +700,7 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
             definition: crate::broker::outbox::WorkflowDefinition {
                 workflow_name: "wf.rerun".to_owned(),
                 version: 1,
-                form: crate::broker::registries::WorkflowForm::Graph,
+                form: crate::core::declarations::WorkflowForm::Graph,
             },
         }
         .to_text()
@@ -713,7 +714,7 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
     assert!(LostWorkflowRerun::parse(&over).is_err());
     let task_text = OutcomeUnknownWorkflowStart {
         start: prepared_for_text(),
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: crate::core::declarations::WorkflowForm::Graph,
         class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
@@ -726,7 +727,7 @@ struct TextFormKindCap;
 
 impl TextFormKindCap {
     fn bytes() -> usize {
-        crate::broker::repeat::TextFormKind::OutcomeUnknown.max_bytes()
+        crate::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes()
     }
 }
 
@@ -791,7 +792,7 @@ async fn a_repeat_of_a_call_that_did_not_commit_commits_it_now() {
 /// of the first start is the same call: it answers `Started` of `run`.
 async fn assert_same_call_by_run_id_is_started(
     h: &crate::workflow_engine::port_tests::support::GraphTestHarness,
-    on: &crate::client::Connected,
+    on: &crate::broker::connected::Connected,
     run: Uuid,
 ) {
     let mut same_call_item = WorkflowStartItem::new(
@@ -1079,7 +1080,7 @@ async fn a_rerun_of_a_run_that_is_not_over_or_not_there_is_refused() {
     .expect_err("the source has not ended");
     assert_eq!(refusal.code(), RefusalCode::RerunRefusedSourceNotEnded);
     assert_eq!(refusal.subject.call, CallName::Rerun);
-    let missing = crate::core::history::identity::uuid7::mint_workflow_id().expect("an id");
+    let missing = crate::history::identity::uuid7::mint_workflow_id().expect("an id");
     let missing_op = RerunWorkflowRun::new(
         rerun_request(&h, missing, RerunKey::Unkeyed),
         rerun_definition(),

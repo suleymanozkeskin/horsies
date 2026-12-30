@@ -17,7 +17,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::repeat::{FeedPositionText, FeedPositionWithin, TextFormError};
+use crate::core::id_texts::{FeedPositionText, FeedPositionWithin, TextFormError};
 
 /// A feed position: the group number and the place inside the group.
 ///

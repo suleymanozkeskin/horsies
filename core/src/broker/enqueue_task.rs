@@ -41,8 +41,9 @@ use crate::broker::claims::load_classes_in;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, execute_in, one_row, query_in, read_on, roll_back,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
+use crate::broker::doorbells::route_doorbell_channel;
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::{NoticePump, PumpPool};
 use crate::broker::pools::OpenPools;
@@ -55,26 +56,26 @@ use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
     RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
 };
-use crate::core::history::enqueue::resolve::{
-    bind_registrations, bind_routes, forever_classes, period_requests, range_not_open,
-    refuse_unopened_classes, resolve_item_timings, stored_limit_of, PeriodRequests,
-    RegisteredTaskMeta, ResolvedItem,
-};
-use crate::core::history::enqueue::{
-    PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
-};
-use crate::core::history::identity::call_clock::CallClock;
-use crate::core::history::identity::uuid7::uuid7_birth_at;
-use crate::core::history::partitions::forever::{
-    sql_missing_class_partitions, unopened_forever_classes_in,
-};
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::rerun::caller::RunsToArrive;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::worker::doorbells::route_doorbell_channel;
+use crate::history::enqueue::resolve::{
+    bind_registrations, bind_routes, forever_classes, period_requests, range_not_open,
+    refuse_unopened_classes, resolve_item_timings, stored_limit_of, PeriodRequests,
+    RegisteredTaskMeta, ResolvedItem,
+};
+use crate::history::enqueue::{
+    PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
+};
+use crate::history::identity::call_clock::CallClock;
+use crate::history::identity::uuid7::uuid7_birth_at;
+use crate::history::partitions::forever::{
+    sql_missing_class_partitions, unopened_forever_classes_in,
+};
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::rerun::caller::RunsToArrive;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 /// Takes the call lock of `$2` ([`CallLock`]), for which it waits, and then reads the clock and the
@@ -770,7 +771,7 @@ pub enum SendTaskError {
     },
     #[error(
         "item {item_index}: {}",
-        crate::core::history::partitions::catalog::no_open_range_text(
+        crate::history::partitions::catalog::no_open_range_text(
             *.retention_class_id,
             *.range_id
         )
@@ -1891,7 +1892,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         ids: period_ids,
     } = period_requests(items, &class_kinds)?;
     let forever = forever_classes(&class_kinds);
-    let family = crate::broker::registries::RetentionFamily::Task;
+    let family = crate::core::declarations::RetentionFamily::Task;
     let unopened = unopened_forever_classes_in(tx, log, family, &forever, deadline).await?;
     refuse_unopened_classes(items, &unopened)?;
 
@@ -2570,8 +2571,8 @@ pub(crate) fn is_unique_violation(failure: &StatementFailure) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::operations::CallName;
-    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::core::call_name::CallName;
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::time::Duration;
 
@@ -2579,16 +2580,16 @@ mod tests {
 
     use super::*;
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-    use crate::core::history::commands::{CloseOptions, DropOptions};
-    use crate::core::history::enqueue::{
-        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
-        TaskSendBatch, TaskSendItem,
-    };
-    use crate::core::history::identity::uuid7::mint_task_id_at;
     use crate::core::task::{DeadlineScope, SendOnce};
     use crate::core::value_codec::{
         CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
     };
+    use crate::history::commands::{CloseOptions, DropOptions};
+    use crate::history::enqueue::{
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
+        TaskSendBatch, TaskSendItem,
+    };
+    use crate::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -2716,7 +2717,7 @@ mod tests {
             TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"x":42}"#.to_vec());
         item.priority = 37;
         item.max_attempts = 4;
-        item.trace = Some(crate::core::history::enqueue::TaskSendTrace {
+        item.trace = Some(crate::history::enqueue::TaskSendTrace {
             trace_id,
             trace_carrier: r#"{"traceparent":"00-abc-def-01"}"#.to_owned(),
         });
@@ -3026,8 +3027,8 @@ mod tests {
         assert!(
             drop_report.fact_outcomes.iter().any(|o| matches!(
                 o,
-                crate::core::history::outcomes::RangeDropOutcome::Dropped { .. }
-                    | crate::core::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
+                crate::history::outcomes::RangeDropOutcome::Dropped { .. }
+                    | crate::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
             )),
             "expected 14d fact leaf to drop: {:?}",
             drop_report.fact_outcomes
@@ -3607,8 +3608,8 @@ mod tests {
         assert!(
             drop_report.fact_outcomes.iter().any(|o| matches!(
                 o,
-                crate::core::history::outcomes::RangeDropOutcome::Dropped { .. }
-                    | crate::core::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
+                crate::history::outcomes::RangeDropOutcome::Dropped { .. }
+                    | crate::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
             )),
             "expected 14d fact leaf to drop: {:?}",
             drop_report.fact_outcomes
@@ -3779,11 +3780,11 @@ mod linear_batch_tests {
 #[cfg(test)]
 mod borrowed_insert_tests {
     use super::*;
-    use crate::core::history::enqueue::{
+    use crate::core::SendOnce;
+    use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
         TaskSendTrace,
     };
-    use crate::core::SendOnce;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
     #[test]

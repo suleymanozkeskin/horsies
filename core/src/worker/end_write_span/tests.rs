@@ -18,11 +18,11 @@ use crate::broker::terminalization::{EndTaskRunBatchOutcome, EndTaskRunKind};
 use crate::catalog::BuiltInCode;
 use crate::core::config::ByteSize;
 use crate::core::lifecycle::AttemptFence;
+use crate::db::failure_cause::FailureCause;
 use crate::db::{
     CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
     WorkDeadline,
 };
-use crate::failure_cause::FailureCause;
 use crate::test_support::raised_server_error;
 use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};

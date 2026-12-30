@@ -11,9 +11,10 @@ use uuid::Uuid;
 
 use super::channel::JOINED_WRITE_BODY_BYTES;
 use super::*;
+use crate::core::reported_work::RssReading;
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, ChildFrame, IsolatedWork, ParentFrame, ProcessId,
-    ReadyFrame, RssReading, RunFrame, TaskInputText,
+    ReadyFrame, RunFrame, TaskInputText,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);

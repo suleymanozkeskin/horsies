@@ -29,16 +29,15 @@ use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunRetry,
 };
 use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::{CodecRoot, CODEC_HEADER_PLAIN};
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
     ChangeWaiterRegistration, EndFailure, FailureMessage, MemberFactRead, ObservedFact, SeenToken,
     TaskEndFailure, TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::durable::journal_state::StoredObservedFact;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -49,6 +48,7 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::port_tests::support::{RunningTestAttempt, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
+use crate::workflow_engine::stored_run::StoredObservedFact;
 
 /// The body of a wait's registration in the waiter's frontier: lock S of a
 /// watched workflow run (the fact read holds the entry of a watched task run),
@@ -269,7 +269,7 @@ async fn a_state_wait_registration_that_waits_for_a_resume_answers_the_change_an
         matches!(
             &read,
             MemberFactRead::Changed(
-                crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowState {
+                crate::workflow_engine::stored_run::StoredObservedFact::WorkflowState {
                     state,
                     ..
                 }
@@ -340,7 +340,7 @@ async fn an_end_wait_registration_that_waits_for_the_run_end_answers_the_end_and
         matches!(
             &read,
             MemberFactRead::Changed(
-                crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowEnded {
+                crate::workflow_engine::stored_run::StoredObservedFact::WorkflowEnded {
                     state: WorkflowRunState::Completed,
                     ended_at: _,
                     cancel_cause: None,
@@ -399,7 +399,7 @@ async fn a_workflow_run_that_an_operator_failed_answers_its_end_with_its_failure
 
 async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> MemberFactRead {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     let registered =
         h.db.connect()
             .await
@@ -570,7 +570,7 @@ async fn a_failed_task_run_without_a_message_answers_its_end_with_not_given() {
 /// A begun first attempt of a new task run that has one attempt left.
 pub(super) async fn begun_attempt_with_a_retry_left(h: &GraphTestHarness) -> RunningTestAttempt {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     let mut item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());
     item.max_attempts = 2;
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");

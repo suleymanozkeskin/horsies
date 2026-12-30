@@ -36,7 +36,6 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use crate::catalog::CodeEnum;
-use crate::operations::wire::read::ShapeRefused;
 use crate::operations::wire::run::{parse_meta, raise_shape, reply_of};
 use crate::operations::wire::{
     ReadFailure, Reader, ShapeCause, ValueArea, WireAnswer, WireCall, WireReply,
@@ -48,6 +47,7 @@ use crate::test_runtime::{CrashPoint, TestRuntime, RUN_UNTIL_IDLE_ITEMS_MAXIMUM}
 use crate::testing::refusal::{
     clock_refusal, lose_worker_refusal, run_until_idle_refusal, step_refusal,
 };
+use crate::wire::read::ShapeRefused;
 
 /// The most bytes of the metadata of a legal call of a test runtime
 /// operation. The widest is `lose_next_reply` with the longest call name; a

@@ -36,12 +36,13 @@ use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::class_coverage_reads::read_class_coverage;
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, non_negative_age_seconds, one_row, read_on, ReadUnit,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::chain::{classify_chain, ChainState, StoredMigration};
 use crate::broker::migrations::{expected_schema_version, shipped_chain, CATALOG_ROW_LIMIT};
 use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
 /// The sequencer looks at the pending groups at most every
@@ -457,7 +458,7 @@ pub fn decide_app_database_relays(workers: &WorkerFactsRead) -> HealthCheck {
 }
 
 /// `time` in UTC with whole seconds, for a text that a person reads. Pure.
-pub(super) fn whole_seconds(time: DateTime<Utc>) -> String {
+pub(crate) fn whole_seconds(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 

@@ -13,11 +13,11 @@
     clippy::unused_result_ok
 )]
 
-pub mod check_live;
+pub use crate::live_check::call as check_live;
 mod convert;
 pub mod install_outbox;
 pub mod public_runs;
-pub mod replay_test;
+pub use crate::live_check::replay_test;
 
 // The members of the requests and answers of the ops calls.
 pub use crate::broker::ops::child_exits::WorkerChildExits;
@@ -38,7 +38,7 @@ pub use crate::broker::ops::worker_facts::{
     ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerEntry, WorkerFacts,
     WorkerFactsRead, WorkerStateOfRow,
 };
-pub use crate::worker::worker_state::{
+pub use crate::broker::worker_state::{
     ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
 pub use install_outbox::{InstallOutbox, OutboxInstallAnswer};
@@ -50,25 +50,25 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::connected::Connected;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
 use crate::broker::ops::health::{read_health, HealthReadSettings};
 use crate::broker::ops::list_runs::list_runs;
 use crate::broker::ops::registered::{read_registered_workflow, RegisteredWorkflowRead};
-use crate::broker::repeat::WorkerIdText;
 use crate::catalog::DeployCode;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::defaults::LEAF_LEAD_TIME_REQUIRED_LEAVES;
+use crate::core::id_texts::WorkerIdText;
+use crate::core::operation_form::sealed;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{command_site, open_pools, read_site};
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
 };
 use crate::operations::ops::public_runs::PublicRunPage;
-use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
-use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, RegisteredName, SubjectTarget};
+use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, RegisteredName, SubjectTarget};
 
 /// The fewest runs that one `replay_test` call takes.
 pub const REPLAY_RUNS_MINIMUM: u32 = 1;
@@ -82,7 +82,7 @@ pub struct ListRuns {
     pub request: RunListRequest,
 }
 
-impl sealed::Sealed for ListRuns {}
+impl crate::core::operation_form::sealed::Sealed for ListRuns {}
 
 impl CoreOperation for ListRuns {
     const CALL: CallName = CallName::ListRuns;
@@ -117,7 +117,7 @@ pub struct ReadHealth {
     pub sequencer_watch: Arc<FeedSequencerWatch>,
 }
 
-impl sealed::Sealed for ReadHealth {}
+impl crate::core::operation_form::sealed::Sealed for ReadHealth {}
 
 impl CoreOperation for ReadHealth {
     const CALL: CallName = CallName::Health;
@@ -155,7 +155,7 @@ pub struct DrainWorker {
     pub reason: OperatorReason,
 }
 
-impl sealed::Sealed for DrainWorker {}
+impl crate::core::operation_form::sealed::Sealed for DrainWorker {}
 
 impl CoreOperation for DrainWorker {
     const CALL: CallName = CallName::DrainWorker;
@@ -206,7 +206,7 @@ pub struct ReadRegisteredWorkflow {
     pub version: Option<VersionNumber>,
 }
 
-impl sealed::Sealed for ReadRegisteredWorkflow {}
+impl crate::core::operation_form::sealed::Sealed for ReadRegisteredWorkflow {}
 
 impl CoreOperation for ReadRegisteredWorkflow {
     const CALL: CallName = CallName::RegisteredWorkflow;
@@ -259,7 +259,7 @@ impl CoreOperation for ReadRegisteredWorkflow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadDatabaseTime;
 
-impl sealed::Sealed for ReadDatabaseTime {}
+impl crate::core::operation_form::sealed::Sealed for ReadDatabaseTime {}
 
 impl CoreOperation for ReadDatabaseTime {
     const CALL: CallName = CallName::DatabaseTime;

@@ -18,15 +18,15 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::broker::client_family::ClientFamily;
-use crate::client::AttemptHandle;
+use crate::client_calls::attempt::AttemptHandle;
+use crate::core::client_family::ClientFamily;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::host::current_attempt;
+use crate::host::running_body::run_work::run_task_attempt;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::process_runtime::process_runtime;
-use crate::worker::executor::child_host::run_task_attempt;
 
 /// The async task that calls the relay: its input names the retention class
 /// of its run (`{"class": n, "name": "<published value name>"}`).

@@ -51,7 +51,7 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 use uuid::Uuid;
 
-use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+use crate::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
 /// The logger names of the records: the names of the Python and TypeScript
 /// clients, `perennial.<component>`. Pure and total: a target that is one of

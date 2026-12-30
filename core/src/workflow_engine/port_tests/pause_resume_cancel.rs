@@ -13,14 +13,14 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{EndingTaskPolicy, GraphBuildStage, QuarantineReason, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::durable::graph_steps::execute_graph_wake_up;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::gated_wake_ups::overtaken_after_commit;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::steps::execute_graph_wake_up;
 
 #[tokio::test]
 async fn cancel_before_first_wake_up_ends_stage_2_graph_without_running_builder() {

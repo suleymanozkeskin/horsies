@@ -50,7 +50,7 @@ impl OutboxFixture {
         Self::with_definitions(definitions).await
     }
 
-    async fn with_definitions(definitions: crate::worker::from_manifest::AppDefinitions) -> Self {
+    async fn with_definitions(definitions: crate::core::declarations::AppDefinitions) -> Self {
         let app_db = TestDatabase::create_empty().await;
         let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
         let name = AppDatabaseName::parse(APP_DATABASE).expect("a name");
@@ -321,7 +321,7 @@ async fn outbox_start_batch_keyed_writes_a_names_row_with_the_perennial_pool_unr
 async fn outbox_signal_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let payload = b"\"yes\"";
-    let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let run = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let call = json!({
         "run": run.to_string(),
         "workflow": WORKFLOW, "form": "GRAPH",
@@ -416,7 +416,7 @@ async fn outbox_calls_check_the_app_definitions_before_they_write_a_row() {
         (record["code"].as_str(), record["field"].as_str()),
         (Some("NAME_INVALID"), Some("workflow"))
     );
-    let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let run = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let undeclared_signal = json!({
         "run": run.to_string(),
         "workflow": WORKFLOW, "form": "GRAPH",
@@ -539,11 +539,11 @@ async fn outbox_workflow_rerun_without_a_workflow_definition_writes_a_workflow_b
     for (form_json, expected_form) in [
         (
             json!({ "kind": "graph" }),
-            crate::broker::registries::WorkflowForm::Graph,
+            crate::core::declarations::WorkflowForm::Graph,
         ),
         (
             json!({ "kind": "durable_function" }),
-            crate::broker::registries::WorkflowForm::DurableFunction,
+            crate::core::declarations::WorkflowForm::DurableFunction,
         ),
     ] {
         let call = json!({

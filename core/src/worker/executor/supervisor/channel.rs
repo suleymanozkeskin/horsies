@@ -32,12 +32,15 @@ use super::relay::{
     Accepted, Admissions, AttemptRoute, ChannelRelay, RelayViolation, ReplyLine, ReplyNotSent,
 };
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
+use crate::core::bounded_values::MAX_BODY_BYTES;
+use crate::core::reported_work::DispatchNumber;
+use crate::host::running_body::end_path::EndWork;
+use crate::operations::wire::frame_bounds::MAX_META_BYTES;
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, encode_waited_parent_frame, AttemptReply,
-    AttemptReplyFrame, ChildFrame, ChildFrameRefusal, DispatchNumber, EncodedFrame, EndWork,
-    FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId,
-    RawFrame, ReceivedProtocol, RunLease, RunRef, DIRECT_BODY_BYTES, MAX_BODY_BYTES,
-    MAX_META_BYTES,
+    AttemptReplyFrame, ChildFrame, ChildFrameRefusal, EncodedFrame, FrameEncodeError,
+    FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId, RawFrame,
+    ReceivedProtocol, RunLease, RunRef, DIRECT_BODY_BYTES,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -74,7 +77,7 @@ impl DrainDeadline {
     }
 }
 /// The longest wait for an exit after a `SIGKILL`.
-pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;
+pub const CHILD_KILL_WAIT: Duration = crate::core::worker_liveness::CHILD_KILL_WAIT;
 /// The longest wait for a child to exit after a stop frame.
 pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A frame with a body up to this size goes to the socket in one write.

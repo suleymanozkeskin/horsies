@@ -13,10 +13,10 @@ use super::scripted::{
 };
 use super::RetryPlacement;
 use super::*;
+use crate::core::child_command::ChildCommand;
 use crate::worker::executor::protocol::{IsolatedWork, ProcessId};
 use crate::worker::executor::supervisor::{
-    BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
-    CHILD_BOOT_ATTEMPTS,
+    BootFailure, BootFailureCause, ChildExit, LossCause, ReapedExit, Spawner, CHILD_BOOT_ATTEMPTS,
 };
 
 async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
@@ -95,7 +95,7 @@ async fn a_header_of_zero_length_kills_the_child() {
 /// A task whose run frame cannot be encoded: its metadata is over the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
         ..task(number, ExecutionMode::Isolated)
     }
 }

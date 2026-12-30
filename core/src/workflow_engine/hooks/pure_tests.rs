@@ -12,8 +12,8 @@ use super::model::{
 use super::reference::{EndHookReference, EndHookReferenceError};
 use super::targets::HookTargetLimit;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
-use crate::core::history::identity::uuid7::{mint_workflow_id, uuid_time_birth_at};
+use crate::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
+use crate::history::identity::uuid7::{mint_workflow_id, uuid_time_birth_at};
 
 fn ids(values: &[i32]) -> Vec<HookTargetId> {
     values

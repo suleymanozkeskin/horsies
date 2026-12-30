@@ -16,8 +16,8 @@ use super::run_world::{AWAITED_SIGNAL, A_WHILE, SIGNAL_LIMIT};
 use crate::broker::core_rows::StatementLog;
 use crate::client::IdClock;
 use crate::db::CorePool;
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::workflow_engine::durable::{
+use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use crate::durable::{
     database_step_app_database, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
     DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest,
     InlineStepBodyError, InlineStepConfig, StepRetry,

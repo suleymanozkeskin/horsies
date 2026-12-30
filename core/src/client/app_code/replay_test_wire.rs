@@ -12,7 +12,7 @@
 use uuid::Uuid;
 
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
-use crate::operations::ops::replay_test::{
+use crate::live_check::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM,
 };
@@ -21,7 +21,7 @@ use crate::operations::wire::families::feed_ops::kit::{
 };
 use crate::operations::wire::families::feed_ops::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
 use crate::operations::wire::families::sends::answers::u32_of;
-use crate::operations::wire::scalars::{Items, Text};
+use crate::wire::scalars::{Items, Text};
 use crate::{closed_choice, wire_answer_rw, wire_union_rw};
 
 /// The most groups of a replay report: one for each replayed run.
@@ -81,8 +81,8 @@ mod could_not_test_tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::operations::wire::shape::{WireShape, WireType};
-    use crate::operations::wire::write::{WireOut, WriteWire};
+    use crate::wire::shape::{WireShape, WireType};
+    use crate::wire::write::{WireOut, WriteWire};
 
     /// Each reason of a group that could not be tested has its own wire text,
     /// and the choice of the wire shape lists exactly those texts.

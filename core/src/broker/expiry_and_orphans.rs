@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
     checkout_reserved, column, count_column, first_row, one_row, query_in, query_on,
-    query_unnamed_in, read_on, roll_back, RowDecodeError, StatementLog,
+    query_unnamed_in, read_on, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
@@ -25,9 +25,10 @@ use crate::broker::terminalization::{
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, WorkflowRunState};
-pub use crate::core::config::bounded::PassBatchSize;
+use crate::core::config::bounded::PassBatchSize;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::width::usize_of_u32;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
@@ -38,11 +39,6 @@ use crate::workflow_engine::hooks::run_end::{
 };
 use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
-
-pub use crate::broker::run_limits::{
-    run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
-    ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
-};
 
 static EXPIRE_ATTEMPT_CLAIMS: TypedStatement = TypedStatement::new(
     "expiry_expire_attempt_claims",
@@ -861,12 +857,12 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{
+    use crate::core::task::DeadlineScope;
+    use crate::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline,
         TaskSendItem,
     };
-    use crate::core::history::identity::uuid7::mint_task_id;
-    use crate::core::task::DeadlineScope;
+    use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -968,7 +964,7 @@ mod tests {
         let early = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -979,7 +975,7 @@ mod tests {
         let report = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1093,7 +1089,7 @@ mod tests {
             run_lease_expiry_pass(
                 &fx.core,
                 StatementLog::Off,
-                crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+                crate::core::config::bounded::PassBatchSize::from_constant(64)
             )
             .await
             .unwrap(),
@@ -1106,7 +1102,7 @@ mod tests {
             run_lease_expiry_pass(
                 &fx.core,
                 StatementLog::Off,
-                crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+                crate::core::config::bounded::PassBatchSize::from_constant(64)
             )
             .await
             .unwrap(),
@@ -1213,7 +1209,7 @@ mod tests {
         let report = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1242,7 +1238,7 @@ mod tests {
         let report = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1295,7 +1291,7 @@ mod tests {
         let first = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(2),
+            crate::core::config::bounded::PassBatchSize::from_constant(2),
         )
         .await
         .unwrap();
@@ -1305,7 +1301,7 @@ mod tests {
         let second = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1327,7 +1323,7 @@ mod tests {
         let first = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(2),
+            crate::core::config::bounded::PassBatchSize::from_constant(2),
         )
         .await
         .unwrap();
@@ -1338,7 +1334,7 @@ mod tests {
         let second = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1358,7 +1354,7 @@ mod tests {
         use crate::broker::claims::{
             claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
         };
-        use crate::broker::registries::ExecutionMode;
+        use crate::core::task::execution::ExecutionMode;
         let queue_id = fx.ids.queues["default"];
         let route_id: i32 = sql::query_scalar(
             "SELECT route_id FROM perennial.perennial_claim_routes \
@@ -1379,7 +1375,7 @@ mod tests {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::broker::claims::ClaimLimit::try_from(count)
+                limit: crate::core::config::bounded::ClaimLimit::try_from(count)
                     .expect("positive claim count"),
                 lease: Duration::from_secs(30),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
@@ -1415,7 +1411,7 @@ mod tests {
         let first = run_lease_expiry_pass(
             &fx.core,
             StatementLog::Info,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(2),
+            crate::core::config::bounded::PassBatchSize::from_constant(2),
         )
         .await
         .unwrap();
@@ -1423,7 +1419,7 @@ mod tests {
         let rest = run_lease_expiry_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1458,7 +1454,7 @@ mod tests {
         let failed = run_lease_expiry_pass(
             &fx.core,
             StatementLog::Info,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+            crate::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await;
 

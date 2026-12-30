@@ -14,8 +14,10 @@ use super::scripted::{
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::core::boot_failure::ShortageErrno;
+use crate::core::reported_work::{RssMb, RssReading};
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
-use crate::worker::executor::protocol::{ProcessId, RssMb, RssReading, ShortageErrno};
+use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 
 /// The longest wait of a test for the start.

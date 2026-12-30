@@ -17,20 +17,23 @@ use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
 };
 use crate::broker::registries::{
-    register_worker, ClusterCapDeclaration, ClusterSettingsDeclaration, ExecutionMode,
-    QueueDeclaration, RegisteredIds, RegistrationRequest, RetentionClassDeclaration,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use crate::core::declarations::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
     RetentionFamily, RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
-    WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
-    TEST_SETTLE_SPAN,
+    WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
 };
-use crate::core::history::commands::CoverageOptions;
-use crate::core::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
-};
-use crate::core::history::identity::uuid7::{mint_engine_v8_id, mint_task_id};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::DeadlineScope;
 use crate::core::value_codec::digest_plain_bytes;
+use crate::history::commands::CoverageOptions;
+use crate::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+};
+use crate::history::identity::uuid7::{mint_engine_v8_id, mint_task_id};
 use crate::test_support::sql::TestPool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -127,7 +130,7 @@ async fn claim_respects_queue_pause_and_resume() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -159,7 +162,7 @@ async fn claim_respects_queue_pause_and_resume() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -248,7 +251,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
             ],
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: crate::CodeSchedules::NoSet,
+            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: cluster_cap.map(|limit| ClusterCapDeclaration {
@@ -340,7 +343,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(5),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -375,7 +378,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(5),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -407,7 +410,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: crate::broker::claims::ClaimLimit::from_constant(5),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -454,7 +457,7 @@ async fn claim_unlimited_cluster_claims_without_stripe_rows() {
                 queue_priority: 20,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(5),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -531,7 +534,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
             ],
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: crate::CodeSchedules::NoSet,
+            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: None,
@@ -643,7 +646,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::from_ids([task_a_id]).unwrap(),
             runs_held_by_worker: Vec::new(),
@@ -736,7 +739,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
                     execution_mode: ExecutionMode::Isolated,
                 },
             ],
-            limit: crate::broker::claims::ClaimLimit::from_constant(3),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(3),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -762,7 +765,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: crate::broker::claims::ClaimLimit::from_constant(12),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(12),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -1005,7 +1008,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(10),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(10),
             lease: Duration::from_secs(600),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1323,13 +1326,13 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: Vec::new(),
                 step_definitions: vec![WaitTarget::Task("wf_step_task".to_owned())],
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             }],
-            code_schedules: crate::CodeSchedules::NoSet,
+            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: None,
@@ -1582,7 +1585,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 queue_priority: 20,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(10),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(10),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1746,7 +1749,7 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(3),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(3),
             lease: Duration::from_secs(30),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1973,7 +1976,7 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8 * 1024 * 1024,
             cluster_cap: None,
@@ -2031,7 +2034,7 @@ async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_r
     );
     assert!(matches!(
         refused,
-        Err(crate::core::history::enqueue::SendValidationError::InvalidQueueName { .. })
+        Err(crate::history::enqueue::SendValidationError::InvalidQueueName { .. })
     ));
 
     item.queue_override = Some(longest.clone());
@@ -2063,7 +2066,7 @@ async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_r
                 queue_priority: 10,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -2097,7 +2100,8 @@ fn claim_request(
     ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![route],
-        limit: crate::broker::claims::ClaimLimit::try_from(limit).expect("positive claim limit"),
+        limit: crate::core::config::bounded::ClaimLimit::try_from(limit)
+            .expect("positive claim limit"),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -2148,7 +2152,7 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
 
 #[test]
 fn a_claim_limit_past_the_integer_range_is_refused_by_the_bounded_type() {
-    use crate::broker::claims::ClaimLimit;
+    use crate::core::config::bounded::ClaimLimit;
     for limit in [0_usize, i32::MAX as usize + 1, usize::MAX] {
         assert!(
             ClaimLimit::try_from(limit).is_err(),
@@ -2480,7 +2484,7 @@ async fn a_dead_worker_is_reported_before_an_exhausted_cluster() {
     let request = ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![route],
-        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -2562,7 +2566,7 @@ async fn short_bound_pool(url: &str, bound: Duration) -> crate::db::CorePool {
     let connect = crate::db::ConnectPlan::load(
         &settings,
         &env,
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         crate::db::ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -2573,7 +2577,7 @@ async fn short_bound_pool(url: &str, bound: Duration) -> crate::db::CorePool {
             checkout_wait: bound,
             idle_ping: crate::db::IdlePing::Off,
             max_age: crate::db::ConnectionAge::Unlimited,
-            idle_close: crate::db::IdleClose::Never,
+            idle_close: crate::core::config::idle_close::IdleClose::Never,
             protocol: crate::db::StatementProtocol::PreparedPerConnection,
         },
         std::sync::Arc::new(connect),

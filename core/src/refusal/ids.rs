@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+use crate::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 use crate::refusal::TextHasNul;
 
 /// The id of a task run.

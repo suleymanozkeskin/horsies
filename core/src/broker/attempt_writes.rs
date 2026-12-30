@@ -235,7 +235,7 @@ pub async fn resolve_published_value_slot(
 mod tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 

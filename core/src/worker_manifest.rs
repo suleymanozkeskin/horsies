@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::client::config::OtlpEndpointText;
+use crate::client_settings::app_settings::OtlpEndpointText;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::no_member_after_the_tag;
@@ -46,7 +46,9 @@ use crate::core::config::worker_profile::{
     SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT,
     MAX_TASK_LIMIT,
 };
-use crate::core::history::identity::key_horizon::KeyHorizon;
+use crate::core::frame_bounds::{MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS};
+use crate::core::keys::key_horizon::KeyHorizon;
+use crate::core::listen_address::{ListenAddress, ListenHost, ListenPort};
 use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
@@ -54,9 +56,7 @@ use crate::manifest::{
     SessionDatabase, WholeMicroseconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
-use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
-use crate::worker::executor::protocol::{MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS};
-use crate::worker::scheduler::service::{MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS};
+use crate::scheduler_manifest::{MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS};
 
 /// The one worker manifest version this core reads.
 pub const WORKER_MANIFEST_VERSION: u32 = 1;

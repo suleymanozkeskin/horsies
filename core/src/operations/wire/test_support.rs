@@ -17,11 +17,15 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::client::client_core::tests::{
     checked_giving_up_after, checked_on, empty_definitions, small_config,
 };
-use crate::client::config::CheckedWorker;
-use crate::client::connect_stage::ConnectWait;
-use crate::client::{CallForm, ClientCore, FaultSeam, GiveUpAfter, IdClock, SendsAndStarts};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::operations::call_name::CallName;
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_calls::connect_stage::ConnectWait;
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_settings::app_settings::SendsAndStarts;
+use crate::core::call_name::CallName;
+use crate::core::fault_seam::{FaultSeam, IdClock};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::SubjectTarget;
 use crate::refusal::TaskRunId;

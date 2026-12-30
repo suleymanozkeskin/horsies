@@ -20,8 +20,8 @@ use serde::Serialize;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
-use crate::broker::registries::WorkflowForm;
-use crate::broker::repeat::{BinaryReader, TextFormError, TextFormKind};
+use crate::core::declarations::WorkflowForm;
+use crate::core::id_texts::{BinaryReader, TextFormError, TextFormKind};
 use crate::refusal::RegisteredName;
 
 /// The definition that the ref of a context call names. Its serialized form is

@@ -27,12 +27,13 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::declarations::ClusterSettingsDeclaration;
 use crate::core::task::SendOnce;
+use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -65,7 +66,7 @@ fn declaring_nothing() -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -78,9 +79,7 @@ fn declaring_nothing() -> RegistrationRequest {
     }
 }
 
-async fn maintenance_pass(
-    fx: &TaskSendFixture,
-) -> crate::core::history::outcomes::MaintenancePassReport {
+async fn maintenance_pass(fx: &TaskSendFixture) -> crate::history::outcomes::MaintenancePassReport {
     run_partition_maintenance_pass(
         &fx.core,
         StatementLog::Off,

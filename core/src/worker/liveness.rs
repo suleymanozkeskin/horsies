@@ -40,14 +40,14 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::core_rows::{column, first_row, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, first_row, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
-pub use crate::broker::schema_admission::{SchemaRead, SchemaStop};
+use crate::broker::schema_admission::{SchemaRead, SchemaStop};
 use crate::core::config::ByteSize;
-pub use crate::core::worker_liveness::{
+use crate::core::worker_liveness::{
     recovery_turn_interval, LivenessTimingError, LostWorkerTimes, WorkerLivenessTiming,
-    CHILD_KILL_WAIT, RECOVERY_TURNS_OF_A_LOST_WORKER,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };

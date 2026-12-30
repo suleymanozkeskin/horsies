@@ -22,12 +22,12 @@ use super::refused_start_tests::{hold_the_place, late_task, run_begun_with, run_
 use super::tests::{
     harness, harness_config, hook_task_runs, one_task_graph, task_target, workflow_target,
 };
-use crate::broker::registries::{RunLimitBinding, RunLimitScope, WaitTarget};
+use crate::core::declarations::{RunLimitBinding, RunLimitScope, WaitTarget};
 use crate::core::value_codec::{CodecContext, ValueCodec};
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableRunOptions, DurableTaskRequest,
 };
+use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };

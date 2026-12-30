@@ -5,10 +5,9 @@ use super::{connect, PreparedDatabase, TestDatabase};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::{
-    register_retention_classes_alone, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-};
-use crate::core::history::commands::CoverageOptions;
+use crate::broker::registries::register_retention_classes_alone;
+use crate::core::declarations::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
+use crate::history::commands::CoverageOptions;
 
 /// The class of the workflow runs.
 pub(crate) const WORKFLOW_CLASS: RetentionClassDeclaration = RetentionClassDeclaration {

@@ -13,8 +13,8 @@ use crate::broker::ops::workflow_view::StepFacts;
 use crate::broker::workflow_history::WakeUpRow;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::WakeUpEndCode;
-use crate::workflow_engine::durable::waits::{WaitMember, WaitUntil};
-use crate::workflow_engine::durable::{
+use crate::durable::waits::{WaitMember, WaitUntil};
+use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest, DurableTaskRequest,
 };
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;

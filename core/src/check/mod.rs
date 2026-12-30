@@ -14,27 +14,24 @@
 
 pub mod blueprint;
 pub mod client;
-pub mod client_problem;
-pub mod declared;
-pub mod defaults;
-pub mod exit_code;
-pub(crate) mod generated_defaults;
-pub(crate) mod idle_timeout;
-pub mod inputs;
-pub mod merge;
-pub mod origin;
-pub(crate) mod problem;
-pub mod problem_code;
-pub mod report;
+pub use crate::check_words::client_problem;
+pub use crate::check_words::declared;
+pub use crate::check_words::defaults;
+pub use crate::check_words::exit_code;
+
+pub use crate::check_words::inputs;
+pub use crate::check_words::merge;
+pub use crate::check_words::origin;
+
+pub use crate::check_words::problem_code;
+pub use crate::check_words::report;
 pub(crate) mod rules;
 pub mod types;
 
-pub use blueprint::{BuilderAnswer, BuiltBlueprint};
-pub use client::{check_client, check_definitions, DefinitionInputs};
-pub use client_problem::{
+pub use crate::check_words::client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
 };
-pub use declared::{
+pub use crate::check_words::declared::{
     stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
     DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
@@ -45,28 +42,30 @@ pub use declared::{
     DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
     DeclaredWorkflowVersion,
 };
-pub use defaults::{
+pub use crate::check_words::defaults::{
     used_defaults, DefaultedOption, DefinitionDefaults, UsedDefault,
     DEFAULT_DEFINITION_RETENTION_DAYS,
 };
-pub use exit_code::{CheckExitCode, NotRunCause};
-pub use inputs::{
+pub use crate::check_words::exit_code::{CheckExitCode, NotRunCause};
+pub use crate::check_words::inputs::{
     BodyKind, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM,
     BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
     DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
 };
-pub use merge::merge_problems;
-pub use origin::CheckOrigin;
-pub use origin::LocationKind;
-pub use problem_code::CheckProblemCode;
-pub use report::{
+pub use crate::check_words::merge::merge_problems;
+pub use crate::check_words::origin::CheckOrigin;
+pub use crate::check_words::origin::LocationKind;
+pub use crate::check_words::problem_code::CheckProblemCode;
+pub use crate::check_words::report::{
     format_default_line, format_problem_line, format_problem_location_line,
     format_problem_remedy_line, render_live_check_found_problems, render_live_check_not_run,
     render_live_check_passed, render_static_check_passed, render_static_check_refused, CheckReport,
     CheckReportLine, CheckStream, LostWorkerLine,
 };
-pub(crate) use report::{format_lost_worker_line, format_warning_line};
+pub(crate) use crate::check_words::report::{format_lost_worker_line, format_warning_line};
+pub use blueprint::{BuilderAnswer, BuiltBlueprint};
+pub use client::{check_client, check_definitions, DefinitionInputs};
 pub use rules::{schedule_pattern_text_problems, schedule_pattern_text_problems_at};
 pub(crate) use types::CheckedApp;
 pub use types::{
@@ -78,6 +77,6 @@ pub use types::{
 };
 
 #[cfg(test)]
-mod static_tests;
+pub(crate) mod static_tests;
 #[cfg(test)]
 mod tests;

@@ -33,10 +33,10 @@ use crate::broker::outbox::{
     decode_held_workflow_payload, decode_workflow_rerun_payload, encode_workflow_applied_answer,
     encode_workflow_rerun_answer, CallRefusedAtApply, HeldCallOrigin, HeldWorkflowKind,
 };
-use crate::broker::registries::WorkflowForm;
+use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
+use crate::core::declarations::WorkflowForm;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::CallName;
-use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartMode, StartWorkflowError,
 };
@@ -233,7 +233,7 @@ async fn read_workflow_form_by_name(
         .map_err(|error| RelayError::Broker(BrokerError::from(error)))?;
     let Some(row) = rows.first() else {
         return Err(RelayError::Broker(BrokerError::RowDecode(
-            crate::broker::core_rows::RowDecodeError::Shape {
+            crate::db::row_decode::RowDecodeError::Shape {
                 statement: READ_WORKFLOW_FORM_BY_NAME.name(),
                 reason: format!("workflow {workflow_name:?} has no registered form"),
             },
@@ -243,7 +243,7 @@ async fn read_workflow_form_by_name(
         .map_err(|error| RelayError::Broker(BrokerError::from(error)))?;
     WorkflowForm::from_i16(code).map_err(|error| {
         RelayError::Broker(BrokerError::RowDecode(
-            crate::broker::core_rows::RowDecodeError::Shape {
+            crate::db::row_decode::RowDecodeError::Shape {
                 statement: READ_WORKFLOW_FORM_BY_NAME.name(),
                 reason: error.to_string(),
             },

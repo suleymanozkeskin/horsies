@@ -14,10 +14,13 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    decode_text_form, encode_text_form, read_prepared_workflow_start, read_workflow_form,
-    write_prepared_workflow_start, write_workflow_form, BinaryReader, TextFormError, TextFormKind,
+    read_prepared_workflow_start, read_workflow_form, write_prepared_workflow_start,
+    write_workflow_form,
+};
+use crate::core::declarations::WorkflowForm;
+use crate::core::id_texts::{
+    decode_text_form, encode_text_form, BinaryReader, TextFormError, TextFormKind,
 };
 use crate::text_forms::signal::{read_prepared_signal, write_prepared_signal};
 use crate::text_forms::LostCallSubtag;

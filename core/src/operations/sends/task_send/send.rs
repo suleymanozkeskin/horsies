@@ -19,17 +19,19 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, SendItemOutcome, SendMode,
     SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
-    CheckedTextForm, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-    RepeatOutcome, TextFormError,
+    OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, RepeatOutcome,
 };
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
-use crate::core::history::enqueue::{
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::id_texts::{CheckedTextForm, TextFormError};
+use crate::core::operation_form::sealed;
+use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
     PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
 };
@@ -44,13 +46,13 @@ use crate::operations::sends::task_send::made_with::{
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallKeying,
+    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallKeying,
     LostCallRecord, LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture,
     StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    PerennialDefect, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, TaskRunId,
+    PerennialDefect, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget, TaskRunId,
 };
 
 /// The send lineage of `origin`: a caller sends with no sender run; a queued
@@ -264,7 +266,7 @@ impl SendTask {
     }
 }
 
-impl sealed::Sealed for SendTask {}
+impl crate::core::operation_form::sealed::Sealed for SendTask {}
 
 impl NoWaitOperation for SendTask {}
 
@@ -588,7 +590,7 @@ impl SendTaskBatch {
     }
 }
 
-impl sealed::Sealed for SendTaskBatch {}
+impl crate::core::operation_form::sealed::Sealed for SendTaskBatch {}
 
 impl NoWaitOperation for SendTaskBatch {}
 

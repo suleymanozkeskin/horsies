@@ -7,12 +7,12 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use crate::catalog::InvalidCallCode;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
-use crate::operations::wire::scalars::{
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
+use crate::wire::scalars::{
     every_client_reads, instant_of_micros, micros_of_instant, InstantRefused, LengthRefused, Span,
 };
-use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
-use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::wire::shape::JSON_INTEGER_MAXIMUM;
+use crate::wire::write::{WireOut, WriteWire};
 
 type Length = Span<{ JSON_INTEGER_MAXIMUM }>;
 

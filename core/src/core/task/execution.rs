@@ -441,8 +441,8 @@ mod tests {
 
     #[test]
     fn isolated_on_stop_request_maps_between_policy_and_stored_grace() {
+        use crate::core::frame_bounds::CancelGraceMicros;
         use crate::core::task::TaskOptions;
-        use crate::frame_protocol::CancelGraceMicros;
         use crate::worker::executor::slots::IsolatedCancelStop;
 
         assert_eq!(

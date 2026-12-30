@@ -138,7 +138,7 @@ pub(crate) enum SequencerError {
     AnswerOutsideCatalog(#[from] SequencerAnswerOutsideCatalog),
     /// The answer row has no readable first column.
     #[error(transparent)]
-    AnswerUnreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    AnswerUnreadable(#[from] crate::db::row_decode::RowDecodeError),
 }
 
 static SET_SYNCHRONOUS_COMMIT: TypedStatement = TypedStatement::new(

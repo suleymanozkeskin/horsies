@@ -35,20 +35,21 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, read_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, one_row, query_in, read_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd, ScheduleFireLineage};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
-use crate::core::history::partitions::forever::sql_missing_class_partitions;
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::rerun::caller::RunsToArrive;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::history::partitions::forever::sql_missing_class_partitions;
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::rerun::caller::RunsToArrive;
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
@@ -597,7 +598,7 @@ pub enum StartWorkflowError {
     },
     #[error(
         "item {item_index}: {}",
-        crate::core::history::partitions::catalog::no_open_range_text(
+        crate::history::partitions::catalog::no_open_range_text(
             *.retention_class_id,
             *.range_id
         )

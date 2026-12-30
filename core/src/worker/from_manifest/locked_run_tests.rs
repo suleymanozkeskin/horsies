@@ -19,15 +19,17 @@ use uuid::Uuid;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::step_stop_tests::sessions_that_wait;
 use super::test_child::{core_test_child_command, LINGER_FLOW, PAUSE_TASK};
-use super::tests::{parsed, until, END_WAIT};
+use super::tests::{until, END_WAIT};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open, wake_up_records, workflow_class};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, WaitTarget, WorkflowForm};
 use crate::catalog::WorkflowRunState;
+use crate::core::declarations::{WaitTarget, WorkflowForm};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::task::execution::ExecutionMode;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker_manifest::tests::parsed;
 
 /// The self-stop time of the worker of these tests.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(3);

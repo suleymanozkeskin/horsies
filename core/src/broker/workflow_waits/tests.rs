@@ -16,14 +16,13 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::QuarantineReason;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use crate::core::declarations::WorkflowForm;
+use crate::db::ConnectPurpose;
+use crate::durable::{DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::silent_server::SilentServer;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome,
-};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,

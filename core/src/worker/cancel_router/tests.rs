@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::claims::StopRequestFacts;
-use crate::worker::executor::slots::ExecutionMode;
+use crate::core::task::execution::ExecutionMode;
 
 #[test]
 fn parse_cancel_notice_accepts_two_and_three_field_forms_and_rejects_bad_payloads() {

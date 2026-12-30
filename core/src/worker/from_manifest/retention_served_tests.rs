@@ -29,16 +29,17 @@ use uuid::Uuid;
 
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker, ANSWER};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, send_when_open, until,
+    definitions, ended_run, registered_class, send_item_when_open, send_when_open, until,
     worker_document_on, BOOT_WAIT, TASK_NAME,
 };
 use super::{BootStep, WorkerManifest, WORKER_BOOT};
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 use crate::catalog::RunEndKind;
-use crate::core::history::enqueue::{TaskSendDue, TaskSendItem};
-use crate::test_support::task_send_fixture::INSTALL_TEST_CLOCK_SQL;
+use crate::history::enqueue::{TaskSendDue, TaskSendItem};
 use crate::test_support::{LogCapture, TestDatabase};
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker_manifest::tests::parsed;
 
 /// The recovery turn of the worker under test, in milliseconds (the least
 /// that the manifest accepts).

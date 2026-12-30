@@ -9,7 +9,7 @@ use crate::core::config::socket::input::{
     SocketValueRefused, TcpKeepalivesConfig, TcpUserTimeoutConfig,
 };
 use crate::core::config::socket::socket_settings;
-use crate::db::SocketSettings;
+use crate::core::config::socket::SocketSettings;
 
 /// The most connections of the general broker pool of a config that names no
 /// `pool_size`: the default of `Database.pool_size` in the three clients

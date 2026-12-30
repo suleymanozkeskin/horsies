@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::HeldCallOrigin;
-use crate::client::IdClock;
+use crate::core::fault_seam::IdClock;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 

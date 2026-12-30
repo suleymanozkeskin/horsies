@@ -659,11 +659,11 @@ const NAMES_NO_WAKE_UP: [(&str, &str); 9] = [
         "the statement that rings the doorbell of a start failed",
     ),
     (
-        "operations/ops/replay_test.rs",
+        "live_check/replay_test.rs",
         "the replay test changed nothing and found: the run",
     ),
     (
-        "operations/ops/replay_test.rs",
+        "live_check/replay_test.rs",
         "the replay test could not read the run",
     ),
     (
@@ -674,22 +674,13 @@ const NAMES_NO_WAKE_UP: [(&str, &str); 9] = [
         "worker/relay/app_databases.rs",
         "the signal of caller command {command_id}",
     ),
+    ("db/commit_spans.rs", "the run has more signal events than"),
     (
-        "telemetry/hierarchy/commit.rs",
-        "the run has more signal events than",
-    ),
-    (
-        "telemetry/hierarchy/commit.rs",
+        "db/commit_spans.rs",
         "the wait step has more signal events than",
     ),
-    (
-        "telemetry/hierarchy/commit.rs",
-        "a run span could not be built",
-    ),
-    (
-        "telemetry/hierarchy/commit.rs",
-        "a step span could not be built",
-    ),
+    ("db/commit_spans.rs", "a run span could not be built"),
+    ("db/commit_spans.rs", "a step span could not be built"),
 ];
 
 /// The events of one file under `src/`.

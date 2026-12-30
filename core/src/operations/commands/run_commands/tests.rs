@@ -28,11 +28,12 @@ use crate::catalog::{
     DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
     WorkflowRunStateCode,
 };
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use crate::core::id_texts::QuarantineId;
 use crate::core::lifecycle::{AttemptFence, AttemptQueueState};
 use crate::core::value_codec::ValueCodecError;
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::operations::commands::test_kit::{
     app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
     sweep_operator_commands, LostReplyHooks,
@@ -46,7 +47,6 @@ use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
-use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::{
     EndRequestAnswer, EndRequestError, EndRequestRefusal, SignalRefusal, SignalSendError,
 };
@@ -224,8 +224,8 @@ async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16)
     .await
     .expect("the range of the task run exists");
     let lower_date =
-        crate::core::history::periods::uuid_utc_date(lower_id).expect("the range lower date");
-    let ends_leaf = crate::core::history::ddl::runtime_names::period_leaf_name(
+        crate::history::periods::uuid_utc_date(lower_id).expect("the range lower date");
+    let ends_leaf = crate::history::ddl::runtime_names::period_leaf_name(
         "perennial_task_run_ends",
         class_id,
         lower_date,
@@ -349,10 +349,10 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
     let other = send_plain(&fx, "other-run").await;
     let generation = claim_entry(&fx, own, 3).await;
     let fence = AttemptFence::new(own, generation, fx.ids.worker_id, 1).expect("a valid fence");
-    let attempt = crate::client::AttemptHandle::direct(
+    let attempt = crate::client_calls::attempt::AttemptHandle::direct(
         CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         Arc::clone(&on),
-        crate::client::FaultSeam::Production,
+        crate::core::fault_seam::FaultSeam::Production,
     );
     let cancelled = attempt
         .run_here(NoWait(cancel_task(other, CancelScope::StopIfRunning)))

@@ -26,7 +26,7 @@ use chrono::{DateTime, Utc};
 
 use super::day_ranges::follow_the_clock;
 use crate::broker::core_rows::{column, one_row};
-pub(crate) use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
+
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::HistoryError;
 
@@ -82,7 +82,7 @@ pub enum ClockError {
     },
     /// The row of the answer did not read.
     #[error("the answer of the clock statement did not read: {0}")]
-    Answer(crate::broker::core_rows::RowDecodeError),
+    Answer(crate::db::row_decode::RowDecodeError),
 }
 
 /// The database clock of a test runtime.

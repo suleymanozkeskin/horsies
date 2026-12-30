@@ -9,9 +9,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::repeat::PageCursorText;
 use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::catalog::InvalidCallCode;
+use crate::core::id_texts::PageCursorText;
 use crate::operations::reads::paging::{
     cursor_at, history_cursor_at, history_position_of, page_of, position_of, ListKind, PageAsked,
 };

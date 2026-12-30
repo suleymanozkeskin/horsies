@@ -25,9 +25,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::terminalization::{EndBatchOptions, TerminalizationError};
 use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

@@ -12,22 +12,22 @@
 )]
 
 use crate::broker::connected::CallerInstallation;
+use crate::broker::connected::Connected;
 use crate::broker::installation::{
     read_installation_on, reset_installation_on, InstallationId, InstallationReset,
     RecordedInstallation,
 };
 use crate::broker::outbox::{test_definition_of, RunDefinition};
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
-use crate::client::{Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::rerun::{
-    CallerResult, CallerStatement, CallerTransaction, RerunKey, SqlStateOf,
-};
+use crate::core::declarations::WorkflowForm;
+use crate::core::fault_seam::FaultSeam;
+use crate::core::sql_state::SqlStateOf;
 use crate::core::SendOnce;
+use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction, RerunKey};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::signals::{SignalOrStartWorkflowInCaller, SignalWorkflowInCaller};
 use crate::operations::caller::task_send::SendTaskInCaller;
@@ -86,7 +86,7 @@ fn signal(h: &GraphTestHarness) -> SignalWorkflowInCaller {
             workflow_run_id: mint_workflow_id().expect("a run id"),
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             DURABLE.to_owned(),
         ),
         signal_name: "approval".to_owned(),

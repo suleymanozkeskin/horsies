@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::broker::ops::worker_facts as ops;
+use crate::broker::worker_state as stored;
 use crate::core::task::ExecutionMode;
-use crate::worker::worker_state as stored;
 
 use super::time_text::utc;
 use super::worker_configuration::WorkerStartView;

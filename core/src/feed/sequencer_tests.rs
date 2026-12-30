@@ -5,7 +5,6 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::packed::FeedEventKind;
 use super::sequencer::{
     sequence_once, sequence_until_idle, IdleStop, SequenceBatch, SequencerAnswer,
     SequencerAnswerOutsideCatalog, SequencerError, SequencerOutcome,
@@ -14,8 +13,9 @@ use super::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, sequenced_groups, write_group,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::core::history::ddl::runtime_names::feed_leaf_name;
 use crate::db::KEPT_SESSION_SETUP_SQL;
+use crate::events::feed_codes::FeedEventKind;
+use crate::history::ddl::runtime_names::feed_leaf_name;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::queue_plans::PLANNERS;
 
@@ -314,8 +314,8 @@ async fn sequencing_until_idle_counts_the_moved_groups_and_stops_when_nothing_is
 
 #[tokio::test]
 async fn the_install_writes_the_counter_row_so_a_group_before_any_registration_is_sequenced() {
-    use crate::broker::client_family::ClientFamily;
     use crate::broker::migrations::{install_schema_on, InstallLockPlan};
+    use crate::core::client_family::ClientFamily;
     use crate::test_support::TestDatabase;
 
     let database = TestDatabase::create_empty().await;

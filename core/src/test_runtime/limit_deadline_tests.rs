@@ -21,12 +21,12 @@ use super::tests::{
     app_call, definitions, idle, runtime_with, start_args, workflow_state, TASK_FLOW,
 };
 use super::*;
-use crate::broker::registries::{
-    PlaceReuseStart, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
-};
 use crate::catalog::WorkflowRunState;
 use crate::check::{
     DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
+};
+use crate::core::declarations::{
+    PlaceReuseStart, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
 };
 use crate::operations::wire::families::sends::test_support::run_of;
 use crate::operations::wire::test_support::answered;

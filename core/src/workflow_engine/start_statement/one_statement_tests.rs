@@ -22,14 +22,14 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::{core_pool_for_test_url, transaction_mode_core_pool_for_test_url};
-use crate::broker::registries::{
+use crate::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm, WorkflowRunDeadline,
 };
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::SendOnce;
 use crate::db::statement_sites::{SiteWatch, WatchWork};
 use crate::db::CorePool;
+use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::sql::TestPool;

@@ -10,18 +10,18 @@ use super::child_exit::ChildExitShare;
 use crate::broker::claims::ClaimedAttempt;
 use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::ExitFacts;
+use crate::core::logged_step::LoggedStep;
+use crate::core::task::retry::StoredOptions;
+use crate::core::trace_carrier::StoredTraceId;
 use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
 };
-use crate::telemetry::logged_step::LoggedStep;
-use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ReportedResult, RunEnd, TaskInputText,
     TaskTimeoutMicros,
 };
-use crate::worker::retry::StoredOptions;
 
 /// Where a failed attempt's retry should be placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,11 +35,11 @@ pub enum RetryPlacement {
 /// The execution mode of a task row: the mode that the claim reads, the
 /// budget that claims it and the kind of child that runs it. It is the one
 /// execution mode type of the core, so a claimed row needs no conversion.
-pub use crate::core::task::ExecutionMode;
+use crate::core::task::ExecutionMode;
 
 /// Whether a task is a node of a workflow: one type with the frames. A
 /// workflow task owes phase 2 after its terminal write.
-pub use crate::worker::executor::protocol::RunWorkflow;
+use crate::worker::executor::protocol::RunWorkflow;
 
 /// The retry facts of a claimed row. They cannot change inside one claim
 /// generation: only the two retry writers change `retry_count`, and both end

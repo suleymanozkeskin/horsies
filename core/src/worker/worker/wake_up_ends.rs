@@ -39,20 +39,22 @@ use crate::broker::claims::ClaimedWakeUp;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::core::length::whole_micros;
+use crate::durable::wake_up::{
+    begin_wake_up, keep_wake_up_for_fresh_confirmation, read_recorded_steps,
+    record_wake_up_crash_or_quarantine, release_unreached_confirmation, yield_wake_up,
+    BeginWakeUpOutcome, BeginWakeUpRequest, EngineStopCause, FreshConfirmationOutcome,
+    FreshConfirmationRequest, RecordedSteps, WakeUpCrashRecordRequest, WakeUpFailureKind,
+    WakeUpRecordKey, YieldWakeUpRequest,
+};
 use crate::events::RunTrace;
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::probation::{WakeUpProbationRouting, WakeUpProbationVerdict};
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, keep_wake_up_for_fresh_confirmation, read_recorded_steps,
-    record_wake_up_crash_or_quarantine, release_unreached_confirmation, release_wake_up_unhosted,
-    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, EngineStopCause,
-    FreshConfirmationOutcome, FreshConfirmationRequest, RecordedSteps, StepsRecorded,
-    WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind, WakeUpRecordKey,
-    WakeUpReleaseOutcome, YieldWakeUpRequest,
+use crate::worker::telemetry::WorkerTelemetry;
+use crate::workflow_engine::unbegun_wake_up::{
+    release_wake_up_unhosted, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
 
 /// What the begin of a kept wake-up gave.
@@ -483,7 +485,7 @@ impl WorkerCoordinator {
             );
         };
         let max_steps_per_segment = match wake_up.form {
-            crate::broker::registries::WorkflowForm::DurableFunction => Some(
+            crate::core::declarations::WorkflowForm::DurableFunction => Some(
                 *self
                     .segment_limits
                     .get(&(wake_up.workflow_name.clone(), wake_up.workflow_version))
@@ -495,7 +497,7 @@ impl WorkerCoordinator {
                     )
                     }),
             ),
-            crate::broker::registries::WorkflowForm::Graph => None,
+            crate::core::declarations::WorkflowForm::Graph => None,
         };
         WakeUpFrame {
             workflow_run_id: wake_up.workflow_run_id,

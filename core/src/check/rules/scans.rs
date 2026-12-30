@@ -14,12 +14,13 @@
 
 use super::found::Found;
 use super::DefinitionsUnderCheck;
-use crate::broker::registries::{ExecutionMode, WaitTarget};
-use crate::check::declared::{DeclaredTask, DeclaredWorkflowVersion};
 use crate::check::{
     BodyKind, CheckProblemCode, DurableBodyScan, ProblemLocation, ScannedCall, WakeUpTimeLimit,
     CHECK_INPUT_LIST_MAXIMUM,
 };
+use crate::check_words::declared::{DeclaredTask, DeclaredWorkflowVersion};
+use crate::core::declarations::WaitTarget;
+use crate::core::task::execution::ExecutionMode;
 
 /// Why a body does not fit the execution mode of its definition, or none when
 /// it fits. Pure.

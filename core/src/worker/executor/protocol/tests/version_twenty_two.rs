@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::version_three::handler_init;
 use super::*;
-use crate::client::SendsAndStarts;
+use crate::client_settings::app_settings::SendsAndStarts;
 
 /// The bytes of an init frame with `setting`, and the frame.
 fn init_with(setting: SendsAndStarts) -> (Vec<u8>, ParentFrame) {

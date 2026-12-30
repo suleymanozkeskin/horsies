@@ -30,11 +30,11 @@ use crate::operations::wire::operation::{
 use crate::refusal::{CallField, SubjectTarget};
 use serde_json::Value;
 
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::RawBytes;
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::RawBytes;
+use crate::wire::shape::{WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 crate::wire_family!(Repeat);

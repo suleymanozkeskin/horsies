@@ -24,7 +24,7 @@ use crate::core::config::{
     AppConfig, ClusterCapSetting, CustomQueueConfig, PayloadPolicy, QueueMode, RecoveryConfig,
     RetentionConfig,
 };
-use crate::core::history::periods::RetentionDays;
+use crate::core::periods::RetentionDays;
 use crate::worker_manifest as wire;
 
 /// Nanoseconds in a microsecond.

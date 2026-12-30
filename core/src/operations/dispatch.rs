@@ -14,8 +14,10 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::catalog::{CodeEnum, DeployCode, TransientCode};
-use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
+use crate::core::crash_points::CrashPoint;
+use crate::core::fault_seam::{AnyAnswer, CrashOr, FaultSeam, LostReplyArm};
 use crate::operations::operation::Tried;
 use crate::operations::repair::beside_earlier_call;
 use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
@@ -24,7 +26,6 @@ use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     PerennialDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
 };
-use crate::test_runtime::CrashPoint;
 
 /// How the apply of an operation ended, before the shared steps judge it.
 #[derive(Debug)]

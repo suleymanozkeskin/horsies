@@ -2,7 +2,7 @@
 //!
 //! A run has one count of failed wake-ups, `wake_up_crash_count` of its row. A refused begin
 //! raises it as a begun wake-up does that ends because the database refused a statement
-//! ([`crate::workflow_engine::engine_failure`]). The wake-up never began, so it has no
+//! ([`crate::durable::engine_failure`]). The wake-up never began, so it has no
 //! wake-up record, and the run keeps its route. At the crash limit the run is quarantined
 //! with the refusal in place of the count.
 
@@ -21,11 +21,12 @@ use crate::broker::claims::ClaimedWakeUp;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::workflow_engine::quarantine::{
-    quarantine_unbegun_run_in, QuarantineDetail, QuarantineWrite, WakeUpFence,
+    quarantine_unbegun_run_in, QuarantineDetail, QuarantineWrite,
 };
-use crate::workflow_engine::wake_up::give_back_unbegun_wake_up_in;
+use crate::workflow_engine::unbegun_wake_up::give_back_unbegun_wake_up_in;
 
 static COUNT_REFUSED_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_count_refused_begin",

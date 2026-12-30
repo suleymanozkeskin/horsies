@@ -52,12 +52,13 @@ use crate::broker::process_listener::{
     ListenProbeFailure, ProcessListener, SESSION_CAPABILITY_TIMEOUT,
 };
 use crate::core::config::app_databases::{AppDatabaseName, RelayWake, SeparateAppDatabase};
+use crate::core::config::socket::SocketSettings;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::{
-    ConnectPurpose, CorePool, ListenerLink, MaskedUrl, PayloadFilter, SocketSettings,
-    StatementFailure, WakeEvent, WakeSubscription,
+    ConnectPurpose, CorePool, ListenerLink, MaskedUrl, PayloadFilter, StatementFailure, WakeEvent,
+    WakeSubscription,
 };
 use crate::worker::backoff::{doubled_wait, jittered_wait, StartRetrySchedule};
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::reconnect_flush::JitterFraction;
 
 /// The longest a listening relay (of a separate app database, or of the held

@@ -17,23 +17,25 @@
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, RETENTION_PERIOD_MAXIMUM};
+use crate::broker::registries::REGISTRY_NAME_MAX_BYTES;
 use crate::catalog::InvalidCallCode;
+use crate::core::codec::JsonText;
+use crate::core::declarations::RETENTION_PERIOD_MAXIMUM;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
-pub use crate::core::history::enqueue::{DeclaredRunLimitBinding, TaskSendDeadline, TaskSendDue};
-use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+use crate::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{
+use crate::core::trace_carrier::log_carrier_above_bound;
+pub use crate::history::enqueue::{DeclaredRunLimitBinding, TaskSendDeadline, TaskSendDue};
+use crate::refusal::RegisteredName;
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{
     KeyTextWire, RawBytes, SmallInt, Span, Text, UserJson, UserJsonRefused,
 };
-use crate::operations::wire::shape::{
+use crate::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::RegisteredName;
-use crate::telemetry::trace_carrier::log_carrier_above_bound;
-use crate::values::{JsonText, STORED_VALUE_MAXIMUM};
+use crate::wire::write::{WireOut, WriteWire};
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
 /// The member that names the variant of a tagged union.

@@ -18,13 +18,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use super::claimed::QueueNames;
-use super::{AppDefinitions, WakeUpPolicyRefused};
+use super::WakeUpPolicyRefused;
+use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::claims::WakeUpClaimRouteInput;
-use crate::broker::registries::{RegisteredIds, SegmentStepLimit};
+use crate::broker::registries::RegisteredIds;
 use crate::core::config::recovery::RecoveryConfig;
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::SegmentStepLimit;
+use crate::durable::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
-use crate::worker::executor::slots::route::ClaimPlan;
-use crate::workflow_engine::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 
 /// The wake-up policy of a worker of `definitions` with the recovery
 /// settings `recovery`: none when the definitions hold no workflow version.

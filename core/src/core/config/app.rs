@@ -20,7 +20,7 @@ use crate::core::defaults::{
     DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS, MAX_CLAIM_RENEW_AGE_MICROS,
 };
 use crate::core::error::PerennialError;
-use crate::core::history::identity::key_horizon::KeyHorizon;
+use crate::core::keys::key_horizon::KeyHorizon;
 
 /// Application configuration.
 ///
@@ -2210,7 +2210,7 @@ EXTRA
                 .contains("idempotency_key_horizon_micros"),
             "{missing}"
         );
-        let above_max = (crate::KEY_HORIZON_MAX_MICROS + 1).to_string();
+        let above_max = (crate::core::keys::key_horizon::KEY_HORIZON_MAX_MICROS + 1).to_string();
         for refused in ["0", above_max.as_str()] {
             let text = format!(
                 r#"{{"idempotency_key_horizon_micros": {refused}, "database": {{"database_url": "postgresql://localhost/db"}}}}"#

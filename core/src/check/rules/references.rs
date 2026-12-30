@@ -17,16 +17,17 @@ use super::found::{repeated, Found};
 use super::names::name_is_in_bounds;
 use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
-use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::{
-    ExecutionMode, RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm,
-    REGISTRY_NAME_MAX_BYTES, RESERVED_END_REQUEST_SIGNAL,
-};
-use crate::check::declared::{
+use crate::broker::registries::REGISTRY_NAME_MAX_BYTES;
+use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
+use crate::check_words::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
     DeclaredVersionBody, DeclaredWorkflowVersion,
 };
-use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
+use crate::core::client_family::ClientFamily;
+use crate::core::declarations::{
+    RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
+};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::fn_trait::RegisteredTask;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, WorkflowCodeKey};

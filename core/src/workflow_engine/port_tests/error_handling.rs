@@ -11,22 +11,23 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
 };
 use crate::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use crate::core::id_texts::QuarantineId;
+use crate::durable::graph_steps::GraphWakeUpOutcome;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     retrying_task_options, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
 };
-use crate::workflow_engine::steps::GraphWakeUpOutcome;
 
 #[tokio::test]
 async fn raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cleanly() {
@@ -630,7 +631,7 @@ mod lost_and_failed_steps {
     /// not met fails with the code `END_JOIN_NOT_MET` and carries, in its
     /// detail, the error code of the first failed step in node order.
     fn primary_error_code_of(detail: &crate::broker::workflow_reads::WorkflowRunDetail) -> String {
-        use crate::core::history::reads::DecodedValue;
+        use crate::history::reads::DecodedValue;
 
         let failure = detail
             .failure
@@ -795,12 +796,12 @@ mod lost_and_failed_steps {
 
 mod unregistered_targets {
     use crate::catalog::QuarantineReason;
+    use crate::durable::graph_steps::GraphWakeUpOutcome;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
         GraphTaskNodeSpec,
     };
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
-    use crate::workflow_engine::steps::GraphWakeUpOutcome;
 
     /// The reason that the first wake-up of a run of `node` quarantines the
     /// run with.

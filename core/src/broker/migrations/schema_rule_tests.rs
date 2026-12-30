@@ -341,9 +341,9 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
 
 fn minimal_worker_registration_request() -> crate::broker::registries::RegistrationRequest {
     use crate::broker::registries::{
-        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-        TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+        RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
+    use crate::core::declarations::ClusterSettingsDeclaration;
     RegistrationRequest {
         worker: WorkerIdentity {
             hostname: "race-host".to_owned(),
@@ -372,7 +372,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
     }
 }
 

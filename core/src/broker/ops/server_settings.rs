@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::check::WakeUpTimeLimit;
+use crate::check_words::inputs::WakeUpTimeLimit;
 use crate::db::{CorePool, SessionSetup, TypedStatement};
 
 /// The isolation level, the bound of an idle transaction and the limit of a statement are `reset_val`, the value of a

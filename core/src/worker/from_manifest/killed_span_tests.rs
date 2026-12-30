@@ -10,9 +10,10 @@ use tokio::time::Instant;
 
 use super::serve::{offer_killed_span, offer_lost_span};
 use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::bounded_values::BoundedText;
 use crate::core::task::ExecutionMode;
 use crate::worker::executor::handler_child::{span_link, WorkerEndedSpans};
-use crate::worker::executor::protocol::{BoundedText, ProcessId};
+use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::scripted::claimed_task_for_tests;
 use crate::worker::executor::slots::{ChildPlacement, ExitDecision, Placed, RetryPlacement};

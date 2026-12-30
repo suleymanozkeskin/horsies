@@ -13,8 +13,9 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
+use crate::core::operation_form::sealed;
 use crate::operations::reads::answers::EndHooksAnswer;
 use crate::operations::reads::context::{
     invalid_call, read_contract_broken, read_failure, until_closed, ReadContext,
@@ -25,9 +26,7 @@ use crate::operations::reads::target::{
     locate_workflow_of_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
 use crate::operations::wire::families::reads::StepAddress;
-use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
+use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::refusal::{
     CallField, Failure, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
 };
@@ -118,7 +117,7 @@ async fn read_hooks(
     }
 }
 
-impl sealed::Sealed for ReadRunEndHooks {}
+impl crate::core::operation_form::sealed::Sealed for ReadRunEndHooks {}
 
 impl CoreOperation for ReadRunEndHooks {
     const CALL: CallName = CallName::EndHooks;
@@ -148,7 +147,7 @@ impl CoreOperation for ReadRunEndHooks {
     }
 }
 
-impl sealed::Sealed for ReadStepEndHooks {}
+impl crate::core::operation_form::sealed::Sealed for ReadStepEndHooks {}
 
 impl CoreOperation for ReadStepEndHooks {
     const CALL: CallName = CallName::EndHooks;

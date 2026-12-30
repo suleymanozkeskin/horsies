@@ -19,6 +19,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
 use crate::broker::outbox::{
@@ -27,19 +29,19 @@ use crate::broker::outbox::{
     CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError, OutcomeUnknowableReason,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::TransientCode;
-use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::history::rerun::{
-    CallerResult, CallerStatement, CallerTransaction, CallerWorkflowRerunOutcome, RerunKey,
-    SqlStateCode, SqlStateOf,
-};
+use crate::core::fault_seam::FaultSeam;
+use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 use crate::core::task::SendOnce;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::history::rerun::caller::OwnTransaction;
+use crate::history::rerun::{
+    CallerResult, CallerStatement, CallerTransaction, CallerWorkflowRerunOutcome, RerunKey,
+};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
@@ -710,7 +712,7 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
     let on = connected(&h).await;
     let mut prepared = prepared_start(&h, "{\"skew\":1}");
     let long_ago = chrono::Utc::now() - chrono::TimeDelta::hours(2);
-    let mut generator = crate::core::history::identity::uuid7::MonotonicUuid7Generator::new(
+    let mut generator = crate::history::identity::uuid7::MonotonicUuid7Generator::new(
         move || long_ago.timestamp_millis(),
         || 42,
     );

@@ -16,8 +16,9 @@ use crate::broker::workflow_history::{
 };
 use crate::broker::workflow_reads::WorkflowReadOutcome;
 use crate::catalog::{EndingTaskPolicy, WorkflowEventKind};
-use crate::workflow_engine::durable::DurableTurnOutcome;
-use crate::workflow_engine::lifecycle::{CommandAnswer, QuarantineId, WorkflowRunCommandAction};
+use crate::core::id_texts::QuarantineId;
+use crate::durable::DurableTurnOutcome;
+use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{request_end, send_signal, SignalDedup, SignalSendAnswer};
 

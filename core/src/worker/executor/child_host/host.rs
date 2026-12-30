@@ -16,12 +16,9 @@ use super::event_loop::{EventLoopWatch, HostLoopWatched};
 use super::handler_host::boot_and_serve_handlers;
 use super::handlers::HandlerChildApp;
 use super::host_core::HostCoreWatch;
-use super::link::{
-    read_frame, start_control_thread, write_frame, FrameWriter, LeaseIntake, ReadEnd,
-};
+use super::link::{read_frame, start_control_thread, write_frame, LeaseIntake, ReadEnd};
 use super::panic::{install_panic_hook, CatchPanic};
 use super::relay::{ChildRelay, ReplyIntake};
-use super::role::mark_process_runs_task_bodies;
 use super::rss::read_rss;
 use super::run::{ClaimHolder, HostContext};
 use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
@@ -30,12 +27,19 @@ use super::seats::{
     SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
-use crate::client::{AttemptAppFacts, IdClock};
-use crate::core::config::{PostgresConfig, SessionDatabase};
-use crate::db::KeptOpen;
-pub use crate::host::child_start::{
+use crate::client_calls::attempt::AttemptAppFacts;
+use crate::client_calls::process_role::mark_process_runs_task_bodies;
+use crate::core::boot_failure::ShortageErrno;
+use crate::core::child_command::ChildCommand;
+use crate::core::child_start::{AsyncSeats, MemoryLimit, ThreadSeats};
+use crate::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
+use crate::core::config::{PostgresConfig, SessionDatabase};
+use crate::core::fault_seam::IdClock;
+use crate::core::served_app::{served_app_refusal, ServedApp};
+use crate::db::KeptOpen;
+use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 use crate::host::AppCode;
 use crate::manifest::PoolRecycle;
 use crate::operations::wire::operation::BuildFacts;
@@ -44,17 +48,15 @@ use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
 };
-use crate::telemetry::otlp::OtlpTraceError;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, AsyncSeats, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
+    decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
     ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,
-    InitFrame, IsolatedChild, MemoryLimit, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
-    ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, ShortageErrno,
-    StartHookLimit, ThreadSeats,
+    InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
+    ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, StartHookLimit,
 };
-use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
-use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
-use crate::worker::served_app::{served_app_refusal, ServedApp};
+use crate::worker::executor::supervisor::MailboxBound;
+use crate::worker::otlp::OtlpTraceError;
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
@@ -1211,16 +1213,16 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
 mod tests {
     use super::*;
     use crate::broker::core_rows::StatementLog;
+    use crate::core::child_start::{AsyncSeats, ThreadSeats};
     use crate::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
         TcpUserTimeoutMicros,
     };
-    use crate::db::{Keepalives, SocketSettings, TcpUserTimeout};
+    use crate::core::config::socket::{Keepalives, SocketSettings, TcpUserTimeout};
+    use crate::durable::StepPool;
     use crate::worker::executor::protocol::{
-        AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
-        ThreadSeats,
+        DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
     };
-    use crate::workflow_engine::durable::StepPool;
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
     const SESSION_URL: &str = "postgresql://user:secret@direct:5432/db";
@@ -1885,7 +1887,7 @@ mod tests {
             )
             .expect("1 MiB is a stored value limit"),
             child_kind,
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: WorkerEndedSpans::NoSpans,
             served_app: ServedApp::NoClient,
@@ -1981,7 +1983,7 @@ mod tests {
         assert_eq!(pool_sizes_of(shared_thread), (2, 1));
         assert_eq!(pool_sizes_of(isolated), (1, 0));
         let counted = crate::worker::connection_fit::ModePools {
-            mode: crate::broker::registries::ExecutionMode::SharedAsync,
+            mode: crate::core::task::execution::ExecutionMode::SharedAsync,
             children: 1,
             draining_children: 0,
             per_child: 5,
@@ -2098,10 +2100,11 @@ mod tests {
 
     use std::io::{Read, Write};
 
+    use crate::operations::wire::frame_bounds::MAX_META_BYTES;
     use crate::test_support::LogCapture;
     use crate::worker::executor::protocol::{
-        decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, MAX_META_BYTES,
-        PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
+        decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, PROTOCOL_MISMATCH_EXIT_CODE,
+        PROTOCOL_VERSION,
     };
 
     /// A frame of `meta` and `body`, with its header.

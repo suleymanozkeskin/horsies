@@ -96,12 +96,12 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
+    use crate::core::child_start::{MemoryLimit, ThreadSeats};
     use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
     use crate::db::KeptOpen;
     use crate::worker::executor::protocol::{
         ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-        DatabaseUrl as InitUrl, IsolatedChild, MemoryLimit, PoolMaxSize, PoolMinSize,
-        SharedThreadChild, ThreadSeats,
+        DatabaseUrl as InitUrl, IsolatedChild, PoolMaxSize, PoolMinSize, SharedThreadChild,
     };
 
     fn init(child_kind: ChildKind, database: Option<ChildDatabaseInit>) -> InitFrame {
@@ -115,11 +115,11 @@ mod tests {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
             child_kind,
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         }
     }
 

@@ -16,7 +16,7 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{
     LOCK_NS_APP_OUTBOX_CALL, LOCK_NS_ID_RANGE, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 
 const SEED_PERIOD_RANGE_SQL: &str = r#"

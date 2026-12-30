@@ -19,30 +19,31 @@ use uuid::Uuid;
 use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::declarations::WorkflowForm;
 use crate::core::task::send_types::SendOnce;
 use crate::db::{CheckoutClass, CorePool};
-use crate::workflow_engine::durable::{
+use crate::durable::graph_steps::execute_graph_wake_up;
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };
+use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     prepare_signal_or_start, request_end, signal_or_start, EndRequestAnswer, EndRequestCommand,
-    EndRequestError, EndRequestIssuer, SignalDedup, SignalMatchKey, SignalOrStartAnswer,
-    SignalOrStartError, SignalOrStartRequest, SignalSendAnswer, SignalSendError, SignalSender,
+    EndRequestError, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,
+    SignalOrStartRequest, SignalSendAnswer, SignalSendError, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
-use crate::workflow_engine::steps::execute_graph_wake_up;
 
 /// A durable function that starts one child run.
 const PARENT: &str = "dur.reply_parent";
@@ -299,7 +300,7 @@ async fn a_slice_whose_commit_never_reaches_the_server_writes_neither_the_comple
     assert!(
         matches!(
             again,
-            crate::workflow_engine::steps::GraphWakeUpOutcome::Completed { .. }
+            crate::durable::graph_steps::GraphWakeUpOutcome::Completed { .. }
         ),
         "got {again:?}"
     );
@@ -388,10 +389,10 @@ fn end_command(h: &GraphTestHarness, run: Uuid) -> EndRequestCommand {
 /// Waits for the first of a signal and the time bound: the run is open.
 fn waits_open(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let members = [crate::workflow_engine::durable::waits::WaitMember::Signal(
-            crate::workflow_engine::durable::waits::SignalArrival::EndRequest,
+        let members = [crate::durable::waits::WaitMember::Signal(
+            crate::durable::waits::SignalArrival::EndRequest,
         )];
-        let until = crate::workflow_engine::durable::waits::WaitUntil::Bound(
+        let until = crate::durable::waits::WaitUntil::Bound(
             crate::workflow_engine::graph_runtime::GraphTimerTarget::after_duration(WAIT_BOUND),
         );
         ctx.wait_first(&members, until).await?;

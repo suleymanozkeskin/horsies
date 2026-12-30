@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, first_row, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, first_row, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::DeferredRunEntry;
@@ -27,6 +27,7 @@ use crate::broker::workflow_reads::{
     WorkflowRunLocation,
 };
 use crate::catalog::{RunEndKind, WorkflowRunState};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 

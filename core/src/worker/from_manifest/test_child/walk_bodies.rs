@@ -28,6 +28,8 @@ use crate::catalog::BuiltInCode;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask};
+use crate::durable::DurableStepOutcome;
+use crate::host::running_body::run_work::run_cancel_signal;
 use crate::host::{
     DatabaseStepCall, DatabaseStepConfig, DurableBody, DurableBodyError, DurableBodyFuture,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableSleepRequest,
@@ -35,8 +37,6 @@ use crate::host::{
     RecordedStart, TaskRunLocation, TaskSendItem, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil, WorkflowCode, WorkflowRunCommandAction, WorkflowStartItem,
 };
-use crate::worker::executor::child_host::run_cancel_signal;
-use crate::workflow_engine::durable::DurableStepOutcome;
 
 /// The durable function that makes one call of each kind and returns
 /// [`FLOW_OUTPUT`]: recorded values, a published value, an inline step, a

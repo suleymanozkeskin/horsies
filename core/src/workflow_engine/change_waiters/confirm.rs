@@ -276,12 +276,13 @@ fn confirmed_target_of(
 mod tests {
     use super::*;
     use crate::broker::claims::{
-        claim_attempts, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, SkippedTaskNameIds,
+        claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
     };
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::broker::registries::ExecutionMode;
     use crate::broker::workflow_reads::WorkflowRunLocation;
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::config::bounded::ClaimLimit;
+    use crate::core::task::execution::ExecutionMode;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::workflow_engine::change_waiters::TaskRunLocation;
 

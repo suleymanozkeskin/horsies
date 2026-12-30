@@ -20,12 +20,12 @@
 
 use std::sync::Arc;
 
-use crate::broker::registries::WorkflowForm;
+use crate::core::declarations::AppCodec;
+use crate::core::declarations::WorkflowForm;
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, DurableBody, WorkflowCodeKey};
 use crate::refusal::RegisteredName;
-use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::graph_runtime::GraphBuilder;
 
 /// The code that a wake-up of one workflow version runs.
@@ -99,9 +99,9 @@ pub(super) fn engine_codec_of(code: &AppCode) -> Arc<dyn ValueCodec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::child_start::ChildStartHook;
+    use crate::durable::DurableBodyResult;
     use crate::host::{AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode};
-    use crate::worker::executor::child_host::ChildStartHook;
-    use crate::workflow_engine::durable::DurableBodyResult;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphBuildContext, GraphBuildUserError,
     };

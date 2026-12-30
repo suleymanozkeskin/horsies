@@ -41,9 +41,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, column, query_in, roll_back, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -54,13 +52,14 @@ use crate::broker::terminalization::{
 };
 use crate::catalog::{AttemptEndedBy, RunEndKind};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::info::TaskRunOrigin;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::lifecycle::{
     insert_command_record_in, probe_command_id_in, CommandIssuer, CommandProbe, CommandRecord,
     CommandRecordKey, OperatorCommandKind, OtherCommand, StoredAnswer,
@@ -856,7 +855,7 @@ async fn probe_ended_outcome(
 #[cfg(test)]
 pub(crate) mod test_cancels {
     use super::*;
-    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::history::identity::uuid7::mint_task_id;
 
     /// A cancel of `task_run_id` with a fresh client command id: an
     /// operator's, or a task run's for `CancelTaskRunCause::ByRun`.

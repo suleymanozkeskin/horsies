@@ -18,6 +18,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::kit::{bounded_text, count, cut_text, raise_unwritable, SignedNumber, UnsignedCount};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::installation::InstallationId;
 use crate::broker::ops::child_exits::{WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMUM};
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthReport, HealthStatus};
@@ -27,32 +29,29 @@ use crate::broker::ops::worker_facts::{
     ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerEntry, WorkerFacts,
     WorkerFactsRead, WorkerStateOfRow, WORKER_FACTS_MAXIMUM,
 };
-use crate::broker::repeat::WorkerIdText;
+use crate::broker::worker_state::{
+    AppDatabaseWithoutListen, ChildDrainClock, ChildState, HandlerChildSnapshotState,
+    TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
+};
 use crate::catalog::ChildProcessExitKind;
-use crate::client::{Connected, ConnectedScope};
 use crate::core::config::app_databases::{APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES};
 use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP,
     QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID, WORKER_SNAPSHOT_QUEUES_MAXIMUM,
 };
+use crate::core::id_texts::WorkerIdText;
 use crate::core::lifecycle::attempt::ExitFacts;
-use crate::feed::refusal_codes::{
+use crate::events::held_call_codes::{
     code_text, refusal_of_text, HeldCallRefusalKind, DEPLOY_CODES, INVALID_CALL_CODES, REASON_CODES,
 };
 use crate::operations::wire::families::sends::answers::{int2_of, int4_of, u32_of};
 use crate::operations::wire::families::sends::values::member;
-use crate::operations::wire::read::{
-    read_answer_member, ReadFailure, ReadWire, Reader, ShapeCause,
-};
-use crate::operations::wire::scalars::{Decimal, Int, Items, Span, Text};
-use crate::operations::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::shared::count_of_text;
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::worker::worker_state::{
-    AppDatabaseWithoutListen, ChildDrainClock, ChildState, HandlerChildSnapshotState,
-    TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
-};
+use crate::wire::read::{read_answer_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Decimal, Int, Items, Span, Text};
+use crate::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::{catalog_choice, closed_choice, wire_answer_rw, wire_union_rw};
 
 /// The checks of a health report: one of each [`HealthCheckName`].
@@ -402,8 +401,8 @@ wire_answer_rw!(HealthReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operations::wire::shape::WireShape;
-    use crate::operations::wire::write::{WireOut, WriteWire};
+    use crate::wire::shape::WireShape;
+    use crate::wire::write::{WireOut, WriteWire};
 
     /// Health names the two drain states apart: a closed child with healthy
     /// occupants is `CLOSING` (no drain clock), and a stuck child is

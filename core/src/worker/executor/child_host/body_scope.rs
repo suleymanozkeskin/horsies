@@ -34,12 +34,12 @@ use uuid::Uuid;
 use super::run::{RunFacts, RunLog};
 use super::run_work::CancelCause;
 use crate::core::task::error::TaskErrorCode;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::events::{AttemptNumber, RunTrace};
-use crate::telemetry::otlp::{OtlpBodySpans, OtlpTraceError};
-pub use crate::worker::executor::protocol::RunWorkflow;
+use crate::worker::executor::protocol::RunWorkflow;
+use crate::worker::otlp::{OtlpBodySpans, OtlpTraceError};
 use crate::worker_manifest::WorkerEndedSpans;
-use crate::ExecutionMode;
 
 /// What the host does around each task body of a child.
 #[derive(Clone)]

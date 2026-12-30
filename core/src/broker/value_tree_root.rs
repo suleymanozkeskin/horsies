@@ -22,9 +22,10 @@ use crate::broker::claims::{
     is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{read_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::value_codec::{value_tree_root, CodecRoot};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, PooledConnection, WorkDeadline};
 
 /// The name of the statement that reads the tree facts of a task run.
@@ -329,7 +330,7 @@ pub(crate) async fn owner_root_of_facts_on(
     log: StatementLog,
     task_run_id: Uuid,
     retention_class_id: i16,
-    meta: crate::broker::claims::RetentionClassMeta,
+    meta: crate::db::retention_class_cache::RetentionClassMeta,
     facts: TaskRunTreeFacts,
     deadline: WorkDeadline,
 ) -> Result<CodecRoot, BrokerError> {

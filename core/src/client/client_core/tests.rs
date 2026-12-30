@@ -14,24 +14,26 @@ use futures::FutureExt;
 
 use super::*;
 use crate::broker::migrations::install_lock_key;
-use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
     LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
+use crate::core::child_start::ChildStartHook;
 use crate::core::config::app_databases::AppDatabases;
-use crate::core::history::rerun::caller::OwedAtCommit;
-use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, SqlStateOf};
+use crate::core::declarations::ClusterSettingsDeclaration;
+use crate::core::declarations::{AppCodec, AppDefinitions};
+use crate::core::operation_form::sealed;
+use crate::core::sql_state::SqlStateOf;
 use crate::core::PostgresConfig;
+use crate::history::rerun::caller::OwedAtCommit;
+use crate::history::rerun::{CallerCommit, CallerResult, CallerStatement};
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
-use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
+use crate::operations::{CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 
 /// The refusals that the test operations may answer: the refusals of a
 /// connect, and the refusal of turned-off sends and starts.
@@ -65,7 +67,7 @@ pub(crate) fn empty_definitions() -> AppDefinitions {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -224,7 +226,7 @@ macro_rules! probe_operation {
         #[derive(Clone)]
         struct $name;
 
-        impl sealed::Sealed for $name {}
+        impl crate::core::operation_form::sealed::Sealed for $name {}
 
         impl CoreOperation for $name {
             const CALL: CallName = $call;
@@ -260,7 +262,7 @@ probe_operation!(ProbeRerun, CallName::Rerun);
 #[derive(Clone)]
 struct ProbeStatement;
 
-impl sealed::Sealed for ProbeStatement {}
+impl crate::core::operation_form::sealed::Sealed for ProbeStatement {}
 
 impl CoreOperation for ProbeStatement {
     const CALL: CallName = CallName::Wait;
@@ -293,7 +295,7 @@ macro_rules! probe_caller_operation {
         /// A call in the caller's transaction that answers nothing.
         struct $name;
 
-        impl sealed::Sealed for $name {}
+        impl crate::core::operation_form::sealed::Sealed for $name {}
 
         impl CallerOperation for $name {
             const CALL: CallName = $call;
@@ -351,7 +353,7 @@ impl CallerTransaction for NoStatements {
 #[derive(Clone)]
 struct WaitsForClose;
 
-impl sealed::Sealed for WaitsForClose {}
+impl crate::core::operation_form::sealed::Sealed for WaitsForClose {}
 
 impl CoreOperation for WaitsForClose {
     const CALL: CallName = CallName::Wait;
@@ -383,7 +385,7 @@ struct SlowWrite {
     ended: Arc<AtomicBool>,
 }
 
-impl sealed::Sealed for SlowWrite {}
+impl crate::core::operation_form::sealed::Sealed for SlowWrite {}
 
 impl CoreOperation for SlowWrite {
     const CALL: CallName = CallName::Send;
@@ -771,7 +773,7 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
         .await
         .expect("inside the interval the app makes no read and goes on");
 
-    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    connected_of(&client).age_schema_check(crate::broker::connected::SCHEMA_CHECK_INTERVAL);
     let refused = client
         .run(ProbeWait, CallForm::Async)
         .await
@@ -817,7 +819,7 @@ async fn client_of_one_connection_with_a_due_check(url: &str) -> ClientCore {
         .run(ProbeWait, CallForm::Async)
         .await
         .expect("the client connects");
-    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    connected_of(&client).age_schema_check(crate::broker::connected::SCHEMA_CHECK_INTERVAL);
     client
 }
 
@@ -868,7 +870,7 @@ async fn a_replay_test_with_a_due_schema_read_waits_one_time_for_a_connection() 
     let database = TestDatabase::create().await;
     let client = client_of_one_connection_with_a_due_check(database.url()).await;
     let held = only_connection_of(&client).await;
-    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+    let operation = crate::live_check::replay_test::ReplayTest::new(
         Arc::new(app_code()),
         Arc::new(empty_definitions()),
         10,
@@ -912,7 +914,7 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
         .await
         .expect("record a compatible version after the connect");
 
-    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    connected_of(&client).age_schema_check(crate::broker::connected::SCHEMA_CHECK_INTERVAL);
     client
         .run(ProbeWait, CallForm::Async)
         .await
@@ -1278,7 +1280,7 @@ async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
 async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
     #[derive(Clone)]
     struct ReadsMode;
-    impl sealed::Sealed for ReadsMode {}
+    impl crate::core::operation_form::sealed::Sealed for ReadsMode {}
     impl CoreOperation for ReadsMode {
         const CALL: CallName = CallName::Wait;
         const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
@@ -1529,7 +1531,7 @@ async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alon
 /// connected value that it ran on.
 struct OutboxProbe;
 
-impl sealed::Sealed for OutboxProbe {}
+impl crate::core::operation_form::sealed::Sealed for OutboxProbe {}
 
 impl CallerOperation for OutboxProbe {
     const CALL: CallName = CallName::Send;
@@ -1640,7 +1642,7 @@ fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> Cli
 #[tokio::test]
 async fn a_repeat_whose_connect_is_refused_until_give_up_after_answers_that_its_lost_call_is_unknown(
 ) {
-    use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+    use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
     use crate::operations::repeat::Repeat;
     use crate::operations::sends::task_send::SendTask;
     let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
@@ -1716,7 +1718,7 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
 async fn a_replay_test_on_a_database_that_was_never_installed_reports_no_run() {
     let database = TestDatabase::create_empty().await;
     let client = client_on(database.url());
-    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+    let operation = crate::live_check::replay_test::ReplayTest::new(
         Arc::new(app_code()),
         Arc::new(empty_definitions()),
         10,

@@ -50,10 +50,10 @@ use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::{app_outbox_relay_pool, OpenPools, PoolSettingsError};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::periods::uuid_utc_datetime;
 use crate::core::value_codec::ValueCodec;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
+use crate::history::periods::uuid_utc_datetime;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::connection_fit::{
     connections_by_server, log_server_connection_fit, server_connection_fit_on,
@@ -131,7 +131,7 @@ pub(crate) struct RelayLoopInputs {
     /// ([`super::wake::RELAY_LISTEN_SAFETY_PASS_EVERY`] in a worker).
     pub(crate) safety_pass_every: Duration,
     /// The telemetry of the worker: each pass counts its commands.
-    pub(crate) telemetry: crate::telemetry::worker::WorkerTelemetry,
+    pub(crate) telemetry: crate::worker::telemetry::WorkerTelemetry,
 }
 
 impl AppOutboxRelays {

@@ -21,9 +21,9 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::contract_breach::ContractBreach;
 use crate::core::task::ExecutionMode;
-use crate::worker::executor::slots::route::ClaimPlan;
 
 /// One execution-class seat budget reported by a live worker snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]

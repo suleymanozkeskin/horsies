@@ -19,9 +19,7 @@ use uuid::Uuid;
 
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM};
-use crate::core::history::identity::uuid7::{
-    is_client_uuid7, mint_task_id, mint_task_id_at, Uuid7Error,
-};
+use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id, mint_task_id_at, Uuid7Error};
 use crate::refusal::{CallField, TextHasNul};
 
 /// Why a text is not an operator reason.

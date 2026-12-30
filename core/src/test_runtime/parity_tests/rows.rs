@@ -20,7 +20,8 @@ use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::feed::packed::{decode_group, FeedEventKind, PackedEvent};
+use crate::events::feed_codes::FeedEventKind;
+use crate::feed::packed::{decode_group, PackedEvent};
 
 /// The kinds of rows that the test compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

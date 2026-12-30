@@ -36,32 +36,36 @@ use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::broker::process_listener::{ProcessListener, SessionCheckFailure};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
 use crate::broker::round_trip_ceilings::{RING_DOORBELL_STATEMENT, SEND_ONE_ITEM_STATEMENT};
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
+use crate::core::client_family::ClientFamily;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::core::config::PostgresConfig;
-use crate::core::history::commands::CoverageOptions;
-use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
 };
+use crate::core::task::execution::ExecutionMode;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, LoopWork, ParameterType, PoolPlan,
     PoolRole, PoolSizing, PooledConnection, Reserve, StatementProtocol, TypedStatement,
-    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+    WorkDeadline,
+};
+use crate::history::commands::CoverageOptions;
+use crate::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{proxied_url, server_address, TestDatabase};
-use crate::ClientFamily;
 
 /// Sends of the transaction-pool test: enough statements to meet a
 /// prepared-statement collision if the main pool used named statements.
@@ -200,7 +204,7 @@ fn sized(mut config: PostgresConfig) -> PostgresConfig {
 
 /// The connect of a worker with `config`, as the worker builder calls it.
 async fn connect_worker(config: &PostgresConfig) -> Result<ProcessConnection, ProcessConnectError> {
-    let inputs = crate::client::ConnectInputs::parse_config(
+    let inputs = crate::broker::connect_inputs::ConnectInputs::parse_config(
         config.clone(),
         crate::broker::PoolProfile::Worker,
     )
@@ -252,7 +256,7 @@ fn probe_registration() -> RegistrationRequest {
         }],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -601,7 +605,7 @@ fn transaction_pool(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(30),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: crate::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::UnnamedOnly,
     };
     CorePool::new(plan, Arc::new(connect))

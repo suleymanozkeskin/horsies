@@ -30,15 +30,19 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{
-    register_worker, register_worker_with_codec, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationError, RegistrationRequest, TaskKind, WorkerIdentity,
+    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
+    RegistrationRequest, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::catalog::engine_written_error_codes;
 use crate::core::config::payload::PayloadPolicy;
-use crate::core::history::commands::CoverageOptions;
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::{QueueDeclaration, TaskKind};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, CorePool, LoopWork};
+use crate::durable::wake_up::WakeUpPolicy;
+use crate::history::commands::CoverageOptions;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
@@ -46,14 +50,12 @@ use crate::worker::claim_pass::{
 use crate::worker::executor::slots::in_process::InProcessSlots;
 use crate::worker::executor::slots::OutcomeWriter;
 use crate::worker::from_manifest::claimed::QueueNames;
-use crate::worker::from_manifest::AppDefinitions;
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::LivenessState;
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
-use crate::workflow_engine::wake_up::WakeUpPolicy;
 use crate::HistoryError;
 
 /// The `capabilities` of the in-process worker: the three execution modes.
@@ -334,7 +336,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
-        crate::telemetry::worker::WorkerTelemetry::Off,
+        crate::worker::telemetry::WorkerTelemetry::Off,
     )
 }
 
@@ -401,7 +403,9 @@ fn coordinator_of(
             registered_workflow_versions: versions,
             segment_limits,
             wake_up_policy: Some(policy),
-            claim_limit: crate::broker::claims::ClaimLimit::from_constant(CLAIM_LIMIT as u32),
+            claim_limit: crate::core::config::bounded::ClaimLimit::from_constant(
+                CLAIM_LIMIT as u32,
+            ),
             claim_lease: CLAIM_LEASE,
             max_claim_renew_age: MAX_CLAIM_RENEW_AGE,
             end_batch_flushers: END_BATCH_FLUSHERS,

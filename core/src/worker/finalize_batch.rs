@@ -67,8 +67,8 @@ use crate::caught_future::{caught, Panicked};
 use crate::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
 use crate::core::config::ByteSize;
 use crate::core::defaults::END_BATCH_MAXIMUM;
+use crate::db::failure_cause::FailureCause;
 use crate::db::{Transience, WorkDeadline, WORST_END_AFTER_DEADLINE};
-use crate::failure_cause::FailureCause;
 use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
 
 #[cfg(test)]

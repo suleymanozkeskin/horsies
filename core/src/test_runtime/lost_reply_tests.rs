@@ -13,7 +13,7 @@
 //!   with a lost connection.
 //!
 //! The case tables name every operation of
-//! [`OPERATION_SCHEMAS`](crate::operations::list::OPERATION_SCHEMAS); a test
+//! [`OPERATION_SCHEMAS`](crate::client::operation_list::OPERATION_SCHEMAS); a test
 //! fails for an operation that has no case, so a new operation needs one.
 
 #![deny(
@@ -37,14 +37,14 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::registries::RetentionFamily;
-use crate::broker::repeat::{ChangeTokenText, FeedPositionText, WorkerIdText};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_waits::ChangeToken;
 use crate::catalog::CodeEnum;
-use crate::core::history::commands::CoverageOptions;
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use crate::core::declarations::RetentionFamily;
+use crate::core::id_texts::ChangeToken;
+use crate::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
+use crate::history::commands::CoverageOptions;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::wire::families::sends::test_support::{
     key, run_of, slot, task as task_json, task_item, whole, workflow_item,
 };
@@ -346,14 +346,14 @@ impl Fx {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 SLEEP_FLOW.to_owned(),
             ),
             signal_name: super::tests::APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
             dedup: SignalDedup::ByKey("ask-1".to_owned()),
-            request_id: crate::core::history::identity::uuid7::mint_workflow_id().expect("an id"),
+            request_id: crate::history::identity::uuid7::mint_workflow_id().expect("an id"),
         };
         let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
         let pools = self.runtime.control_pools().expect("pools");
@@ -857,7 +857,7 @@ struct InstallOutboxLostReply {
     table: super::faults::LostReplyTable,
 }
 
-impl crate::operations::sealed::Sealed for InstallOutboxLostReply {}
+impl crate::core::operation_form::sealed::Sealed for InstallOutboxLostReply {}
 
 impl crate::client::TestFaultHooks for InstallOutboxLostReply {
     fn guard_crash<'a>(

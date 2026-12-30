@@ -30,15 +30,15 @@ use super::{
     CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
 };
 use crate::broker::core_rows::{checkout_batch, query_on, query_with_follower_on, StatementLog};
+use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
 use crate::core::defaults::LOCK_NS_CALL;
-use crate::core::history::enqueue::PreparedTaskSend;
-use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{
     runs_at_read_committed, BoundStatement, CorePool, Followed, FollowerEnd, ParameterType, Row,
     TypedStatement, WorkDeadline,
 };
-use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
+use crate::history::enqueue::PreparedTaskSend;
+use crate::history::partitions::range_of_id::range_of_id;
 
 /// The call lock comes first, and the age of the id is read after it: a repeat that got the
 /// lock after the last moment of the id knows that no copy runs, and that none can start.
@@ -315,8 +315,8 @@ mod tests {
         ROUTE_DOORBELL_PREFIX, SEND_DOORBELL_PAYLOAD,
     };
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::db::PooledConnection;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
     /// The value of `synchronous_commit` in the session of `connection`, read by a

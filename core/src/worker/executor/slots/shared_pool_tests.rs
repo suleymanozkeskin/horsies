@@ -13,22 +13,26 @@ use uuid::Uuid;
 use super::board::ChildDrain;
 use super::scripted::{drop_bytes, take_init, ScriptCount, Shown};
 use super::*;
+use crate::core::child_command::ChildCommand;
+use crate::core::child_start::{AsyncSeats, ThreadSeats};
+use crate::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
+};
+use crate::core::task::retry::read_stored_options;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, CancelGraceMicros,
-    ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
-    ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
-    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult, RssReading, RunEnd, RunRef,
-    RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame, SharedThreadChild,
-    SharedWork, StuckWork, TaskInputText, TaskTimeoutMicros, ThreadSeats,
+    encode_child_frame, encode_parent_frame, CancelGraceMicros, ChildFrame, ChildKind,
+    ChildLogLevel, ChildPool, ChildProgram, ExecutorThreads, InitFrame, LoopBlockedFrame,
+    LoopCulprit, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult,
+    RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
+    SharedThreadChild, SharedWork, TaskInputText, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
-    BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
-    CHILD_KILL_WAIT,
+    BootFailure, BootFailureCause, ChildExit, LossCause, ReapedExit, Spawner, CHILD_KILL_WAIT,
 };
-use crate::worker::retry::read_stored_options;
 
 // ---------------------------------------------------------------------------
 // The board
@@ -191,7 +195,7 @@ fn claimed(execution: ExecutionMode) -> ClaimedTask {
         },
         options: read_stored_options(Some("{}")),
         trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -240,11 +244,11 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     }
 }
 

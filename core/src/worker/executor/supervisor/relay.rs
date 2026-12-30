@@ -60,19 +60,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::client_family::ClientFamily;
+use crate::broker::connected::Connected;
 use crate::caught_future::caught;
-use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
+use crate::client_calls::attempt::{AttemptApp, AttemptHandle};
+use crate::core::client_family::ClientFamily;
 use crate::core::config::child_sizing::relay_places;
+use crate::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::lifecycle::{AttemptFence, AttemptFenceError};
+use crate::core::logged_step::LoggedStep;
 use crate::events::AttemptNumber;
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::WireCall;
 use crate::operations::{CallOrigin, QueuedAttempt};
-use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptOccupant, AttemptReply, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
-    ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
 };
 
 /// How a relayed call ended in the parent.

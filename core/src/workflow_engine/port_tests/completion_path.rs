@@ -17,8 +17,9 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
-use crate::core::history::identity::uuid7::uuid_time_birth_at;
-use crate::core::history::reads::DecodedValue;
+use crate::durable::graph_steps::execute_graph_wake_up;
+use crate::history::identity::uuid7::uuid_time_birth_at;
+use crate::history::reads::DecodedValue;
 use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::pass_time;
 use crate::workflow_engine::args_merge::NodeInputBinding;
@@ -33,7 +34,6 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::execute_graph_wake_up;
 
 /// A graph of one task whose builder needs more time than one unit of database
 /// work has on the pool of the harness (30 s, the default
@@ -225,7 +225,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -293,7 +293,7 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: Some("sig_pub".to_owned()),
@@ -767,7 +767,7 @@ fn downstream_signal_blueprint() -> GraphBlueprint {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -850,8 +850,8 @@ async fn graph_signal_wait_value_and_outcome_reach_downstream_task_and_child() {
 
 #[tokio::test]
 async fn graph_downstream_outcome_binding_carries_ended_at_and_causes() {
-    use crate::core::history::enqueue::TaskSendDeadline;
-    use crate::DeadlineScope;
+    use crate::core::task::send_types::DeadlineScope;
+    use crate::history::enqueue::TaskSendDeadline;
 
     let cfg = HarnessConfig::default()
         .with_task("t.expire", None)

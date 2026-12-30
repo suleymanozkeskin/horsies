@@ -13,22 +13,22 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::broker::installation::{InstallationId, RecordedInstallation};
-use crate::broker::ops::check_live::ShortSample;
 use crate::catalog::CodeEnum;
 use crate::check::{
     CheckPassed, CheckProblem, CheckProblemCode, CheckSeverity, CheckText, LiveCheckProblems,
     NoSourceCause, ProblemList, ProblemLocation, SourceLocation, CHECK_PROBLEM_LIST_MAXIMUM,
     CHECK_REMEDY_MAXIMUM_BYTES, CHECK_TEXT_MAXIMUM_BYTES,
 };
-use crate::operations::ops::check_live::{LiveCheck, LiveCheckReach};
+use crate::live_check::call::{LiveCheck, LiveCheckReach};
+use crate::live_check::findings::ShortSample;
 use crate::operations::wire::families::feed_ops::kit::{
     bounded_text, count, cut_text, UnsignedCount, UNSIGNED_COUNT_MAXIMUM,
 };
 use crate::operations::wire::families::sends::answers::{raise_unreadable, u32_of};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Int, Items, Text};
-use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
-use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Int, Items, Text};
+use crate::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::{closed_choice, wire_answer_rw, wire_union_rw};
 
 closed_choice!(

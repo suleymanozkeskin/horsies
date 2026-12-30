@@ -17,9 +17,10 @@
 
 use std::collections::BTreeSet;
 
-use super::{
-    PlaceReuseStart, RegistrationError, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    WaitEdgeKind, WaitEdgeSpec, WaitTarget, WorkflowForm,
+use super::RegistrationError;
+use crate::core::declarations::{
+    PlaceReuseStart, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitEdgeKind,
+    WaitEdgeSpec, WaitTarget, WorkflowForm,
 };
 use crate::workflow_engine::hooks::target_ids::HOOK_TARGET_ROWS_MAXIMUM;
 
@@ -453,8 +454,8 @@ pub(crate) fn refuse_hook_target_rows_above_maximum(rows: i64) -> Result<(), Reg
 
 #[cfg(test)]
 mod tests {
-    use super::super::wait_edges_of;
     use super::*;
+    use crate::core::declarations::wait_edges_of;
 
     fn edge(edge_kind: i16, target_kind: i16, name: &str) -> WaitEdgeSpec {
         stored_wait_edge(edge_kind, target_kind, name.to_owned()).expect("a known kind")

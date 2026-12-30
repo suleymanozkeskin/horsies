@@ -18,12 +18,12 @@
 
 pub mod attempts;
 pub(crate) mod call_list;
-pub mod call_name;
+pub use crate::core::call_name;
 pub mod caller;
 pub mod commands;
 pub mod dispatch;
 pub mod feed;
-pub mod list;
+pub use crate::client::operation_list as list;
 pub mod operation;
 pub mod ops;
 pub(crate) mod prepare;
@@ -32,12 +32,12 @@ pub mod refusal_sets;
 pub(crate) mod repair;
 pub mod repeat;
 pub mod sends;
-pub mod site;
+pub use crate::core::call_site as site;
 pub mod wire;
 
-pub(crate) use crate::core::operation_form::sealed;
+pub use crate::core::call_name::CallName;
+use crate::core::operation_form::sealed;
 pub use crate::core::operation_form::OperationFuture;
-pub use call_name::CallName;
 pub(crate) use caller::dispatch_caller;
 pub use caller::CallerOperation;
 pub(crate) use dispatch::dispatch;
@@ -45,12 +45,12 @@ pub use operation::{
     AttemptOwnOperation, CoreOperation, NoWaitOperation, RelayAnswerReader, RelayedCall,
 };
 // The fences of the origins of a call.
-pub use crate::core::lifecycle::attempt::{AttemptFence, AttemptFenceError};
-pub use crate::workflow_engine::quarantine::WakeUpFence;
-pub use site::{
+pub use crate::core::call_site::{
     CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallKeying, LostCallRecord,
     LostCallText, LostCallTextRefused, LostReplyRepair, QueuedAttempt, StatementAccess,
 };
+pub use crate::core::lifecycle::attempt::{AttemptFence, AttemptFenceError};
+pub use crate::core::wake_up_fence::WakeUpFence;
 
 #[cfg(test)]
 pub(crate) mod code_set_pins;

@@ -6,14 +6,15 @@ use tokio::sync::Barrier;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::{CodeScheduleDeclaration, RegistrationError};
+use crate::broker::registries::RegistrationError;
 use crate::broker::schedules::{
     create_data_schedule, get_schedule, list_fires, pause_schedule, CreateDataScheduleRequest,
     PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
 };
 use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
+use crate::core::declarations::CodeScheduleDeclaration;
 use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::service::{
@@ -305,7 +306,7 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     assert!(refused_fires.entries.iter().any(|entry| matches!(
         entry.kind,
         crate::broker::schedules::ScheduleFireEntryKind::Refused {
-            cause: crate::broker::schedules::ScheduleRefusalCause::LimitKeyInvalid,
+            cause: crate::events::feed_codes::ScheduleRefusalCause::LimitKeyInvalid,
             ..
         }
     )));

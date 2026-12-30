@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
 
-use crate::worker::executor::protocol::ShortageErrno;
+use crate::core::boot_failure::ShortageErrno;
+use crate::core::child_command::ChildCommand;
 use crate::worker::executor::supervisor::{
-    ChildCommand, ChildSource, ExitState, SpawnError, SpawnFuture, SpawnedChild, SpawnerHandle,
+    ChildSource, ExitState, SpawnError, SpawnFuture, SpawnedChild, SpawnerHandle,
 };
 
 /// Whether the slot sees the exit of a child when the spawner publishes it.

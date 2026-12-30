@@ -84,7 +84,7 @@ use super::end_path::{
 };
 use super::host_seat::HostSeatReport;
 use super::latch_watcher::LatchWatcher;
-use super::reported_work::{
+use crate::core::reported_work::{
     BlockedWhere, LeftoverName, LoopHoldsTasks, StuckWork, MAX_LEFTOVER_TASK_NAMES,
 };
 use crate::core::task::fencing::{

@@ -27,8 +27,8 @@ use super::boot::{plan_of, registration_of};
 use super::serve::{claim_ahead_room, Doorbell, NeedsASeat, SeatDemand, UnclaimedDue};
 use super::serve_tests::RunningWorker;
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, task_class, until, worker_document_on,
-    BOOT_WAIT, END_WAIT, POLL, TASK_NAME,
+    definitions, ended_run, registered_class, task_class, until, worker_document_on, BOOT_WAIT,
+    END_WAIT, POLL, TASK_NAME,
 };
 use super::*;
 use crate::broker::core_rows::StatementLog;
@@ -36,17 +36,19 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec};
 use crate::catalog::{engine_written_error_codes, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::child_command::ChildCommand;
+use crate::core::declarations::{TaskKind, TaskOptionsSpec};
+use crate::core::served_app::ServedApp;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_holding_its_first_run, process_ended,
     shared_child_dying_with_its_runs, shared_child_with_a_stuck_run, stuck_run_log, TestDir,
 };
-use crate::worker::executor::supervisor::ChildCommand;
-use crate::worker::served_app::ServedApp;
+use crate::worker_manifest::tests::parsed;
 
 /// The `max_drain_time` of the draining test: far below the timeout of its
 /// tasks ([`SHARED_TIMEOUT_MICROS`]), so the kill at it is the drain kill.

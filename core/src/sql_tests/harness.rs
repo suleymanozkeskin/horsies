@@ -19,9 +19,10 @@ use tokio_postgres::{AsyncMessage, Client};
 
 use crate::broker::migrations::install_search_path;
 use crate::broker::owed_notices::DRAIN_ROW_LIMIT;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS, PERENNIAL_SCHEMA,
+    PERENNIAL_SCHEMA,
 };
 use crate::migration_sql_file_texts;
 use crate::test_support::TestDatabase;

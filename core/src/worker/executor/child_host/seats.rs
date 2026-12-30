@@ -104,18 +104,13 @@ use tokio::task::JoinError;
 use uuid::Uuid;
 
 use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
-use super::end_path::{
-    AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
-};
+use super::end_path::{AsyncProgress, IsolatedReports, ProgressTicker, ThreadEndPath};
 use super::event_loop::{HostCulprit, HostLoopWatched, HostPass, WatchPasses};
 use super::host_core::{
     end_after_core_stop, CoreStopCause, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
     TaskSeatPanic,
 };
-use super::host_seat::{
-    run_on_host_seat, take_host_seat, tell_the_worker, HostSeatStage, TakenHostSeat,
-};
-use super::link::FrameWriter;
+use super::host_seat::tell_the_worker;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use super::rss::read_rss;
 use super::run::{
@@ -128,26 +123,33 @@ use super::run_work::{
 };
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
-use crate::client::AttemptHandle;
+use crate::client_calls::attempt::AttemptHandle;
 use crate::core::length::micros_of_millis;
+use crate::core::reported_work::{BlockedWhere, DispatchNumber};
 use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
 };
 use crate::events::AttemptStart;
-use crate::worker::executor::protocol::{
-    AttemptOccupant, BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause,
-    CancelTarget, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber,
-    FailureDetail, IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame,
-    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
-    ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
-    SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
-    TaskTimeoutMicros, HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT,
+use crate::host::running_body::end_path::{BlockingLatch, EndPathEntry};
+use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
+use crate::host::running_body::host_seat::{
+    run_on_host_seat, take_host_seat, HostSeatStage, TakenHostSeat,
 };
-use crate::worker::executor::wake_up_host::{
+use crate::host::running_body::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
 };
-use crate::ExecutionMode;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
+use crate::worker::executor::protocol::{
+    AttemptOccupant, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause, CancelTarget,
+    CancelledBody, CancelledLoop, ChildFrame, FailureDetail, IsolatedWork, LeftWorkEnd,
+    LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
+    LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd,
+    RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
+    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
+};
 
 /// How often the poll watch reads the polls in progress.
 pub(super) const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
@@ -775,7 +777,7 @@ async fn end_left_work(
     facts: &RunFacts,
     scope: &RunScope,
     end: &RunEnd,
-    left: crate::worker::executor::protocol::LoopHoldsTasks,
+    left: crate::core::reported_work::LoopHoldsTasks,
     started_at: DateTime<Utc>,
     grace: Duration,
 ) -> RunAfter {
@@ -1703,7 +1705,7 @@ impl PollWatch {
     /// Start the watch thread. Each pass reads every run once, then the
     /// host loop of `host` once.
     pub(super) fn start(
-        writer: super::link::FrameWriter,
+        writer: crate::worker::executor::child_host::frame_writer::FrameWriter,
         host: HostLoopWatched,
     ) -> io::Result<Self> {
         let watch = Self {

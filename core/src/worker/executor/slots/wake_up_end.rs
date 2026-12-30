@@ -19,9 +19,8 @@ use uuid::Uuid;
 
 use super::child_exit::WakeUpExitShare;
 use super::dispatch::NotRunCause;
-use crate::worker::executor::protocol::{
-    ProcessId, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame,
-};
+use crate::host::running_body::wake_up_report::WakeUpEndedFrame;
+use crate::worker::executor::protocol::{ProcessId, WakeUpEndNotWrittenFrame, WakeUpFrame};
 
 /// How one wake-up sent to a pool ended.
 #[derive(Debug, Clone, PartialEq)]

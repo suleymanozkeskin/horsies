@@ -8,10 +8,11 @@ use std::io::Write;
 use std::time::Duration;
 
 use super::*;
+use crate::core::child_command::ChildCommand;
 use crate::test_support::{LogCapture, SCRIPT_SHELL};
 use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::executor::supervisor::{
-    wait_for_exit, ChildCommand, ChildExit, ReapedExit, SpawnedChild, Spawner, SpawnerStopReport,
+    wait_for_exit, ChildExit, ReapedExit, SpawnedChild, Spawner, SpawnerStopReport,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);

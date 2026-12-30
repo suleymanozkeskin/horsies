@@ -35,10 +35,8 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{
-    HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind, REGISTRY_ORDER_LOCK_KEY1,
-    REGISTRY_ORDER_LOCK_KEY2,
-};
+use crate::broker::registries::{REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2};
+use crate::core::declarations::{HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind};
 use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RollbackOutcome, Row,

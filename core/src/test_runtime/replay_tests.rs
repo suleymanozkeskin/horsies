@@ -23,7 +23,7 @@ use super::tests::{
 use super::*;
 use crate::catalog::{InvalidCallCode, WorkflowRunState};
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
-use crate::operations::ops::replay_test::{ReplayReport, REPLAY_RUNS_MAXIMUM};
+use crate::live_check::replay_test::{ReplayReport, REPLAY_RUNS_MAXIMUM};
 use crate::refusal::{CallField, RefusalKind};
 use crate::test_support::TestDatabase;
 

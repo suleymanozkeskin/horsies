@@ -69,7 +69,7 @@ fn a_loss_before_the_return_ends_the_task_with_the_exit_of_its_child() {
     assert_eq!(share.task_run_id(), uuid::Uuid::from_u128(7));
     assert_eq!(
         exit.execution_mode,
-        crate::broker::registries::ExecutionMode::Isolated
+        crate::core::task::execution::ExecutionMode::Isolated
     );
     assert_eq!(exit.occupants_done, 2);
     assert_eq!(

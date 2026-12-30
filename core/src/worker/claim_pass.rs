@@ -57,6 +57,7 @@ use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, count_failed_begin,
     read_replaced_wake_ups, read_task_run_inputs, release_attempt,
@@ -71,32 +72,31 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::terminalization::RunKey;
 use crate::catalog::{BuiltInCode, WorkflowRunState};
+use crate::core::crash_points::{crash_site, CrashPoint};
+use crate::core::declarations::WorkflowForm;
+use crate::core::logged_step::LoggedStep;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
     decode_owned_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
-pub use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::db::{CorePool, StatementFailure};
+use crate::durable::engine_failure::EngineFailure;
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::telemetry::labels::ClaimReleaseReason;
-use crate::telemetry::logged_step::LoggedStep;
-use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::claim_release::{log_claim_release, ClaimRelease};
-use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::executor::slots::{AttemptLog, Settlement, TerminalState, WrittenEnd};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
-use crate::workflow_engine::engine_failure::EngineFailure;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, release_wake_up_unhosted, BeginWakeUpOutcome, BeginWakeUpRequest,
-};
+use crate::workflow_engine::unbegun_wake_up::release_wake_up_unhosted;
 
 #[cfg(test)]
 mod broken_row_tests;
@@ -2743,7 +2743,7 @@ impl WakeUpBegins<'_> {
 /// begun only when that is the version to run. Pure.
 pub fn prepared_wake_up_of(
     claimed: ClaimedWakeUp,
-    begun: &crate::workflow_engine::wake_up::BegunWakeUp,
+    begun: &crate::workflow_engine::unbegun_wake_up::BegunWakeUp,
 ) -> PreparedBegunWakeUp {
     PreparedBegunWakeUp {
         workflow_run_id: claimed.workflow_run_id,

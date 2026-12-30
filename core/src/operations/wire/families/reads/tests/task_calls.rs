@@ -15,7 +15,7 @@ use super::support::{
     begin_attempt, end_completed, id_text, invalid_call_of, publish, register_progress,
     write_chunk, LONG_WAIT_MICROS, SHORT_WAIT_MICROS,
 };
-use crate::broker::repeat::PageCursorText;
+use crate::core::id_texts::PageCursorText;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireFixture};
 
 #[tokio::test]

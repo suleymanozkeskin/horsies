@@ -26,7 +26,7 @@ use std::sync::{Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
@@ -35,9 +35,12 @@ use crate::catalog::{
     TASK_CANCELLED_CODE,
 };
 use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
+use crate::events::feed_codes::FeedEventKind;
+use crate::events::feed_codes::HookNotStartedCause;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     EndRequestReason, FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode,
@@ -52,14 +55,13 @@ use crate::feed::layouts::{
     i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
     STEP_CHANGE_KIND_OFFSET,
 };
-use crate::feed::packed::{FeedEventKind, PackedEvent};
-use crate::workflow_engine::durable::version_move::MoveDifference;
+use crate::feed::packed::PackedEvent;
 use crate::workflow_engine::hooks::end_cause::{ending_event_cause, EndingEventCause};
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::workflow_engine::lifecycle::OperatorCommandKind;
+use crate::workflow_engine::version_move::MoveDifference;
 
 /// The reserved signal name of the end request of a durable function run.
-const END_REQUEST_SIGNAL: &str = crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
+const END_REQUEST_SIGNAL: &str = crate::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 
 /// Why a packed event does not decode. The event is refused; nothing is
 /// guessed.

@@ -17,13 +17,17 @@ use super::{
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimLimit, ClaimedAttempt, SkippedTaskNameIds,
+    ClaimAttemptsRequest, ClaimedAttempt, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::catalog::{EndingTaskPolicy, SeatEndCode};
-use crate::workflow_engine::durable::inline_step::InlineStepConfig;
-use crate::workflow_engine::durable::{
+use crate::core::config::bounded::ClaimLimit;
+use crate::durable::inline_step::InlineStepConfig;
+use crate::durable::wake_up::{
+    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+};
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTaskRequest, DurableTurnOutcome,
 };
@@ -31,9 +35,7 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
-use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
-};
+use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
 
 fn starts_a_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {

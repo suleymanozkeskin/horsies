@@ -28,7 +28,6 @@ use super::cancel_tests::{
     FRAME_READ_PAUSE, LONG_GRACE_MICROS, SHORT_TIMEOUT_MICROS,
 };
 use super::deadline_hold;
-use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{
     end_path_latch, end_path_step, enter_end_path, run_cancel_signal, CancelCause,
 };
@@ -37,6 +36,7 @@ use super::seats::{
 };
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 use crate::core::task::ResultBlocks;
+use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef,
     SeatEnd,

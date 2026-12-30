@@ -30,10 +30,11 @@ pub mod call;
 
 pub use call::{FirstCall, LostCallUnreadable, RepeatAnswer, RepeatedAnswer, RepeatedCall};
 
-use crate::client::Connected;
+use crate::broker::connected::Connected;
+use crate::core::operation_form::sealed;
 use crate::operations::operation::EarlierCall;
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
+    CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
     OperationFuture,
 };
 use crate::refusal::{RefusalCode, RunId, SubjectTarget};
@@ -72,7 +73,7 @@ impl Repeat {
     }
 }
 
-impl sealed::Sealed for Repeat {}
+impl crate::core::operation_form::sealed::Sealed for Repeat {}
 
 impl NoWaitOperation for Repeat {}
 

@@ -20,18 +20,20 @@ use crate::broker::output_chunks::{
     append_output_chunk, AppendOutputChunkRequest, AppendOutputOutcome,
 };
 use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::{CallForm, ClientCore, SendsAndStarts};
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_settings::app_settings::SendsAndStarts;
+use crate::core::declarations::WorkflowForm;
 use crate::core::lifecycle::AttemptFence;
+use crate::durable::{DurableBodyResult, DurableContext};
 use crate::operations::wire::test_support::connect;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::TaskRunId;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -158,14 +160,14 @@ impl WorkflowWorld {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 "dur.w".to_owned(),
             ),
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
             dedup: SignalDedup::ByKey("ask-1".to_owned()),
-            request_id: crate::core::history::identity::uuid7::mint_workflow_id().expect("an id"),
+            request_id: crate::history::identity::uuid7::mint_workflow_id().expect("an id"),
         };
         let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
         send_signal(&self.h.pool, StatementLog::Off, None, None, &prepared)

@@ -13,13 +13,12 @@ use std::time::Duration;
 
 use crate::broker::pools::main_pool_plan;
 use crate::broker::PoolProfile;
-use crate::client::settings::{DatabaseSettings, SessionConnection};
+use crate::client_settings::app_settings::{DatabaseSettings, SessionConnection};
+use crate::core::config::idle_close::IdleClose;
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
-use crate::db::{
-    parse_connection_url, ConnectionEnvironment, IdleClose, PoolRole, PoolSizingError, UrlError,
-};
+use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
 use crate::manifest::{PoolIdleClose, PoolRecycle, WholeMicroseconds};
 
 /// A length of time of [`DatabaseSettings`].

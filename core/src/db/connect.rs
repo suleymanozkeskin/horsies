@@ -36,7 +36,7 @@ use super::url::{
     HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
     UserName, MAX_HOSTS,
 };
-pub use crate::core::config::socket::{
+use crate::core::config::socket::{
     Keepalives, SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE,
     DEFAULT_KEEPALIVES_INTERVAL, DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS,
     DEFAULT_TCP_USER_TIMEOUT,

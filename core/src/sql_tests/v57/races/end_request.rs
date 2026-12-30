@@ -23,8 +23,8 @@ use super::support::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
+use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, request_end,

@@ -24,13 +24,8 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
-    register_worker, ClusterCapDeclaration, ClusterSettingsDeclaration, ExecutionMode,
-    HookTargetSpec, QueueDeclaration, RegisteredIds, RegistrationError, RegistrationRequest,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
+    register_worker, RegisteredIds, RegistrationError, RegistrationRequest, WorkerIdentity,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -41,27 +36,33 @@ use crate::broker::workflow_reads::{
     WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunLocation, WorkflowStepReadOutcome,
     WorkflowStepsReadOutcome,
 };
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowItemOutcome, WorkflowStartItem,
-};
 use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, SeatEndCode};
-use crate::core::history::commands::CoverageOptions;
+use crate::core::declarations::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, HookTargetSpec, QueueDeclaration,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+};
 use crate::core::lifecycle::attempt::AttemptFence;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     CODEC_HEADER_PLAIN,
 };
 use crate::db::CorePool;
-use crate::test_support::classes_database::{database_with_classes, TASK_CLASS, WORKFLOW_CLASS};
-use crate::test_support::TestDatabase;
-use crate::workflow_engine::child_cascade::{
+use crate::durable::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
 };
-use crate::workflow_engine::durable::{
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome};
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableWakeUpReport,
 };
+use crate::history::commands::CoverageOptions;
+use crate::test_support::classes_database::{database_with_classes, TASK_CLASS, WORKFLOW_CLASS};
+use crate::test_support::TestDatabase;
 use crate::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
@@ -71,12 +72,13 @@ use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::steps::{
-    execute_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome,
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
 };
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The future of a durable function body in a test.
 pub(crate) type DurableBodyFuture<'a> = std::pin::Pin<
@@ -275,7 +277,7 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) run_hooks: Vec<HookTargetSpec>,
     pub(crate) observed_definitions: Vec<WaitTarget>,
     pub(crate) step_definitions: StepDefinitionList,
-    pub(crate) run_deadline: crate::broker::registries::WorkflowRunDeadline,
+    pub(crate) run_deadline: crate::core::declarations::WorkflowRunDeadline,
     /// The queue of the version's wake-ups.
     pub(crate) wake_up_queue: String,
     pub(crate) wake_up_priority: i16,
@@ -309,7 +311,7 @@ impl WorkflowSpecConfig {
             run_hooks: Vec::new(),
             observed_definitions: Vec::new(),
             step_definitions: StepDefinitionList::EveryOtherDefinition,
-            run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             wake_up_queue: "default".to_owned(),
             wake_up_priority: 50,
         }
@@ -331,7 +333,7 @@ impl WorkflowSpecConfig {
     /// Declares the version's run deadline.
     pub(crate) fn with_run_deadline(
         mut self,
-        run_deadline: crate::broker::registries::WorkflowRunDeadline,
+        run_deadline: crate::core::declarations::WorkflowRunDeadline,
     ) -> Self {
         self.run_deadline = run_deadline;
         self
@@ -357,7 +359,7 @@ impl WorkflowSpecConfig {
         self.signals.push(SignalDeclaration {
             name: name.into(),
             buffer_limit,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
         });
         self
     }
@@ -736,7 +738,7 @@ fn registration_request(
         tasks,
         workflows: wf_decls,
         workflow_versions: ver_decls,
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: cfg
@@ -1034,7 +1036,7 @@ impl GraphTestHarness {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes,
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
         let entry = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
@@ -1128,7 +1130,7 @@ impl GraphTestHarness {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
@@ -1167,7 +1169,7 @@ impl GraphTestHarness {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
@@ -1216,7 +1218,7 @@ impl GraphTestHarness {
         let req = ClaimAttemptsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_attempt_routes(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1521,8 +1523,7 @@ impl GraphTestHarness {
                 workflow_run_id: run_id,
                 retention_class_id: self.workflow_class_id,
             },
-            command_id: crate::core::history::identity::uuid7::mint_workflow_id()
-                .expect("command id"),
+            command_id: crate::history::identity::uuid7::mint_workflow_id().expect("command id"),
             operator_reason: "operator test".to_owned(),
             issuer: CommandIssuer::Operator,
             action,
@@ -1565,7 +1566,7 @@ impl GraphTestHarness {
     pub(crate) async fn install_test_clock(&self) {
         self.db
             .client()
-            .batch_execute(crate::test_support::task_send_fixture::INSTALL_TEST_CLOCK_SQL)
+            .batch_execute(crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL)
             .await
             .expect("install the test clock");
     }

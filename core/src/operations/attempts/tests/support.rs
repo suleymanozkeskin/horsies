@@ -18,22 +18,25 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::FutureExt;
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::open_pools_for_test_url;
-use crate::client::{
-    AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, LostReplyArm,
-    RecoveryFuture, TestFaultHooks,
+use crate::client_calls::attempt::AttemptHandle;
+use crate::core::fault_seam::{
+    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
+use crate::core::operation_form::sealed;
 use crate::core::value_codec::{CodecContext, CodecRoot, NoValueCodec, ValueCodec};
+use crate::core::wake_up_fence::WakeUpFence;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::attempts::{AttemptRun, RetentionClassId};
-use crate::operations::{sealed, CallName, CallOrigin, InlineStepFence, OperationFuture};
+use crate::operations::{CallName, CallOrigin, InlineStepFence, OperationFuture};
 use crate::refusal::{CoreComponent, DefectSubject, PerennialDefect, TaskRunId, WorkflowRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::quarantine::WakeUpFence;
 
 /// A value codec that flips every byte with `key`; the root `erased_root` reads as erased.
 pub(super) struct XorCodec {
@@ -87,7 +90,7 @@ impl LostReplies {
     }
 }
 
-impl sealed::Sealed for LostReplies {}
+impl crate::core::operation_form::sealed::Sealed for LostReplies {}
 
 impl TestFaultHooks for LostReplies {
     fn guard_crash<'a>(
@@ -109,7 +112,10 @@ impl TestFaultHooks for LostReplies {
         }
     }
 
-    fn recover_after_crash(&self, _point: crate::test_runtime::CrashPoint) -> RecoveryFuture<'_> {
+    fn recover_after_crash(
+        &self,
+        _point: crate::core::crash_points::CrashPoint,
+    ) -> RecoveryFuture<'_> {
         Box::pin(async { Ok(()) })
     }
 }

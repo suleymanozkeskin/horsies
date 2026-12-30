@@ -2,12 +2,12 @@ mod catalog
 mod declared
 mod endpoint
 mod exposition
-mod fleet
 mod labels
-mod listen
 mod logs
-mod otlp
 mod registry
-mod trace_carrier
-mod worker
 mod worker_registry
+use fleet
+use listen
+use otlp
+use trace_carrier
+use worker

@@ -23,11 +23,11 @@ use crate::catalog::{
     SeatEndCode, TerminalStates, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause,
     WorkflowRunStateCode, WorkflowStateChangeCause,
 };
+use crate::core::bounded_values::BoundedText;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
 use crate::core::task::error::ERROR_CODE_TEXT_MAX_BYTES;
-use crate::worker::executor::protocol::BoundedText;
-use crate::worker::probation::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
+use crate::core::worker_bounds::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
 
 /// The most characters of a task, workflow, schedule or signal name: the
 /// bound of the registered name columns.

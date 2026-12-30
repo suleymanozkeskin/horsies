@@ -47,46 +47,50 @@ use super::serve_tests::{
     RunningWorker, ANSWER,
 };
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, send_named_when_open,
+    definitions, ended_run, registered_class, send_item_when_open, send_named_when_open,
     send_when_open, until, worker_document_on, END_WAIT, TASK_NAME,
 };
 use super::*;
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome};
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
     QueueResumeRequest,
 };
-use crate::broker::registries::{
-    ExecutionMode, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
-};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::catalog::RunEndKind;
-use crate::client::{Connected, FaultSeam};
+use crate::core::child_command::ChildCommand;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::{
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, RELAY_NOTICE_CHANNEL};
-use crate::core::history::enqueue::{
+use crate::core::fault_seam::FaultSeam;
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::SendOnce;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use crate::db::{CorePool, IsolationLevel, TypedStatement};
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::core::task::SendOnce;
-use crate::db::{CorePool, IsolationLevel, TypedStatement};
+use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::dispatch_caller;
 use crate::operations::sends::task_send::SendTask;
 use crate::test_support::TestDatabase;
-use crate::worker::cancel_router::{StopRoutes, CANCEL_CHANNEL};
-use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::cancel_router::StopRoutes;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_ending_its_run_at_a_cancel, taken_runs_log, TestDir,
 };
-use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
 use crate::worker::task_path_fault_tests::TaskFaultProxy;
+use crate::worker_manifest::tests::parsed;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("from_manifest_notice_tests_checkout", "SELECT 1", &[]);

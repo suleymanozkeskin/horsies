@@ -32,7 +32,7 @@ mod tests;
 use std::sync::Arc;
 
 use self::ops::mint_command_id;
-use crate::client::ConnectWait;
+use crate::client_calls::connect_stage::ConnectWait;
 use crate::operations::feed::{
     ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };

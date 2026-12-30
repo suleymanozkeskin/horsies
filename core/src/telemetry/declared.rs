@@ -17,11 +17,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::core::task::error::DeclaredErrorCodes;
 use crate::telemetry::labels::{
     group_texts, DeclaredSource, LabelValue, LabelValues, CAUSE_CODE_VALUES, ERROR_CODE_FIXED,
     ERROR_CODE_VALUES,
 };
-use crate::DeclaredErrorCodes;
 
 /// The most names that one declared set holds.
 pub const MAX_DECLARED_NAMES: usize = 100_000;

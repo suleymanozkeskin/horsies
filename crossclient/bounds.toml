@@ -31,7 +31,7 @@ status = "reasoned"
 reason = "The retention of a definition that names none, when `Definitions` names no other: the default of the default-experience review."
 reason_source = "spec/model/definitions.toml (decision: retention default 7 days on Definitions)"
 uses = [
-  { language = "core", file = "core/src/check/generated_defaults.rs", name = "DEFAULT_DEFINITION_RETENTION_DAYS", expr = "7" },
+  { language = "core", file = "core/src/check_words/generated_defaults.rs", name = "DEFAULT_DEFINITION_RETENTION_DAYS", expr = "7" },
   { language = "python", file = "clients/python/perennial/_generated_defaults.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/generated_defaults.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
   { language = "rust", file = "clients/rust/perennial/src/generated_defaults.rs", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
@@ -244,9 +244,9 @@ unit = "bytes"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The most bytes of source that the scan of one body reads: the memory and the time of one scan."
-reason_source = "core/src/check/inputs.rs doc comment"
+reason_source = "core/src/check_words/inputs.rs doc comment"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
+  { language = "core", file = "core/src/check_words/inputs.rs", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1048576" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
 ]
@@ -258,10 +258,10 @@ unit = "depth"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The deepest nesting of the syntax tree that the scan of one body follows: it bounds the recursion of the walk."
-reason_source = "core/src/check/inputs.rs doc comment"
+reason_source = "core/src/check_words/inputs.rs doc comment"
 conflict = "The Rust macro bound clients/rust/macros/src/workflow.rs:11 `NESTING_BOUND` is 128 (a nesting of workflow macro blocks, another unit); the core contract is 256."
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "core", file = "core/src/check_words/inputs.rs", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
   { language = "rust", file = "clients/rust/macros/src/workflow.rs", name = "NESTING_BOUND", expr = "128" },
@@ -274,9 +274,9 @@ unit = "depth"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The deepest nesting that a client follows when it walks graphs that start child graphs: it equals the nesting depth that a run can reach (`CHILD_DEPTH_LIMIT_REACHED`)."
-reason_source = "core/src/check/inputs.rs doc comment"
+reason_source = "core/src/check_words/inputs.rs doc comment"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+  { language = "core", file = "core/src/check_words/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
 ]
@@ -288,12 +288,12 @@ unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits."
-reason_source = "core/src/client/give_up.rs (`GiveUpAfter::from_micros`)"
+reason_source = "core/src/client_calls/give_up.rs (`GiveUpAfter::from_micros`)"
 uses = [
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18446744073709551615" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615n" },
   { language = "core", file = "core/src/core/defaults.rs", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "u64::MAX" },
-  { language = "core", file = "core/src/client/give_up.rs", name = "microseconds", expr = "u64" },
+  { language = "core", file = "core/src/client_calls/give_up.rs", name = "microseconds", expr = "u64" },
 ]
 
 [[bound]]
@@ -333,7 +333,7 @@ question = "Limits the handlers that `app.ops.on_notice` registers. At the limit
 uses = [
   { language = "python", file = "clients/python/perennial/_app.py", name = "_MAX_NOTICE_HANDLERS", expr = "32" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/subsurfaces.ts", name = "MAX_NOTICE_HANDLERS", expr = "32" },
-  { language = "core", file = "core/src/worker/executor/protocol/bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
+  { language = "core", file = "core/src/core/frame_bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
 ]
 
 [[bound]]
@@ -605,7 +605,7 @@ reason = "The size of the trace-context header that a stored carrier holds."
 reason_source = "roadmap bounds-classification.md section C (`TRACE_CARRIER_MAXIMUM`: the trace-context header size)"
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
-  { language = "core", file = "core/src/telemetry/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },
+  { language = "core", file = "core/src/core/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },
 ]
 
 [[bound]]
@@ -617,7 +617,7 @@ status = "open"
 question = "How long the worker waits for a killed child to be gone: 5 s, one constant of the core that the liveness check and the executor supervisor channel read. Give the reason for 5 s."
 uses = [
   { language = "core", file = "core/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
-  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "crate::worker::liveness::CHILD_KILL_WAIT" },
+  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "crate::core::worker_liveness::CHILD_KILL_WAIT" },
 ]
 
 [[bound]]
@@ -830,9 +830,9 @@ unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest task timeout: the core stores it as an unsigned 32-bit count of milliseconds (about 49.7 days)."
-reason_source = "spec model (task timeout `1 s..49.7 days`); core/src/worker/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
+reason_source = "spec model (task timeout `1 s..49.7 days`); core/src/core/task/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
 uses = [
-  { language = "core", file = "core/src/worker/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
+  { language = "core", file = "core/src/core/task/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
 ]
 
 [[bound]]
@@ -895,7 +895,7 @@ status = "reasoned"
 reason = "The longest stored form of a schedule pattern, its JSON text. Each cron expression of 255 bytes fits: the longest term for its size, a weekday range such as `3-3,`, has 70 bytes in the stored form, so the longest stored form has less than 5,000 bytes."
 reason_source = "core/baseline/0001_schema.sql (`perennial_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
 uses = [
-  { language = "core", file = "core/src/worker/scheduler/calculator.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
+  { language = "core", file = "core/src/core/schedule_times.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
 ]
 
 [[bound]]
@@ -907,7 +907,7 @@ status = "reasoned"
 reason = "The most check inputs of one graph version: the check runs the builder one time for each, so the bound limits the time of one check."
 reason_source = "spec/model/definitions.toml (`check_inputs`, 1..100)"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "GRAPH_CHECK_INPUT_MAXIMUM", expr = "100" },
+  { language = "core", file = "core/src/check_words/inputs.rs", name = "GRAPH_CHECK_INPUT_MAXIMUM", expr = "100" },
 ]
 
 [[bound]]
@@ -919,7 +919,7 @@ status = "reasoned"
 reason = "The most entries of each list of `Definitions` (tasks, workflow versions, schedules)."
 reason_source = "spec/model/definitions.toml (`tasks`, `workflows`, `schedules`, 0..10,000)"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "DEFINITION_LIST_MAXIMUM", expr = "10_000" },
+  { language = "core", file = "core/src/check_words/inputs.rs", name = "DEFINITION_LIST_MAXIMUM", expr = "10_000" },
 ]
 
 [[bound]]
@@ -992,9 +992,9 @@ unit = "bytes"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The longest DNS name without its final dot. The host of the metrics endpoint is a name or an IP address, and an address is shorter."
-reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/src/telemetry/listen.rs `MAX_LISTEN_HOST_BYTES`"
+reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/src/core/listen_address.rs `MAX_LISTEN_HOST_BYTES`"
 uses = [
-  { language = "core", file = "core/src/telemetry/listen.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
+  { language = "core", file = "core/src/core/listen_address.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
 ]
@@ -1006,9 +1006,9 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest OTLP trace endpoint text of the telemetry settings."
-reason_source = "core/src/client/settings.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
+reason_source = "core/src/client_settings/app_settings.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
 uses = [
-  { language = "core", file = "core/src/client/settings.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "core", file = "core/src/client_settings/app_settings.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
 ]
@@ -1096,7 +1096,7 @@ unit = "microseconds"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The longest length of time in a call of a durable body (285 years): the wire carries it as a JSON integer. A wait and a sleep have no maximum, so a longer one crosses as this one; a longer window of a key is refused."
-reason_source = "`JSON_INTEGER_MAXIMUM` in core/src/operations/wire/shape.rs"
+reason_source = "`JSON_INTEGER_MAXIMUM` in core/src/wire/shape.rs"
 uses = [
   { language = "python", file = "clients/python/perennial/core/durable.py", name = "LENGTH_MICROSECONDS_MAXIMUM", expr = "2**53 - 1" },
 ]

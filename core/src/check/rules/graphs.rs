@@ -15,14 +15,15 @@ use super::found::Found;
 use super::parse::version_number;
 use super::references::NodeHookRules;
 use super::values::{length_code, usable_stored_value_limit};
-use crate::broker::registries::WaitTarget;
-use crate::check::declared::DeclaredRunDeadline;
-use crate::check::declared::{
-    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
-};
 use crate::check::{
     BuilderAnswer, BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation,
 };
+use crate::check_words::declared::DeclaredRunDeadline;
+use crate::check_words::declared::{
+    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
+};
+use crate::core::declarations::WaitTarget;
+use crate::core::keys::MatchKeyRefused;
 use crate::workflow_engine::ended_members::ended_members_without_effect;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_problem_text::NodeNames;
@@ -31,7 +32,6 @@ use crate::workflow_engine::graph_runtime::{
     GraphValidationProblem, JoinPlace,
 };
 use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
-use crate::workflow_engine::signals::MatchKeyRefused;
 
 /// What a structural problem of a blueprint means to the check.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,9 +11,10 @@ use super::super::{
     ConnectionAge, CorePool, IdlePing, PoolSizing, PooledConnection, Reserve, StatementProtocol,
 };
 use super::*;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    TypedStatement, DEFAULT_SOCKET_SETTINGS,
+    TypedStatement,
 };
 use crate::test_support::TestDatabase;
 

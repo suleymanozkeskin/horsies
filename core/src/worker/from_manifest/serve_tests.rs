@@ -28,9 +28,9 @@ use uuid::Uuid;
 use super::boot::{boot_worker, Booted};
 use super::services::AppOutboxRelaysEnd;
 use super::tests::{
-    definitions, ended_run, other_connections, parsed, recorded_pid, registered_class,
-    send_when_open, start_of, task_class, until, worker_document_on, BOOT_WAIT, END_WAIT, POLL,
-    STOP_WAIT, TASK_NAME,
+    definitions, ended_run, other_connections, recorded_pid, registered_class, send_when_open,
+    start_of, task_class, until, worker_document_on, BOOT_WAIT, END_WAIT, POLL, STOP_WAIT,
+    TASK_NAME,
 };
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
@@ -39,10 +39,6 @@ use crate::broker::outbox::{
     FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
-    WorkflowRunDeadline,
-};
 use crate::broker::schedules::{
     create_data_schedule, list_fires, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     ScheduleFireEntryKind, ScheduleFiresPageRequest, ScheduleTarget,
@@ -50,19 +46,21 @@ use crate::broker::schedules::{
 use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunOutcome, TaskRunCancel,
 };
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, StartMode, StartWorkflowError,
-    StartWorkflowItemOutcome, WorkflowStartItem,
-};
 use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
+use crate::core::child_command::ChildCommand;
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
 };
 use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::core::declarations::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm, WorkflowRunDeadline,
+};
+use crate::core::served_app::ServedApp;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::{CorePool, IsolationLevel, TypedStatement};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::executor::slots::scripted::{
@@ -70,10 +68,14 @@ use crate::worker::executor::slots::scripted::{
     idle_child_recording_pid, process_ended, taken_runs_log, TestDir,
 };
 use crate::worker::executor::slots::{ChildOfRun, PoolStopReport};
-use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
-use crate::worker::served_app::ServedApp;
+use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::worker::EndsAtStop;
+use crate::worker_manifest::tests::parsed;
 use crate::workflow_engine::lifecycle::CommandIssuer;
+use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("from_manifest_serve_tests_checkout", "SELECT 1", &[]);
@@ -106,7 +108,7 @@ impl RunningWorker {
     pub(super) fn start_serving_app(
         manifest: WorkerManifest,
         definitions: AppDefinitions,
-        app: crate::client::AttemptApp,
+        app: crate::client_calls::attempt::AttemptApp,
     ) -> Self {
         let self_stopped = Arc::new(AtomicBool::new(false));
         let start = WorkerStart {
@@ -717,7 +719,7 @@ async fn an_ended_attempt_wakes_the_claim_wait_before_the_poll_interval() {
 
     assert_eq!(r2.outcome, RunEndKind::Completed);
     assert!(
-        gap < crate::worker::config::CLAIM_POLL_INTERVAL,
+        gap < crate::core::worker_bounds::CLAIM_POLL_INTERVAL,
         "second task waited {gap:?}, past CLAIM_POLL_INTERVAL"
     );
     let stopped = worker.stop().await;
@@ -744,13 +746,13 @@ fn split_shared_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest
 }
 
 fn shared_thread_definitions() -> AppDefinitions {
-    use crate::broker::registries::{TaskOptionsSpec, TaskPlacement};
+    use crate::core::declarations::{TaskOptionsSpec, TaskPlacement};
     let mut defs = definitions();
     defs.tasks[0].placement = TaskPlacement::Queued {
         queue_name: "default".to_owned(),
         execution_mode: ExecutionMode::SharedThread,
         run_limit: None,
-        retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
+        retention: Some(crate::core::declarations::RetentionKind::Period { days: 14 }),
     };
     defs.tasks[0].options =
         TaskOptionsSpec::from_encoded(br#"{"timeout_micros":30000000}"#.to_vec());

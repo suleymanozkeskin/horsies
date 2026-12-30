@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::core::registry::task::TaskRegistry;
+use crate::durable::{DurableBodyResult, DurableSleepRequest};
 use crate::host::WorkflowCode;
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use crate::worker::from_manifest::test_child::register_test_durable;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableSleepRequest};
 
 use super::FLOW_OUTPUT;
 

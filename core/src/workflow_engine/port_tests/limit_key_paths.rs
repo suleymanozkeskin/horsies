@@ -23,20 +23,20 @@ use crate::broker::ops::limits::{
     list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRunsRead, LimitRunsRequest, MemberStanding,
 };
 use crate::broker::ops::list_runs::RunSubject;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
-};
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::catalog::WorkflowRunState;
 use crate::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
-use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
+use crate::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
-use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
-use crate::workflow_engine::durable::{
+use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
     DurableTurnOutcome,
 };
+use crate::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
+};
+use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
@@ -426,7 +426,7 @@ async fn a_node_keyed_by_the_value_of_a_signal_starts_in_the_slice_that_locks_it
     h.register_builder(ORDERS, 1, |_| {
         let wait = GraphSignalWaitNodeSpec {
             signal_name: ORDER.to_owned(),
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
             match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: None,
@@ -571,8 +571,7 @@ async fn starts_keyed_steps(
     let same_key = ctx
         .start_task(DurableTaskRequest {
             limit_key_json: Some(
-                crate::core::history::identity::key_text::canonical_key_text(KEY_JSON)
-                    .expect("canonical key"),
+                crate::core::keys::key_text::canonical_key_text(KEY_JSON).expect("canonical key"),
             ),
             ..DurableTaskRequest::new(KEYED_TASK, INPUT.to_vec())
         })
@@ -580,7 +579,7 @@ async fn starts_keyed_steps(
     let other_key = ctx
         .start_task(DurableTaskRequest {
             limit_key_json: Some(
-                crate::core::history::identity::key_text::canonical_key_text(OTHER_KEY_JSON)
+                crate::core::keys::key_text::canonical_key_text(OTHER_KEY_JSON)
                     .expect("canonical key"),
             ),
             ..DurableTaskRequest::new(KEYED_TASK, br#"{"tenant":"globex"}"#.to_vec())
@@ -590,8 +589,7 @@ async fn starts_keyed_steps(
         .start_child(DurableChildRequest {
             version: Some(1),
             limit_key_json: Some(
-                crate::core::history::identity::key_text::canonical_key_text(KEY_JSON)
-                    .expect("canonical key"),
+                crate::core::keys::key_text::canonical_key_text(KEY_JSON).expect("canonical key"),
             ),
             ..DurableChildRequest::new(KEYED_CHILD, INPUT.to_vec())
         })

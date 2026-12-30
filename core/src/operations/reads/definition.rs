@@ -13,15 +13,16 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::registries::WorkflowForm;
-use crate::client::Connected;
+use crate::broker::connected::Connected;
+use crate::core::declarations::WorkflowForm;
+use crate::core::operation_form::sealed;
 use crate::operations::reads::context::{until_closed, ReadContext};
 use crate::operations::reads::refusals::{
     refusal_set, ABSENT_RUN_CODES, DEPLOY_CODES, TRANSIENT_CODES,
 };
 use crate::operations::reads::target::workflow_definition;
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
+    CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
 use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 
@@ -57,7 +58,7 @@ async fn read_workflow_definition(
     })
 }
 
-impl sealed::Sealed for ReadWorkflowDefinition {}
+impl crate::core::operation_form::sealed::Sealed for ReadWorkflowDefinition {}
 
 impl CoreOperation for ReadWorkflowDefinition {
     const CALL: CallName = CallName::State;

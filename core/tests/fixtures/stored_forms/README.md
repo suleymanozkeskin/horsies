@@ -140,7 +140,7 @@ Encoders:
   schedule without input stores `{}` (`schedule_input_text`,
   `clients/rust/perennial/src/config/scheduler_manifest.rs`).
 - Core: none. The send checks the text with the strict read rule
-  (`core/src/core/history/enqueue.rs:198`, `check_json_text` at
+  (`core/src/history/enqueue.rs:198`, `check_json_text` at
   `core/src/core/codec/strict_read.rs:131`) and stores it as
   written.
 
@@ -170,7 +170,7 @@ A vector holds an `ok` typed value (the notation above) or an `err` task error
 The history storage envelope of a result (`result_envelope_version` 1, codec
 `json-utf8`, a SHA-256 digest) wraps this text byte for byte. Its vectors are
 `task_history/python-v052-codec-vectors.json` (`result_envelopes`), tested by
-`core/src/core/history/tests.rs`
+`core/src/history/tests.rs`
 (`result_vectors_match_python_bytes`).
 
 Encoders:
@@ -279,9 +279,9 @@ Decoders:
 
 - Python: `stored_retry_policy` (`clients/python/perennial/core/codec/task_options.py:85`),
   `stored_max_retries` (`:112`), `stored_execution` (`:147`).
-- Core: `prepare_enqueue_facts` (`core/src/core/history/enqueue.rs:101`,
+- Core: `prepare_enqueue_facts` (`core/src/history/enqueue.rs:101`,
   the execution class), `stored_max_retries`
-  (`core/src/worker/retry.rs:481`), `read_stored_options`
+  (`core/src/core/task/retry.rs:481`), `read_stored_options`
   (`:222`, the timeout and the policy at dispatch).
 
 ## Trace carrier (`trace_carrier.json`)
@@ -299,7 +299,7 @@ Rows: `vectors` (`name`, `carrier`, `trace_id` as hex, `text`) and `refused`
 refused carrier is not an error of the send: the row stores no carrier.
 
 - Core: the one encoder. `check_carrier` checks the bounds and
-  `carrier_text` writes the text (`core/src/telemetry/trace_carrier.rs`).
+  `carrier_text` writes the text (`core/src/core/trace_carrier.rs`).
 - Python and the Rust client: no encoder. Each hands the core the map and
   the trace id of the producer span, so neither has a test of this file.
 

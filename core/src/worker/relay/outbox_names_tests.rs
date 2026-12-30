@@ -13,17 +13,17 @@ use crate::broker::outbox::{
     CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
 };
 use crate::broker::pools::{core_pool_of_one_for_test_url, session_core_pool_for_test_url};
-use crate::broker::registries::{test_durable_body, WorkflowForm, WorkflowVersionBody};
 use crate::catalog::DeployCode;
 use crate::client::ClientCore;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use crate::core::declarations::{test_durable_body, WorkflowForm, WorkflowVersionBody};
 use crate::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, RELAY_BATCH};
-use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN};
 use crate::db::CorePool;
 use crate::events::HeldCallRefusalNotice;
 use crate::feed::event::{FeedEvent, HeldCallDefinition};
 use crate::feed::support::pending_typed_events;
+use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE};
 use crate::operations::wire::families::sends::test_support::{
@@ -227,15 +227,15 @@ impl AppOutboxFixture {
     }
 }
 
-fn durable_definitions() -> crate::worker::from_manifest::AppDefinitions {
+fn durable_definitions() -> crate::core::declarations::AppDefinitions {
     let mut defs = outbox_definitions();
     for workflow in &mut defs.workflows {
         workflow.name = DURABLE.to_owned();
         workflow.form = WorkflowForm::DurableFunction;
-        workflow.signals = vec![crate::broker::registries::SignalDeclaration {
+        workflow.signals = vec![crate::core::declarations::SignalDeclaration {
             name: "approval".to_owned(),
             buffer_limit: 4,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
         }];
     }
     for version in &mut defs.workflow_versions {
@@ -437,7 +437,7 @@ async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version
         ..WorkflowSpecConfig::graph(DURABLE)
     }
     .with_signal("approval", 4);
-    let class_30_below = crate::broker::registries::RetentionKind::Period { days: 30 };
+    let class_30_below = crate::core::declarations::RetentionKind::Period { days: 30 };
     let h = GraphTestHarness::new(
         HarnessConfig::default()
             .with_workflow(durable)
@@ -1480,7 +1480,7 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_is_not_found() {
         outbox_definitions(),
     );
     let source = failed_task_run(&fx).await;
-    let absent = crate::core::history::identity::uuid7::mint_task_id().expect("mint absent id");
+    let absent = crate::history::identity::uuid7::mint_task_id().expect("mint absent id");
     let (ok_record, ok_answer) = app
         .call_wire(
             &client,
@@ -1604,8 +1604,7 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_is_not_found
     }
     let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
-    let absent =
-        crate::core::history::identity::uuid7::mint_workflow_id().expect("mint absent wf id");
+    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("mint absent wf id");
     let (ok_record, ok_answer) = app
         .call_wire(
             &client,

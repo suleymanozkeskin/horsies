@@ -12,13 +12,13 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, StepSelector, WorkflowAbsenceReason, WorkflowRunLocation,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };

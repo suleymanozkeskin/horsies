@@ -5,14 +5,14 @@
 use std::time::Duration;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
-use crate::broker::registries::{TaskOptionsSpec, TaskPlacement};
+use crate::core::client_family::ClientFamily;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::worker_profile::{
     IsolatedChildren, IsolatedSetting, ParentPool, PoolSizeSetting, WorkerProfile,
     MAX_CHILD_POOL_CONNECTIONS,
 };
+use crate::core::declarations::{TaskOptionsSpec, TaskPlacement};
 use crate::db::LoopWork;
 use crate::test_support::TestDatabase;
 use crate::worker::connection_fit::{worker_connection_need_for_workload, BootLogLevel};
@@ -21,9 +21,12 @@ use crate::worker::connection_fit::{worker_connection_need_for_workload, BootLog
 const PROFILE_RECORD: &str = "Worker profile 'default': ";
 
 /// The settings of `config`, parsed for the pools of a worker parent.
-fn worker_inputs(config: &PostgresConfig) -> crate::client::ConnectInputs {
-    crate::client::ConnectInputs::parse_config(config.clone(), crate::broker::PoolProfile::Worker)
-        .expect("the settings parse")
+fn worker_inputs(config: &PostgresConfig) -> crate::broker::connect_inputs::ConnectInputs {
+    crate::broker::connect_inputs::ConnectInputs::parse_config(
+        config.clone(),
+        crate::broker::PoolProfile::Worker,
+    )
+    .expect("the settings parse")
 }
 
 fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {

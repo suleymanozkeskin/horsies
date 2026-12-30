@@ -22,18 +22,19 @@ use crate::broker::repeat::{
     NOT_COMMITTED_AND_OPTIONS_DIFFER,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::core::history::enqueue::SendValidationError;
-use crate::core::history::reads::TaskAbsenceReason;
-use crate::core::history::rerun::{TaskRerunError, TaskRerunRefusal};
+use crate::client_calls::refusal_of::database::{database_failure, defect};
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::value_codec::ValueCodecError;
 use crate::db::StatementFailure;
+use crate::history::enqueue::SendValidationError;
+use crate::history::reads::TaskAbsenceReason;
+use crate::history::rerun::{TaskRerunError, TaskRerunRefusal};
 use crate::operations::{CallCopy, CallName, CallSite, LostReplyRepair};
-use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalCode, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile,
-    StoredWhat, TaskRunId,
+    NonEmptyRunIds, RefusalCode, RefusalKind, RegisteredName, RunId, RunsToReconcile, StoredWhat,
+    TaskRunId,
 };
 
 /// An `InvalidCall` refusal of `code` at `field`.

@@ -9,6 +9,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::history_reads::read_task_run_published_value;
 use crate::broker::published_values::read_workflow_published_value;
 use crate::broker::published_values::{
@@ -16,8 +17,8 @@ use crate::broker::published_values::{
 };
 use crate::broker::workflow_reads::absence_without_leaf;
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
-use crate::core::history::reads::{TaskPublishedValueRead, TaskReadOutcome};
+use crate::core::operation_form::sealed;
+use crate::history::reads::{TaskPublishedValueRead, TaskReadOutcome};
 use crate::operations::reads::answers::{PublishedFact, PublishedRead};
 use crate::operations::reads::context::{
     codec_of, invalid_call, read_failure, read_site, until_closed, ReadContext,
@@ -30,7 +31,7 @@ use crate::operations::reads::target::{
     locate_workflow_of_definition, task_detail, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
+    CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
 use crate::refusal::{
     CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
@@ -165,7 +166,7 @@ async fn read_workflow_published(
     }
 }
 
-impl sealed::Sealed for ReadTaskPublished {}
+impl crate::core::operation_form::sealed::Sealed for ReadTaskPublished {}
 
 impl CoreOperation for ReadTaskPublished {
     const CALL: CallName = CallName::Published;
@@ -187,7 +188,7 @@ impl CoreOperation for ReadTaskPublished {
 
 impl NoWaitOperation for ReadTaskPublished {}
 
-impl sealed::Sealed for ReadWorkflowPublished {}
+impl crate::core::operation_form::sealed::Sealed for ReadWorkflowPublished {}
 
 impl CoreOperation for ReadWorkflowPublished {
     const CALL: CallName = CallName::Published;

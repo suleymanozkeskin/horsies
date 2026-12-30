@@ -29,7 +29,6 @@ use super::{
     HANDLER_MAILBOX_FRAMES, STOP_FLUSH_PASSES,
 };
 use crate::telemetry::labels::EventDropCause;
-use crate::telemetry::worker::{EventBatch, EventQueue};
 use crate::worker::executor::slots::booting::{boot_attempt, BootAttempt, BootTarget};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
@@ -37,6 +36,7 @@ use crate::worker::executor::supervisor::{
     slot_down_delay, BootEnd, BootFailure, CauseKind, ChildLost, ChildSource, MailboxBound,
     SpawnerHandle,
 };
+use crate::worker::telemetry::{EventBatch, EventQueue};
 
 /// What the supervision of the handler child holds.
 pub(super) struct Supervision {

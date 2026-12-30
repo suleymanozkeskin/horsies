@@ -107,8 +107,8 @@ use super::statement::{
 use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
-pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
-pub use crate::core::config::idle_close::IdleClose;
+use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+use crate::core::config::idle_close::IdleClose;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -2697,7 +2697,7 @@ impl PooledConnection {
     /// [`leaves_in_drop_order`]. That order holds only while the server reads the text, and a
     /// prepared statement is read once.
     ///
-    /// [`leaves_in_drop_order`]: crate::core::history::partitions::drop_order::leaves_in_drop_order
+    /// [`leaves_in_drop_order`]: crate::history::partitions::drop_order::leaves_in_drop_order
     pub(crate) async fn query_leaf(
         &mut self,
         name: &'static str,

@@ -22,22 +22,23 @@ use uuid::Uuid;
 use crate::broker::claims::NextDue;
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
-    query_unnamed_in, read_on, required_column, roll_back, RowDecodeError, StatementLog,
+    query_unnamed_in, read_on, required_column, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
-use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull};
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::declarations::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull};
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
     MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
 };
-use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::length::postgres_millis_setting;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, SqlScript,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::hooks::run_end::{
     read_run_hook_plan_in, start_run_hooks_of_ended_run_in,
 };
@@ -1734,7 +1735,8 @@ mod held_key_wait_tests;
 
 #[cfg(test)]
 mod detail_tests {
-    use super::{decode_max_open_detail, RowDecodeError};
+    use super::decode_max_open_detail;
+    use crate::db::row_decode::RowDecodeError;
 
     /// The answer detail of an applied command holds both maxima; an absent
     /// or short detail is a corrupt record, never the live bound.
@@ -1769,11 +1771,11 @@ mod tests {
         send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
         SendTaskError,
     };
-    use crate::core::history::enqueue::{
+    use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
-    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 

@@ -15,10 +15,10 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::catalog::{QuarantineReason, RunEndKind};
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
-use crate::core::history::reads::pages::{validate_page_size, PageRequestError};
+use crate::core::id_texts::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
+use crate::history::reads::pages::{validate_page_size, PageRequestError};
 use crate::workflow_engine::quarantine::list::QuarantinedRunCursor;
 
 /// The format version of a run list cursor.

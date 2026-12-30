@@ -20,9 +20,9 @@ use crate::broker::partition_maintenance::{
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{LOCK_NS_ID_RANGE, RELAY_BATCH};
-use crate::core::history::commands::{CloseOptions, CoverageOptions};
-use crate::core::history::outcomes::{PartitionRangeRow, RangeState};
 use crate::db::IsolationLevel;
+use crate::history::commands::{CloseOptions, CoverageOptions};
+use crate::history::outcomes::{PartitionRangeRow, RangeState};
 use crate::worker::relay::{relay_same_db_commands, RelayPassReport};
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::start::{

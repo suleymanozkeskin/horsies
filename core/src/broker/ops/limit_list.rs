@@ -12,10 +12,11 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{PlaceReuse, RunLimitWhenFull};
 use crate::broker::run_limits::stored_place_reuse;
+use crate::core::declarations::{PlaceReuse, RunLimitWhenFull};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
 /// The most keys in use that the counts of one limit read. Engine tuning: a

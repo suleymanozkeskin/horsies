@@ -14,8 +14,8 @@ use super::recent_tasks::{
 use super::StatusCode;
 use crate::broker::history_reads::RecentTaskRun;
 use crate::catalog::{RunEndKind, TaskRunStateCode};
-use crate::core::history::reads::{RunQueue, TaskListEntry};
 use crate::core::task::TaskRunOrigin;
+use crate::history::reads::{RunQueue, TaskListEntry};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn at(second: i64) -> DateTime<Utc> {

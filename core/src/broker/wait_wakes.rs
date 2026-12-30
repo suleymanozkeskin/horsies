@@ -200,7 +200,8 @@ async fn any_asks_for_a_read(channels: &mut [ChannelWake<'_>]) {
 mod tests {
     use super::*;
     use crate::broker::process_listener::{RUN_CHANGE_CHANNEL, RUN_DONE_CHANNEL};
-    use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+    use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+    use crate::db::ConnectPurpose;
     use crate::test_support::silent_server::SilentServer;
     use crate::test_support::TestDatabase;
 

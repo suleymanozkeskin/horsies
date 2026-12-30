@@ -11,7 +11,10 @@ use super::scripted::{
     ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
 };
 use super::*;
+use crate::core::child_command::ChildCommand;
 use crate::core::config::worker_profile::WorkerProfile;
+use crate::core::reported_work::{RssMb, RssReading};
+use crate::core::task::retry::read_stored_options;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::children::{
     attempt_end, ChildLaunch, ChildrenStopped, PoolFacts, PreloadProgram, WorkerChildren,
@@ -20,10 +23,9 @@ use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
 use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildFrame, ChildLogLevel, ChildProgram, DatabaseUrl,
-    ReadyFrame, RssMb, RssReading, TaskInputText,
+    ReadyFrame, TaskInputText,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
-use crate::worker::retry::read_stored_options;
+use crate::worker::executor::supervisor::{Spawner, SpawnerStopReport};
 
 /// The drain timeout of a stop whose children run no task, or whose tasks
 /// the test lets the drain deadline kill.
@@ -40,7 +42,7 @@ fn launch(command: ChildCommand) -> ChildLaunch {
     ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
         command,
         preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,
@@ -59,19 +61,19 @@ fn facts() -> PoolFacts {
         pending_limit: std::num::NonZeroUsize::new(16).unwrap(),
         placement: CpuPlacement::SharedCpus,
         workload: WorkerWorkloadKind::TasksOnly,
-        telemetry: crate::telemetry::worker::WorkerTelemetry::Off,
+        telemetry: crate::worker::telemetry::WorkerTelemetry::Off,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,
         )
         .unwrap(),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(
-            &crate::worker::liveness::WorkerLivenessTiming::default(),
+            &crate::core::worker_liveness::WorkerLivenessTiming::default(),
         ),
         wait_without_child: WaitWithoutChild::of(
-            &crate::worker::liveness::WorkerLivenessTiming::default(),
+            &crate::core::worker_liveness::WorkerLivenessTiming::default(),
         ),
     }
 }

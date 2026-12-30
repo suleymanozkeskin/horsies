@@ -28,7 +28,7 @@ use super::test_child::{
     core_test_child_command, DURABLE_FLOW, ECHO_TASK, FLOW_OUTPUT, HELD_CRASH_ONCE_FLOW, LEAF_FLOW,
     PAUSE_TASK,
 };
-use super::tests::{ended_run, parsed, registered_class, worker_document_on, END_WAIT};
+use super::tests::{ended_run, registered_class, worker_document_on, END_WAIT};
 use super::wake_up_seat_tests::{
     app_definitions, manifest_document_of, Children, TestWorker, Workflow,
 };
@@ -41,16 +41,16 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::health::{read_health, HealthReadSettings};
 use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
-};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
+use crate::broker::worker_state::ChildState;
 use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::{TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm};
+use crate::core::task::execution::ExecutionMode;
+use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker::worker_state::ChildState;
-use crate::AppDefinitions;
+use crate::worker_manifest::tests::parsed;
 
 /// The stored options of the tasks of the tests: a timeout far past every
 /// bound of the tests (so no task is stuck), and on an async seat a cancel

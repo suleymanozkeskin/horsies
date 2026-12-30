@@ -31,7 +31,7 @@ use crate::broker::run_limits::{
     run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest, DEFAULT_GROW_BATCH,
 };
 use crate::core::defaults::LOCK_NS_LIMIT_KEY;
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
     TaskSendItem,
 };

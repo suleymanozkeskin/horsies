@@ -24,7 +24,8 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::worker::executor::slots::{ExecutionMode, FreeCapacity};
+use crate::core::task::execution::ExecutionMode;
+use crate::worker::executor::slots::FreeCapacity;
 
 /// No place of any mode.
 const NO_PLACE: FreeCapacity = FreeCapacity {

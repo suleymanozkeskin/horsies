@@ -37,11 +37,12 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    column, first_row, one_row, query_in, query_unnamed_in, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::lifecycle::{
@@ -553,7 +554,7 @@ fn swap_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
             statement: "version_move_swap_pending_version",
             column: name,
             cause,

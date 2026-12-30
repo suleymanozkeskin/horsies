@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use super::body_hosting::{BodyFuture, BodyHosting, SeatJob, SeatThreads, TimedBodies};
 use super::WakeUpBodyDecision;
-use crate::host::running_body::reported_work::DispatchNumber;
+use crate::core::reported_work::DispatchNumber;
 
 /// Where the engine of a wake-up body runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -25,10 +25,8 @@ use super::tests::{
 };
 use super::{request_end, SignalDelivery, SignalMatchKey};
 use crate::broker::core_rows::StatementLog;
-use crate::workflow_engine::durable::waits::{
-    SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
-};
-use crate::workflow_engine::durable::{
+use crate::durable::waits::{SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember};
+use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;

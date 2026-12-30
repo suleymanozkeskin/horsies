@@ -95,24 +95,28 @@ use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::isolated_wake_up::serve_wake_up;
 use super::on_demand::SlotWithoutChild;
 use super::pool::{
-    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, ChildStart, MemoryLimit, PoolShared,
+    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, ChildStart, PoolShared,
     QueuedOccupant, QueuedRun, SlotHeldChild, Taken, TaskLimit,
 };
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-use crate::broker::registries::ExecutionMode;
+use crate::core::child_start::MemoryLimit;
+use crate::core::reported_work::{RssReading, STUCK_REPORT_DELAY};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::OutputLimit;
 use crate::events::{AttemptStart, LostClaimEnd};
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
     AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
-    ChildAfterFrame, ChildFrame, EndWork, FailureDetail, HostSeatReport, IsolatedEndPathFrame,
-    IsolatedWork, ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
-    TaskTimeoutMicros, HOST_SEAT_START_BOUND, STUCK_REPORT_DELAY,
+    ChildFrame, FailureDetail, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId,
+    ResultFrame, RunCancelledFrame, RunFrame, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,

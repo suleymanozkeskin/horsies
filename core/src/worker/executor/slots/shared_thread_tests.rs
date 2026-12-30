@@ -22,9 +22,10 @@ use super::scripted::{
 };
 use super::RetryPlacement;
 use super::*;
+use crate::core::reported_work::{RssMb, RssReading};
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
-    ChildFrame, ParentFrame, RefusalReason, RssMb, RssReading, SharedWork, StoredOptionsRefusal,
+    ChildFrame, ParentFrame, RefusalReason, SharedWork, StoredOptionsRefusal,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 

@@ -15,13 +15,15 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::support::{plain_codec, started_attempt, StartedAttempt};
-use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::{AttemptHandle, ClientCore, SendsAndStarts};
-use crate::core::history::enqueue::{
+use crate::client::ClientCore;
+use crate::client_calls::attempt::AttemptHandle;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_settings::app_settings::SendsAndStarts;
+use crate::core::client_family::ClientFamily;
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
 };
 use crate::operations::repeat::{FirstCall, Repeat, RepeatAnswer};

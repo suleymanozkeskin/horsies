@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::SEND_ITEMS;
 use crate::core::defaults::LOCK_NS_CALL;
-use crate::core::history::identity::uuid7::mint_task_id;
 use crate::db::KEPT_SESSION_SETUP_SQL;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::queue_plans::PLANNERS;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

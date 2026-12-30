@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::WorkflowRunState;
-use crate::core::history::reads::DecodedValue;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::args_merge::EndJoinNotMetDetail;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -25,7 +26,6 @@ use crate::workflow_engine::port_tests::run_end_support::pump_graph_until_idle;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, RunningTestAttempt, TaskHandlerOutcome,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 
 const GRAPH: &str = "wf.main";
 const CHILD: &str = "wf.child";

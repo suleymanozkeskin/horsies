@@ -19,7 +19,7 @@ use super::{
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::EndingTaskPolicy;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,

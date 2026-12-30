@@ -11,13 +11,16 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::frame_writer::ProgressSet;
-use super::link::FrameWriter;
+use crate::core::reported_work::{BlockedWhere, DispatchNumber, RssReading};
 use crate::events::AttemptStart;
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::process_exit::{ExitDrain, ProcessExit};
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BlockedWhere, ChildAfterFrame, ChildFrame, DispatchNumber,
-    EndProgressFrame, EndWork, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReportedResult,
-    ResultFrame, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame, CORE_STOPPED_EXIT_CODE,
+    encode_child_frame, ChildFrame, EndProgressFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
+    ReportedResult, ResultFrame, RunEnd, RunRef, SeatEnd, SharedResultFrame,
+    CORE_STOPPED_EXIT_CODE,
 };
 
 /// The bound of the lanes in the tests of the bound.

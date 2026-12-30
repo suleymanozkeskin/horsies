@@ -15,16 +15,17 @@ use std::sync::Arc;
 
 use super::{
     quarantine_run_at_crash_limit_in, quarantine_run_in, QuarantineAtCrashLimit, QuarantineDetail,
-    QuarantineRequest, QuarantineWrite, WakeUpFence,
+    QuarantineRequest, QuarantineWrite,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::crash_points::{crash_site, CrashPoint};
+use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::{Transaction, WorkDeadline};
-use crate::test_runtime::{crash_site, CrashPoint};
-use crate::workflow_engine::wake_up::{BegunWakeUp, StepsRecorded};
+use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
 
 /// The quarantine of the run of a begun wake-up, as the last write of a transaction.
 #[derive(Clone, Copy)]

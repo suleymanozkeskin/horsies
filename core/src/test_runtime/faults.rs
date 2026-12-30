@@ -18,17 +18,18 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::crash::{run_with_plan, CrashPlan, CrashPoint};
 use super::engine::Worker;
-use super::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
-use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::QueueDeclaration;
 use crate::client::{
     AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
+use crate::core::client_family::ClientFamily;
+use crate::core::crash_points::{run_with_plan, CrashPlan, CrashPoint};
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::QueueDeclaration;
+use crate::core::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
+use crate::core::operation_form::sealed;
 use crate::db::ConnectPlan;
-use crate::operations::{sealed, CallName, OperationFuture};
-use crate::worker::from_manifest::AppDefinitions;
+use crate::operations::{CallName, OperationFuture};
 
 /// The calls whose lost reply `lose_next_reply` refuses: no operation of the
 /// client runs under them.
@@ -235,7 +236,7 @@ impl RuntimeShared {
     }
 }
 
-impl sealed::Sealed for RuntimeShared {}
+impl crate::core::operation_form::sealed::Sealed for RuntimeShared {}
 
 impl TestFaultHooks for RuntimeShared {
     fn guard_crash<'a>(
@@ -283,7 +284,7 @@ pub(crate) struct AttemptFaults {
     pub(crate) shared: Arc<RuntimeShared>,
 }
 
-impl sealed::Sealed for AttemptFaults {}
+impl crate::core::operation_form::sealed::Sealed for AttemptFaults {}
 
 impl TestFaultHooks for AttemptFaults {
     fn guard_crash<'a>(

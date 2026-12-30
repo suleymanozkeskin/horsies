@@ -28,18 +28,19 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     HeldPayloadTooLarge, HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
 };
-use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::RetentionFamily;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::history::identity::call_clock::CallClock;
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::rerun::caller::CallerTransactionId;
-use crate::core::history::rerun::{
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use crate::core::value_codec::ValueCodec;
+use crate::db::{ParameterType, TypedStatement};
+use crate::history::identity::call_clock::CallClock;
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::rerun::caller::CallerTransactionId;
+use crate::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, RowBound,
     RowShape,
 };
-use crate::core::value_codec::{ValueCodec, STORED_VALUE_MAXIMUM};
-use crate::db::{ParameterType, TypedStatement};
 use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
 
 static RESOLVE_WORKFLOW_RANGE: TypedStatement = TypedStatement::new(
@@ -396,7 +397,7 @@ fn held_statement_error(error: OutboxError) -> SignalCallerError {
         }
         .into(),
         other => SignalCallerError::Tx(CallerTxError::Driver {
-            sqlstate: crate::core::history::rerun::SqlStateOf::NotADatabaseError,
+            sqlstate: crate::core::sql_state::SqlStateOf::NotADatabaseError,
             message: other.to_string(),
         }),
     }
@@ -495,7 +496,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
 /// of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
-        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+        crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![

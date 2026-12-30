@@ -13,12 +13,11 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, read_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
 use crate::db::read_ahead::AheadRead;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
 
 /// The clock and the limit in one statement. The cluster settings table holds

@@ -18,21 +18,23 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::run_attempt_wire;
-use crate::broker::client_family::ClientFamily;
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
 };
-use crate::client::{AttemptHandle, Connected, FaultSeam};
+use crate::client_calls::attempt::AttemptHandle;
+use crate::core::client_family::ClientFamily;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::lifecycle::AttemptFence;
 use crate::operations::attempts::{AttemptRun, ReadPublishedFromAttempt, RetentionClassId};
 use crate::operations::wire::operation::WireOperation;
-use crate::operations::wire::read::{ReadWire, Reader, ValueArea};
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireFixture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallOrigin;
 use crate::test_support::sql;
+use crate::wire::read::{ReadWire, Reader, ValueArea};
 
 /// An attempt that the worker of the fixture began, and its handle.
 struct BegunAttempt {

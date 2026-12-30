@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use super::*;
-use crate::broker::registries::WorkflowForm;
 use crate::core::config::IntervalSchedule;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::declarations::WorkflowForm;
 use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::sql;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,

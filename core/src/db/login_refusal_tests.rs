@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use super::{
     open_connection, parse_connection_url, ConnectError, ConnectFailure, ConnectPlan,
-    ConnectPurpose, ConnectionEnvironment, Transience, DEFAULT_SOCKET_SETTINGS,
+    ConnectPurpose, ConnectionEnvironment, Transience,
 };
 use crate::catalog::{DeployCode, TransientCode};
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::database::connect_error_failure;
-use crate::refusal::convert::Failure;
+use crate::client_calls::refusal_of::database::connect_error_failure;
+use crate::core::call_name::CallName;
+use crate::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use crate::refusal::failure::Failure;
 use crate::refusal::RefusalKind;
 
 /// The bound of one read of the fake server.

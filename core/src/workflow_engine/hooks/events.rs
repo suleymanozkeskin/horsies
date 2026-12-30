@@ -15,7 +15,8 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
 use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
-use crate::workflow_engine::hooks::model::{HookIndex, HookNotStartedCause, HookSubject};
+use crate::events::feed_codes::HookNotStartedCause;
+use crate::workflow_engine::hooks::model::{HookIndex, HookSubject};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 
 /// One hook that started no run, with its cause.

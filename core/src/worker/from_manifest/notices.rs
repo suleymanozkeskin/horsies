@@ -52,7 +52,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::boot::ClaimSetup;
 use super::supervision::on_own_task;
+use crate::broker::claim_plan::ClaimRoute;
 use crate::broker::claims::NextDue;
+use crate::broker::doorbells::{ClaimWakes, PermitOwner, RingDemand};
+use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ChannelSubscriptionRefused, ProcessListener,
 };
@@ -60,12 +63,9 @@ use crate::core::defaults::{
     RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, RUN_CHANGED_NOTICE_PAYLOAD,
     RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
 };
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::{PayloadFilter, PayloadSubscription, WakeEvent, WakeSubscription};
-use crate::worker::cancel_router::CANCEL_CHANNEL;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::death_notice::subscribe_death_notice;
-use crate::worker::doorbells::{ClaimWakes, PermitOwner, RingDemand};
-use crate::worker::executor::slots::route::ClaimRoute;
 use crate::worker::linger_wakes::LingerWakeNotices;
 use crate::worker::relay::{RelayWalk, RELAY_LISTEN_SAFETY_PASS_EVERY};
 use crate::worker::waiting_runs::{NextArrival, RoundEnd, WaitingRuns};

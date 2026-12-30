@@ -31,9 +31,11 @@ use super::seat_runs::{BodyClock, LossSight, RunStopReport, RunWork, SeatRun, Se
 use super::*;
 use crate::catalog::SeatEndCode;
 use crate::core::config::payload::PayloadPolicy;
+use crate::core::reported_work::{DispatchNumber, RssReading};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, ChildAfterFrame, DispatchNumber, IsolatedWork, ProcessId, RssReading,
-    RunRef, SeatEnd, SharedResultFrame, TaskTimeoutMicros,
+    CancelGraceMicros, IsolatedWork, ProcessId, RunRef, SeatEnd, SharedResultFrame,
+    TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame, Spawner};
 

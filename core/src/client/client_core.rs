@@ -1,7 +1,7 @@
 //! The handle of one client: [`ClientCore`].
 //!
 //! It owns the process connection of the client and connects lazily, on the
-//! first call, on a task of its own ([`crate::client::connect_stage`]). It
+//! first call, on a task of its own ([`crate::client_calls::connect_stage`]). It
 //! never installs the schema. Every call passes the guards, the check of
 //! turned-off sends and starts, the lazy connect, and then the one
 //! [`dispatch`](crate::operations::dispatch).
@@ -17,27 +17,29 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::ops::check_live::oldest_transaction::{
-    oldest_transaction_line, read_oldest_transaction, OldestTransaction,
-};
+use crate::broker::caller_transaction::rollback_only::end_failed_call;
+use crate::broker::connected::OwnPoolsClosed;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::check::{
     format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
 };
-use crate::client::attempt::{AttemptApp, AttemptAppFacts};
-use crate::client::checked_settings::CheckedSettings;
-use crate::client::client_calls::app_call::{BuiltOperation, CallTerms};
-use crate::client::client_calls::ClientCalls;
-use crate::client::config::CheckedWorker;
-use crate::client::connect_stage::{ClientStage, ConnectWait};
-use crate::client::connected::OwnPoolsClosed;
-use crate::client::give_up::{CallGiveUp, RepairCountsSnapshot};
-use crate::client::guarded_call::raise_defect;
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock};
-use crate::core::history::rerun::CallerTransaction;
+use crate::client_calls::attempt::{AttemptApp, AttemptAppFacts};
+use crate::client_calls::calls::app_call::{BuiltOperation, CallTerms};
+use crate::client_calls::calls::ClientCalls;
+use crate::client_calls::checked_settings::CheckedSettings;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_calls::connect_stage::{ClientStage, ConnectWait};
+use crate::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
+use crate::client_calls::guarded_call::raise_defect;
+use crate::core::client_family::ClientFamily;
+use crate::core::served_app::{ServedApp, ServedDefinitions};
+use crate::core::worker_liveness::LostWorkerTimes;
+use crate::history::rerun::CallerTransaction;
+use crate::live_check::findings::oldest_transaction::{
+    oldest_transaction_line, read_oldest_transaction, OldestTransaction,
+};
 use crate::operations::caller::failure::lift_refusal;
-use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::own_frame::EntryFuture;
@@ -46,8 +48,6 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
-use crate::worker::liveness::LostWorkerTimes;
-use crate::worker::served_app::{ServedApp, ServedDefinitions};
 use crate::worker_manifest::EventHandlers;
 
 /// The notice handlers of a client with a worker.
@@ -84,7 +84,7 @@ impl ClientCore {
         ids: IdClock,
     ) -> ClientCore {
         crate::refusal::install_defect_panic_hook();
-        if let crate::client::config::OtlpEndpoint::Endpoint(endpoint) =
+        if let crate::client_calls::config::OtlpEndpoint::Endpoint(endpoint) =
             &checked.config().telemetry.otlp_trace
         {
             crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
@@ -254,7 +254,7 @@ impl ClientCore {
     /// that the caller's transaction did not meet.
     ///
     /// A refusal leaves the transaction able only to roll back
-    /// ([`crate::operations::caller::rollback_only`]). The call commits and
+    /// ([`crate::broker::caller_transaction::rollback_only`]). The call commits and
     /// rolls back nothing itself.
     pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
         &self,
@@ -425,10 +425,10 @@ impl ClientCore {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,
             ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
-                crate::client::connect_stage::AttemptEnd::NothingLeftOpen => {
+                crate::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
                     CloseOutcome::NeverConnected
                 }
-                crate::client::connect_stage::AttemptEnd::ClosedByClose(pools) => {
+                crate::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
                     CloseOutcome::Closed { pools }
                 }
             },

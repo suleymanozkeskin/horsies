@@ -17,10 +17,11 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::events::feed_codes::FeedEventKind;
 use crate::feed::decode::{decode_event, needs_of, read_facts, NameCache};
 use crate::feed::event::FeedEvent;
-use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
+use crate::feed::packed::{decode_group, encode_event, PackedEvent};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The task of the fixture that has no run limit.

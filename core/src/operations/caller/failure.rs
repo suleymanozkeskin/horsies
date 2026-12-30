@@ -15,14 +15,15 @@
 )]
 
 use crate::catalog::{DeployCode, TransientCode};
-use crate::core::history::rerun::SqlStateOf;
+use crate::client_calls::refusal_of::database::{defect, transaction_already_aborted};
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::sql_state::SqlStateOf;
 use crate::db::{classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION};
 use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
-use crate::refusal::convert::database::{defect, transaction_already_aborted};
 use crate::refusal::{
     BoundedText, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure,
-    Refusal, RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
+    Refusal, RefusalKind, StoredWhat, UnclassifiedSqlState,
 };
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`.

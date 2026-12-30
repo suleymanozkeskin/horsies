@@ -28,14 +28,13 @@ use tokio_postgres::types::WrongType;
 
 use super::{commit_or_error, duration_to_micros_i64, ClaimedAttempt, LOAD_RETENTION_CLASSES};
 use crate::broker::contract_breach::BreachKind;
-use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::terminalization::stored_error_message;
 use crate::catalog::{AttemptEndedBy, BuiltInCode};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };

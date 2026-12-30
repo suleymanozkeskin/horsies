@@ -27,7 +27,7 @@ use crate::core::config::recovery::{
 use crate::core::config::retention::CLUSTER_WINDOW_MIN_DAYS;
 use crate::core::config::{PayloadPolicy, RecoveryConfig, RetentionConfig};
 use crate::core::defaults::CLUSTER_WINDOW_MAX_DAYS;
-use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
+use crate::core::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
 /// The largest payload threshold, in bytes.

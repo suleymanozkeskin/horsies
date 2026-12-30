@@ -3,9 +3,9 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::repeat::TextFormKind;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::id_texts::TextFormKind;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::signals::{
     prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
@@ -17,7 +17,7 @@ fn prepared(match_key: SignalMatchKey, dedup: SignalDedup) -> PreparedSignal {
                 workflow_run_id: Uuid::from_u128(7),
                 retention_class_id: 3,
             },
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 "wf.sig".to_owned(),
             ),
             signal_name: "approval".to_owned(),
@@ -41,7 +41,7 @@ fn a_lost_signal_text_round_trips_with_and_without_a_match_key() {
         ),
     ] {
         let mut signal = prepared(key, dedup);
-        signal.expected.form = crate::operations::reads::ExpectedForm::Graph;
+        signal.expected.form = crate::workflow_engine::expected_run::ExpectedForm::Graph;
         let text = OutcomeUnknownSignal {
             signal: signal.clone(),
         }

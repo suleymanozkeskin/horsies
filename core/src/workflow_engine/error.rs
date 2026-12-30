@@ -3,8 +3,8 @@
 use uuid::Uuid;
 
 use crate::broker::BrokerError;
-use crate::core::history::errors::HistoryLeafRefusal;
 use crate::core::workflow::WorkflowDefinitionError;
+use crate::history::errors::HistoryLeafRefusal;
 
 /// Errors produced by workflow engine operations.
 #[derive(Debug, thiserror::Error)]

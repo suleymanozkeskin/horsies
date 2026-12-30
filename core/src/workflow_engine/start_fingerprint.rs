@@ -11,8 +11,8 @@ use std::ops::Deref;
 
 use uuid::Uuid;
 
-use crate::core::history::enqueue::OptionSource;
-use crate::core::history::identity::fingerprint::workflow_request_digest;
+use crate::history::enqueue::OptionSource;
+use crate::history::identity::fingerprint::workflow_request_digest;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem};
 
 /// Stack-backed binary form of a workflow start's caller-given options
@@ -153,7 +153,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::core::history::enqueue::{DeclaredRunLimitBinding, OptionSource};
+    use crate::history::enqueue::{DeclaredRunLimitBinding, OptionSource};
     use crate::workflow_engine::start::WorkflowStartTrace;
 
     #[test]
