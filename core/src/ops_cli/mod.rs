@@ -28,6 +28,7 @@ use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::catalog::DeployCode;
 use crate::client::ConnectInputs;
 use crate::db::LoopWork;
+use crate::own_frame::EntryFuture;
 
 /// Why a reset has no answer.
 #[derive(Debug, thiserror::Error)]
@@ -119,7 +120,16 @@ impl ResetInstallationError {
 ///
 /// Errors: [`ResetInstallationError`]; a database of another client family
 /// is refused with `DATABASE_OF_OTHER_CLIENT_FAMILY`, as every other path.
-pub async fn reset_installation(
+pub fn reset_installation(
+    inputs: &ConnectInputs,
+    current: InstallationId,
+    own: ClientFamily,
+) -> EntryFuture<'_, Result<InstallationReset, ResetInstallationError>> {
+    Box::pin(reset_installation_once(inputs, current, own))
+}
+
+/// The body of [`reset_installation`].
+async fn reset_installation_once(
     inputs: &ConnectInputs,
     current: InstallationId,
     own: ClientFamily,

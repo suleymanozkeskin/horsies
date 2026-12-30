@@ -38,6 +38,7 @@ use crate::operations::{
     dispatch, AttemptOwnOperation, CallCopy, CallMode, CallName, CallOrigin, CoreOperation,
     RelayedCall,
 };
+use crate::own_frame::EntryFuture;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalSubject, SubjectTarget,
@@ -395,7 +396,12 @@ impl AttemptHandle {
     /// On a relayed attempt the parent reads and runs the call, so `family`
     /// is the family of the parent: the call carries it in neither frame. A
     /// call that does not fit a frame is refused here, for `family` too.
-    pub async fn run_wire(&self, call: WireCall, family: ClientFamily) -> WireReply {
+    pub fn run_wire(&self, call: WireCall, family: ClientFamily) -> EntryFuture<'_, WireReply> {
+        Box::pin(self.reply_of_attempt_call(call, family))
+    }
+
+    /// The body of [`Self::run_wire`].
+    async fn reply_of_attempt_call(&self, call: WireCall, family: ClientFamily) -> WireReply {
         match &self.transport {
             AttemptTransport::Direct { .. } => run_attempt_wire(call, self, family).await,
             AttemptTransport::Relay(link) => relayed_reply(link, call, family).await,

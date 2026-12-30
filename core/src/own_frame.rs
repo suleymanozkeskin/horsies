@@ -1,4 +1,5 @@
-//! A future that is built in a stack frame of its own.
+//! A future that is built in a stack frame of its own, and the future of an entry of
+//! the core.
 //!
 //! A debug build keeps a place on the stack of a function for each value that
 //! the function builds, also for a future that it moves into a `Box` at once.
@@ -7,6 +8,13 @@
 
 use std::future::Future;
 use std::pin::Pin;
+
+/// The future of an entry that a client library awaits.
+///
+/// The compiler makes the body of an `async fn` again in each crate that awaits it
+/// by its type. Behind `dyn`, the body and all that it awaits stand once, in the core.
+/// So such an entry is a plain function that builds this box from an `async fn`.
+pub type EntryFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The future of `make`, on the heap. It is built in the frame of this
 /// function, which ends before the caller polls it, so the frame of the caller
