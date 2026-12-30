@@ -252,7 +252,7 @@ no_retry: ended on the first error | attempts: 1
 |-------|---------|
 | a class that extends `perennial.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
 | `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that Perennial code. |
-| `*PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
+| `*PROCESS_LOSS_CODES` | An attempt that was lost with its process and that did not cause the loss. The [failure codes](/perennial/tasks/errors/#failure-codes-builtincode) name each code of the set. |
 | `*TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
 
 A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on=(BuiltInCode.TASK_TIMEOUT,)` alone does not retry it. Write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
