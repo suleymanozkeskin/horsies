@@ -632,6 +632,8 @@ core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
 core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
 core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
+core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	5	no
+core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
 core/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no

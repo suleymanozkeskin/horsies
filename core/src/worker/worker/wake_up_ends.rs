@@ -29,6 +29,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashMap;
 use std::future::Future;
 
 use uuid::Uuid;
@@ -84,9 +85,14 @@ impl WorkerCoordinator {
         exit: &ChildExitInput<'_>,
         verdicts: &[WakeUpProbationVerdict],
     ) -> Vec<(Uuid, WakeUpSettlement)> {
+        let wake_ups_by_id: HashMap<Uuid, &ExitedWakeUp> = exit
+            .wake_ups
+            .iter()
+            .map(|wake_up| (wake_up.facts.workflow_run_id, wake_up))
+            .collect();
         let mut wake_up_outcomes = Vec::with_capacity(verdicts.len());
         for verdict in verdicts {
-            let exited = exited_wake_up(exit.wake_ups, verdict.workflow_run_id);
+            let exited = exited_wake_up_in(&wake_ups_by_id, verdict.workflow_run_id);
             let settlement = self.apply_wake_up_verdict(&exited.wake_up, verdict).await;
             self.held_ends.telemetry().wake_up_exit_settled(
                 &exited.wake_up,
@@ -546,11 +552,11 @@ impl WorkerCoordinator {
 ///
 /// When no wake-up has that run: the classification gives one verdict per
 /// wake-up it was given.
-fn exited_wake_up(wake_ups: &[ExitedWakeUp], workflow_run_id: Uuid) -> &ExitedWakeUp {
-    match wake_ups
-        .iter()
-        .find(|wake_up| wake_up.facts.workflow_run_id == workflow_run_id)
-    {
+fn exited_wake_up_in<'a>(
+    wake_ups: &HashMap<Uuid, &'a ExitedWakeUp>,
+    workflow_run_id: Uuid,
+) -> &'a ExitedWakeUp {
+    match wake_ups.get(&workflow_run_id) {
         Some(wake_up) => wake_up,
         None => panic!(
             "the verdict of an exited child names workflow run {workflow_run_id}, which no \
