@@ -16,9 +16,12 @@
 
 use crate::catalog::{CodeEnum, DeployCode, TransientCode};
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
+use crate::operations::call_in_place::AppCall;
 use crate::operations::operation::Tried;
 use crate::operations::repair::beside_earlier_call;
-use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
+use crate::operations::{
+    CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
@@ -105,13 +108,13 @@ pub(crate) trait SettleMeta: Send {
     fn into_lost_kind(self) -> RefusalKind;
 }
 
-/// Lazy [`SettleMeta`] backed directly by a [`CoreOperation`].
-pub(crate) struct OpSettleMeta<O>(pub(crate) O);
+/// Lazy [`SettleMeta`] of a call that still has its operation.
+pub(crate) struct CallSettleMeta<'a>(pub(crate) &'a mut dyn AppCall);
 
-impl<O: CoreOperation> SettleMeta for OpSettleMeta<O> {
+impl SettleMeta for CallSettleMeta<'_> {
     fn subject(&self) -> RefusalSubject {
         RefusalSubject {
-            call: O::CALL,
+            call: self.0.facts().call,
             target: self.0.target(),
         }
     }
@@ -172,14 +175,14 @@ fn dispatch_defect(cause: DefectCause) -> ! {
 /// The end of a try that gave `tried`. A crash point that the plan of `faults`
 /// arms after the commit of the call takes the place of an answer. A try that
 /// asks for a new build committed nothing, so no such point follows it.
-fn end_of_try<O: CoreOperation>(tried: Tried<O::Answer>, faults: &FaultSeam) -> TryEnd<O::Answer> {
+fn end_of_try<A>(tried: Tried<A>, call: CallName, faults: &FaultSeam) -> TryEnd<A> {
     match (tried, faults) {
         (Tried::BuildAgain, _) => TryEnd::BuildAgain,
         (Tried::Answered(answer), FaultSeam::Production) => {
             TryEnd::Applied(Applied::Answered(answer))
         }
         (Tried::Answered(answer), FaultSeam::TestRuntime(hooks)) => {
-            match hooks.crash_after_commit(O::CALL) {
+            match hooks.crash_after_commit(call) {
                 Some(point) => TryEnd::Applied(Applied::Crashed(point)),
                 None => TryEnd::Applied(Applied::Answered(answer)),
             }
@@ -195,25 +198,27 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
     mode: CallMode,
     faults: &FaultSeam,
 ) -> TryEnd<O::Answer> {
-    apply_future_under_seam::<O>(op.apply_or_build_again(on, mode), faults).await
+    apply_future_under_seam(op.apply_or_build_again(on, mode), O::CALL, faults).await
 }
 
-/// Runs a borrowed try future `future` under the fault seam without cloning
-/// the operation.
-pub(crate) async fn apply_future_under_seam<O: CoreOperation>(
-    future: crate::operations::OperationFuture<'_, Tried<O::Answer>>,
+/// Runs the try `future` of `call` under the fault seam without cloning the
+/// operation. It names only the type of what the try gives: the retry loop takes
+/// tries that give `()` ([`AppCall::run_try`]), so it has one copy of this function.
+pub(crate) async fn apply_future_under_seam<A: Send + 'static>(
+    future: OperationFuture<'_, Tried<A>>,
+    call: CallName,
     faults: &FaultSeam,
-) -> TryEnd<O::Answer> {
+) -> TryEnd<A> {
     match faults {
         FaultSeam::Production => match future.await {
-            Ok(tried) => end_of_try::<O>(tried, faults),
+            Ok(tried) => end_of_try(tried, call, faults),
             Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
             let erased = Box::pin(async move { future.await.map(AnyAnswer::new) });
             match hooks.guard_crash(erased).await {
-                Ok(CrashOr::Completed(erased)) => match erased.downcast::<Tried<O::Answer>>() {
-                    Ok(tried) => end_of_try::<O>(tried, faults),
+                Ok(CrashOr::Completed(erased)) => match erased.downcast::<Tried<A>>() {
+                    Ok(tried) => end_of_try(tried, call, faults),
                     Err(_) => dispatch_defect(DefectCause::ContractBroken {
                         what: ContractDefect::FaultSeamChangedAnswer,
                     }),
@@ -352,8 +357,9 @@ async fn recover_after_crash(point: CrashPoint, faults: &FaultSeam) {
 /// `meta` is evaluated only when a reply is lost, a crash occurs, or the
 /// operation fails — never on an unarmed happy-path answer.
 ///
-/// Every operation has a copy of this function, so it only takes the answer apart and moves
-/// it. The judgement of a call with no answer is in [`refusal_of_call`] and
+/// Each operation of an attempt and of a caller's transaction has a copy of this function, and
+/// the calls of the app have one for all. So it only takes the answer apart and moves it. The
+/// judgement of a call with no answer is in [`refusal_of_call`] and
 /// [`record_unkept_progress_write`].
 pub(crate) async fn settle<A, M: SettleMeta>(
     applied: Applied<A>,

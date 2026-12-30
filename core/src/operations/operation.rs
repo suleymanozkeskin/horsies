@@ -87,6 +87,20 @@ pub enum Tried<A> {
     BuildAgain,
 }
 
+impl<A> Tried<A> {
+    /// Moves the answer into `place`, and tells how the try ended. A try that asks for a new
+    /// build leaves `place` as it is.
+    pub fn keep_in(self, place: &mut Option<A>) -> Tried<()> {
+        match self {
+            Tried::Answered(answer) => {
+                *place = Some(answer);
+                Tried::Answered(())
+            }
+            Tried::BuildAgain => Tried::BuildAgain,
+        }
+    }
+}
+
 /// One call of the public API as a typed value. Sealed: only the core
 /// implements it.
 pub trait CoreOperation: sealed::Sealed + Clone + Send + Sync + Sized + 'static {
@@ -179,14 +193,17 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sync + Sized + 'static 
         Box::pin(async move { applied.await.map(Tried::Answered) })
     }
 
-    /// Borrowed counterpart of [`CoreOperation::apply_or_build_again`].
-    fn apply_or_build_again_ref<'a>(
+    /// Borrowed counterpart of [`CoreOperation::apply_or_build_again`]: it puts the answer
+    /// into `answer`, so the future does not name the type of the answer. A try that gives no
+    /// answer leaves `answer` as it is.
+    fn apply_into<'a>(
         &'a self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        answer: &'a mut Option<Self::Answer>,
+    ) -> OperationFuture<'a, Tried<()>> {
         let applied = self.apply_ref(on, mode);
-        Box::pin(async move { applied.await.map(Tried::Answered) })
+        Box::pin(async move { Ok(Tried::Answered(applied.await?).keep_in(answer)) })
     }
 
     /// Whether this value is an outside wait, with its bound.

@@ -253,7 +253,7 @@ impl CoreOperation for StartWorkflow {
         mode: CallMode,
     ) -> OperationFuture<'a, Self::Answer> {
         Box::pin(async move {
-            match self.apply_or_build_again_ref(on, mode).await? {
+            match self.try_once(on, mode).await? {
                 Tried::Answered(answer) => Ok(answer),
                 Tried::BuildAgain => new_build_asked_where_none_follows(),
             }
@@ -267,27 +267,35 @@ impl CoreOperation for StartWorkflow {
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, Tried<Self::Answer>> {
-        Box::pin(async move { self.apply_or_build_again_ref(on, mode).await })
+        Box::pin(async move { self.try_once(on, mode).await })
     }
 
-    fn apply_or_build_again_ref<'a>(
+    fn apply_into<'a>(
         &'a self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<Self::Answer>> {
-        Box::pin(async move {
-            match mode.copy {
-                CallCopy::First => self.apply_first(on, mode.origin).await,
-                CallCopy::Repeat => {
-                    let outcome = self.repeat_outcome(on, mode.origin).await?;
-                    tried_of_repeat_in_call(outcome, |outcome| self.answer_of_repeat(outcome))
-                }
-            }
-        })
+        answer: &'a mut Option<Self::Answer>,
+    ) -> OperationFuture<'a, Tried<()>> {
+        Box::pin(async move { Ok(self.try_once(on, mode).await?.keep_in(answer)) })
     }
 }
 
 impl StartWorkflow {
+    /// One try, as a copy of `mode`.
+    async fn try_once(
+        &self,
+        on: &Connected,
+        mode: CallMode,
+    ) -> Result<Tried<Answered<StartWorkflowAnswer>>, Failure> {
+        match mode.copy {
+            CallCopy::First => self.apply_first(on, mode.origin).await,
+            CallCopy::Repeat => {
+                let outcome = self.repeat_outcome(on, mode.origin).await?;
+                tried_of_repeat_in_call(outcome, |outcome| self.answer_of_repeat(outcome))
+            }
+        }
+    }
+
     fn site(&self) -> CallSite {
         CallSite {
             call: Self::CALL,

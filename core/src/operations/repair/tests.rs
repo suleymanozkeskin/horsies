@@ -33,6 +33,7 @@ use crate::client::{
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::NoValueCodec;
+use crate::operations::operation::Tried;
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::{
     sealed, CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture,
@@ -40,6 +41,7 @@ use crate::operations::{
 use crate::refusal::WhyUnknown;
 use crate::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 use crate::test_runtime::CrashPoint;
+use crate::test_support::allocator::alloc_count_of_this_thread;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -1494,5 +1496,99 @@ async fn happy_path_dispatch_within_bound_skips_target_and_lost_reply() {
         assert_eq!(target_calls.load(Ordering::Relaxed), 0);
         assert_eq!(lost_reply_calls.load(Ordering::Relaxed), 0);
         assert_eq!(clone_calls.load(Ordering::Relaxed), 0);
+    }
+}
+
+/// How many heap blocks `work` takes on this thread, with what it gives.
+async fn blocks_of<T>(work: impl std::future::Future<Output = T>) -> (T, usize) {
+    let before = alloc_count_of_this_thread();
+    let given = work.await;
+    (given, alloc_count_of_this_thread() - before)
+}
+
+fn happy_op() -> CountingHappyOp {
+    CountingHappyOp {
+        target_calls: Arc::new(AtomicUsize::new(0)),
+        lost_reply_calls: Arc::new(AtomicUsize::new(0)),
+        clone_calls: Arc::new(AtomicUsize::new(0)),
+    }
+}
+
+/// A try takes two boxes: the future of the operation, and the one around it that puts the
+/// answer into the call. A second try takes the same two, and so does a try of a wait.
+#[tokio::test]
+async fn each_try_of_a_call_takes_two_boxes() {
+    let on = scripted_connection();
+    let mut call = CallOf::new(happy_op());
+    for what in [
+        TryOf::Work,
+        TryOf::Work,
+        TryOf::Wait(WaitTry::alone(Duration::ZERO)),
+    ] {
+        let one_try = async { call.run_try(&on, CallMode::FIRST_FROM_APP, what).await };
+        let (tried, blocks) = blocks_of(one_try).await;
+        assert!(matches!(tried, Ok(Tried::Answered(()))), "got {tried:?}");
+        assert_eq!(blocks, 2);
+    }
+    assert_eq!(call.into_answer(), 42);
+}
+
+/// The shared steps add no box to the two of the try: they borrow the call.
+#[tokio::test]
+async fn a_call_with_one_try_takes_the_boxes_of_its_try_only() {
+    let on = scripted_connection();
+    let within = bound(5_000);
+    let bounds = within.call();
+    let call = dispatch_within_bound(
+        &on,
+        happy_op(),
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+        &bounds,
+    );
+    let (answer, blocks) = blocks_of(call).await;
+    assert_eq!(answer.expect("the call answers"), 42);
+    assert_eq!(blocks, 2);
+}
+
+/// A progress write: it answers 0 when it was not kept.
+#[derive(Clone)]
+struct ProgressOp;
+
+impl sealed::Sealed for ProgressOp {}
+
+impl CoreOperation for ProgressOp {
+    const CALL: CallName = CallName::SendBatch;
+    const REFUSALS: &'static [RefusalCode] = &[];
+    const PROGRESS_WRITE_ANSWER: Option<fn() -> u32> = Some(|| 0);
+    type Answer = u32;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::CallAgain
+    }
+
+    fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, u32> {
+        Box::pin(async { Ok(7) })
+    }
+}
+
+#[tokio::test]
+async fn a_progress_write_gives_its_answer_and_after_a_lost_reply_the_one_of_a_write_not_kept() {
+    let on = scripted_connection();
+    for (reply_is_lost, answer) in [(false, 7), (true, 0)] {
+        let mut call = CallOf::new(ProgressOp);
+        assert_eq!(call.facts().on_failure, OnFailure::IsNotKept);
+        let tried = call
+            .run_try(&on, CallMode::FIRST_FROM_APP, TryOf::Work)
+            .await;
+        assert!(matches!(tried, Ok(Tried::Answered(()))), "got {tried:?}");
+        if reply_is_lost {
+            call.drop_answer();
+        }
+        assert_eq!(call.into_answer(), answer);
     }
 }
