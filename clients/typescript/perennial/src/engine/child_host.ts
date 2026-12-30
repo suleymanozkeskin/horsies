@@ -9,7 +9,7 @@ import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks, taskImplementationsOf } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
-import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, unwrapAsync, unwrapSync, wrapBodyCallback } from "./bridge.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { checkSeatSetup, createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
@@ -190,7 +190,7 @@ export async function serveChildProcess(options: {
 
   const noticeHandlerCallback =
     noticeHandlerNames.length > 0 && options.noticeHandlers !== undefined
-      ? wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
+      ? wrapBodyCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
           const handler = options.noticeHandlers?.get(inv.handlerName);
 
           if (handler === undefined) {
