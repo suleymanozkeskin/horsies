@@ -10,11 +10,6 @@ use crate::durable::wake_up::{
 };
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::telemetry::hierarchy::{
-    capture_into, parent_span_of_carrier, SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM,
-};
-use crate::telemetry::log_buffer_in_tests::SharedBuffer;
-use crate::telemetry::logs::{LogFormat, LogSubscriber};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
@@ -32,6 +27,11 @@ use opentelemetry::trace::Status;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_telemetry::telemetry::hierarchy::{
+    capture_into, parent_span_of_carrier, SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM,
+};
+use perennial_core_telemetry::telemetry::log_buffer_in_tests::SharedBuffer;
+use perennial_core_telemetry::telemetry::logs::{LogFormat, LogSubscriber};
 use serial_test::serial;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;

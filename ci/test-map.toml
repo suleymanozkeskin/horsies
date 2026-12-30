@@ -287,7 +287,7 @@ paths = ["core/src/web/**"]
 groups = ["core-web"]
 
 [[rules]]
-paths = ["core/src/telemetry/**"]
+paths = ["core/telemetry/src/telemetry/**"]
 groups = ["core-telemetry"]
 
 [[rules]]
@@ -978,7 +978,7 @@ lane = "live"
 targets = ["web::"]
 
 [groups.core-telemetry]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib telemetry:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-telemetry --features metrics-endpoint --lib telemetry:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"

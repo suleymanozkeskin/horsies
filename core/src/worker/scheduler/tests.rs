@@ -458,10 +458,12 @@ fn watched_scheduler(
     SchedulerService,
     crate::test_support::telemetry::WatchedTelemetry,
 ) {
-    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-    use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
     use crate::test_support::telemetry::WatchedTelemetry;
     use perennial_core_model::core::task::DeclaredErrorCodes;
+    use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+    use perennial_core_telemetry::telemetry::registry::{
+        ProcessFacts, Registry, RegistryLabels, WorkerFacts,
+    };
 
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
@@ -493,8 +495,8 @@ fn watched_scheduler(
 /// name of the schedule and the cause, once; a fire that succeeds counts none.
 #[tokio::test]
 async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause() {
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::registry::SampleValue;
+    use perennial_core_telemetry::telemetry::catalog::MetricId;
+    use perennial_core_telemetry::telemetry::registry::SampleValue;
 
     let fx = TaskSendFixture::new().await;
     register_unserved_mode_task(&fx).await;
@@ -533,9 +535,9 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
 #[tokio::test]
 async fn a_tick_that_refuses_the_fire_of_a_data_owned_schedule_counts_it_under_the_data_schedule_value(
 ) {
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::labels::DATA_SCHEDULE_LABEL;
-    use crate::telemetry::registry::SampleValue;
+    use perennial_core_telemetry::telemetry::catalog::MetricId;
+    use perennial_core_telemetry::telemetry::labels::DATA_SCHEDULE_LABEL;
+    use perennial_core_telemetry::telemetry::registry::SampleValue;
 
     let fx = TaskSendFixture::new().await;
     register_unserved_mode_task(&fx).await;

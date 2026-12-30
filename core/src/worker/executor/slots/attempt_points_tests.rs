@@ -9,13 +9,13 @@ use chrono::Utc;
 
 use super::outcome::ReadEnd;
 use super::*;
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::telemetry::WorkerTelemetry;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 fn task() -> ClaimedTask {
     ClaimedTask {

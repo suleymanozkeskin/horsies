@@ -202,7 +202,7 @@ fn perennial_names_in(text: &str) -> HashSet<String> {
 
 fn deploy_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
+        .join("../..")
         .join("deploy")
         .join(relative);
     std::fs::read_to_string(&path)

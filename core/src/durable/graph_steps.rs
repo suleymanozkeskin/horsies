@@ -5027,7 +5027,7 @@ mod trace_end_tests {
         if !OWN_PROCESS.runs_here() {
             return;
         }
-        let captured = crate::telemetry::hierarchy::capture_into();
+        let captured = perennial_core_telemetry::telemetry::hierarchy::capture_into();
         let harness =
             crate::workflow_engine::port_tests::support::GraphTestHarness::default_harness().await;
         let run = harness.start_graph("wf.main", 1, b"{}").await;

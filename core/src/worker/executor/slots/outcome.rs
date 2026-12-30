@@ -56,7 +56,6 @@ use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::db::CorePool;
-use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_release::{
     log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
 };
@@ -76,6 +75,7 @@ use perennial_core_model::core::lifecycle::{decide_solo_probation, AttemptFence,
 use perennial_core_model::core::task::error::TaskError;
 use perennial_core_model::core::task::retry::{admit_retry, RetryAdmission};
 use perennial_core_model::core::value_codec::{PlainStoredValue, ValueCodec};
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// Default flusher concurrency for an `OutcomeWriter`-owned batcher.
 const DEFAULT_OUTCOME_FLUSHERS: usize = 4;

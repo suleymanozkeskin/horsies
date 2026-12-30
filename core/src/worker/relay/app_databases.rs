@@ -472,9 +472,10 @@ async fn relay_until_stopped(
         let perennial_pool = &inputs.perennial_pool;
         let report = relay_pass(&relay, perennial_pool, pass_inputs, limits, &mut walk).await;
         if let AppDatabaseRelayOutcome::Relayed(relayed) = &report.outcome {
-            inputs
-                .telemetry
-                .relay_pass(crate::telemetry::labels::RelaySource::AppDatabase, relayed);
+            inputs.telemetry.relay_pass(
+                perennial_core_telemetry::telemetry::labels::RelaySource::AppDatabase,
+                relayed,
+            );
         }
         if asks_for_another_pass(&report.outcome) {
             continue;

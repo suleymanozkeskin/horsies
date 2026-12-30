@@ -217,7 +217,7 @@ struct CatalogMetric {
 
 const CATALOG: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../core/src/telemetry/catalog_snapshot.txt"
+    "/../../../../core/telemetry/src/telemetry/catalog_snapshot.txt"
 );
 
 /// The metrics of the catalog snapshot, by their Prometheus name.

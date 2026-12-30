@@ -5,7 +5,7 @@ use crate::telemetry::registry::{Registry, SampleValue};
 
 /// The series of `metric` in `registry`: the label texts and the value of
 /// each, sorted by label texts.
-pub(crate) fn series_of(registry: &Registry, metric: MetricId) -> Vec<(Vec<String>, SampleValue)> {
+pub fn series_of(registry: &Registry, metric: MetricId) -> Vec<(Vec<String>, SampleValue)> {
     let mut series: Vec<(Vec<String>, SampleValue)> = registry
         .snapshot()
         .into_iter()

@@ -16,9 +16,9 @@
 
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::history::purge::PurgePassReport;
-use crate::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
 use crate::worker::recovery::{ReaperPassReport, RecoveryStep};
 use perennial_core_model::core::width::u64_of_usize;
+use perennial_core_telemetry::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
 
 /// The metric label of a failed step. Pure.
 pub(crate) fn failed_step_of(step: RecoveryStep) -> PassFailure {

@@ -52,20 +52,20 @@ use crate::broker::worker_state::{ChildState, TelemetryState};
 use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
-use crate::telemetry::catalog::{MetricId, Recorder};
-use crate::telemetry::declared::{
+use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_telemetry::telemetry::catalog::{MetricId, Recorder};
+use perennial_core_telemetry::telemetry::declared::{
     DeclaredNames, DeclaredValue, ErrorCodeValues, QueueName, ScheduleName, TaskName, WorkflowName,
 };
-use crate::telemetry::exposition::render;
-use crate::telemetry::labels::{
+use perennial_core_telemetry::telemetry::exposition::render;
+use perennial_core_telemetry::telemetry::labels::{
     FleetQuery, FleetWorkerState, LabelValue, LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind,
 };
-use crate::telemetry::registry::{
+use perennial_core_telemetry::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, LabelSet, ProcessFacts, Registry, RegistryLabels,
     RegistryRefused, SeriesKey,
 };
-use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
-use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 const LOG: StatementLog = StatementLog::Off;
 

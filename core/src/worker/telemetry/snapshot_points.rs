@@ -32,8 +32,8 @@
 
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::broker::worker_state::{ChildrenRss, ClassCounts, ParentRss};
-use crate::telemetry::labels::MemoryProcess;
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_telemetry::telemetry::labels::MemoryProcess;
 
 /// The seats that the held rows of the worker occupy, by class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,9 +143,9 @@ impl TelemetryOn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::registry::SampleValue;
     use crate::test_support::telemetry::WatchedTelemetry;
+    use perennial_core_telemetry::telemetry::catalog::MetricId;
+    use perennial_core_telemetry::telemetry::registry::SampleValue;
 
     fn counts(isolated: u32, shared_async: u32, shared_thread: u32) -> ClassCounts {
         ClassCounts {

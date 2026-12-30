@@ -26,16 +26,6 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
-use crate::telemetry::labels::{
-    ClaimPassResult, ClaimReleaseReason, EventDropCause, ListenerEvent, MemoryProcess, PassFailure,
-    ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause,
-    RunFamily, SignalOutcome, WakeUpUnwrittenCause,
-};
-use crate::telemetry::registry::{
-    Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
-};
 use crate::worker::executor::protocol::{WireEvent, WireEventRefusal, MAX_EVENT_WIRE_BYTES};
 use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use perennial_core_model::core::task::ExecutionMode;
@@ -45,6 +35,19 @@ use perennial_core_model::events::feed_codes::HookNotStartedCause;
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 use perennial_core_model::events::{
     AnyEvent, EventTypeName, HeldCallRefusalNotice, HeldCallVerbNotice, UnionEvent,
+};
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::declared;
+use perennial_core_telemetry::telemetry::declared::{
+    CauseCodeValue, DeclaredValue, ErrorCodeValue,
+};
+use perennial_core_telemetry::telemetry::labels::{
+    ClaimPassResult, ClaimReleaseReason, EventDropCause, ListenerEvent, MemoryProcess, PassFailure,
+    ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause,
+    RunFamily, SignalOutcome, WakeUpUnwrittenCause,
+};
+use perennial_core_telemetry::telemetry::registry::{
+    Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
 };
 
 mod end_points;

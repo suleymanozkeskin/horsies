@@ -33,7 +33,6 @@ use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
 use crate::broker::claims::{BeginAttemptOutcome, ReleaseDue};
 use crate::broker::terminalization::EndTaskRunItemOutcome;
-use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{due_after_a_failure, AttemptConfirmation, ReadAttempt};
 use crate::worker::end_write_span::HeldEndWrite;
@@ -48,6 +47,7 @@ use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::telemetry::release_reason_of;
 use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 use perennial_core_model::core::task::retry::StoredOptionsCache;
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// What the dispatch of a task confirmation reads of the serve loop.
 pub(super) struct ConfirmationServing<'a> {

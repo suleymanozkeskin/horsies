@@ -74,7 +74,7 @@ impl WorkerEndpoint {
     pub(crate) fn serve_registry(
         &self,
         #[cfg_attr(not(feature = "metrics-endpoint"), allow(unused_variables))]
-        registry: &std::sync::Arc<crate::telemetry::registry::Registry>,
+        registry: &std::sync::Arc<perennial_core_telemetry::telemetry::registry::Registry>,
     ) {
         match self {
             Self::NoMetricsEndpoint => {}

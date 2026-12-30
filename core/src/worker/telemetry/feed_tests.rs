@@ -16,9 +16,6 @@ use crate::history::purge::{
     PinnedRange, PinnedRangeAdmission, PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome,
     RangePurged, SealOutcome,
 };
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::labels::{ReaperAction, RunFamily, SignalOutcome};
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{
     QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
@@ -27,6 +24,9 @@ use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::labels::{ReaperAction, RunFamily, SignalOutcome};
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// The series of the counter `metric` that counted something, with their
 /// counts.
@@ -278,7 +278,7 @@ fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_count
         ..RelayPassReport::default()
     };
     watched.telemetry.relay_pass(
-        crate::telemetry::labels::RelaySource::PerennialDatabase,
+        perennial_core_telemetry::telemetry::labels::RelaySource::PerennialDatabase,
         &next,
     );
     assert_eq!(

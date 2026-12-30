@@ -1634,7 +1634,7 @@ impl WorkerCoordinator {
         let report = relay_held_commands(&self.main_pool, inputs, limits, walk).await?;
         log_relay_failures(RelaySource::PerennialDatabase, &report);
         self.held_ends.telemetry().relay_pass(
-            crate::telemetry::labels::RelaySource::PerennialDatabase,
+            perennial_core_telemetry::telemetry::labels::RelaySource::PerennialDatabase,
             &report,
         );
         Ok(report)

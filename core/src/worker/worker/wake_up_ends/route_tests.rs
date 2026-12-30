@@ -29,8 +29,6 @@ use crate::broker::terminalization::EndBatchOptions;
 use crate::durable::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, WakeUpPolicy,
 };
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::test_support::LogCapture;
 use crate::worker::cancel_router::LiveWakeUps;
@@ -64,6 +62,8 @@ use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::lifecycle::ExitFacts;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// The durable function of these tests, with versions 1 and 2 on shared async
 /// wake-ups of priority 50.
