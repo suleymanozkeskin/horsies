@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use perennial_core_db::db::{CorePool, SessionSetup, TypedStatement};
+use perennial_core_db::db::{CorePool, CoreSettings, SessionSetup, TypedStatement};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 
 /// The isolation level, the bound of an idle transaction and the limit of a statement are `reset_val`, the value of a
@@ -85,6 +85,8 @@ pub struct ServerSettings {
     /// `idle_in_transaction_session_timeout`; zero: off.
     pub idle_timeout: Duration,
     pub statement_limit: StatementLimit,
+    /// The planner settings and the search path of the session that the check used.
+    pub core_settings: CoreSettings,
 }
 
 /// What ends a statement that runs alone, when its caller waits no more.
@@ -106,8 +108,8 @@ impl StatementLimit {
     pub fn of(setup: &SessionSetup, of_the_server: Duration) -> Self {
         match setup {
             SessionSetup::Ran(_) => Self::SetForEachSession,
-            SessionSetup::SharedSession if of_the_server.is_zero() => Self::Off,
-            SessionSetup::SharedSession => Self::OfTheServer(of_the_server),
+            SessionSetup::SharedSession(_) if of_the_server.is_zero() => Self::Off,
+            SessionSetup::SharedSession(_) => Self::OfTheServer(of_the_server),
         }
     }
 }
@@ -181,6 +183,7 @@ pub async fn read_server_settings(
             conn.session_setup(),
             Duration::from_millis(statement_ms.unsigned_abs()),
         ),
+        core_settings: conn.session_setup().core_settings(),
     })
 }
 

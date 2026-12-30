@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::claim_plans::claim_values;
 use super::*;
 use crate::broker::claims::take_sql::CLAIM_ATTEMPTS_SIMPLE;
+use crate::broker::pgbouncer_contract_tests::TransactionEntries;
 use crate::test_support::queue_plans::fill_attempt_queue;
 use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 
@@ -125,8 +126,51 @@ async fn assert_a_bitmap_scan_wins_where_it_is_allowed(url: &str) {
     );
 }
 
-#[tokio::test]
-async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
+/// The most entries that a claim may get from the index: the heads, the lock and the rest
+/// read each waiting entry one time at most.
+const CEILING: f64 = 3.0 * WAITING as f64;
+
+/// The claim, prepared in the session of `client` by the simple query protocol.
+async fn prepare_the_claim(client: &tokio_postgres::Client) {
+    client
+        .batch_execute(&format!(
+            "PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
+            CLAIM_ATTEMPTS_SIMPLE.sql()
+        ))
+        .await
+        .expect("prepare the claim");
+}
+
+/// The index entries of one claim after 0, 1, ... [`ROUNDS`] rounds of tasks that come and
+/// go. The session of `client` first runs `settings` and plans the claim for a full queue.
+async fn entries_after_each_round(
+    client: &tokio_postgres::Client,
+    settings: &str,
+    values: &str,
+) -> Vec<f64> {
+    client
+        .batch_execute(settings)
+        .await
+        .expect("the settings of the session");
+    prepare_the_claim(client).await;
+    client
+        .batch_execute(&format!("EXPLAIN EXECUTE claim ({values}); {ALMOST_EMPTY}"))
+        .await
+        .expect("plan the claim while the queue is full, then empty the queue");
+    let mut entries = Vec::with_capacity(ROUNDS + 1);
+    for _round in 0..=ROUNDS {
+        entries.push(index_entries_of_a_claim(client, values).await);
+        client
+            .batch_execute(COME_AND_GO)
+            .await
+            .expect("tasks that come and go");
+    }
+    entries
+}
+
+/// A database with a full attempt queue that no vacuum cleans.
+async fn full_queue() -> TaskSendFixture {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
     fill_attempt_queue(&client).await;
@@ -134,36 +178,76 @@ async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
         .batch_execute(NO_AUTOVACUUM)
         .await
         .expect("no vacuum of the queue");
+    fx
+}
+
+#[tokio::test]
+async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
+    let fx = full_queue().await;
     assert_a_bitmap_scan_wins_where_it_is_allowed(fx.pool.url()).await;
-    let values = claim_values(fx.ids.worker_id);
-    client
-        .batch_execute(&format!(
-            "{KEPT_SESSION_SETUP_SQL}; {COSTS_FOR_A_BITMAP_SCAN}; \
-             PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
-                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}; \
-             EXPLAIN EXECUTE claim ({values})",
-            CLAIM_ATTEMPTS_SIMPLE.sql()
-        ))
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let entries = entries_after_each_round(
+        &client,
+        &format!("{KEPT_SESSION_SETUP_SQL}; {COSTS_FOR_A_BITMAP_SCAN}"),
+        &claim_values(fx.ids.worker_id),
+    )
+    .await;
+    assert!(
+        entries.iter().all(|entries| *entries <= CEILING),
+        "claims of {WAITING} entries got {entries:?} entries of the index, at most {CEILING} each"
+    );
+}
+
+/// The same claims through the transaction pooler that `url_of` takes, in a session that
+/// keeps the settings of its entry.
+///
+/// The session refuses a sequential scan: at these page costs that scan would win on the
+/// entry without the query, and it reads no index whose entries count. One client uses the
+/// pooler, so the pooler gives it the same server session each time.
+async fn entries_through_a_pooler(url_of: fn(TransactionEntries) -> String) -> Vec<f64> {
+    let fx = full_queue().await;
+    let direct = crate::test_support::connect(fx.pool.url()).await;
+    let name: String = direct
+        .query_one("SELECT current_database()::text", &[])
         .await
-        .expect("plan the claim in a session of the core while the queue is full");
-    client
-        .batch_execute(ALMOST_EMPTY)
-        .await
-        .expect("an almost empty queue");
-    // The heads, the lock and the rest read each waiting entry one time at most.
-    let ceiling = 3 * WAITING;
-    for round in 0..=ROUNDS {
-        let entries = index_entries_of_a_claim(&client, &values).await;
-        assert!(
-            entries <= ceiling as f64,
-            "after {round} rounds a claim of {WAITING} entries got {entries} entries of the index, \
-             at most {ceiling}"
-        );
-        client
-            .batch_execute(COME_AND_GO)
-            .await
-            .expect("tasks that come and go");
-    }
+        .expect("the name of the database")
+        .get(0);
+    let url = url_of(TransactionEntries::of_database(&name));
+    let client = crate::test_support::connect(&url).await;
+    entries_after_each_round(
+        &client,
+        &format!("{COSTS_FOR_A_BITMAP_SCAN}; SET enable_seqscan = off"),
+        &claim_values(fx.ids.worker_id),
+    )
+    .await
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn behind_a_pooler_with_the_connect_query_a_claim_gets_no_entry_of_an_ended_task() {
+    let entries = entries_through_a_pooler(|entries| entries.with_query).await;
+    assert!(
+        entries.iter().all(|entries| *entries <= CEILING),
+        "claims of {WAITING} entries got {entries:?} entries of the index, at most {CEILING} each"
+    );
+}
+
+/// The gap that the `connect_query` closes: with the settings of the server, the claim gets
+/// the entries of the ended tasks too.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn behind_a_pooler_without_the_connect_query_a_claim_gets_entries_of_ended_tasks() {
+    let entries = entries_through_a_pooler(|entries| entries.without_query).await;
+    assert!(
+        entries.last().is_some_and(|entries| *entries > CEILING),
+        "claims of {WAITING} entries got {entries:?} entries of the index"
+    );
 }
 
 /// How often the plan at `node` and below it scanned the table of the attempt queue. The

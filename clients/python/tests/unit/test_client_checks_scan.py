@@ -391,6 +391,52 @@ def test_a_step_named_by_a_name_that_the_body_binds_is_not_the_task_of_the_modul
     assert _scan_of(tmp_path, 'd1_bound_target', statement) == ([], ['TASK'], ['WAIT_TARGETS_NOT_DECLARED'])
 
 
+_DECORATORS = '''
+import functools
+
+double = 'a name of this module, which is no task'
+
+def logged(function):
+    @functools.wraps(function)
+    async def wrapper(*args, **kwargs):
+        return await function(*args, **kwargs)
+    return wrapper
+
+def logged_builder(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        return function(*args, **kwargs)
+    return wrapper
+'''
+
+
+def _decorated(tmp_path: Path, name: str, statement: str, decorators: int) -> tuple[list[dict[str, str]], list[str], list[str]]:
+    """What the scan finds in a body under `decorators` decorators of another module, as `_scan_of` gives it."""
+    _ = _load(tmp_path, 'scan_kept_definitions', _KEPT_DEFINITIONS)
+    _ = _load(tmp_path, 'scan_decorators', _DECORATORS)
+    imports = 'from scan_kept_definitions import double\nfrom scan_decorators import logged'
+    _ = _module_with_body(tmp_path, name, statement, imports)
+    source = (tmp_path / f'{name}.py').read_text(encoding='utf-8')
+    module = _load(tmp_path, name, source.replace('async def wf(', '@logged\n' * decorators + 'async def wf(', 1))
+    scan, problems = scan_durable_body(module.wf)
+    return scan['step_calls'], scan['unresolved_calls'], [str(problem['code']) for problem in problems]
+
+
+_DECORATOR_COUNTS = pytest.mark.parametrize('decorators', [0, 1, 2], ids=['plain', 'one_decorator', 'two_decorators'])
+
+
+@_DECORATOR_COUNTS
+def test_a_clock_read_through_an_alias_is_found_in_a_decorated_body(tmp_path: Path, decorators: int) -> None:
+    found = _decorated(tmp_path, 'd1_decorated_clock', '_ = t.time()\n', decorators)
+    assert found == ([], [], ['DURABLE_BODY_READS_CLOCK'])
+
+
+@_DECORATOR_COUNTS
+def test_the_target_of_a_step_is_found_in_a_decorated_body(tmp_path: Path, decorators: int) -> None:
+    found = _decorated(tmp_path, 'd1_decorated_step', '_ = await ctx.run_step(double, x)\n', decorators)
+    assert found == ([{'kind': 'TASK', 'name': 'scan_kept_step'}], [], [])
+
+
 def test_a_helper_that_the_body_defines_is_not_the_function_of_the_module_with_that_name(tmp_path: Path) -> None:
     body = """
         async def add(context: perennial.AsyncWorkflowContext) -> None:
@@ -604,6 +650,26 @@ def _graph(builder_name: str, builder: Callable[[GraphBuilder, int], GraphEnd[in
         retention=perennial.Retention.days(1),
         check_inputs=(1,),
     )(builder)
+
+
+_DECORATED_BUILDER = '''
+import time as t
+import perennial
+from scan_decorators import logged_builder
+
+@logged_builder
+def build(g: perennial.GraphBuilder, x: int) -> perennial.GraphEnd[int]:
+    own = g.task('own', step, x + int(t.time()))
+    return g.end(output=own, completes_when=perennial.AllOf(own))
+'''
+
+
+def test_a_decorated_builder_is_scanned_with_the_names_of_its_own_module(tmp_path: Path) -> None:
+    _ = _load(tmp_path, 'scan_decorators', _DECORATORS)
+    module = _load(tmp_path, 'scan_decorated_builder', _DECORATED_BUILDER)
+    module.step = _step
+    _blueprints, problems = check_graph_workflow(_graph('d5_decorated', module.build), {})
+    assert [str(problem['code']) for problem in problems] == ['GRAPH_BUILDER_READS_CLOCK']
 
 
 def test_a_node_of_another_builder_is_named_by_its_typed_code() -> None:

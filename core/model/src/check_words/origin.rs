@@ -232,6 +232,7 @@ impl CheckProblemCode {
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
             | C::StatementTimeoutOff
+            | C::PooledSessionLacksPlannerSettings
             | C::ServerDefaultIsolationNotReadCommitted
             | C::ValueCompressionWithoutLz4
             | C::IdleTransactionTimeoutOff
@@ -382,6 +383,7 @@ impl CheckProblemCode {
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
             CheckProblemCode::StatementTimeoutOff => CheckOrigin::Live,
+            CheckProblemCode::PooledSessionLacksPlannerSettings => CheckOrigin::Live,
             CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
             CheckProblemCode::ValueCompressionWithoutLz4 => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
