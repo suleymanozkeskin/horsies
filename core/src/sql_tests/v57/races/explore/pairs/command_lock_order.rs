@@ -35,30 +35,36 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{error_summary, walk_plan};
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal, RecordedWorkflowCommand};
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable::{
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable::recorded_calls::{
+    RecordedEndRequest, RecordedSignal, RecordedWorkflowCommand,
+};
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::lifecycle::{
+use perennial_core_durable::durable_test_support::graph_harness::DurableBodyFuture;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_store::broker::claims::{
+    claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
+use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::DurableBodyFuture;
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     request_end, EndRequestAnswer, EndRequestCommand, EndRequestError, SignalDedup, SignalMatchKey,
     SignalSendRequest,
 };
-use perennial_core_db::db::step_gate::SessionIndex;
-use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
-use perennial_core_model::core::config::bounded::ClaimLimit;
 
 /// The sessions of the pair.
 const SESSIONS: &[&str] = &["boss", "operator"];
@@ -343,7 +349,7 @@ fn commands(
                 RecordedCall::Signal => {
                     let request = SignalSendRequest {
                         target,
-                        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                             PEER.to_owned(),
                         ),
                         signal_name: ASK.to_owned(),

@@ -19,29 +19,20 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::task_run_cancel::CancelScope;
 use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
-use crate::durable::database_step::DatabaseStepConfig;
-use crate::durable::{
+use crate::client::operation_tests::wire_sends_test_support::{
+    key, run_of, task as task_json, task_item, whole, workflow_item,
+};
+use crate::client::operation_tests::wire_support::{answered, refused};
+use perennial_core_durable::durable::database_step::DatabaseStepConfig;
+use perennial_core_durable::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
 };
-use crate::host::{
+use perennial_core_durable::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
     DurableBody, DurableContextHandle, InlineStepCall,
 };
-use crate::operations::wire::families::sends::test_support::{
-    key, run_of, task as task_json, task_item, whole, workflow_item,
-};
-use crate::operations::wire::test_support::{answered, refused};
-use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::TestDatabase;
-use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec,
-};
-use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
@@ -56,6 +47,15 @@ use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_store::broker::task_run_cancel::CancelScope;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::change_waiters::TaskRunLocation;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use std::collections::BTreeMap;
 
 pub(super) const ECHO: &str = "t.echo";
@@ -727,7 +727,7 @@ static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, perennial_core_model::core::task
     std::sync::Mutex::new(Vec::new());
 
 fn note_place() {
-    let attempt = crate::host::running_body::run_work::run_task_attempt()
+    let attempt = perennial_core_durable::host::running_body::run_work::run_task_attempt()
         .expect("the body runs in the scope of its test run");
     SEEN_PLACES
         .lock()
@@ -834,9 +834,9 @@ fn registry_with(texts: HookTexts) -> TaskRegistry {
 
 /// The body of the database step of the fixture: it answers its input.
 fn echo_step<'a, 'tx>(
-    _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
+    _tx: perennial_core_durable::durable::database_step::DatabaseStepTx<'a, 'tx>,
     input: Vec<u8>,
-) -> crate::host::DatabaseStepFuture<'a> {
+) -> perennial_core_durable::host::DatabaseStepFuture<'a> {
     Box::pin(async move { Ok(input) })
 }
 
@@ -1112,7 +1112,7 @@ async fn a_second_runtime_on_one_database_is_refused_as_in_use() {
 /// A schema with no marker is production; it is refused and left as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_production_schema_is_refused_and_left_unchanged() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let relations =
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                      WHERE n.nspname = 'perennial'";
@@ -1427,9 +1427,9 @@ impl StepStandInProbe {
 impl DatabaseStepBody for StepStandInProbe {
     fn run<'a, 'tx>(
         &self,
-        _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        _tx: perennial_core_durable::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
-    ) -> crate::host::DatabaseStepFuture<'a> {
+    ) -> perennial_core_durable::host::DatabaseStepFuture<'a> {
         let _before = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { Ok(plain_input) })
     }
@@ -1445,9 +1445,9 @@ struct CallerSendStepStandIn {
 impl DatabaseStepBody for CallerSendStepStandIn {
     fn run<'a, 'tx>(
         &self,
-        mut tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        mut tx: perennial_core_durable::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
-    ) -> crate::host::DatabaseStepFuture<'a> {
+    ) -> perennial_core_durable::host::DatabaseStepFuture<'a> {
         let args = json!({"database": {"kind": "engine"}, "call": send_args(ECHO, b"2", None)});
         let call = WireCall {
             meta: serde_json::to_vec(&json!({"op": "send_task_in_caller", "args": args}))

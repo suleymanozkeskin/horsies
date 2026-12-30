@@ -17,16 +17,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::{
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
 };
-use crate::broker::schedules::{
+use perennial_core_store::broker::schedules::{
     create_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest, ScheduleTarget,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_worker::worker::scheduler::service::{
+    SchedulerConfig, SchedulerService, SchedulerStop,
+};
 
 /// The longest time the loop may take to end after its last transaction.
 const LOOP_END_LIMIT: Duration = Duration::from_secs(20);
@@ -68,7 +70,7 @@ async fn minute_schedule(fx: &TaskSendFixture, name: &str) -> i32 {
 #[tokio::test]
 async fn a_stop_during_a_tick_ends_the_loop_after_the_fire_under_way() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = minute_schedule(&fx, "first").await;
     let later = [
         minute_schedule(&fx, "second").await,

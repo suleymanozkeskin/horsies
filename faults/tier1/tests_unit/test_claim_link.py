@@ -66,7 +66,7 @@ def _run_wait(reads: list[ClaimPassRead], *, bound_s: float, poll_s: float = 0.1
 
 
 def test_claim_retry_defaults_pinned_to_core() -> None:
-    backoff_rs = (REPOSITORY / 'core/src/worker/backoff.rs').read_text(encoding='utf-8')
+    backoff_rs = (REPOSITORY / 'core/worker/src/worker/backoff.rs').read_text(encoding='utf-8')
     first = re.search(
         r'START_RETRY_FIRST_WAIT:\s*Duration\s*=\s*Duration::from_millis\(([\d_]+)\);',
         backoff_rs,

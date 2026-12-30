@@ -34,38 +34,48 @@ use uuid::Uuid;
 
 use super::faults::RuntimeShared;
 use super::Worker;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
 use crate::client::AttemptAppFacts;
-use crate::client_calls::connect_stage::value_codec_of;
-use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::durable::wake_up::{
+use perennial_core_durable::durable::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd,
+};
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
+use perennial_core_durable::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
     DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
 };
-use crate::durable::{
+use perennial_core_durable::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
     RunEndNote,
 };
-use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
-use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
-use crate::worker::claim_pass::{
-    BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
-};
-use crate::worker::executor::slots::child_exit::{trigger_of_loss, WakeUpSlotOccupant};
-use crate::worker::executor::slots::in_process::child_ended_by_signal;
-use crate::worker::executor::slots::ChildExitReport;
-use crate::worker::from_manifest::child_exits::{settle_wake_up_exit_share, Dispatched};
-use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError};
-use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
-use crate::workflow_engine::hooks::HookTargetCache;
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_durable::host::{AppCode, HostedCode, WorkflowCodeKey};
 use perennial_core_model::core::crash_points::{until_the_child_dies, WakeUpChildDied};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_operations::client_calls::connect_stage::value_codec_of;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::workflow_engine::graph_runtime::GraphBuilderRegistry;
+use perennial_core_store::workflow_engine::hooks::HookTargetCache;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_worker::worker::claim_pass::{
+    BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
+};
+use perennial_core_worker::worker::executor::slots::child_exit::{
+    trigger_of_loss, WakeUpSlotOccupant,
+};
+use perennial_core_worker::worker::executor::slots::in_process::child_ended_by_signal;
+use perennial_core_worker::worker::executor::slots::ChildExitReport;
+use perennial_core_worker::worker::from_manifest::child_exits::{
+    settle_wake_up_exit_share, Dispatched,
+};
+use perennial_core_worker::worker::scheduler::service::{
+    SchedulerConfig, SchedulerService, SchedulerStop,
+};
+use perennial_core_worker::worker::worker::{
+    ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError,
+};
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -331,7 +341,7 @@ impl Stepper<'_> {
                 .begin_claimed_confirmation(claimed)
                 .await
                 .map_err(|error| coordinator_error("wake-up confirmation", &error))?;
-            if let crate::worker::worker::KeptWakeUpBegin::Begun(wake_up) = kept {
+            if let perennial_core_worker::worker::worker::KeptWakeUpBegin::Begun(wake_up) = kept {
                 begun.push(wake_up);
             }
         }
@@ -382,7 +392,7 @@ impl Stepper<'_> {
             Vec::new(),
             vec![WakeUpSlotOccupant {
                 workflow_run_id: run,
-                stuck: crate::worker::probation::WakeUpStuck::NotStuck,
+                stuck: perennial_core_worker::worker::probation::WakeUpStuck::NotStuck,
                 own_time_limit_passed: false,
             }],
             &lost,
@@ -405,7 +415,7 @@ impl Stepper<'_> {
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot for it.
         let ended = Box::pin(execute_graph_wake_up(
             &self.worker.pool,
-            crate::broker::core_rows::StatementLog::Off,
+            perennial_core_store::broker::core_rows::StatementLog::Off,
             Some(value_codec_of(self.code.codec()).as_ref()),
             begun,
             &graphs,
@@ -454,7 +464,7 @@ impl Stepper<'_> {
         };
         let run = Box::pin(run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
-            crate::broker::core_rows::StatementLog::Off,
+            perennial_core_store::broker::core_rows::StatementLog::Off,
             begun,
             &options,
             hosted,
@@ -520,18 +530,18 @@ impl Stepper<'_> {
             max_steps_per_segment,
             codec: value_codec_of(self.code.codec()),
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
-            phase: crate::host::running_body::wake_up_host::WakeUpPhaseTracker::default(),
+            phase: perennial_core_durable::host::running_body::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
-            work_came: crate::host::running_body::wake_up_host::WakeUpWorkBell::default(),
+            work_came: perennial_core_durable::host::running_body::wake_up_host::WakeUpWorkBell::default(),
             cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),
-            registry_cache: Arc::new(crate::durable::registry_cache::DurableRegistryCache::new()),
-            step_pool: crate::durable::StepPool::SameAsWakeUp,
-            linger: crate::durable::LingerWindow::Closed,
+            registry_cache: Arc::new(perennial_core_durable::durable::registry_cache::DurableRegistryCache::new()),
+            step_pool: perennial_core_durable::durable::StepPool::SameAsWakeUp,
+            linger: perennial_core_durable::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
-            kept_front: crate::durable::KeptFront::default(),
+            kept_front: perennial_core_durable::durable::KeptFront::default(),
         }
     }
 
@@ -584,7 +594,9 @@ impl Stepper<'_> {
                 .begin_attempt_confirmation(&confirmation.read)
                 .await
                 .map_err(|error| confirmation_error(&error))?;
-            if let crate::worker::worker::AttemptConfirmationBegin::Begun(attempt) = began {
+            if let perennial_core_worker::worker::worker::AttemptConfirmationBegin::Begun(attempt) =
+                began
+            {
                 begun.push(BegunForChild {
                     attempt: *attempt,
                     input: confirmation.input.into_bytes(),

@@ -29,7 +29,7 @@
 //! view, nullable column or column with a default is not one: an older build
 //! does not read it. Function bodies and comments are not compared, with one
 //! exception: a table that holds its CHECKs as the rules of a row rule
-//! function (`<table>_row_rules`, `core/baseline/0002_row_rules.sql`) gives
+//! function (`<table>_row_rules`, `core/store/baseline/0002_row_rules.sql`) gives
 //! one CHECK item for each rule, with the text of the rule in the function.
 
 use std::collections::{BTreeMap, HashSet};
@@ -992,7 +992,7 @@ const CONSTRAINTS_SQL: &str = "SELECT c.relname::text,
     LIMIT $1";
 
 /// The rules of the row rule functions of the current schema
-/// (`core/baseline/0002_row_rules.sql`): the table, the name of the
+/// (`core/store/baseline/0002_row_rules.sql`): the table, the name of the
 /// constraint that the refusal of the rule names, the text of the rule, and
 /// the count of the refusals in the source of the function.
 ///

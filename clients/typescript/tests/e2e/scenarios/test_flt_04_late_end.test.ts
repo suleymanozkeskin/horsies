@@ -18,7 +18,7 @@ import { WorkerOutage, type WatchedCommit } from "./worker_outage.ts";
 /** Both workers have this timing, so neither stops itself nor declares the other dead in the outage of some seconds. */
 const PATIENT_WORKER = "queue_claim_prefetch_two_patient:shared_async";
 
-/** The SQL function that a worker calls for the end of an attempt (core/src/broker/terminalization.rs). */
+/** The SQL function that a worker calls for the end of an attempt (core/store/src/broker/terminalization.rs). */
 const END_FUNCTION = "perennial_end_task_run_batch";
 
 async function answered(commit: WatchedCommit): Promise<void> {

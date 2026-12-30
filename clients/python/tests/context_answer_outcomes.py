@@ -301,7 +301,7 @@ _ONLY_CALL_OF_REFUSAL: Final[Mapping[str, str]] = {
     'version_move_changes_run_limit': 'ctx.move_to_version',
     'version_move_drops_buffered_signal': 'ctx.move_to_version',
 }
-"""The refusals of a command that only one command meets (`core/src/workflow_engine/lifecycle/decide.rs`, `version_move.rs`)."""
+"""The refusals of a command that only one command meets (`core/store/src/workflow_engine/lifecycle/decide.rs`, `version_move.rs`)."""
 
 _CHANGES: Final[frozenset[MemberKind]] = frozenset(
     {'TASK_END', 'WORKFLOW_END', 'WORKFLOW_STATE', 'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}

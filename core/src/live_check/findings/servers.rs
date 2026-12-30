@@ -11,23 +11,25 @@
 )]
 
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
-use crate::broker::core_rows::{
-    checkout_batch, column, count_column, one_row, read_on, StatementLog,
-};
-use crate::broker::ops::worker_facts::{WorkerFacts, WorkerFactsRead, WorkerStateOfRow};
-use crate::broker::outbox::{
-    outbox_schema_difference, read_outbox_schema, verify_separate_app_database, OutboxError,
-};
-use crate::worker::connection_fit::{
-    connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
-    ServerAddress, ServerConnectionFit,
-};
-use crate::worker::recovery::DEFAULT_TASK_MAINTENANCE_BATCH;
 use perennial_core_db::db::{CorePool, TypedStatement};
 use perennial_core_model::core::config::worker_profile::checked_worker_profiles;
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH,
 };
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, count_column, one_row, read_on, StatementLog,
+};
+use perennial_core_store::broker::ops::worker_facts::{
+    WorkerFacts, WorkerFactsRead, WorkerStateOfRow,
+};
+use perennial_core_store::broker::outbox::{
+    outbox_schema_difference, read_outbox_schema, verify_separate_app_database, OutboxError,
+};
+use perennial_core_worker::worker::connection_fit::{
+    connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
+    ServerAddress, ServerConnectionFit,
+};
+use perennial_core_worker::worker::recovery::DEFAULT_TASK_MAINTENANCE_BATCH;
 
 /// The lock entries of one live worker's end batch: 64 workflow run locks and
 /// 64 limit key locks, and 2 more.
@@ -237,12 +239,13 @@ async fn lock_table_findings(
     let mut conn = checkout_batch(pool, &LOCK_TABLE_SIZE, deadline).await?;
     let rows = read_on(&mut conn, log, &LOCK_TABLE_SIZE.bind().finish(), deadline)
         .await
-        .map_err(crate::broker::error::BrokerError::from)?;
-    let row = one_row(rows, &LOCK_TABLE_SIZE).map_err(crate::broker::error::BrokerError::from)?;
+        .map_err(perennial_core_store::broker::error::BrokerError::from)?;
+    let row = one_row(rows, &LOCK_TABLE_SIZE)
+        .map_err(perennial_core_store::broker::error::BrokerError::from)?;
     let entries: i64 = column(&row, &LOCK_TABLE_SIZE, "entries")
-        .map_err(crate::broker::error::BrokerError::from)?;
+        .map_err(perennial_core_store::broker::error::BrokerError::from)?;
     let table_entries: u64 = count_column(LOCK_TABLE_SIZE.name(), "entries", entries)
-        .map_err(crate::broker::error::BrokerError::from)?;
+        .map_err(perennial_core_store::broker::error::BrokerError::from)?;
     let margin = inputs.config.lock_entries_for_other_apps;
     let needed = worker_entries + u64::from(inputs.config.batches_at_once) * LOCK_ENTRIES_PER_BATCH;
     Ok(
@@ -264,16 +267,12 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::registries::{
-        RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-    };
-    use crate::host::{AppCode, AppCodeParts, WorkflowCode};
     use crate::live_check::findings::DecodeSample;
-    use crate::worker::connection_fit::WorkerWorkloadKind;
     use perennial_core_db::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };
+    use perennial_core_durable::host::{AppCode, AppCodeParts, WorkflowCode};
     use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
     use perennial_core_model::core::child_start::ChildStartHook;
     use perennial_core_model::core::config::bounded::BoundedU32;
@@ -284,6 +283,10 @@ mod tests {
     use perennial_core_model::core::declarations::AppCodec;
     use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
     use perennial_core_model::model_test_support::key_horizon::TEST_KEY_HORIZON;
+    use perennial_core_store::broker::registries::{
+        RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    };
+    use perennial_core_worker::worker::connection_fit::WorkerWorkloadKind;
 
     fn unreachable_pool(url: &str) -> CorePool {
         let timeout = Duration::from_millis(250);
@@ -320,7 +323,8 @@ mod tests {
                 death_span: TEST_DEATH_SPAN,
                 settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
-                configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+                configuration:
+                    perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
             },
             prefetch_buffer: 0,
             retention_classes: Vec::new(),

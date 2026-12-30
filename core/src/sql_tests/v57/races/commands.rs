@@ -19,24 +19,28 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, hand_off, pid_in, HandOff};
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::durable::recorded_calls::RecordedWorkflowCommand;
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::recorded_calls::RecordedWorkflowCommand;
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_db::db::IsolationLevel;
-use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
-use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The durable function that commands [`PEER`] runs.
 pub(super) const BOSS: &str = "dur.boss";
@@ -131,12 +135,12 @@ fn cancels(
     class: i16,
     answers: &Answers,
 ) -> impl for<'a> FnOnce(
-    &'a mut crate::durable::DurableContext,
-) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'a> {
+    &'a mut perennial_core_durable::durable::DurableContext,
+) -> perennial_core_durable::durable_test_support::graph_harness::DurableBodyFuture<'a>{
     let answers = Arc::clone(answers);
     move |ctx| {
         Box::pin(async move {
-            let location = crate::broker::workflow_reads::WorkflowRunLocation {
+            let location = perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
                 workflow_run_id: target,
                 retention_class_id: class,
             };

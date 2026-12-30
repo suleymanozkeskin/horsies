@@ -14,9 +14,11 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
-use crate::broker::error::BrokerError;
 use perennial_core_db::db::{CorePool, TypedStatement};
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, one_row, read_on, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
 
 /// The oldest open transaction of a client of the server, beside the one of the
 /// reader. A role that is no member of `pg_read_all_stats` sees no start time of the
@@ -117,8 +119,8 @@ pub(crate) fn oldest_transaction_line(oldest: &Result<OldestTransaction, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::test_support::TestDatabase;
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::test_support::TestDatabase;
 
     #[test]
     fn each_form_of_the_fact_has_its_line() {

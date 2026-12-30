@@ -36,7 +36,7 @@ A worker claims the runs that it can serve in this order:
 
 A queue with a lower priority number is served first when both queues have runs that are due. A cap or a pause on a queue can hold its runs back while a queue of lower priority runs.
 
-The core test `claim_route_priority_order_and_concurrent_skip_locked_isolation` (`core/src/broker/claims/tests.rs`) holds this order: a queue with priority 30 is claimed before a queue with priority 50, and inside one queue a run with priority 10 is claimed before a run with priority 50.
+The core test `claim_route_priority_order_and_concurrent_skip_locked_isolation` (`core/store/src/broker/claims/tests.rs`) holds this order: a queue with priority 30 is claimed before a queue with priority 50, and inside one queue a run with priority 10 is claimed before a run with priority 50.
 
 ## Caps
 

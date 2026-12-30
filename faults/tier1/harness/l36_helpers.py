@@ -81,7 +81,7 @@ TASK_WAIT_MARGIN_S: Final = 45.0
 WORKFLOW_RESET_TOXICITY: Final = 0.75
 # Reset window of each workflow wave: the end sends of one step under reset, plus the phase-2
 # retries that follow, plus a margin. A step sends its end again after each failed send
-# (core/src/worker/end_write_span.rs), then runs phase 2 (core/src/worker/execution.rs).
+# (core/worker/src/worker/end_write_span.rs), then runs phase 2 (core/worker/src/worker/execution.rs).
 L36_END_RESENDS_UNDER_RESET: Final = 5
 L36_PHASE2_RETRIES_UNDER_RESET: Final = 2
 L36_WINDOW_MARGIN_S: Final = 1.0

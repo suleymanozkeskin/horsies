@@ -12,7 +12,7 @@
         (default: the current directory) and requires that `find` matches
         exactly once. Each failing check prints `::error::<id>: <file>: <cause>`;
         every failure is printed and nothing is written to $GITHUB_OUTPUT.
-        A check of a migration under core/migrations also fails when its `find`
+        A check of a migration under core/store/migrations also fails when its `find`
         lies inside a SQL function body that a later migration creates again
         (also under a new name after ALTER FUNCTION ... RENAME TO).
         The CI plan job runs without --matches: a failing plan there would
@@ -2822,9 +2822,9 @@ def render_summary(
 
 # ---------------------------------------------------------------- stale functions
 
-MIGRATION_DIRECTORY = Path('core/migrations')
+MIGRATION_DIRECTORY = Path('core/store/migrations')
 # The baseline files run before every migration of MIGRATION_DIRECTORY.
-BASELINE_DIRECTORY = Path('core/baseline')
+BASELINE_DIRECTORY = Path('core/store/baseline')
 MIGRATION_NUMBER = re.compile(r'^(\d+)_.*\.sql$')
 _NAME = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
 CREATE_FUNCTION = re.compile(
@@ -3112,7 +3112,7 @@ def stale_function_of(
     creates again, directly or after renames. A helper of the migration is
     NotStale: a function that no earlier file leaves live and that `original`
     drops in a top-level statement after its body; the later function of the
-    same name is another function. A file outside core/migrations is NotStale.
+    same name is another function. A file outside core/store/migrations is NotStale.
     Reads the chain files; writes nothing."""
     number = migration_number(file.name)
     if file.parent != MIGRATION_DIRECTORY or number is None:

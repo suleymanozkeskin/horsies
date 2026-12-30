@@ -28,13 +28,13 @@ use super::run_world::{
 };
 use super::standing::{Command, RunningSteps, Standing};
 use super::walk::Machine;
-use crate::broker::core_rows::StatementLog;
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
     DurableRunOptions,
 };
-use crate::workflow_engine::stored_run::DurableStepState;
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::stored_run::DurableStepState;
 
 /// Test tuning: a parent and its child settle in far fewer steps.
 const SETTLE_STEPS: usize = 40;

@@ -160,7 +160,7 @@ impl WorkflowPolicySettings {
 
 /// Whether each new child process runs the start hook of the app before it
 /// takes work (v9 `Worker.child_process_start`). The hook itself is
-/// [`AppCodeParts::child_start`](perennial_core::host::AppCodeParts).
+/// [`AppCodeParts::child_start`](perennial_core_durable::host::AppCodeParts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildProcessStartSettings {
     /// No child process runs a start hook.

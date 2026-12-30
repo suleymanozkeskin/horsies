@@ -1,5 +1,5 @@
 //! PostgreSQL verification suites for the 0.9.0 baseline schema
-//! (`core/baseline/0001_schema.sql` and `core/baseline/0002_row_rules.sql`).
+//! (`core/store/baseline/0001_schema.sql` and `core/store/baseline/0002_row_rules.sql`).
 //!
 //! Each test creates an isolated empty database ([`TestDatabase::create_empty`]),
 //! applies the baseline schema (plus the generated row rule functions and the
@@ -14,15 +14,15 @@ use std::collections::HashMap;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::harness::{describe, Session};
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::PERENNIAL_SCHEMA;
+use perennial_core_store::test_support::TestDatabase;
 
 mod feed;
 mod purge;
 mod races;
 
-const SCHEMA_SQL: &str = include_str!("../../baseline/0001_schema.sql");
-const ROW_RULES_SQL: &str = include_str!("../../baseline/0002_row_rules.sql");
+const SCHEMA_SQL: &str = include_str!("../../store/baseline/0001_schema.sql");
+const ROW_RULES_SQL: &str = include_str!("../../store/baseline/0002_row_rules.sql");
 
 // Setup fixtures and shared helper libraries.
 const V57_SETUP_SQL: &str = include_str!("cases/v57/v57_setup.sql");
@@ -679,7 +679,7 @@ async fn prepare_v57_database_on(
         )
         .await;
     session
-        .run_script("core/baseline/0001_schema.sql", SCHEMA_SQL)
+        .run_script("core/store/baseline/0001_schema.sql", SCHEMA_SQL)
         .await;
     let row_rules = match mode {
         SetupMode::Bare { row_rules } => row_rules,
@@ -687,7 +687,7 @@ async fn prepare_v57_database_on(
     };
     if row_rules {
         session
-            .run_script("core/baseline/0002_row_rules.sql", ROW_RULES_SQL)
+            .run_script("core/store/baseline/0002_row_rules.sql", ROW_RULES_SQL)
             .await;
     }
 

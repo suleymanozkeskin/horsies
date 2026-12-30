@@ -2339,7 +2339,7 @@ def test_the_newest_definition_is_accepted(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': 'SELECT 1;', '2_b.sql': OLD_FUNCTION_SQL}
     )
-    check = migration_check('core/migrations/2_b.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/2_b.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2349,7 +2349,7 @@ def test_an_older_definition_is_refused_and_names_the_newer_file(
     root = migration_repository(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'stale' in failures[0]
@@ -2366,7 +2366,7 @@ def test_a_function_renamed_and_created_again_is_refused(tmp_path: Path) -> None
             '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
         },
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`f`' in failures[0]
@@ -2384,7 +2384,7 @@ def test_a_function_renamed_without_an_argument_list_and_created_again_is_refuse
             '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
         },
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`f`' in failures[0]
@@ -2395,7 +2395,7 @@ def test_a_find_outside_any_function_is_accepted(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'CREATE TABLE t')
+    check = migration_check('core/store/migrations/1_a.sql', 'CREATE TABLE t')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2414,7 +2414,7 @@ def test_a_bound_that_is_hit_fails_the_check(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL * 3}
     )
     monkeypatch.setattr(group_verify, 'MAX_FUNCTIONS_PER_MIGRATION', 2)
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'MAX_FUNCTIONS_PER_MIGRATION' in failures[0]
@@ -2429,7 +2429,7 @@ def test_too_many_later_migrations_fail_the_check(
         {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': 'SELECT 1;', '3_c.sql': 'SELECT 2;'},
     )
     monkeypatch.setattr(group_verify, 'MAX_MIGRATION_FILES', 1)
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'MAX_MIGRATION_FILES' in failures[0]
@@ -2450,7 +2450,7 @@ def test_a_function_dropped_in_its_own_migration_is_accepted(tmp_path: Path) -> 
     root = migration_repository(
         tmp_path, {'1_a.sql': HELPER_SQL, '2_b.sql': LATER_HELPER_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2462,7 +2462,7 @@ def test_a_drop_in_a_target_list_is_read_by_name(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': helper, '2_b.sql': LATER_HELPER_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2475,7 +2475,7 @@ def test_a_drop_inside_a_function_body_does_not_count(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': dropper, '2_b.sql': LATER_HELPER_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`h`' in failures[0]
@@ -2492,7 +2492,7 @@ def test_a_drop_in_a_later_migration_keeps_the_older_definition_stale(
             '2_b.sql': 'DROP FUNCTION f(int);\n' + NEWER_FUNCTION_SQL,
         },
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`f`' in failures[0]
@@ -2511,7 +2511,7 @@ HELPER_BODY_SQL = 'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$
 def _stale_failures_of(tmp_path: Path, files: dict[str, str], checked: str) -> list[str]:
     root = migration_repository(tmp_path, files)
     return group_verify.match_failures(
-        root, [migration_check(f'core/migrations/{checked}', 'SELECT a + 1')]
+        root, [migration_check(f'core/store/migrations/{checked}', 'SELECT a + 1')]
     )
 
 
@@ -2558,10 +2558,10 @@ def test_a_baseline_function_is_live_before_the_first_migration(tmp_path: Path) 
             '2_b.sql': LATER_HELPER_SQL,
         },
     )
-    (root / 'core' / 'baseline').mkdir()
-    (root / 'core' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
+    (root / 'core' / 'store' / 'baseline').mkdir(parents=True)
+    (root / 'core' / 'store' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
     failures = group_verify.match_failures(
-        root, [migration_check('core/migrations/1_a.sql', 'SELECT a + 1')]
+        root, [migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')]
     )
     assert len(failures) == 1
     assert '2_b.sql' in failures[0]

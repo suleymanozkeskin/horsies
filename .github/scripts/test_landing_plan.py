@@ -136,7 +136,7 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
 def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     for path, runs in [
-        ('core/src/worker/liveness.rs', 'true'),
+        ('core/worker/src/worker/liveness.rs', 'true'),
         ('core/store/src/broker/pools.rs', 'true'),
         ('faults/tier1/harness/verdicts.py', 'true'),
         ('clients/rust/perennial/src/lib.rs', 'false'),
@@ -283,6 +283,10 @@ def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
     crate_list = repository / 'core/tests/fixtures/crates.toml'
     crate_list.parent.mkdir(parents=True)
     shutil.copy2(REPOSITORY / 'core/tests/fixtures/crates.toml', crate_list)
+    listed = landing_plan.read_core_crates(REPOSITORY)
+    assert isinstance(listed, tuple), listed
+    for lower in (each for each in listed if each.root_file != CORE.root_file):
+        crate(repository, lower.root_file, '')
     crate(repository, CORE.root_file, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
     crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
     (repository / 'clients/rust/perennial/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')

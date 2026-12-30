@@ -25,38 +25,38 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{ConnectionRefused, DirectConnection};
-use crate::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::broker::registries::{
-    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
-    RegistrationRequest, WorkerIdentity,
-};
-use crate::broker::terminalization::EndBatchOptions;
-use crate::durable::wake_up::WakeUpPolicy;
-use crate::history::commands::CoverageOptions;
-use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{
-    ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
-};
-use crate::worker::executor::slots::in_process::InProcessSlots;
-use crate::worker::executor::slots::OutcomeWriter;
-use crate::worker::from_manifest::claimed::QueueNames;
-use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
-use crate::worker::liveness::LivenessState;
-use crate::worker::reconnect_flush::LockRegains;
-use crate::worker::recovery::ReaperPassOptions;
-use crate::worker::relay::AppOutboxRelays;
-use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::HistoryError;
 use perennial_core_db::db::{ConnectPlan, CorePool, LoopWork};
+use perennial_core_durable::durable::wake_up::WakeUpPolicy;
 use perennial_core_model::catalog::engine_written_error_codes;
 use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{QueueDeclaration, TaskKind};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
+use perennial_core_store::broker::registries::{
+    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
+    RegistrationRequest, WorkerIdentity,
+};
+use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_worker::worker::cancel_router::LiveWakeUps;
+use perennial_core_worker::worker::claim_pass::{
+    ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
+};
+use perennial_core_worker::worker::executor::slots::in_process::InProcessSlots;
+use perennial_core_worker::worker::executor::slots::OutcomeWriter;
+use perennial_core_worker::worker::from_manifest::claimed::QueueNames;
+use perennial_core_worker::worker::held_ends::{HeldEnds, HeldEndsCapacity};
+use perennial_core_worker::worker::liveness::LivenessState;
+use perennial_core_worker::worker::reconnect_flush::LockRegains;
+use perennial_core_worker::worker::recovery::ReaperPassOptions;
+use perennial_core_worker::worker::relay::AppOutboxRelays;
+use perennial_core_worker::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 
 /// The `capabilities` of the in-process worker: the three execution modes.
 const WORKER_CAPABILITIES: [u8; 3] = [1, 2, 3];
@@ -252,7 +252,8 @@ pub(super) fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             death_span: OWNER_DEATH_SPAN,
             settle_span: OWNER_SETTLE_SPAN,
             claim_lease: CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),
@@ -337,7 +338,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
-        crate::worker::telemetry::WorkerTelemetry::Off,
+        perennial_core_worker::worker::telemetry::WorkerTelemetry::Off,
     )
 }
 

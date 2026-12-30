@@ -1,5 +1,5 @@
 //! The one list of every operation on the wire: the operations of
-//! [`call_list`](crate::operations::call_list) and the ones that need the code of
+//! [`call_list`](perennial_core_operations::operations::call_list) and the ones that need the code of
 //! the app ([`app_code`]). The schemas of every family are one constant,
 //! [`OPERATION_SCHEMAS`].
 
@@ -13,11 +13,11 @@
 )]
 
 use crate::client::app_code;
-use crate::operations::wire::families::{
+use perennial_core_operations::operations::wire::families::{
     attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
 };
-use crate::operations::wire::schema::OperationSchema;
-use crate::operations::wire::{widest_meta_bytes, WIRE_META_MAXIMUM};
+use perennial_core_operations::operations::wire::schema::OperationSchema;
+use perennial_core_operations::operations::wire::{widest_meta_bytes, WIRE_META_MAXIMUM};
 
 /// The schema of each family, in the order of the list. The generated operation
 /// lists of the clients have this order.
@@ -48,10 +48,10 @@ const OPERATION_COUNT: usize = {
 const EMPTY_SCHEMA: OperationSchema = OperationSchema {
     name: "",
     rust_type: "",
-    call: crate::operations::CallName::Send,
-    entry: crate::operations::wire::schema::WireEntry::Client,
-    reached_from: crate::operations::wire::operation::ReachedFrom::AppOnly,
-    kind: crate::operations::wire::operation::WireCallKind::Read,
+    call: perennial_core_operations::operations::CallName::Send,
+    entry: perennial_core_operations::operations::wire::schema::WireEntry::Client,
+    reached_from: perennial_core_operations::operations::wire::operation::ReachedFrom::AppOnly,
+    kind: perennial_core_operations::operations::wire::operation::WireCallKind::Read,
     request: perennial_core_model::wire::shape::WireType::Bool,
     answer: perennial_core_model::wire::shape::WireType::Bool,
     refusals: &[],

@@ -500,7 +500,7 @@ export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = 
 
 /** The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up
  * writes such a code as the end of a lost inline attempt (`lost_inline_end` in
- * core/src/durable/inline_step.rs), so the end reads RECOVERY although the worker lived on. A seat lease
+ * core/durable/src/durable/inline_step.rs), so the end reads RECOVERY although the worker lived on. A seat lease
  * expires when the worker no longer renews it, so ATTEMPT_LOST_SEAT_LEASE_EXPIRED is not here. */
 export const WORKER_LIVED_ON_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<
   H.BuiltInCode | H.DeadlineCause
