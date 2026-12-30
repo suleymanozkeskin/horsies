@@ -50,7 +50,7 @@ parts = [
 
 [reads]
 "the catalogs of the Python client" = ["@core", "clients/python/codegen/**", "clients/python/perennial/_catalog/**", "clients/python/perennial/_core.pyi"]
-"the catalogs of the TypeScript client" = ["@core", "clients/typescript/codegen/**", "clients/typescript/perennial/src/_catalog/**", "clients/typescript/perennial/src/engine/reason_codes.ts"]
+"the catalogs of the TypeScript client" = ["@core", "clients/typescript/codegen/**", "clients/typescript/perennial/package.json", "clients/typescript/perennial/src/_catalog/**", "clients/typescript/perennial/src/engine/reason_codes.ts"]
 "the wire answers and the refusals" = ["@core"]
 "the event fixtures" = ["@core"]
 "the contract of the web pages" = ["@core", "webui/src/**"]

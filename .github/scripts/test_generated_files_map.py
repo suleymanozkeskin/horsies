@@ -77,6 +77,7 @@ class TheMap(unittest.TestCase):
             'clients/python/perennial/_catalog/catalog.py': 'the catalogs of the Python client',
             'clients/python/perennial/_core.pyi': 'the catalogs of the Python client',
             'clients/typescript/perennial/src/engine/reason_codes.ts': 'the catalogs of the TypeScript client',
+            'clients/typescript/perennial/package.json': 'the catalogs of the TypeScript client',
             'webui/src/types/server-codes.ts': 'the contract of the web pages',
             'core/contract/contract.snapshot': 'the contract snapshot',
             'core/webui-dist/index.html': 'the build of the web UI',
