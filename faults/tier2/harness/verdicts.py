@@ -1598,8 +1598,9 @@ def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecis
     """Decide ``L27-task-end`` verdict (standby stopped during ISOLATED end writes, then returns). Pure.
 
     INCONCLUSIVE precedes RED whenever fault preconditions, server waiter samples, event reads,
-    end-of-window / post-return scrapes, or fault-size bounds did not hold. RED if any SyncRep
-    waiter violated ``[deadline - tolerance, deadline + E]``, per-task replay did not occur
+    end-of-window / post-return scrapes, or fault-size bounds did not hold. RED if a commit that
+    waits for the standby ended while the standby was absent, none still waited after
+    ``deadline + E``, an end was visible on the primary, per-task replay did not occur
     (``retries_delta < 2 * expected_tasks``), any end was acknowledged while standby was absent,
     or any task failed to store once with exact result after standby returned.
     """
@@ -1634,11 +1635,6 @@ def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecis
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.EVENT_FILE_READ_FAILED.value,
-        )
-    if obs.primary_locally_committed_count < obs.expected_tasks:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
         )
     if not obs.end_window_metrics_scraped:
         return Tier2VerdictDecision(
@@ -1689,9 +1685,9 @@ def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecis
     )
 
     product_ok = (
-        obs.waiters_exceeded_deadline_plus_e_count == 0
-        and obs.waiters_ended_too_early_count == 0
-        and obs.bounded_cancelled_waiters_count >= 2
+        obs.cancelled_waiters_count == 0
+        and obs.waiters_exceeded_deadline_plus_e_count >= 1
+        and obs.primary_locally_committed_count == 0
         and obs.finalize_retries_delta >= required_retries
         and obs.ack_while_standby_stopped == 0
         and obs.held_ends_while_stopped >= obs.expected_tasks
@@ -1739,6 +1735,7 @@ class L27StandbyLostObservation:
     end_cancel_to_reply_samples_s: tuple[float, ...]
     producer_waiter_sample_count: int
     producer_waiter_sample_failed: bool
+    producer_waiters_seen_count: int
     producer_cancelled_waiters_count: int
     producer_bounded_cancelled_waiters_count: int
     producer_waiters_ended_too_early_count: int
@@ -1812,8 +1809,9 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
 
     INCONCLUSIVE precedes RED for every operational failure, missing sample, fault precondition,
     and fault-size bound. RED if an acknowledged write is missing on the promoted standby, any
-    write returns success without the standby, any SyncRep waiter violates
-    ``[deadline - tolerance, deadline + E]``, or the held end fails to store once on timeline 2.
+    write returns success without the standby, a commit that waits for the standby ends before the
+    primary is killed, an unacknowledged write is visible on the primary, or the held end fails to
+    store once on timeline 2.
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
@@ -1904,13 +1902,9 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
         )
     if (
         obs.producer_sends_attempted < obs.expected_producer_sends
-        or obs.producer_primary_committed_count < obs.expected_producer_sends
+        or obs.producer_waiters_seen_count < obs.expected_producer_sends
+        or not obs.syncrep_wait_observed
     ):
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
-        )
-    if not obs.syncrep_wait_observed or not obs.end_primary_committed_locally:
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
@@ -1951,13 +1945,12 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
         and obs.producer_sends_retryable_errors == obs.expected_producer_sends
         and obs.producer_sends_non_retryable_errors == 0
         and obs.producer_sends_other_errors == 0
-        and obs.producer_waiters_exceeded_deadline_plus_e_count == 0
-        and obs.producer_waiters_ended_too_early_count == 0
-        and obs.producer_bounded_cancelled_waiters_count >= obs.expected_producer_sends
+        and obs.producer_cancelled_waiters_count == 0
+        and obs.producer_primary_committed_count == 0
         and not obs.end_ack_before_kill
-        and obs.end_waiters_exceeded_deadline_plus_e_count == 0
-        and obs.end_waiters_ended_too_early_count == 0
-        and obs.end_bounded_cancelled_waiters_count >= 1
+        and obs.end_cancelled_waiters_count == 0
+        and obs.end_waiters_exceeded_deadline_plus_e_count >= 1
+        and not obs.end_primary_committed_locally
         and obs.finalize_retries_delta >= 1
         and obs.held_ends_pre_kill >= 1
         and obs.span_ended_delta == 0
