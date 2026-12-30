@@ -119,6 +119,27 @@ pub(crate) fn encode_workflow_start_options_fingerprint(
 }
 
 /// Computes the 128-bit domain-separated `request_digest` for a root workflow
+/// start directly from borrowed name, plain input, and options parts.
+pub(crate) fn compute_workflow_start_digest_parts(
+    workflow_name: &str,
+    plain_input: &[u8],
+    retention_class_id: i16,
+    retention_source: OptionSource,
+    priority_override: Option<i16>,
+    due: WorkflowStartDue,
+    deadline: WorkflowStartDeadline,
+) -> Uuid {
+    let options_fp = encode_workflow_start_options_parts(
+        retention_class_id,
+        retention_source,
+        priority_override,
+        due,
+        deadline,
+    );
+    workflow_request_digest(workflow_name, plain_input, &options_fp)
+}
+
+/// Computes the 128-bit domain-separated `request_digest` for a root workflow
 /// start strictly over plain canonical bytes before [`crate::ValueCodec`] framing.
 pub fn compute_workflow_start_digest(item: &WorkflowStartItem) -> Uuid {
     let options_fp = encode_workflow_start_options_fingerprint(item);
