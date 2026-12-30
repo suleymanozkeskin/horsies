@@ -2,17 +2,17 @@
 
 Two timing profiles are supported via ``FAULT_PROFILE``:
 
-- ``fast``: short ``RecoveryConfig`` thresholds so all 10 Tier 1 rows run in a
-  few minutes on CI, with ``tolerate`` 8 s and a 32 MiB budget. The regain
-  bound of a worker follows the declared tolerance; ``fast`` does not alter
-  product code.
-- ``default-bounds``: production ``v0.8.2`` defaults, with ``tolerate`` 60 s
-  and a 256 MiB budget.
+- ``fast``: short worker times, so that the Tier 1 rows run in a few minutes on CI. It changes
+  settings of the worker only, no product code.
+- ``default-bounds``: worker times of the length that a deployment uses.
+
+The times that follow from the settings are those of the worker of today: it beats, it stops itself
+after a silence, and a peer declares it dead after its death span
+(``core/model/src/core/worker_liveness.rs``).
 """
 
 from __future__ import annotations
 
-import math
 import os
 import urllib.parse
 from dataclasses import dataclass
@@ -21,42 +21,28 @@ from typing import Final, Literal
 
 import perennial
 
+from faults.tier1.app.core_durations import CoreDuration, core_duration_ms
+
 ProfileName = Literal['fast', 'default-bounds']
 
 DEFAULT_DB_URL: Final = (
     'postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_default'
 )
-# The regain model of the 0.8 worker: it probed a session lock and took the lock again after a loss. The worker of today has no
-# such model: it beats, and it stops itself after a silence (core/model/src/core/worker_liveness.rs). The harness keeps the numbers
-# as the time that it allows. "No source" below means: the core has no such number now.
-# No source.
-LIVENESS_PROBE_INTERVAL_MS: Final = 5_000
-# No source.
-SESSION_CONNECTS_PER_REGAIN: Final = 2
 # core/db/src/db/url.rs DEFAULT_CONNECT_TIMEOUT.
 DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
-# core/db/src/db/session_lock.rs SESSION_LOCK_RECONNECT_LIMIT.
-SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
-# core/db/src/db/session_lock.rs SESSION_LOCK_STATEMENT_BOUND.
-SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
-# No source. The margin of today is DEFAULT_LIVENESS_MARGIN_MICROS of core/model/src/core/defaults.rs, 30 s.
-OWNER_GONE_MARGIN_MS: Final = 15_000
 # The waits between two sends of one end: END_RESEND_FIRST_WAIT and END_RESEND_LONGEST_WAIT of
 # core/durable/src/durable/inline_step.rs, in `wait_after` of core/worker/src/worker/end_write_span.rs.
 # Pinned against the core in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 END_SEND_FIRST_WAIT_MS: Final = 500
-END_SEND_LONGEST_WAIT_MS: Final = LIVENESS_PROBE_INTERVAL_MS
-# No source: the worker of today has no second phase after an end with a retry of its own.
-PHASE2_RETRY_BASE_DELAY_S: Final = 0.5
-PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
+END_SEND_LONGEST_WAIT_MS: Final = 5_000
 # START_RETRY_FIRST_WAIT, START_RETRY_LONGEST_WAIT and 1 + START_RETRY_JITTER_SHARE of core/worker/src/worker/backoff.rs: the
 # delay of attempt n is min(longest, first * 2^(n-1)) with jitter up to the factor.
 # Pinned against the core in faults/tier1/tests_unit/test_claim_link.py.
 CLAIM_RETRY_INITIAL_MS: Final = 500
 CLAIM_RETRY_MAX_MS: Final = 30_000
 CLAIM_RETRY_JITTER_MAX_FACTOR: Final = 1.25
-# The parts of the time that the harness allows a worker for its stop. The core has no such sum any more. Each part names its
-# source, and faults/tier1/tests_unit/test_rubric_and_invariants.py compares the ones that have a source with the core.
+# Parts of the stop of a worker (`ProfileTiming.worker_stop_bound_ms`). The parts below are pinned against the core in
+# faults/tier1/tests_unit/test_rubric_and_invariants.py; the others are read from the core (core_durations.py).
 # core/db/src/db/statement.rs CANCEL_REQUEST_BOUND and CANCEL_GRACE.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
 CANCEL_GRACE_MS: Final = 5_000
@@ -66,15 +52,6 @@ WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
 # makes this time longer when it is longer itself.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CALLER_WORK_BOUND_MS: Final = 30_000
-# core/db/src/db/deadline.rs FINALIZING_MARKER_BOUND. No code of the core writes such a marker now, so the number is only a time
-# that the harness allows. Pinned in faults/tier1/tests_unit/test_rubric_and_invariants.py.
-FINALIZING_MARKER_BOUND_MS: Final = 10_000
-FINALIZING_MARKER_END_MS: Final = FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
-FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
-# No source. CHILD_KILL_WAIT of core/model/src/core/worker_liveness.rs is 5 s today (the next constant).
-CHILD_KILL_WAIT_MS: Final = 30_000
-# Mirrors core/model/src/core/defaults.rs CHILD_KILL_WAIT_MICROS (the worker liveness killing bound).
-LIVENESS_CHILD_KILL_WAIT_MS: Final = 5_000
 # core/worker/src/worker/executor/supervisor/channel.rs CHILD_STOP_TIMEOUT.
 CHILD_STOP_TIMEOUT_MS: Final = 10_000
 # Child crash detection bounds mirroring core/worker/src/worker/executor/supervisor/exit_watch.rs
@@ -86,34 +63,11 @@ CHILD_DRAIN_DEADLINE_MS: Final = 5_000
 CHILD_CRASH_DETECT_BOUND_MS: Final = (
     CHILD_POLLED_EXIT_INTERVAL_MS + CHILD_CHANNEL_LOST_GRACE_MS + CHILD_DRAIN_DEADLINE_MS
 )
-# The rule of POOL_STOP_AFTER_DRAIN_DEADLINE in core/worker/src/worker/executor/slots/pool.rs, with the kill wait above: 60 s here
-# and 10 s in the core.
-POOL_STOP_AFTER_DRAIN_DEADLINE_MS: Final = CHILD_KILL_WAIT_MS * 2
 # core/worker/src/worker/finalize_batch.rs FINALIZE_BATCH_CLOSE_TIMEOUT.
 FINALIZE_BATCH_CLOSE_TIMEOUT_MS: Final = WORST_END_AFTER_DEADLINE_MS
 # core/worker/src/worker/executor/handler_child/mod.rs HANDLER_STOP_FLUSH and STOP_KILL_WAITS.
 HANDLER_STOP_FLUSH_MS: Final = 2_000
 HANDLER_STOP_KILL_WAITS: Final = 2
-HANDLER_STOP_BOUND_MS: Final = (
-    HANDLER_STOP_FLUSH_MS
-    + CHILD_STOP_TIMEOUT_MS
-    + CHILD_KILL_WAIT_MS * HANDLER_STOP_KILL_WAITS
-)
-# No source for the two. DEFAULT_WATCH_INTERVAL of core/worker/src/worker/liveness.rs is 100 ms today.
-BEAT_WATCH_INTERVAL_MS: Final = 250
-LIVENESS_WATCH_INTERVAL_MS: Final = 250
-STOP_STEPS_AFTER_BATCHER_CLOSE_MS: Final = (
-    HANDLER_STOP_BOUND_MS
-    + BEAT_WATCH_INTERVAL_MS
-    + LIVENESS_WATCH_INTERVAL_MS
-    + SESSION_LOCK_STATEMENT_BOUND_MS
-)
-# No source. SPAWNER_STOP_BOUND of core/worker/src/worker/from_manifest/boot.rs is 10 s today.
-SPAWNER_STOP_WAIT_MS: Final = CHILD_KILL_WAIT_MS
-# No source for the three: the batches of the claim pass and of the recovery of the 0.8 worker.
-MAX_SETTLED_CLAIMS: Final = 1_000
-MAX_RELEASED_CLAIMS: Final = 1_000
-RECOVERY_BATCH_LIMIT: Final = 10_000
 # core/worker/src/worker/liveness.rs SELF_STOPPED_BY_LIVENESS_EXIT_CODE.
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 5
 # core/worker/src/worker/executor/protocol/exit_codes.rs RUN_LEASE_ENDED_EXIT_CODE.
@@ -154,22 +108,12 @@ def end_send_wait_s(failed_sends: int) -> float:
     """Wait in seconds after the ``failed_sends``-th failed send of one end (first is 1). Pure.
 
     Mirrors ``wait_after`` in ``core/worker/src/worker/end_write_span.rs``: the first wait doubled per
-    earlier failed send, at most one liveness probe interval.
+    earlier failed send, at most ``END_SEND_LONGEST_WAIT_MS``.
     """
     if failed_sends < 1:
         raise ValueError(f'failed_sends must be >= 1, got {failed_sends}')
     doubled_ms = END_SEND_FIRST_WAIT_MS * (2 ** (failed_sends - 1))
     return min(doubled_ms, END_SEND_LONGEST_WAIT_MS) / 1000.0
-
-
-def phase2_retry_delay_s(attempt: int) -> float:
-    """Delay in seconds before phase-2 retry ``attempt`` (first is 1). Pure.
-
-    A schedule of the harness: the core has no second phase with a retry of its own now.
-    """
-    if attempt < 1:
-        raise ValueError(f'attempt must be >= 1, got {attempt}')
-    return min(PHASE2_RETRY_BASE_DELAY_S * (2 ** (attempt - 1)), PHASE2_RETRY_MAX_DELAY_S)
 
 
 def shared_async_pool_connections(seats: int) -> int:
@@ -216,16 +160,19 @@ class ProfileTiming:
     claim_lease_ms: int | None
     max_claim_renew_age_ms: int
     notify_poll_interval_ms: int
-    outage_tolerance_ms: int
     held_results_budget_mib: int
     connect_timeout_s: int | None
     drain_timeout_s: int
     workflow_recovery_failure_limit: int
 
     @property
-    def outage_tolerance_s(self) -> float:
-        """Declared outage tolerance duration in seconds."""
-        return self.outage_tolerance_ms / 1000.0
+    def survivable_outage_s(self) -> float:
+        """The outage in seconds that a worker lives through in every case: ``self_stop_after - beat_interval``.
+
+        A worker stops itself ``self_stop_after`` after the send of its last committed beat, and that beat can be one
+        beat interval older than the outage.
+        """
+        return self.self_stop_after_s - self.runner_heartbeat_s
 
     @property
     def self_stop_after_ms(self) -> int:
@@ -244,11 +191,14 @@ class ProfileTiming:
 
     @property
     def death_span_ms(self) -> int:
-        """Peer worker death span ``T_dead = T_self + T_beat + T_kill + T_margin`` in ms."""
+        """Peer worker death span ``T_dead = T_self + T_beat + T_kill + T_margin`` in ms.
+
+        Mirrors ``death_span`` of core/model/src/core/worker_liveness.rs.
+        """
         return (
             self.self_stop_after_ms
             + self.runner_heartbeat_interval_ms
-            + LIVENESS_CHILD_KILL_WAIT_MS
+            + core_duration_ms(CoreDuration.CHILD_KILL_WAIT)
             + self.crashed_worker_recovery_grace_ms
         )
 
@@ -261,9 +211,9 @@ class ProfileTiming:
     def settle_span_ms(self) -> int:
         """Span from the declared death to the end of the running attempts, ``T_beat + T_kill``, in ms.
 
-        Mirrors ``settle_span`` of core/worker/src/worker/liveness.rs.
+        Mirrors ``settle_span`` of core/model/src/core/worker_liveness.rs.
         """
-        return self.runner_heartbeat_interval_ms + LIVENESS_CHILD_KILL_WAIT_MS
+        return self.runner_heartbeat_interval_ms + core_duration_ms(CoreDuration.CHILD_KILL_WAIT)
 
     @property
     def lost_attempt_end_span_s(self) -> float:
@@ -327,126 +277,50 @@ class ProfileTiming:
         return self.effective_connect_timeout_ms / 1000.0
 
     @property
-    def regain_overhead_ms(self) -> int:
-        """Single-host regain overhead ``O`` in ms: the model of the 0.8 worker, with no source in the core now."""
-        return (
-            LIVENESS_PROBE_INTERVAL_MS
-            + SESSION_CONNECTS_PER_REGAIN * self.effective_connect_timeout_ms
-            + SESSION_LOCK_RECONNECT_LIMIT_MS
-            + SESSION_LOCK_STATEMENT_BOUND_MS
-        )
-
-    @property
-    def regain_overhead_s(self) -> float:
-        """Single-host regain overhead ``O`` in seconds."""
-        return self.regain_overhead_ms / 1000.0
-
-    @property
-    def liveness_regain_bound_ms(self) -> int:
-        """Derived worker liveness regain bound ``RB = T + O`` in ms."""
-        return self.outage_tolerance_ms + self.regain_overhead_ms
-
-    @property
-    def liveness_regain_bound_s(self) -> float:
-        """Derived worker liveness regain bound ``RB = T + O`` in seconds."""
-        return self.liveness_regain_bound_ms / 1000.0
-
-    @property
-    def owner_gone_span_ms(self) -> int:
-        """Derived worker owner-gone span ``RB + OWNER_GONE_MARGIN`` in ms."""
-        return self.liveness_regain_bound_ms + OWNER_GONE_MARGIN_MS
-
-    @property
-    def owner_gone_span_s(self) -> float:
-        """Derived worker owner-gone span ``RB + OWNER_GONE_MARGIN`` in seconds."""
-        return self.owner_gone_span_ms / 1000.0
-
-    @property
     def held_span_ms(self) -> int:
-        """Held end-write span ``min(RB, F)`` in ms (``core/worker/src/worker/end_write_span.rs``)."""
-        return min(self.liveness_regain_bound_ms, self.finalizing_stale_threshold_ms)
+        """The longest hold of an end in its worker, in ms: ``self_stop_after`` (core/worker/src/worker/end_write_span.rs)."""
+        return self.self_stop_after_ms
 
     @property
     def held_span_s(self) -> float:
-        """Held end-write span ``min(RB, F)`` in seconds."""
+        """The longest hold of an end in its worker, in seconds."""
         return self.held_span_ms / 1000.0
 
     @property
-    def outcome_write_drain_ms(self) -> int:
-        """The time that the harness allows for the last end writes, in ms. The core has no such sum now."""
-        return (
-            max(self.held_span_ms, self.runner_heartbeat_interval_ms)
-            + WORST_END_AFTER_DEADLINE_MS
-        )
+    def worker_stop_bound_ms(self) -> int:
+        """The longest graceful stop of a worker of this profile, in ms.
 
-    @property
-    def outcome_write_drain_s(self) -> float:
-        """The time that the harness allows for the last end writes, in seconds."""
-        return self.outcome_write_drain_ms / 1000.0
-
-    def lock_release_bound_ms(self, *, claim_budget: int | None = None) -> int:
-        """The time that the harness allows a stopping worker to its last write, in ms. The core has no such sum now."""
-        budget = WORKER_TOTAL_SEATS if claim_budget is None else claim_budget
-        if budget < 1:
-            raise ValueError(f'claim_budget must be >= 1, got {budget}')
-        work_unit_ms = self.runner_heartbeat_interval_ms + WORST_END_AFTER_DEADLINE_MS
-        claim_pass_stmts = max(
-            math.ceil(budget / MAX_SETTLED_CLAIMS),
-            math.ceil(budget / MAX_RELEASED_CLAIMS),
-        )
-        claim_pass_ms = claim_pass_stmts * work_unit_ms
-        own_claims_rows = budget + 1
-        own_claims_batch = min(own_claims_rows, RECOVERY_BATCH_LIMIT)
-        own_claims_stmts = math.ceil(own_claims_rows / own_claims_batch)
-        own_claims_ms = own_claims_stmts * work_unit_ms
+        Mirrors ``stop_grace`` of core/worker/src/worker/from_manifest/stop_grace.rs, the sum that a worker logs at its
+        boot: the same steps in the same order.
+        """
+        child_kill_wait_ms = core_duration_ms(CoreDuration.CHILD_KILL_WAIT)
+        one_database_step_ms = self.runner_heartbeat_interval_ms + WORST_END_AFTER_DEADLINE_MS
+        handler_stop_ms = HANDLER_STOP_FLUSH_MS + CHILD_STOP_TIMEOUT_MS + child_kill_wait_ms * HANDLER_STOP_KILL_WAITS
         return (
-            claim_pass_ms
+            one_database_step_ms
             + self.drain_timeout_s * 1_000
-            + POOL_STOP_AFTER_DRAIN_DEADLINE_MS
-            + self.outcome_write_drain_ms
+            + child_kill_wait_ms
+            + self.self_stop_after_ms
             + FINALIZE_BATCH_CLOSE_TIMEOUT_MS
-            + own_claims_ms
-            + STOP_STEPS_AFTER_BATCHER_CLOSE_MS
+            + handler_stop_ms
+            + core_duration_ms(CoreDuration.SPAWNER_STOP)
+            + one_database_step_ms
+            + core_duration_ms(CoreDuration.CLOSE_WRITE)
+            + core_duration_ms(CoreDuration.CLOSE_NOTICE_DRAIN)
         )
-
-    def worker_stop_bound_ms(self, *, claim_budget: int | None = None) -> int:
-        """The time that the harness allows a worker for its whole stop, in ms. The core has no such sum now."""
-        return self.lock_release_bound_ms(claim_budget=claim_budget) + SPAWNER_STOP_WAIT_MS
 
     @property
     def worker_stop_bound_s(self) -> float:
-        """The time that the harness allows ``fault-worker`` for its whole stop, in seconds."""
-        return self.worker_stop_bound_ms() / 1000.0
-
-    @property
-    def liveness_fail_closed_isolated(self) -> bool:
-        """Whether the liveness exit code 5 is deterministically isolated from runner-heartbeat fail-closed.
-
-        Liveness probes every 5 s (firing at ``[RB - 5, RB]``) while runner heartbeats beat every
-        ``I`` (firing at ``[W - I, W]``). When ``W == RB`` (as in ``fast``: 25 s == 25 s), a probe
-        that confirmed more recently than the last beat lets the heartbeat watchdog fire first,
-        empty ``LiveDispatches``, and a fail-closed exit instead of 5. Requiring ``W - I > RB`` (computed
-        in exact integer milliseconds as ``running_stale_threshold_ms > 2 * (I + RB)``) isolates
-        exit code 5 without phase-alignment races.
-        """
-        return self.running_stale_threshold_ms > 2 * (
-            self.runner_heartbeat_interval_ms + self.liveness_regain_bound_ms
-        )
+        """The longest graceful stop of a worker of this profile, in seconds."""
+        return self.worker_stop_bound_ms / 1000.0
 
     def liveness_bounds_note(self) -> str:
-        """Human-readable summary of derived worker and reaper owner-gone bounds."""
-        isolation = (
-            'isolated'
-            if self.liveness_fail_closed_isolated
-            else 'not isolated from runner-heartbeat fail-closed (W - I <= RB)'
-        )
+        """The times of the worker liveness of this profile, for the report. Pure after the first read of the core."""
         return (
-            f'Profile {self.name}: derived worker regain_bound={self.liveness_regain_bound_s:g}s, '
-            f'owner_gone_span={self.owner_gone_span_s:g}s '
-            f'(recorded regain_bound + {OWNER_GONE_MARGIN_MS // 1_000}s OWNER_GONE_MARGIN), '
-            f'fail_closed_window={self.fail_closed_window_s:g}s, '
-            f'runner_heartbeat={self.runner_heartbeat_s:g}s '
-            f'(liveness exit code 5 {isolation}).'
+            f'Profile {self.name}: a worker beats every {self.runner_heartbeat_s:g}s, stops itself with exit code '
+            f'{LIVENESS_LOCK_LOST_EXIT_CODE} after {self.self_stop_after_s:g}s without a committed beat, and is dead for a '
+            f'peer after death_span={self.death_span_s:g}s; its begun attempts end '
+            f'settle_span={self.settle_span_ms / 1_000:g}s later.'
         )
 
 
@@ -454,9 +328,7 @@ FAST_TIMING: Final = ProfileTiming(
     name='fast',
     runner_heartbeat_interval_ms=1_000,
     claimer_heartbeat_interval_ms=1_000,
-    # 50000 ms yields a 25 s fail-closed window. It holds the regain overhead
-    # of 17 s (connect_timeout=1, one host) and the regain bound of 25 s
-    # (outage tolerance 8 s).
+    # self_stop_after is the half: 25 s.
     running_stale_threshold_ms=50_000,
     finalizing_stale_threshold_ms=30_000,
     claimed_stale_threshold_ms=4_000,
@@ -466,7 +338,6 @@ FAST_TIMING: Final = ProfileTiming(
     claim_lease_ms=4_000,
     max_claim_renew_age_ms=6_000,
     notify_poll_interval_ms=1_000,
-    outage_tolerance_ms=8_000,
     held_results_budget_mib=32,
     connect_timeout_s=1,
     drain_timeout_s=10,
@@ -486,7 +357,6 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     claim_lease_ms=None,
     max_claim_renew_age_ms=180_000,
     notify_poll_interval_ms=5_000,
-    outage_tolerance_ms=60_000,
     held_results_budget_mib=256,
     connect_timeout_s=None,
     drain_timeout_s=300,
@@ -510,11 +380,6 @@ WORKER_SHARED_ASYNC_COUNT: Final = 1
 WORKER_SHARED_ASYNC_SEATS: Final = FUSED_BATCH_MAX_ROWS + 1
 WORKER_SHARED_THREAD_COUNT: Final = 1
 WORKER_SHARED_THREAD_SEATS: Final = 4
-WORKER_TOTAL_SEATS: Final = (
-    WORKER_ISOLATED_COUNT
-    + WORKER_SHARED_ASYNC_COUNT * WORKER_SHARED_ASYNC_SEATS
-    + WORKER_SHARED_THREAD_COUNT * WORKER_SHARED_THREAD_SEATS
-)
 REAPER_ISOLATED_COUNT: Final = 2
 REAPER_SHARED_ASYNC_COUNT: Final = 1
 REAPER_SHARED_ASYNC_SEATS: Final = 4
@@ -556,9 +421,9 @@ def validate_session_url_for_profile(
 ) -> None:
     """Validate that ``url`` has exactly one host and matches ``timing.connect_timeout_s``.
 
-    The harness derives single-host ``regain_overhead`` / ``regain_bound`` from ``timing``,
-    while core multiplies ``connect_timeout`` by the URL's host count. Raising ``ValueError``
-    at startup fails the row with ``SETUP_FAILED`` rather than silently miscalibrating L7.
+    The rows wait for a reconnect of one host (``effective_connect_timeout_s``), while core multiplies
+    ``connect_timeout`` by the URL's host count. Raising ``ValueError`` at startup fails the row with
+    ``SETUP_FAILED``, not with a wait that is too short.
     """
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ACCEPTED_PG_SCHEMES:
@@ -740,7 +605,6 @@ def build_app_config(
     pool_size: int = 5,
     max_overflow: int = 5,
     pool_timeout_seconds: int | None = None,
-    outage_tolerance: object | None = None,
     app_databases: dict[str, object] | None = None,
     retain_rerun_input_default: bool = False,
 ) -> Tier1AppConfig:
@@ -750,7 +614,6 @@ def build_app_config(
         pool_pre_ping,
         max_overflow,
         pool_timeout_seconds,
-        outage_tolerance,
         app_databases,
         retain_rerun_input_default,
     )

@@ -517,6 +517,7 @@ pub fn child_app(served_app: ServedApp) -> Result<ChildApp, OutsideAppRefused> {
         host: ChildHostFacts {
             hostname: "outside-client-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: perennial_core::host::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),

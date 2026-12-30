@@ -20,7 +20,6 @@ public ``TaskHandle`` / ``perennial.monitoring`` APIs.
 
 from __future__ import annotations
 
-import asyncio
 import time
 from typing import Any, Final, assert_never
 
@@ -58,8 +57,6 @@ CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
 RECOVERY_WAIT_MIN_S: Final = 110.0
 RECOVERY_RETRY_AND_SETTLE_SLACK_S: Final = 20.0
 POST_CLEAR_EXIT_TIMEOUT_S: Final = 20.0
-PAUSE_CHILD_POLL_S: Final = 0.25
-PAUSE_POST_KILL_SETTLE_S: Final = 1.0
 
 
 class _PreFaultTickTimeout(RuntimeError):
@@ -133,10 +130,7 @@ async def _run_l7_subcase(
     run_id = env.new_run_id(f'l7_{case_id}')
     await env.start_worker_ready(prior_worker_expectation=ExitExpectation.FAIL_CLOSED)
 
-    regain_bound_s = env.timing.liveness_regain_bound_s
     self_stop_after_s = env.timing.fail_closed_window_s
-    owner_gone_span_s = env.timing.owner_gone_span_s
-    liveness_path_reachable = env.timing.liveness_fail_closed_isolated
     attempt1_max_s = max(ATTEMPT1_MIN_S, env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
     sent = await send_task(fault_l7_blackhole,
         run_id=run_id,
@@ -162,7 +156,6 @@ async def _run_l7_subcase(
     child_kill_lower_bound_s = child_stop_floor_s(
         fail_closed_window_s=env.timing.fail_closed_window_s,
         runner_heartbeat_s=env.timing.runner_heartbeat_s,
-        liveness_regain_bound_s=env.timing.liveness_regain_bound_s,
     )
     child_kill_upper_bound_s = self_stop_after_s + CHILD_KILL_UPPER_MARGIN_S
     recovery_margin_s = (
@@ -172,7 +165,7 @@ async def _run_l7_subcase(
     )
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,
-        env.timing.running_stale_s + owner_gone_span_s + recovery_margin_s,
+        env.timing.running_stale_s + env.timing.lost_attempt_end_span_s + recovery_margin_s,
     )
 
     t_fault_wall = time.time()
@@ -201,13 +194,12 @@ async def _run_l7_subcase(
     try:
         match mechanism:
             case L7FaultMechanism.BLACKHOLE:
-                if liveness_path_reachable:
-                    exited = env.docker.wait_exit(
-                        'worker',
-                        timeout_s=liveness_exit_upper_bound_s,
-                    )
-                    if exited is not None:
-                        time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
+                exited = env.docker.wait_exit(
+                    'worker',
+                    timeout_s=liveness_exit_upper_bound_s,
+                )
+                if exited is not None:
+                    time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
 
                 _, detail = await wait_task_handle_detail(
                     instance.app,
@@ -227,53 +219,23 @@ async def _run_l7_subcase(
                 child_state_during_fault = _merge_child_state(child_state_during_fault, sampled_child)
             case L7FaultMechanism.PAUSE:
                 # Never query PostgreSQL while the postgres container is paused.
-                if liveness_path_reachable:
-                    exited = env.docker.wait_exit(
-                        'worker',
-                        timeout_s=liveness_exit_upper_bound_s,
-                    )
-                    if exited is not None:
-                        time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
-                    sampled_state, sampled_exited, sampled_child = _sample_worker_and_child_state(
-                        env.docker,
-                        child_pid,
-                    )
-                    if sampled_state is not None:
-                        state_during_fault = sampled_state
-                    worker_exited_during_fault = worker_exited_during_fault or sampled_exited
-                    child_state_during_fault = _merge_child_state(
-                        child_state_during_fault,
-                        sampled_child,
-                    )
-                else:
-                    poll_deadline = t_fault + child_kill_upper_bound_s
-                    while time.monotonic() < poll_deadline:
-                        sampled_state, sampled_exited, sampled_child = (
-                            _sample_worker_and_child_state(env.docker, child_pid)
-                        )
-                        if sampled_state is not None:
-                            state_during_fault = sampled_state
-                        worker_exited_during_fault = worker_exited_during_fault or sampled_exited
-                        child_state_during_fault = _merge_child_state(
-                            child_state_during_fault,
-                            sampled_child,
-                        )
-                        if worker_exited_during_fault:
-                            time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
-                            break
-                        if child_state_during_fault is ChildProcState.GONE:
-                            await asyncio.sleep(PAUSE_POST_KILL_SETTLE_S)
-                            try:
-                                settled_state = env.docker.inspect('worker')
-                            except DOCKER_PROBE_ERRORS:
-                                settled_state = None
-                            if settled_state is not None:
-                                state_during_fault = settled_state
-                                worker_exited_during_fault = not settled_state.running
-                            if worker_exited_during_fault:
-                                time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
-                            break
-                        await asyncio.sleep(PAUSE_CHILD_POLL_S)
+                exited = env.docker.wait_exit(
+                    'worker',
+                    timeout_s=liveness_exit_upper_bound_s,
+                )
+                if exited is not None:
+                    time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
+                sampled_state, sampled_exited, sampled_child = _sample_worker_and_child_state(
+                    env.docker,
+                    child_pid,
+                )
+                if sampled_state is not None:
+                    state_during_fault = sampled_state
+                worker_exited_during_fault = worker_exited_during_fault or sampled_exited
+                child_state_during_fault = _merge_child_state(
+                    child_state_during_fault,
+                    sampled_child,
+                )
                 paused_before_unpause = env.docker.inspect('postgres').paused
                 fault_proven = bool(fault_proven and paused_before_unpause)
             case _ as unreachable:
@@ -352,7 +314,6 @@ async def _run_l7_subcase(
         'child_pid': child_pid,
         'fault_proven': fault_proven,
         'paused_before_unpause': paused_before_unpause,
-        'liveness_path_reachable': liveness_path_reachable,
         'self_stop_after_s': self_stop_after_s,
         'child_state_during_fault': child_state_during_fault.value,
         'child_process_gone_during_fault': child_process_gone_during_fault,
@@ -380,7 +341,6 @@ async def _run_l7_subcase(
         case_id=case_id,
         mechanism=mechanism,
         fault_proven=fault_proven,
-        liveness_path_reachable=liveness_path_reachable,
         worker_exited_during_fault=worker_exited_during_fault,
         worker_exit_code=exit_code_final,
         time_to_worker_exit_s=time_to_worker_exit_s,
@@ -407,30 +367,19 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     sub_obs: list[L7SubcaseObservation] = []
     expected_task_ids: list[str] = []
 
-    regain_bound_s = fault_env.timing.liveness_regain_bound_s
     self_stop_after_s = fault_env.timing.fail_closed_window_s
-    owner_gone_span_s = fault_env.timing.owner_gone_span_s
-    liveness_path_reachable = fault_env.timing.liveness_fail_closed_isolated
-    if liveness_path_reachable:
-        invariant = (
-            f'Liveness watchdog kills held children and self-stops before '
-            f'self_stop_after={self_stop_after_s:g}s under blackhole and docker pause; '
-            'peer reaper recovers after unpause with zero concurrent overlap'
-        )
-    else:
-        invariant = (
-            f'Fail-closed watchdog kills held children within '
-            f'{self_stop_after_s:g}s with zero overlap under blackhole and docker pause; '
-            'the liveness exit path is not isolated from runner-heartbeat fail-closed on this profile'
-        )
+    death_span_s = fault_env.timing.death_span_s
+    invariant = (
+        f'Liveness watchdog kills held children and self-stops with exit code 5 after '
+        f'self_stop_after={self_stop_after_s:g}s under blackhole and docker pause; '
+        'peer reaper recovers after unpause with zero concurrent overlap'
+    )
     fault_label = (
         'Network blackhole (Toxiproxy timeout=0) and frozen PostgreSQL server (docker pause)'
     )
     precondition_label = (
         f'fail_stale_running=True; worker self_stop_after={self_stop_after_s:g}s / '
-        f'regain_bound={regain_bound_s:g}s / '
-        f'owner_gone_span={owner_gone_span_s:g}s '
-        '(reaper reads owner recorded regain_bound + OWNER_GONE_MARGIN)'
+        f'death_span={death_span_s:g}s (the reaper judges the worker by the death span that it recorded)'
     )
 
     try:
@@ -490,10 +439,8 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         metrics={
             'profile': fault_env.timing.name,
             'verdict_reason': decision.reason,
-            'liveness_path_reachable': liveness_path_reachable,
             'self_stop_after_s': self_stop_after_s,
-            'liveness_regain_bound_s': regain_bound_s,
-            'owner_gone_span_s': owner_gone_span_s,
+            'death_span_s': death_span_s,
             'fail_closed_window_s': fault_env.timing.fail_closed_window_s,
             'runner_heartbeat_s': fault_env.timing.runner_heartbeat_s,
             'cases': cases,

@@ -169,7 +169,6 @@ from faults.tier2.harness.verdicts import (
     derive_l49_past_span_self_stop_window,
     is_primary_fence_intact,
     l49_parent_memory_bounds,
-    l49_past_span_applicable,
     l49_past_span_waves,
     l49_release_waves,
     l49_variant_shape,
