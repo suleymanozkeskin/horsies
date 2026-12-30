@@ -24,14 +24,14 @@
 )]
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
 use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
-use crate::broker::claims::ReleaseDue;
+use crate::broker::claims::{BeginAttemptOutcome, ReleaseDue};
 use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::worker::release_reason_of;
@@ -209,6 +209,24 @@ fn left_by_begin(
             due: ReleaseDue::AtOnce,
             reason: ClaimReleaseReason::NotDue,
         },
+        // The cause is not of the run: its claim goes back, as in a claim pass.
+        Ok(AttemptConfirmationBegin::NotBegun(BeginAttemptOutcome::MissingLeaf { leaf_name })) => {
+            tracing::warn!(
+                task_run_id = %claimed.task_run_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                partition = leaf_name.as_str(),
+                "the partition perennial.{leaf_name} is missing, and the fresh-process \
+                 confirmation of the attempt needs it; the attempt waits again after the release \
+                 delay until the partition is there"
+            );
+            BeginLeft::ClaimHeld {
+                due: due_after_a_failure(Duration::ZERO),
+                reason: ClaimReleaseReason::PartitionMissing,
+            }
+        }
         Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
             tracing::info!(
                 task_run_id = %claimed.task_run_id,
