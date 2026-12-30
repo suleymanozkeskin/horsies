@@ -81,6 +81,10 @@ and there is no migration contract between pre-1.0 versions.
   `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
+- **A shared async child process opens its connections by need.** It opens 1 for
+  each 20 seats at once, and more, up to 1 for each 10 seats, only while the
+  calls queue: 1 more after each second in which no call got a connection
+  within 5 ms. The most connections of a worker do not change.
 - **Rust: a statement of a caller transaction on `tokio-postgres` is one round
   trip.** The server, not the adapter, refuses a parameter text that does not
   fit its type: the error has the SQLSTATE of the server (`22P02`), and the

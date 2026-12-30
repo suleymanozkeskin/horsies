@@ -68,6 +68,7 @@ use FirstRows
 use Followed
 use FollowerEnd
 use FromSql
+use Growth
 use HomeDirectory
 use HostAddress
 use HostOrder
@@ -157,6 +158,7 @@ use SslMode
 use SslModeSource
 use StatementFailure
 use StatementProtocol
+use StayingLine
 use StrictRoots
 use SubscribeError
 use TAP_BYTES_MAXIMUM
