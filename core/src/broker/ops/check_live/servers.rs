@@ -306,6 +306,7 @@ mod tests {
             checkout_wait: timeout,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
+            idle_close: crate::db::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         };
         CorePool::on_checkout_runtime(plan, Arc::new(connect))

@@ -1,5 +1,6 @@
 const MAX_POOL_CONNECTIONS
 const PRODUCER_MANIFEST_VERSION
+enum PoolIdleClose
 enum PoolRecycle
 enum SessionDatabase
 fn parse_producer_manifest
