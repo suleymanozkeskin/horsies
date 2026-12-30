@@ -39,12 +39,17 @@ def _python_definition_names(path: Path) -> set[str]:
 
 
 def _pytest_missing(entry: ManifestEntry, cache: dict[Path, set[str]]) -> str | None:
-    file_name, node = entry.id.split("::", 1)
+    file_name, _, node = entry.id.partition("::")
     path = REPO_ROOT / file_name
     if not path.is_file():
         return f"pytest test file not found: {file_name}"
     if path not in cache:
         cache[path] = _python_definition_names(path)
+    if node == "":
+        # The entry names the whole file.
+        if any(name.rpartition("::")[2].startswith("test_") for name in cache[path]):
+            return None
+        return f"pytest test file has no test: {file_name}"
     base_node = node.split("[", 1)[0]
     if base_node not in cache[path]:
         return f"pytest test not found: {entry.id}"

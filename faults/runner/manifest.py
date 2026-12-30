@@ -118,8 +118,8 @@ def _validate_id_format(
                     f'with optional suffix or segments, got {entry_id!r}'
                 )
         case RunnerKind.PYTEST:
-            if '::' not in entry_id:
-                return f'{context}: pytest id must be <file>::<node_id>, got {entry_id!r}'
+            if '::' not in entry_id and not entry_id.endswith('.py'):
+                return f'{context}: pytest id must be <file>::<node_id> or a whole test <file>.py, got {entry_id!r}'
         case RunnerKind.CARGO:
             parts = entry_id.split()
             if len(parts) != 3 or parts[1] != '--exact':
@@ -432,6 +432,7 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
                 cargo_target=cargo_target,
                 cargo_manifest=cargo_manifest,
                 note=note,
+                amber_allowed=item.get(AMBER_ALLOWED_KEY) is True,
             ),
         )
 
