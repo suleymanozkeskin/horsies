@@ -196,6 +196,39 @@ impl DurableFunction for SettleOrder {
 }
 ```
 
+### The Rules Hold for Every Helper
+
+The rules hold for the body **and for every function that the body calls**, at every depth. A helper gets the time, an id or a random value as an argument, from `ctx.now().await`, `ctx.new_id().await` or `ctx.record(closure).await`. A helper does no I/O: a task does it.
+
+<!-- rust-check: skip partial -- shows one helper in the wrong and in the right form -->
+```rust
+// Wrong: the helper reads the clock. Each replay makes another invoice.
+fn make_invoice(order: &Order) -> Invoice {
+    Invoice { order_id: order.order_id.clone(), issued_at: Utc::now() }
+}
+
+// Right: the helper gets the time, and the record of the run holds it.
+fn make_invoice(order: &Order, issued_at: Timestamp) -> Invoice {
+    Invoice { order_id: order.order_id.clone(), issued_at }
+}
+
+// In the body:
+let invoice = make_invoice(&order, ctx.now().await);
+let sent = ctx.run_step(SendInvoice::step_call(invoice)).await?;
+```
+
+**What the check reads.** `#[perennial::workflow]` reads the body of `run` only. It reads no helper: `make_invoice` with the clock read compiles. So this rule is yours to keep.
+
+**What happens when a helper breaks the rule:**
+
+- The value goes into the input of a step: the next replay finds another input, and the run is quarantined with `STEP_INPUT_CHANGED`.
+- The value decides which `ctx` call comes next: the run is quarantined with `JOURNAL_MISMATCH` at the first call that differs.
+- In both cases the run does not fail, and a step that the record holds does not run again. The run waits until you repair the code and unblock it.
+- A request, a file or a row that the helper itself writes is in no record. It happens again on each replay, and nothing reports it.
+- A value that reaches no `ctx` call is not compared either.
+
+**How to find it before a deploy.** `app.ops().replay_test(1_000).await` replays the open runs on this build and gives `ReplayFoundProblems` with the runs that would be quarantined. It needs open runs with a recorded call after the helper. A repair that adds a `ctx` call changes the order of the calls of open runs: put it behind a patch, see [Versions and Patches](#versions-and-patches).
+
 ### Steps, Children and Waits
 
 | Call | Meaning |

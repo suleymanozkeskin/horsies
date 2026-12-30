@@ -270,7 +270,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 - Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
 - Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
-- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
+- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The compile-time scan reads no helper (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give check inputs that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock().advance`.
 - Run `perennial::check(&definitions)` as a test in CI, and `app.ops().check_live()` before a deploy.

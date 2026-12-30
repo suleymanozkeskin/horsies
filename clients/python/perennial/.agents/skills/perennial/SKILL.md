@@ -165,7 +165,7 @@ Pass the decorated function to a call (`app.send(greet, ...)`), and list the sam
 - Use `send_keyed(..., key=Once(...))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
 - In a task or durable body, call only `attempt.app` or `ctx`. A call on the module-level app in a worker child raises `PerennialDefect`. The test runtime does not show this.
-- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
+- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The check reads no helper that does not get `ctx` (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give `check_inputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock.advance`.
 - Run `perennial check myapp.setup:DEFINITIONS` in CI, and `perennial check myapp.setup:app --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
