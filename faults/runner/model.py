@@ -92,6 +92,7 @@ class ManifestEntry:
     cargo_target: str | None = None
     cargo_manifest: str | None = None
     note: str = ''
+    amber_allowed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
