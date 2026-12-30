@@ -90,7 +90,7 @@ impl Stepper<'_> {
             task: task.clone(),
         });
         let child_dies = crash_pending(CrashPoint::ChildProcessDiesInBody);
-        let of_body = self.end_of_body(&attempt, claimed).await?;
+        let of_body = Box::pin(self.end_of_body(&attempt, claimed)).await?;
         // The body ran to its end first: a child that dies takes back no effect of
         // its body, and the next attempt makes each one again.
         let end = match child_dies {
@@ -203,7 +203,7 @@ impl Stepper<'_> {
     async fn is_ending(&self, run: Uuid) -> Result<bool, StepError> {
         let pool = &self.worker.pool;
         let rows = pool
-            .query(
+            .read(
                 CheckoutClass::Reserved,
                 &WORKFLOW_RUN_IS_ENDING.bind().value(&run).finish(),
                 pool.worker_parent_work_deadline(),

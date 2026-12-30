@@ -129,6 +129,20 @@ impl ParameterType {
     }
 }
 
+/// What the commit at the end of a run shows to others. It decides whether the
+/// core may cancel the run at its deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitOfRun {
+    /// The run is inside an open transaction, or it writes no row. A cancel
+    /// request can end nothing but the work of the run.
+    ShowsNothing,
+    /// The run is a `COMMIT`, or one statement that writes with no transaction
+    /// around it. A cancel request can end the wait of its commit for a
+    /// synchronous standby, and others then read what a failover takes back. So
+    /// the core never cancels it.
+    ShowsItsWrites,
+}
+
 /// One SQL statement with the types of its parameters (`$1` is the first
 /// type). Most statements are statics built by a `const fn`:
 ///
@@ -741,6 +755,11 @@ impl FirstAnswer {
     fn put(&self, answer: Result<Vec<Row>, AttemptError>) {
         let put = self.0.set(answer);
         assert!(put.is_ok(), "the first statement of a pair answered twice");
+    }
+
+    /// Whether the answer of the statement came: its commit has ended then.
+    pub(crate) fn is_there(&self) -> bool {
+        self.0.get().is_some()
     }
 
     /// The answer of the statement, when it came.

@@ -138,7 +138,7 @@ pub use session_lock::{
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 pub use sized_value::SizedValue;
-pub(crate) use statement::{starts_with_words, CountedFirstRows, FirstRows};
+pub(crate) use statement::{starts_with_words, CommitOfRun, CountedFirstRows, FirstRows};
 pub use statement::{
     BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
     StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,

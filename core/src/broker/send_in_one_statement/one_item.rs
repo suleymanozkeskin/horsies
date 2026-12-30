@@ -328,6 +328,7 @@ mod tests {
         let answer = connection
             .query_unnamed(
                 "test_read_synchronous_commit",
+                crate::db::CommitOfRun::ShowsNothing,
                 "SELECT current_setting('synchronous_commit')",
                 &[],
                 &[],
@@ -376,6 +377,7 @@ mod tests {
         let _set = connection
             .execute_unnamed(
                 "test_set_synchronous_commit",
+                crate::db::CommitOfRun::ShowsNothing,
                 "SET synchronous_commit = on",
                 &[],
                 &[],

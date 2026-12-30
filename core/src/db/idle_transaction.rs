@@ -43,8 +43,10 @@ impl ServerIdleLimit {
 /// What the `BEGIN` of a connection does for the bound of its transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IdleBoundAtBegin {
-    /// Nothing: the session has the bound from its setup.
-    HeldBySession,
+    /// The session has the bound from its setup, and also a `statement_timeout` of
+    /// `statement_limit` for the statements that run alone. A transaction whose
+    /// unit of work can be longer takes the value of the server in its place.
+    HeldBySession { statement_limit: Duration },
     /// The connection goes through PgBouncer in transaction mode, so it has no
     /// session of its own and each `BEGIN` sets the bound. The value of the server is
     /// read once, when the connection opens: it is a setting of the server, the
@@ -56,11 +58,13 @@ pub(crate) enum IdleBoundAtBegin {
 impl IdleBoundAtBegin {
     /// The statement that follows `BEGIN` in the same message, to set the bound to
     /// `bound` up to the end of the transaction. `None`: the session has it, or the
-    /// shorter value of the server holds. `SET LOCAL` takes no snapshot, so the first
+    /// shorter value of the server holds, and no statement of the transaction can be
+    /// longer than the limit of the session. `SET LOCAL` takes no snapshot, so the first
     /// statement of a transaction at `REPEATABLE READ` still does. Pure.
     pub(crate) fn statement_after_begin(self, bound: Duration) -> Option<String> {
         match self {
-            Self::HeldBySession => None,
+            Self::HeldBySession { statement_limit } if bound <= statement_limit => None,
+            Self::HeldBySession { .. } => Some("SET LOCAL statement_timeout TO DEFAULT".to_owned()),
             Self::SetForEachTransaction(ServerIdleLimit::After(limit)) if limit <= bound => None,
             Self::SetForEachTransaction(ServerIdleLimit::After(_) | ServerIdleLimit::NoLimit) => {
                 Some(format!(
@@ -85,6 +89,17 @@ pub(crate) fn session_idle_bound_sql(bound: Duration) -> String {
         "SELECT set_config('idle_in_transaction_session_timeout', '{bound}', false) \
          WHERE current_setting('idle_in_transaction_session_timeout')::interval \
                NOT BETWEEN interval '1 ms' AND interval '{bound}'"
+    )
+}
+
+/// The statement that sets the longest run of a statement of a session to `limit`
+/// when its present value is no limit or a longer one. Pure.
+pub(crate) fn session_statement_limit_sql(limit: Duration) -> String {
+    let limit = postgres_millis_setting(limit);
+    format!(
+        "SELECT set_config('statement_timeout', '{limit}', false) \
+         WHERE current_setting('statement_timeout')::interval \
+               NOT BETWEEN interval '1 ms' AND interval '{limit}'"
     )
 }
 

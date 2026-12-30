@@ -270,6 +270,7 @@ async fn stored(connection: &mut PooledConnection, pool: &CorePool, id: i64) -> 
     let answer = connection
         .query_unnamed(
             "test_rows_of_the_pair",
+            CommitOfRun::ShowsNothing,
             "SELECT c.id IS NOT NULL, coalesce(r.xmin::text = c.xmin::text, false) \
              FROM public.pair_rows r LEFT JOIN public.pair_copies c ON c.id = r.id \
              WHERE r.id = $1",

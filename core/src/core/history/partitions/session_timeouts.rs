@@ -5,7 +5,7 @@
 //! `lock_timeout` and its `statement_timeout` from the session. The default of
 //! a role or of a database can be far below the time that the statement needs:
 //! it would cancel the statement at each pass. So the caller sets both for the
-//! statement, and resets both to the defaults of the session after it.
+//! statement, and gives the session its own values back after it.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,7 +21,7 @@ use std::time::Duration;
 use crate::broker::core_rows::{query_on, StatementLog};
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    ParameterType, PartitionDdlBound, PooledConnection, SqlScript, StatementFailure,
+    ParameterType, PartitionDdlBound, PooledConnection, SessionSetup, SqlScript, StatementFailure,
     TypedStatement, WorkDeadline,
 };
 
@@ -86,8 +86,9 @@ pub(crate) async fn set_session_timeouts_on(
     }
 }
 
-/// Resets both timeouts of `connection` to the defaults of its session. A
-/// reset that fails discards the connection, so no later statement runs under
+/// Gives the session of `connection` its own timeouts back: the values of the
+/// server, and then the limits that the core sets when a connection opens
+/// ([`SessionSetup::Ran`]). A step that fails discards the connection, so no later statement runs under
 /// the timeouts of another.
 pub(crate) async fn reset_session_timeouts_on(
     connection: &mut PooledConnection,
@@ -95,9 +96,24 @@ pub(crate) async fn reset_session_timeouts_on(
     timeouts: StatementTimeouts,
 ) {
     log.log_script(&RESET_SESSION_TIMEOUTS);
-    let reset = connection
-        .run_script(&RESET_SESSION_TIMEOUTS, timeouts.settings_deadline())
-        .await;
+    let deadline = timeouts.settings_deadline();
+    // One command for both: a boot runs this after each of its partition statements.
+    let with_the_session = match connection.session_setup() {
+        SessionSetup::Ran(script) => Some(format!("{}; {script}", RESET_SESSION_TIMEOUTS.sql())),
+        SessionSetup::SharedSession => None,
+    };
+    let reset = match with_the_session {
+        Some(text) => {
+            connection
+                .run_script_text(RESET_SESSION_TIMEOUTS.name(), &text, deadline)
+                .await
+        }
+        None => {
+            connection
+                .run_script(&RESET_SESSION_TIMEOUTS, deadline)
+                .await
+        }
+    };
     if reset.is_err() {
         connection.discard();
     }

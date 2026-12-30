@@ -354,3 +354,117 @@ async fn an_owed_return_that_waits_past_the_deadline_is_a_refused_commit() {
     pool.close();
     held.database.drop().await;
 }
+
+/// One statement that writes with no transaction around it commits at its end, so
+/// it has the same rule as a `COMMIT`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_alone_with_no_answer_keeps_its_connection_until_the_server_answers() {
+    let held = HeldCommits::new().await;
+    let pool = held.pool(1);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let id = 1_i32;
+    match connection
+        .execute(
+            &INSERT_LATE.bind().value(&id).finish(),
+            WorkDeadline::caller_work(COMMIT_BOUND),
+        )
+        .await
+    {
+        Err(StatementFailure::OutcomeUnknown {
+            cause: UnknownOutcomeCause::CommitNotAnswered { bound },
+            ..
+        }) => assert_eq!(bound, COMMIT_BOUND),
+        other => panic!("expected CommitNotAnswered, got {other:?}"),
+    }
+    drop(connection);
+    assert_no_free_place(&pool).await;
+    assert_eq!(held.rows().await, 0);
+
+    held.release().await;
+    drop(
+        pool.checkout(CheckoutClass::Reserved)
+            .await
+            .expect("the place is free after the answer"),
+    );
+    assert_eq!(held.rows().await, 1);
+    pool.close();
+    held.database.drop().await;
+}
+
+/// PostgreSQL refuses a statement that writes and runs as a read, in tests.
+#[tokio::test]
+async fn a_write_that_runs_as_a_read_is_refused_in_tests() {
+    let held = HeldCommits::new().await;
+    let pool = held.pool(1);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let id = 1_i32;
+    match connection
+        .read(&INSERT_LATE.bind().value(&id).finish(), test_deadline())
+        .await
+    {
+        Err(StatementFailure::StatementRefused { cause, .. }) => {
+            assert_eq!(cause.server_error().code().code(), "25006");
+        }
+        other => panic!("expected the refusal of a read-only transaction, got {other:?}"),
+    }
+    held.release().await;
+    drop(connection);
+    pool.close();
+    held.database.drop().await;
+}
+
+static READ_STATEMENT_LIMIT: TypedStatement = TypedStatement::new(
+    "test_read_statement_limit",
+    "SELECT current_setting('statement_timeout') AS statement_limit",
+    &[],
+);
+
+fn limit_of(rows: &[Row]) -> String {
+    rows[0].get("statement_limit")
+}
+
+/// The server ends a statement alone at the limit of the session. A shorter value
+/// of the server stays. A transaction whose unit is longer has the value of the
+/// server, and the limit is back after it.
+#[tokio::test]
+async fn a_session_limits_the_statements_that_run_alone() {
+    let held = HeldCommits::new().await;
+    held.release().await;
+    for (of_the_server, alone, in_a_long_unit) in [("0", "40s", "0"), ("7s", "7s", "7s")] {
+        held.database
+            .client()
+            .batch_execute(&format!(
+                "ALTER DATABASE \"{}\" SET statement_timeout = '{of_the_server}'",
+                held.database.name()
+            ))
+            .await
+            .expect("set the value of the server");
+        let pool = held.pool(1);
+        let mut connection = pool
+            .checkout(CheckoutClass::Reserved)
+            .await
+            .expect("checkout");
+        let read = READ_STATEMENT_LIMIT.bind().finish();
+        let before = connection.read(&read, test_deadline()).await;
+        assert_eq!(limit_of(&before.expect("read alone")), alone);
+        let long = WorkDeadline::caller_work(Duration::from_secs(60));
+        let mut transaction = connection
+            .begin(IsolationLevel::ReadCommitted, long)
+            .await
+            .expect("begin");
+        let inside = transaction.query(&read, long).await;
+        assert_eq!(limit_of(&inside.expect("read inside")), in_a_long_unit);
+        transaction.commit(long).await.expect("commit");
+        let after = connection.read(&read, test_deadline()).await;
+        assert_eq!(limit_of(&after.expect("read after")), alone);
+        drop(connection);
+        pool.close();
+    }
+    held.database.drop().await;
+}
