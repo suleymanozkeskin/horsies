@@ -33,7 +33,7 @@ use serde_json::Value;
 use crate::broker::connected::Connected;
 use crate::client_calls::attempt::{AttemptAppFacts, AttemptHandle};
 use crate::client_calls::call_form::CallForm;
-use crate::client_calls::calls::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::client_calls::calls::app_call::{BuildOfCall, CallTerms, OperationSource};
 use crate::client_calls::calls::ClientCalls;
 use crate::client_calls::connect_stage::ConnectWait;
 use crate::client_calls::give_up::{CallGiveUp, GiveUpAfter};
@@ -414,17 +414,19 @@ impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
         self.earlier.clone()
     }
 
-    fn operation_on<'a>(
+    fn build_into<'a>(
         &'a mut self,
         core: &'a ClientCalls,
         connected: &'a Connected,
         defaults: DefaultsFrom,
-    ) -> OperationOfCall<'a, O> {
+        operation: &'a mut Option<O>,
+    ) -> BuildOfCall<'a> {
         let target = self.target.clone();
         let request = self.take_request();
         Box::pin(async move {
             let host = (WireHost::App(core), defaults);
-            build_operation::<O>(host, connected, request?, target).await
+            *operation = Some(build_operation::<O>(host, connected, request?, target).await?);
+            Ok(())
         })
     }
 }

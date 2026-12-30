@@ -196,8 +196,8 @@ pub enum ContractDefect {
     StatementOnAbortedTransaction,
     /// A read call met the answer "outcome unknown", which only a write gives.
     ReadAnsweredOutcomeUnknown,
-    /// The fault seam of a test runtime changed the type of the answer of an operation.
-    FaultSeamChangedAnswer,
+    /// The fault seam of a test runtime reported a completed call that it did not run.
+    FaultSeamRanNoCall,
     /// An operation asked for a new build in a call that cannot build it again:
     /// the call ran a value made with remembered options of the registry, or the
     /// value of its second build asked again.
