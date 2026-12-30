@@ -18,7 +18,7 @@ use perennial_core_store::broker::BrokerError;
 use perennial_core_store::history::errors::HistoryError;
 
 /// The number of steps of a reaper pass.
-pub const RECOVERY_STEP_COUNT: usize = 17;
+pub const RECOVERY_STEP_COUNT: usize = 18;
 
 /// One step of a reaper pass, in the order the pass runs them. The name of a
 /// step is the `step` label of `perennial.recovery.pass.failures`.
@@ -42,6 +42,8 @@ pub enum RecoveryStep {
     LimitGrow,
     /// The sweep of run limit keys that stayed idle.
     IdleLimitKeys,
+    /// The read of the tasks whose attempts do not all share a process.
+    TaskPlacements,
     /// The creation of the partition leaves ahead.
     PartitionCoverage,
     /// The close of ranges with no live work.
@@ -72,6 +74,7 @@ impl RecoveryStep {
         Self::WorkflowArrivals,
         Self::LimitGrow,
         Self::IdleLimitKeys,
+        Self::TaskPlacements,
         Self::PartitionCoverage,
         Self::PartitionClose,
         Self::PartitionDrop,
@@ -94,6 +97,7 @@ impl RecoveryStep {
             Self::WorkflowArrivals => "workflow_arrivals",
             Self::LimitGrow => "limit_grow",
             Self::IdleLimitKeys => "idle_limit_keys",
+            Self::TaskPlacements => "task_placements",
             Self::PartitionCoverage => "partition_coverage",
             Self::PartitionClose => "partition_close",
             Self::PartitionDrop => "partition_drop",

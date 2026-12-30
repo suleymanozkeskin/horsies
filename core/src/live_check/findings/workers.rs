@@ -14,15 +14,17 @@
 
 use uuid::Uuid;
 
-use super::{bound, count_of, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
+use super::{bound, count_of, AloneBecause, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
+use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::declarations::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, TaskDeclaration,
+    ClusterCapDeclaration, ClusterSettingsDeclaration, SuspectedTasks, TaskDeclaration,
 };
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_store::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::ops::worker_facts::{WorkerFactsRead, WorkerStateOfRow};
+use perennial_core_store::broker::task_placements::FoundBy;
 use perennial_core_store::broker::worker_state::ChildState;
 
 static TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
@@ -40,7 +42,7 @@ static TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
 static CLUSTER_REGISTRATION: TypedStatement = TypedStatement::new(
     "check_live_cluster_registration",
     "SELECT c.stored_value_limit, c.cluster_cap, c.worker_snapshot_days, c.incident_record_days, \
-            c.request_record_days, c.batches_at_once, c.registered_by \
+            c.request_record_days, c.batches_at_once, c.suspected_tasks, c.registered_by \
      FROM perennial.perennial_cluster_settings c \
      JOIN perennial.perennial_workers w ON w.worker_id = c.registered_by AND w.dead_at IS NULL AND w.stopped_at IS NULL",
     &[],
@@ -54,6 +56,15 @@ static WAITING_RUNS_OF_DEAD_REGISTRANTS: TypedStatement = TypedStatement::new(
      JOIN perennial.perennial_workers w ON w.worker_id = t.registered_by \
      WHERE q.state = 1 AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
      GROUP BY t.name ORDER BY t.name LIMIT $1::bigint",
+    &[ParameterType::Int8],
+);
+
+static TASKS_THAT_RUN_ALONE: TypedStatement = TypedStatement::new(
+    "check_live_tasks_that_run_alone",
+    "SELECT name, found_by, found_in_task_run_id, placed_at, placed_reason \
+     FROM perennial.perennial_task_names \
+     WHERE placement IN (3, 4) AND execution_mode IN (2, 3) \
+     ORDER BY name LIMIT $1::bigint",
     &[ParameterType::Int8],
 );
 
@@ -123,7 +134,7 @@ pub(super) fn cluster_differences(
     registered: &ClusterSettingsDeclaration,
     declared: &ClusterSettingsDeclaration,
 ) -> Vec<&'static str> {
-    let pairs: [(&'static str, bool); 6] = [
+    let pairs: [(&'static str, bool); 7] = [
         (
             "stored_value_limit",
             registered.stored_value_limit != declared.stored_value_limit,
@@ -148,11 +159,28 @@ pub(super) fn cluster_differences(
             "batches_at_once",
             registered.batches_at_once != declared.batches_at_once,
         ),
+        (
+            "suspected_tasks",
+            registered.suspected_tasks != declared.suspected_tasks,
+        ),
     ];
     pairs
         .into_iter()
         .filter_map(|(field, differs)| differs.then_some(field))
         .collect()
+}
+
+/// The setting of the stored code. Pure.
+///
+/// Errors: a code that the row rules of the settings do not allow.
+fn registered_suspected_tasks(code: i16) -> Result<SuspectedTasks, BrokerError> {
+    SuspectedTasks::from_db_code(code).ok_or_else(|| {
+        RowDecodeError::Shape {
+            statement: CLUSTER_REGISTRATION.name(),
+            reason: format!("suspected_tasks code {code} is no setting"),
+        }
+        .into()
+    })
 }
 
 /// The findings of the facts that live workers registered. Both reads run on one
@@ -208,8 +236,11 @@ pub(super) async fn registration_findings(
                 batches_at_once: column(row, &CLUSTER_REGISTRATION, "batches_at_once")?,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
-                suspected_tasks:
-                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
+                suspected_tasks: registered_suspected_tasks(column(
+                    row,
+                    &CLUSTER_REGISTRATION,
+                    "suspected_tasks",
+                )?)?,
             },
             registered_by: column(row, &CLUSTER_REGISTRATION, "registered_by")?,
         };
@@ -285,6 +316,43 @@ pub(super) async fn orphaned_task_run_findings(
                 "task_runs",
                 task_runs,
             )?,
+        });
+    }
+    Ok(findings)
+}
+
+/// One finding for each shared task whose attempts run alone: the engine found that
+/// it ends or holds its child process, or an operator set it.
+pub(super) async fn tasks_alone_findings(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let statement = &TASKS_THAT_RUN_ALONE;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
+    let read = statement.bind().value(&limit).finish();
+    let rows = read_on(&mut conn, log, &read, deadline).await?;
+    let mut findings = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let found_by: Option<i16> = column(row, statement, "found_by")?;
+        let run: Option<Uuid> = column(row, statement, "found_in_task_run_id")?;
+        let reason: Option<String> = column(row, statement, "placed_reason")?;
+        let because = match (found_by.and_then(FoundBy::from_db_code), run, reason) {
+            (Some(by), Some(run), None) => AloneBecause::Found { by, run },
+            (None, None, Some(reason)) => AloneBecause::SetByOperator { reason },
+            (Some(_), _, _) | (None, _, _) => {
+                return Err(RowDecodeError::Shape {
+                    statement: statement.name(),
+                    reason: "a task that runs alone has no single cause".to_owned(),
+                }
+                .into())
+            }
+        };
+        findings.push(LiveFinding::TaskRunsAlone {
+            task: column(row, statement, "name")?,
+            because,
+            since: column(row, statement, "placed_at")?,
         });
     }
     Ok(findings)

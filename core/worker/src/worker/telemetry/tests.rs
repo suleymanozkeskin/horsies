@@ -729,6 +729,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
         }),
         grow_pass: StepOutcome::Failed(BrokerError::ConnectionFailed("x".to_owned())),
         idle_keys_swept: StepOutcome::Done(6),
+        tasks_not_shared: StepOutcome::Done(Vec::new()),
         partition_maintenance: StepOutcome::Done(MaintenancePassReport {
             drop: SubStepOutcome::Failed(breach()),
             ..MaintenancePassReport::default()
@@ -845,6 +846,9 @@ fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> Reape
         }
         RecoveryStep::LimitGrow => report.grow_pass = StepOutcome::Failed(broker_err()),
         RecoveryStep::IdleLimitKeys => report.idle_keys_swept = StepOutcome::Failed(broker_err()),
+        RecoveryStep::TaskPlacements => {
+            report.tasks_not_shared = StepOutcome::Failed(broker_err());
+        }
         RecoveryStep::PartitionCoverage => {
             report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
                 coverage: SubStepOutcome::Failed(history_err()),

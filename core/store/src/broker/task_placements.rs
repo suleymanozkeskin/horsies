@@ -56,6 +56,29 @@ static PLACE_TASK: TypedStatement = TypedStatement::new(
     ],
 );
 
+static READ_TASKS_NOT_SHARED: TypedStatement = TypedStatement::new(
+    "task_placement_read_not_shared",
+    "SELECT name, placement FROM perennial.perennial_task_names \
+     WHERE placement IN (2, 3, 4) AND execution_mode IN (2, 3) ORDER BY name",
+    &[],
+);
+
+/// Where the attempts of a shared task run that do not all share a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSharedPlacement {
+    /// Some of its next attempts run alone, as tests.
+    OnTest,
+    /// Each of its attempts runs alone.
+    RunsAlone,
+}
+
+/// A shared task whose attempts do not all share a process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskNotShared {
+    pub task_name: String,
+    pub placement: NotSharedPlacement,
+}
+
 /// How the engine found that a task ends or holds its child process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundBy {
@@ -214,6 +237,39 @@ pub async fn read_task_placement(
             task_name: task_name.to_owned(),
         }),
     }
+}
+
+/// The shared tasks whose attempts do not all share a process, by name. One read;
+/// the count is bounded by the registered task names.
+///
+/// Errors: [`BrokerError`] when the read failed.
+pub async fn read_tasks_not_shared(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<Vec<TaskNotShared>, BrokerError> {
+    let statement = &READ_TASKS_NOT_SHARED;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let rows = read_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+    let mut tasks = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let code: i16 = column(row, statement, "placement")?;
+        tasks.push(TaskNotShared {
+            task_name: column(row, statement, "name")?,
+            placement: match code {
+                2 => NotSharedPlacement::OnTest,
+                3 | 4 => NotSharedPlacement::RunsAlone,
+                other => {
+                    return Err(RowDecodeError::Shape {
+                        statement: statement.name(),
+                        reason: format!("placement code {other} is not read here"),
+                    }
+                    .into())
+                }
+            },
+        });
+    }
+    Ok(tasks)
 }
 
 /// The value of the column `name` of a placement row.

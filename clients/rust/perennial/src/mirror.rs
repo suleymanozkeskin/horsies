@@ -2214,6 +2214,7 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::TaskRunsWithoutLiveWorker => {
             perennial_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker
         }
+        CheckProblemCode::TaskRunsAlone => perennial_core::check::CheckProblemCode::TaskRunsAlone,
         CheckProblemCode::ScheduleStoredInputDoesNotFit => {
             perennial_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit
         }
@@ -2678,6 +2679,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         perennial_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker => {
             Some(CheckProblemCode::TaskRunsWithoutLiveWorker)
+        }
+        perennial_core::check::CheckProblemCode::TaskRunsAlone => {
+            Some(CheckProblemCode::TaskRunsAlone)
         }
         perennial_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit => {
             Some(CheckProblemCode::ScheduleStoredInputDoesNotFit)

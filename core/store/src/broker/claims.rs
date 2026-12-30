@@ -513,7 +513,8 @@ impl SentAlone {
 pub enum ClaimedPlacement {
     /// On the seats of its declared mode.
     SharesProcess,
-    /// Alone in a child process: the task runs alone, or it owes a test. An
+    /// Alone in a child process: the task runs alone, or it owes a test and none is
+    /// open. An
     /// attempt on a shared route goes to [`send_attempt_alone`].
     RunsAlone,
 }
@@ -2932,7 +2933,7 @@ pub async fn release_attempt_to_isolated_route(
 /// Sends a claimed-not-begun (`state = 2`) attempt of a task that wants its
 /// attempts alone ([`ClaimedPlacement::RunsAlone`]) to the `ISOLATED` route of
 /// its queue, via `perennial_send_attempt_alone`. The database decides again under
-/// a lock: another claim can have taken the last test. The attempt number, the
+/// a lock: another claim can have taken the test. The attempt number, the
 /// due time and the priority stay; the body has not begun.
 ///
 /// Errors: as [`release_attempt_to_isolated_route`]. After a lost reply the

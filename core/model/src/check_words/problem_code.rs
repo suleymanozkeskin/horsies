@@ -651,6 +651,11 @@ pub enum CheckProblemCode {
     /// The check problem `TASK_RUNS_WITHOUT_LIVE_WORKER`.
     #[code_catalog(remedy = "Start a worker that registers the task.")]
     TaskRunsWithoutLiveWorker,
+    /// The check problem `TASK_RUNS_ALONE`.
+    #[code_catalog(
+        remedy = "Repair the task and call `app.tasks.share_again`, or declare it `Execution.ISOLATED`. If its runs wait, add `IsolatedProcesses` to the worker."
+    )]
+    TaskRunsAlone,
     /// The check problem `SCHEDULE_STORED_INPUT_DOES_NOT_FIT`.
     #[code_catalog(
         remedy = "Change the stored input of the schedule (`schedules.change`) to the target's input type, or keep the old input type."

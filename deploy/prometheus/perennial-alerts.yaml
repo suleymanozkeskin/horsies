@@ -155,6 +155,18 @@ groups:
           summary: "{{ $value }} runs whose timer passed wait for a missing partition ({{ $labels.step }})."
           description: "A partition of these runs is missing in the database, and partition maintenance did not make it again. They do not end before it is there. The log of the worker names the partition: restore it."
 
+      # A task stays in this state until it is repaired, so the time only keeps one
+      # scrape from firing. A task on test is no fault of the operator and ends by
+      # itself.
+      - alert: PerennialTaskRunsAlone
+        expr: max by (task) (perennial_tasks_not_shared{placement="runs_alone"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The task {{ $labels.task }} runs alone."
+          description: "The task {{ $labels.task }} crashed its child process, or an operator set it alone. Its runs can wait longer. Repair the task and call app.tasks.share_again, or declare it isolated. app.tasks.state names the cause."
+
       - alert: PerennialFeedSequencerStalled
         expr: max(perennial_feed_sequencer_stalled_for_seconds) > 60
         for: 1m

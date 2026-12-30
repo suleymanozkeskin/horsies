@@ -227,7 +227,7 @@ CREATE TABLE perennial_task_names (
     retention_class_id smallint NULL,     -- kind 1: the task's registered retention class (its own value, or the
                                           -- app's default_retention as registered); kind 2: NULL
     -- Where the attempts of a shared task run. No registration names these columns, so a finding outlives a restart.
-    -- The claim returns placement and tests_owed from the row that it reads for the name.
+    -- The claim reads placement, tests_owed and tests_open from the row that it reads for the name.
     placement smallint NOT NULL DEFAULT 1,          -- 1 shares a process; 2 on test: the next tests_owed attempts run
                                                     -- alone; 3 runs alone, found as a culprit; 4 runs alone, by an
                                                     -- operator

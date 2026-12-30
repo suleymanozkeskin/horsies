@@ -471,7 +471,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          u.origin, \
          u.suspect_count, \
          u.sent_alone, \
-         (tn.placement IN (3, 4) OR tn.tests_owed > 0) AS task_runs_alone, \
+         (tn.placement IN (3, 4) OR (tn.tests_owed > 0 AND tn.tests_open = 0)) AS task_runs_alone, \
          u.retention_class_id, \
          u.queue_stripe, \
          u.cluster_stripe \
@@ -767,7 +767,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          u.origin, \
          u.suspect_count, \
          u.sent_alone, \
-         (tn.placement IN (3, 4) OR tn.tests_owed > 0) AS task_runs_alone, \
+         (tn.placement IN (3, 4) OR (tn.tests_owed > 0 AND tn.tests_open = 0)) AS task_runs_alone, \
          u.retention_class_id, \
          u.queue_stripe, \
          u.cluster_stripe \

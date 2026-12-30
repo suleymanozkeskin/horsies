@@ -41,6 +41,15 @@ impl SuspectedTasks {
         }
     }
 
+    /// The setting of the stored code; `None` for a code that is no setting. Pure.
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::TestAlone),
+            2 => Some(Self::KeepShared),
+            _ => None,
+        }
+    }
+
     /// The setting that the public text names; `None` for another text. Pure.
     pub fn from_text(text: &str) -> Option<Self> {
         match text {

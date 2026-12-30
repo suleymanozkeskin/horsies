@@ -40,9 +40,9 @@ use crate::run_ops::{IntoStepAddress, WorkflowOps as _};
 use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
-    QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState, TaskState,
-    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, Timestamp, TraceLink,
-    WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
+    QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
+    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, TaskState, Timestamp,
+    TraceLink, WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -917,6 +917,7 @@ pub enum CheckProblemCode {
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,
     TaskRunsWithoutLiveWorker,
+    TaskRunsAlone,
     ScheduleStoredInputDoesNotFit,
     /// Live check: this build has no graph builder for a version that still has runs whose graph is not built.
     GraphBuilderRemovedWithUnbuiltRuns,

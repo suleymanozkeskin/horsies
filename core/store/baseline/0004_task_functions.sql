@@ -3186,8 +3186,10 @@ $perennial$;
 
 -- Sends a claimed attempt that has not begun (state 2) to the ISOLATED route of its queue under fence, when its task is
 -- on test and owes a test, or runs alone. The body did not begin, so nothing of it runs twice.
--- Answers: SHARES: the task owes no test any more, and nothing changed: the caller begins the attempt where it is. Else
--- the answers of perennial_release_attempt_to_isolated_route.
+-- A task has one open test at a time. Its other attempts share a process meanwhile, so the tests of a long task do not
+-- fill the isolated seat of a worker, and a popular task does not wait for its own tests.
+-- Answers: SHARES: the task owes no test now, or one is open, and nothing changed: the caller begins the attempt where it
+-- is. Else the answers of perennial_release_attempt_to_isolated_route.
 -- Lock order: the entry, the row of the task name, then as perennial_release_attempt_to_isolated_route.
 CREATE FUNCTION perennial_send_attempt_alone(
     p_task_run_id uuid,
@@ -3201,6 +3203,7 @@ DECLARE
     v_task_name_id integer;
     v_placement smallint;
     v_tests_owed smallint;
+    v_tests_open integer;
 BEGIN
     SELECT q.task_name_id INTO v_task_name_id
     FROM perennial_attempt_queue q
@@ -3214,12 +3217,12 @@ BEGIN
         RETURN perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
     END IF;
 
-    SELECT tn.placement, tn.tests_owed INTO v_placement, v_tests_owed
+    SELECT tn.placement, tn.tests_owed, tn.tests_open INTO v_placement, v_tests_owed, v_tests_open
     FROM perennial_task_names tn
     WHERE tn.task_name_id = v_task_name_id
     FOR NO KEY UPDATE;
 
-    IF v_placement = 1 OR (v_placement = 2 AND v_tests_owed = 0) THEN
+    IF v_placement = 1 OR (v_placement = 2 AND (v_tests_owed = 0 OR v_tests_open > 0)) THEN
         RETURN 'SHARES';
     END IF;
 
