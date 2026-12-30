@@ -551,7 +551,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         call: crate::operations::wire::WireCall,
         family: crate::broker::client_family::ClientFamily,
     ) -> crate::operations::wire::WireReply {
-        use crate::operations::list::caller_operation_of;
+        use crate::operations::call_list::caller_operation_of;
         use crate::operations::wire::families::caller;
         use crate::operations::wire::read::{ShapeCause, ShapeRefused, ValueArea};
         use crate::operations::wire::run::{

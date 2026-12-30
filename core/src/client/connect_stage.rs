@@ -34,7 +34,7 @@ use crate::broker::connect::{
     connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError,
 };
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
-use crate::check::CheckedClient;
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::connected::SchemaCheckRefused;
 use crate::client::{Connected, ConnectedScope};
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
@@ -194,7 +194,7 @@ fn connect_site(call: CallName) -> CallSite {
 
 /// The shared parts of a client that a connect attempt and a close both read.
 pub(crate) struct ClientShared {
-    pub(crate) checked: CheckedClient,
+    pub(crate) settings: CheckedSettings,
     /// Shared with the attempts of the worker of the client: their
     /// `attempt.app` calls need the client open.
     pub(crate) stage: Arc<StageCell>,
@@ -203,11 +203,11 @@ pub(crate) struct ClientShared {
 }
 
 impl ClientShared {
-    /// The shared parts of the client of `checked`, in the stage
+    /// The shared parts of the client of `settings`, in the stage
     /// `NotConnected`.
-    pub(crate) fn of(checked: CheckedClient) -> ClientShared {
+    pub(crate) fn of(settings: CheckedSettings) -> ClientShared {
         ClientShared {
-            checked,
+            settings,
             stage: Arc::new(StageCell::new()),
             detached: OnceLock::new(),
         }
@@ -216,11 +216,11 @@ impl ClientShared {
     /// The connected value with the app codec and no Perennial connection: an
     /// outbox call uses the caller's connection only. The first call builds
     /// it, and every later call of the client shares it: its codec comes from
-    /// `checked`, which never changes.
+    /// `settings`, which never changes.
     pub(crate) fn detached(&self) -> Arc<Connected> {
         Arc::clone(self.detached.get_or_init(|| {
             Arc::new(Connected::detached(value_codec_of(
-                &self.checked.config().codec,
+                &self.settings.config().codec,
             )))
         }))
     }
@@ -301,8 +301,8 @@ async fn run_attempt(
         result: sender.subscribe(),
     };
     let connect = connect_until_stopped(
-        shared.checked.config().connect(),
-        shared.checked.family(),
+        shared.settings.config().connect(),
+        shared.settings.family(),
         ConnectingProcess::App,
         &stop,
     );
@@ -321,7 +321,7 @@ async fn run_attempt(
         Ok(ConnectEnd::Connected(connection)) => {
             let connected = Arc::new(Connected::new(
                 ConnectedScope::Client(connection),
-                value_codec_of(&shared.checked.config().codec),
+                value_codec_of(&shared.settings.config().codec),
             ));
             settle_connected(&shared, connected).await
         }
