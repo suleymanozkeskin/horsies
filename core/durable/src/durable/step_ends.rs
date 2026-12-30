@@ -19,7 +19,9 @@ use uuid::Uuid;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, WorkDeadline};
 use perennial_core_store::broker::contract_breach::ContractBreach;
-use perennial_core_store::broker::core_rows::{first_row, query_leaf_in, StatementLog};
+use perennial_core_store::broker::core_rows::{
+    first_row, query_leaf_in, query_unnamed_in, StatementLog,
+};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::workflow_engine::args_merge::encode_plain_null_bytes;
 use perennial_core_store::workflow_engine::step_events::{
@@ -33,6 +35,7 @@ use crate::durable::frontier::get_col;
 pub(super) const END_STEP_ROWS: &str = "durable_end_step_rows";
 
 /// The statement that ends a set of child steps with the outputs of their child runs.
+/// It runs unnamed: few turns end a child step, so no connection holds it prepared.
 pub(super) const END_CHILD_STEP_ROWS: &str = "durable_end_child_step_rows";
 
 /// The leaves that the end of a step names: the leaf of the steps of the run, and the
@@ -224,7 +227,7 @@ async fn write_child_step_rows_in(
     if step_seqs.is_empty() {
         return Ok(());
     }
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         log,
         END_CHILD_STEP_ROWS,
