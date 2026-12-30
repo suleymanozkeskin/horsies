@@ -3506,10 +3506,11 @@ END $$;
 -- no vacuum runs. true: every full page range has a summary. false: another session holds a lock of this kind on the table
 -- (a vacuum, which summarises them itself, or another worker), and nothing was done. It never waits for that lock:
 -- PostgreSQL cancels an autovacuum that another session waits for. The lock stays until the caller commits, so the caller
--- runs this alone in its transaction; no reader and no writer waits for it. Only the owner of an index may summarise it,
--- and a worker can have another role, so it runs with the rights of its owner.
+-- runs this alone in its transaction; no reader and no writer waits for it. It takes no argument, so it can summarise this
+-- index only. It has the rights of its caller: PostgreSQL lets only the owner of an index summarise it, and the workers
+-- connect as the role that installed the schema, because they also create and drop partitions.
 CREATE FUNCTION perennial_feed_summarise_pages() RETURNS boolean
-    LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+    LANGUAGE plpgsql VOLATILE
     SET search_path = perennial, pg_temp
     AS $$
 BEGIN
