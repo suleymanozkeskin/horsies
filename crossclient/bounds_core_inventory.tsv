@@ -198,6 +198,7 @@ core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no
 core/src/broker/repeat.rs	FILLED_PRIORITY_BIT	u8	0b01	no
 core/src/broker/repeat.rs	FILLED_RETENTION_BIT	u8	0b10	no
+core/src/broker/run_counters.rs	LAST_STEPS_READ	usize	2	no
 core/src/broker/run_limits.rs	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
 core/src/broker/run_limits.rs	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
 core/src/broker/schedules/fire_list.rs	CURSOR_ENTRY_REFUSED	u8	1	no
