@@ -42,8 +42,10 @@ Such a call can meet a run that a 0.10.0 worker ended with the new error code `A
 |------|--------|
 | The state, the attempts or the wait of the task run | A defect: `PerennialDefect` in Python and TypeScript, a panic in Rust. |
 | The read of the step (`step`) | `NotRead` with the code `RUN_ERROR_CODE_UNKNOWN`. |
+| A read of the event feed, with the event that the task run ended | The event, with a wrong class: the cause is a declared error of your task (`DeclaredErrorCode`) and not a built-in code. |
+| A read of the event feed, with the event of an attempt that is retried or of a wake-up that ended in this way | A defect. The read gives no event. |
 
-The run in the database is correct in both cases, and a 0.10.0 app reads it.
+The run and its events are correct in the database, and a 0.10.0 app reads them.
 
 ## The New Error Code
 
