@@ -6,7 +6,8 @@ The core is divided into crates. rustc compiles the body of an async function ag
 each copy. The linker map (`-Wl,-Map`) says which crate gave each part of the code. For each path of a function, all bytes but those
 of the crate with the most count. An async entry whose future is a `Pin<Box<dyn Future>>` hides its type and is compiled once.
 
-It reads a 64-bit little-endian ELF file with its symbol table, and the map of GNU ld or of lld.
+It reads a 64-bit little-endian ELF file with its symbol table, and the map of GNU ld or of lld. The build must use thin LTO: fat LTO
+puts all crates into one object, and the program refuses that map.
 Exit status 1: the count is above the limit, or a file cannot be read.
 """
 
@@ -122,8 +123,11 @@ def parts(table: str) -> tuple[Part, ...] | Refused:
             found.append(Part(start, start + size, crate_of(part[3])))
     if not found:
         return Refused('it names no part of the code: its form is not the one of GNU ld or lld')
-    if not any(OWN_CRATE.match(part.crate) for part in found):
+    own = {part.crate for part in found if OWN_CRATE.match(part.crate)}
+    if not own:
         return Refused('it names no crate of ours: the names of the object files have another form')
+    if len(own) == 1:
+        return Refused(f'all code of ours stands in one object, {own.pop()}: with fat LTO the map does not show the crates')
     return tuple(sorted(found, key=lambda part: part.start))
 
 

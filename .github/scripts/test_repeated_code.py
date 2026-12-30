@@ -88,8 +88,9 @@ def test_two_types_in_one_crate_a_library_and_a_folded_copy_do_not_count(
         (module()[:0x3C] + b'\0\0' + module()[0x3E:], GNU, 'no symbol table'),
         (module((symbol('run', A), 0x1000, 1)), 'nothing', 'names no part of the code'),
         (module((symbol('run', A), 0x1000, 1)), ' .text 0x1000 0x10 /usr/lib/crti.o', 'names no crate of ours'),
+        (module((symbol('run', A), 0x1000, 1)), ' .text 0x1000 0x10 /t/m._core-1a._core.2b-cgu.0.rcgu.o', 'all code of ours stands in one object, _core'),
     ],
-    ids=['no ELF file', 'stripped', 'no map', 'no crate of ours'],
+    ids=['no ELF file', 'stripped', 'no map', 'no crate of ours', 'fat LTO'],
 )
 def test_a_file_that_cannot_be_read_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], data: bytes, table: str, cause: str
