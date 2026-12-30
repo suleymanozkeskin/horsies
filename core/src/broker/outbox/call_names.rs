@@ -616,19 +616,103 @@ fn read_workflow_deadline(
     }
 }
 
+fn buf_with_header(kind: CallerCommandKind, extra_capacity: usize) -> Vec<u8> {
+    let cap = extra_capacity
+        .saturating_add(2)
+        .min(CALLER_COMMAND_PAYLOAD_MAXIMUM + 1);
+    let mut buf = Vec::with_capacity(cap);
+    buf.extend_from_slice(&header(kind));
+    buf
+}
+
+fn once_size_hint(once: Option<&OutboxOnce>) -> usize {
+    match once {
+        None => 1,
+        Some(once) => 1 + 17 + 4 + once.encoded_text.len() + 9,
+    }
+}
+
+fn limit_size_hint(limit: Option<&DeclaredRunLimitBinding>) -> usize {
+    match limit {
+        None => 1,
+        Some(limit) => {
+            let key_field_bytes = match &limit.keying {
+                RunLimitKeying::InputField { key_field } => 4 + key_field.len(),
+                RunLimitKeying::WholeLimit | RunLimitKeying::CreatingRun => 0,
+            };
+            1 + 4 + limit.limit_name.len() + 2 + key_field_bytes + 16
+        }
+    }
+}
+
+fn task_item_size_hint(item: &OutboxTaskItem) -> usize {
+    let queue_bytes = item.queue_override.as_ref().map_or(1, |q| 5 + q.len());
+    let trace_bytes = item
+        .trace
+        .as_ref()
+        .map_or(1, |t| 1 + 16 + 4 + t.trace_carrier.len());
+    16 + 4
+        + item.task_name.len()
+        + queue_bytes
+        + 3
+        + 3
+        + 4
+        + item.encoded_input.len()
+        + 8
+        + 17
+        + 18
+        + once_size_hint(item.once.as_ref())
+        + limit_size_hint(item.declared_run_limit.as_ref())
+        + trace_bytes
+}
+
+fn start_item_size_hint(item: &OutboxStartItem) -> usize {
+    let trace_bytes = item
+        .trace
+        .as_ref()
+        .map_or(1, |t| 1 + 16 + 4 + t.trace_carrier.len());
+    16 + 4
+        + item.workflow_name.len()
+        + 2
+        + 3
+        + 3
+        + 4
+        + item.encoded_input.len()
+        + 8
+        + 13
+        + 13
+        + once_size_hint(item.once.as_ref())
+        + limit_size_hint(item.declared_run_limit.as_ref())
+        + trace_bytes
+}
+
+fn signal_values_size_hint(values: &HeldSignalValues) -> usize {
+    let key_bytes = match &values.match_key {
+        super::held_signal_calls::HeldMatchKey::NoKey => 1,
+        super::held_signal_calls::HeldMatchKey::Key { stored_text } => 5 + stored_text.len(),
+    };
+    4 + values.signal_name.len() + 16 + 4 + values.stored_payload.len() + key_bytes
+}
+
 fn encode_items<T>(
     kind: CallerCommandKind,
     items: &[T],
+    size_hint: impl Fn(&T) -> usize,
     write_item: impl Fn(&mut Vec<u8>, &T) -> Result<(), OutboxError>,
 ) -> Result<Vec<u8>, OutboxError> {
     if items.is_empty() || items.len() > BATCH_ITEM_MAXIMUM {
         return Err(malformed("outbox batch item count out of range"));
     }
-    let mut buf = header(kind).to_vec();
-    if matches!(
+    let is_batch = matches!(
         kind,
         CallerCommandKind::TaskSendBatch | CallerCommandKind::WorkflowStartBatch
-    ) {
+    );
+    let extra: usize = items
+        .iter()
+        .map(size_hint)
+        .fold(if is_batch { 4 } else { 0 }, usize::saturating_add);
+    let mut buf = buf_with_header(kind, extra);
+    if is_batch {
         let count = u32::try_from(items.len()).map_err(|_| over(items.len()))?;
         buf.extend_from_slice(&count.to_be_bytes());
     }
@@ -640,23 +724,34 @@ fn encode_items<T>(
 
 /// The payload of an outbox task send (kind 3).
 pub(crate) fn encode_outbox_task_send(item: &OutboxTaskItem) -> Result<Vec<u8>, OutboxError> {
-    encode_items(CallerCommandKind::TaskSend, &[item], |buf, item| {
-        write_task_item(buf, item)
-    })
+    encode_items(
+        CallerCommandKind::TaskSend,
+        &[item],
+        |item| task_item_size_hint(item),
+        |buf, item| write_task_item(buf, item),
+    )
 }
 
 /// The payload of an outbox task send batch (kind 7).
 pub(crate) fn encode_outbox_task_send_batch(
     items: &[OutboxTaskItem],
 ) -> Result<Vec<u8>, OutboxError> {
-    encode_items(CallerCommandKind::TaskSendBatch, items, write_task_item)
+    encode_items(
+        CallerCommandKind::TaskSendBatch,
+        items,
+        task_item_size_hint,
+        write_task_item,
+    )
 }
 
 /// The payload of an outbox workflow start (kind 1).
 pub(crate) fn encode_outbox_start(item: &OutboxStartItem) -> Result<Vec<u8>, OutboxError> {
-    encode_items(CallerCommandKind::WorkflowStart, &[item], |buf, item| {
-        write_start_item(buf, item)
-    })
+    encode_items(
+        CallerCommandKind::WorkflowStart,
+        &[item],
+        |item| start_item_size_hint(item),
+        |buf, item| write_start_item(buf, item),
+    )
 }
 
 /// The payload of an outbox workflow start batch (kind 6).
@@ -664,13 +759,23 @@ pub(crate) fn encode_outbox_start_batch(items: &[OutboxStartItem]) -> Result<Vec
     encode_items(
         CallerCommandKind::WorkflowStartBatch,
         items,
+        start_item_size_hint,
         write_start_item,
     )
 }
 
 /// The payload of an outbox task rerun (kind 4).
 pub(crate) fn encode_outbox_task_rerun(rerun: &OutboxTaskRerun) -> Result<Vec<u8>, OutboxError> {
-    let mut buf = header(CallerCommandKind::TaskRerun).to_vec();
+    let extra = 32
+        + 4
+        + rerun.operator_reason.len()
+        + once_size_hint(rerun.key.as_ref())
+        + rerun
+            .trace
+            .as_ref()
+            .map_or(1, |t| 1 + 16 + 4 + t.trace_carrier.len())
+        + rerun.source_task_name.as_ref().map_or(1, |n| 5 + n.len());
+    let mut buf = buf_with_header(CallerCommandKind::TaskRerun, extra);
     buf.extend_from_slice(rerun.new_task_run_id.as_bytes());
     buf.extend_from_slice(rerun.source_task_run_id.as_bytes());
     write_text(&mut buf, &rerun.operator_reason)?;
@@ -690,7 +795,17 @@ pub(crate) fn encode_outbox_task_rerun(rerun: &OutboxTaskRerun) -> Result<Vec<u8
 pub(crate) fn encode_outbox_workflow_rerun(
     rerun: &OutboxWorkflowRerun,
 ) -> Result<Vec<u8>, OutboxError> {
-    let mut buf = header(CallerCommandKind::WorkflowRerun).to_vec();
+    let extra = 32
+        + 4
+        + rerun.operator_reason.len()
+        + once_size_hint(rerun.key.as_ref())
+        + rerun
+            .trace
+            .as_ref()
+            .map_or(1, |t| 1 + 16 + 4 + t.trace_carrier.len())
+        + rerun.target.as_ref().map_or(1, |(n, _)| 7 + n.len())
+        + 1;
+    let mut buf = buf_with_header(CallerCommandKind::WorkflowRerun, extra);
     buf.extend_from_slice(rerun.new_workflow_run_id.as_bytes());
     buf.extend_from_slice(rerun.source_workflow_run_id.as_bytes());
     write_text(&mut buf, &rerun.operator_reason)?;
@@ -719,7 +834,9 @@ pub(crate) fn encode_outbox_workflow_rerun(
 pub(crate) fn encode_outbox_signal_or_start(
     call: &OutboxSignalOrStart,
 ) -> Result<Vec<u8>, OutboxError> {
-    let mut buf = header(CallerCommandKind::SignalOrStart).to_vec();
+    let extra =
+        start_item_size_hint(&call.start).saturating_add(signal_values_size_hint(&call.values));
+    let mut buf = buf_with_header(CallerCommandKind::SignalOrStart, extra);
     write_start_item(&mut buf, &call.start)?;
     write_values(&mut buf, &call.values).map_err(|error| OutboxError::PayloadOverMaximum {
         actual_bytes: error.actual_bytes,
@@ -893,4 +1010,82 @@ pub(crate) fn decode_outbox_signal_or_start(
     let values = read_values(&mut reader)?;
     finish(reader)?;
     Ok(OutboxSignalOrStart { start, values })
+}
+
+#[cfg(test)]
+mod call_names_alloc_tests {
+    use chrono::DateTime;
+
+    use super::*;
+    use crate::broker::outbox::held_signal_calls::HeldMatchKey;
+    use crate::core::history::enqueue::TaskSendDue;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    #[test]
+    fn outbox_encode_64kib_payloads_make_one_buffer_alloc() {
+        let now = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("valid timestamp");
+        let task_item = OutboxTaskItem {
+            task_run_id: Uuid::from_u128(1),
+            task_name: "demo.task".to_owned(),
+            queue_override: None,
+            priority: None,
+            retention: OutboxRetention::Days(7),
+            encoded_input: vec![b'a'; 65_536],
+            sent_at: now,
+            due: TaskSendDue::Immediate,
+            deadline: None,
+            once: None,
+            declared_run_limit: None,
+            trace: None,
+        };
+        let before = alloc_count_of_this_thread();
+        let encoded_task = encode_outbox_task_send(&task_item).expect("encode task");
+        let task_allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            task_allocs, 1,
+            "64 KiB encode_outbox_task_send must allocate 1 buffer (0 reallocs), got {task_allocs}"
+        );
+        assert_eq!(decode_outbox_task_send(&encoded_task).unwrap(), task_item);
+
+        let start_item = OutboxStartItem {
+            workflow_run_id: Uuid::from_u128(2),
+            workflow_name: "demo.wf".to_owned(),
+            version: 1,
+            priority_override: None,
+            retention: OutboxRetention::Days(7),
+            encoded_input: vec![b'b'; 65_536],
+            started_at: now,
+            due: WorkflowStartDue::Immediate,
+            deadline: WorkflowStartDeadline::OfVersion,
+            once: None,
+            declared_run_limit: None,
+            trace: None,
+        };
+        let before = alloc_count_of_this_thread();
+        let encoded_start = encode_outbox_start(&start_item).expect("encode start");
+        let start_allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            start_allocs, 1,
+            "64 KiB encode_outbox_start must allocate 1 buffer (0 reallocs), got {start_allocs}"
+        );
+        assert_eq!(decode_outbox_start(&encoded_start).unwrap(), start_item);
+
+        let sos = OutboxSignalOrStart {
+            start: start_item,
+            values: HeldSignalValues {
+                signal_name: "sig.one".to_owned(),
+                dedup_digest: Uuid::from_u128(3),
+                stored_payload: vec![b'c'; 32_768],
+                match_key: HeldMatchKey::NoKey,
+            },
+        };
+        let before = alloc_count_of_this_thread();
+        let encoded_sos = encode_outbox_signal_or_start(&sos).expect("encode sos");
+        let sos_allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            sos_allocs, 1,
+            "encode_outbox_signal_or_start must allocate 1 buffer (0 reallocs), got {sos_allocs}"
+        );
+        assert_eq!(decode_outbox_signal_or_start(&encoded_sos).unwrap(), sos);
+    }
 }

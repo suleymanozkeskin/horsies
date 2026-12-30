@@ -101,7 +101,7 @@ pub(super) async fn lock_limit_keys_in(
             keys.extend(limit_key_of_node(ctx, state, node)?);
         }
     }
-    if keys.len() < LIMIT_KEYS_OF_STEPS_MAXIMUM {
+    if keys.len() < LIMIT_KEYS_OF_STEPS_MAXIMUM && slice_may_drain(state, inbox, ctx.start.db_now) {
         let open = Box::pin(read_open_task_runs_in(tx, ctx, state)).await?;
         for task_run in &open.not_begun {
             if keys.len() >= LIMIT_KEYS_OF_STEPS_MAXIMUM {
@@ -109,12 +109,40 @@ pub(super) async fn lock_limit_keys_in(
             }
             keys.extend(task_run.limit_key);
         }
+        if state.steps.run.state == RUN_ENDING {
+            state.prelocked_open_task_runs = Some(open);
+        }
     }
     keys.extend(state.hooks.limit_keys());
     let pairs: Vec<LimitKey> = keys.iter().copied().collect();
     lock_limit_key_pairs_in(tx, ctx.start.log, &pairs, ctx.start.deadline).await?;
     state.locked_keys = LockedLimitKeys { keys };
     Ok(LeafAnswer::Answered(()))
+}
+
+/// Whether this slice can reach `drain_in` from its current state, inbox items,
+/// or due waits. Active slices whose inbox carries only succeeded step ends
+/// cannot drain from those inputs and skip `PEEK_OPEN_TASK_ATTEMPTS`; if an
+/// immediate root failure later transitions the run to ending, any limited
+/// open task run waits for the next ending slice to prelock its key.
+fn slice_may_drain(
+    state: &SliceState,
+    inbox: &[InboxRow],
+    db_now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if state.steps.run.state == RUN_ENDING {
+        return true;
+    }
+    if inbox
+        .iter()
+        .any(|item| item.kind == 4 || (item.kind == 1 && item.outcome_kind != Some(1)))
+    {
+        return true;
+    }
+    state
+        .open_waits
+        .values()
+        .any(|(_, due_at)| due_at.is_some_and(|due| due <= db_now))
 }
 
 /// The limit key under which the run of `node` takes a place. `None` for a node whose

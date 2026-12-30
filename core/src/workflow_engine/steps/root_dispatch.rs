@@ -39,22 +39,23 @@ use super::{
     build_upstream_outcome_map, child_entry_deadline, load_signal_payload_in,
     load_signal_payloads_in, record_immediate_step_failure_in, ChildVersionDispatchMeta,
     DispatchStepResult, InboxRow, RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
-    CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
+use crate::broker::core_rows::{column, execute_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
 use crate::core::codec::{check_json_text, object_members};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
+use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyText};
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError,
+    decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
+    CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
@@ -64,7 +65,7 @@ use crate::workflow_engine::args_merge::{
 use crate::workflow_engine::durable::frontier::{cancel_causes_of_steps_in, CancelledStep};
 use crate::workflow_engine::durable::step_deadline::{
     child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
-    NoTimeToBegin,
+    NoTimeToBegin, ResolvedStepDeadline,
 };
 use crate::workflow_engine::durable::{DurableStepKind, InvalidDurableCall};
 use crate::workflow_engine::graph_runtime::{
@@ -77,6 +78,7 @@ use crate::workflow_engine::limit_keying::{LimitKeying, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
 };
+use crate::workflow_engine::start::ChildRunDeadline;
 pub(crate) use crate::workflow_engine::started_entries::owe_start_notices_on_routes_in;
 #[cfg(test)]
 pub(crate) use crate::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
@@ -84,11 +86,35 @@ use crate::workflow_engine::value_refusal::ValueRefusal;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The statement names of the writes of started roots.
+pub(super) const ROOT_LIMIT_ARRIVE_BATCH: &str = "graph_steps_call_run_limit_arrive_locked_batch";
 pub(super) const ROOT_ROUTE_PRIORITIES_UPSERT: &str = "graph_steps_upsert_route_priorities";
 pub(super) const ROOT_TASK_RUNS_INSERT: &str = "graph_steps_insert_step_task_runs_with_feed";
 pub(super) const ROOT_ATTEMPT_QUEUE_INSERT: &str = "graph_steps_insert_step_attempt_queue_rows";
 pub(super) const ROOT_CHILD_RUNS_INSERT: &str = "graph_steps_insert_child_workflow_runs_with_feed";
 pub(super) const ROOT_WAKE_UP_QUEUE_INSERT: &str = "graph_steps_insert_child_wake_up_queue_rows";
+
+static CALL_RUN_LIMIT_ARRIVE_LOCKED_BATCH: TypedStatement = TypedStatement::new(
+    ROOT_LIMIT_ARRIVE_BATCH,
+    "WITH items AS MATERIALIZED ( \
+         SELECT u.ord, u.run_limit_id, u.key_digest, u.subject_id, u.subject_kind \
+         FROM unnest($1::int4[], $2::uuid[], $3::uuid[], $4::int2[]) \
+              WITH ORDINALITY AS u(run_limit_id, key_digest, subject_id, subject_kind, ord) \
+         ORDER BY u.ord \
+     ) \
+     SELECT i.ord, a.status, a.due_at, a.wait_seq \
+     FROM items i \
+     CROSS JOIN LATERAL perennial.perennial_run_limit_arrive_locked( \
+         i.run_limit_id, i.key_digest, i.subject_id, i.subject_kind, $5 \
+     ) AS a \
+     ORDER BY i.ord",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int2,
+    ],
+);
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     ROOT_ROUTE_PRIORITIES_UPSERT,
@@ -414,14 +440,178 @@ struct Placement {
     due_at: DateTime<Utc>,
 }
 
-/// The answer of a root's arrival at its run limit.
-enum Arrival {
+impl Placement {
+    /// Free placement for a root without a run limit.
+    const fn free(due_at: DateTime<Utc>) -> Self {
+        Self {
+            limit_key_digest: None,
+            state: EntryState::Ready,
+            parked_at: None,
+            limit_wait_seq: None,
+            due_at,
+        }
+    }
+}
+
+/// The answer of one root in a batched run-limit arrival.
+enum BatchArrival {
     Placed(Placement),
     /// A limit that refuses when full has no place left.
     Refused,
-    /// The limit is keyed by an input field and the step row holds no key
-    /// for the root: it does not arrive, and the run quarantines.
-    KeyNotStored(QuarantineDetail),
+}
+
+/// Validated task root fields waiting for placement (free or batched arrival).
+#[derive(Debug)]
+struct PendingTaskData {
+    task_run_id: Uuid,
+    task_name_id: i32,
+    route_id: i32,
+    options_id: i32,
+    run_limit_id: Option<i32>,
+    priority: i16,
+    max_attempts: i16,
+    input: Vec<u8>,
+    spec_deadline: Option<TaskSendDeadline>,
+    initial_deadline: ResolvedStepDeadline,
+}
+
+impl PendingTaskData {
+    /// Builds the [`StartedTaskRoot`] once its run-limit placement is known. Pure.
+    fn into_started(
+        self,
+        step_seq: i32,
+        placement: Placement,
+        db_now: DateTime<Utc>,
+    ) -> StartedTaskRoot {
+        let (run_due_at, resolved) = step_timing(
+            self.spec_deadline,
+            db_now,
+            self.initial_deadline,
+            placement.due_at,
+        );
+        let (deadline, deadline_scope) = resolved.columns();
+        StartedTaskRoot {
+            task_run_id: self.task_run_id,
+            step_seq,
+            placement,
+            run_due_at,
+            task_name_id: self.task_name_id,
+            route_id: self.route_id,
+            options_id: self.options_id,
+            run_limit_id: self.run_limit_id,
+            priority: self.priority,
+            max_attempts: self.max_attempts,
+            input: self.input,
+            deadline,
+            deadline_scope,
+        }
+    }
+}
+
+/// Validated child root fields waiting for placement (free or batched arrival).
+#[derive(Debug)]
+struct PendingChildData {
+    child_run_id: Uuid,
+    request_digest: Uuid,
+    workflow_version_id: i32,
+    form: i16,
+    run_limit_id: Option<i32>,
+    route_id: i32,
+    start_priority: Option<i16>,
+    priority: i16,
+    input: Vec<u8>,
+    spec_deadline: ChildRunDeadline,
+    meta_run_deadline: WorkflowRunDeadline,
+    initial_deadline: Option<DateTime<Utc>>,
+}
+
+impl PendingChildData {
+    fn from_meta(
+        child_run_id: Uuid,
+        meta: &ChildVersionDispatchMeta,
+        spec: &GraphChildNodeSpec,
+        input: Vec<u8>,
+        initial_deadline: Option<DateTime<Utc>>,
+    ) -> Self {
+        let start_priority = spec.priority_override.map(|given| given.clamp(1, 100));
+        let priority = start_priority.unwrap_or(meta.wake_up_priority);
+        let request_digest = workflow_request_digest(&spec.workflow_name, &input, &[]);
+        Self {
+            child_run_id,
+            request_digest,
+            workflow_version_id: meta.workflow_version_id,
+            form: meta.form,
+            run_limit_id: meta.run_limit_id,
+            route_id: meta.route_id,
+            start_priority,
+            priority,
+            input,
+            spec_deadline: spec.deadline,
+            meta_run_deadline: meta.run_deadline,
+            initial_deadline,
+        }
+    }
+
+    /// Builds the [`StartedChildRoot`] once its run-limit placement is known. Pure.
+    fn into_started(
+        self,
+        step_seq: i32,
+        placement: Placement,
+        db_now: DateTime<Utc>,
+    ) -> StartedChildRoot {
+        let (run_due_at, run_deadline) = child_timing(
+            self.spec_deadline,
+            self.meta_run_deadline,
+            (db_now, self.initial_deadline),
+            placement.due_at,
+        );
+        // A graph child (form 1) waits for its build; a durable child (form 2)
+        // starts at its first segment.
+        let (build_stage, segment, segment_first_seq): (Option<i16>, Option<i32>, Option<i32>) =
+            if self.form == 1 {
+                (Some(2), None, None)
+            } else {
+                (None, Some(1), Some(0))
+            };
+        StartedChildRoot {
+            child_run_id: self.child_run_id,
+            step_seq,
+            placement,
+            run_due_at,
+            request_digest: self.request_digest,
+            workflow_version_id: self.workflow_version_id,
+            form: self.form,
+            build_stage,
+            segment,
+            segment_first_seq,
+            run_limit_id: self.run_limit_id,
+            route_id: self.route_id,
+            start_priority: self.start_priority,
+            priority: self.priority,
+            run_deadline,
+            entry_deadline: child_entry_deadline(placement.state.code(), run_deadline),
+            input: self.input,
+        }
+    }
+}
+
+/// The validated root payload waiting for the pass's batched run-limit arrival.
+#[derive(Debug)]
+enum PendingRootKind {
+    Task(PendingTaskData),
+    Child(PendingChildData),
+}
+
+/// A limited root validated during node preparation and queued for one batched
+/// arrival statement across the pass.
+#[derive(Debug)]
+struct PendingLimitedRoot {
+    step_seq: i32,
+    run_limit_id: i32,
+    key_digest: Uuid,
+    subject_id: Uuid,
+    subject: LimitSubject,
+    kind: PendingRootKind,
 }
 
 /// A task root that starts: the row values of its task run and its entry.
@@ -473,6 +663,7 @@ struct StartedChildRoot {
 pub(super) struct PendingRootStarts {
     tasks: Vec<StartedTaskRoot>,
     children: Vec<StartedChildRoot>,
+    pending_arrivals: Vec<PendingLimitedRoot>,
 }
 
 impl PendingRootStarts {
@@ -891,7 +1082,7 @@ fn output_of_payload(
 ) -> Result<Vec<u8>, ValueRefusal> {
     let as_payload = CodecContext::new(CodecRole::SignalPayload, tree_root);
     let what = || format!("the output of step {output_step_seq}, a signal payload,");
-    let plain = match decode_stored_bytes(codec, payload, &as_payload) {
+    let plain = match decode_stored_bytes_borrowed(codec, payload, &as_payload) {
         Ok(plain) => plain,
         Err(ValueCodecError::Erased(_)) => return Ok(payload.to_vec()),
         Err(
@@ -1241,85 +1432,200 @@ fn whole_value_limit_key(
     }
 }
 
-/// The arrival of a root at its run limit, or its free placement without one.
-///
-/// Writes: the run limit rows of `perennial_run_limit_arrive_locked` when the
-/// root has a limit.
-///
-/// Errors: the arrival statement failed, or answered a status that the
-/// function does not define.
-async fn arrive_in(
-    tx: &mut Transaction<'_>,
-    ctx: &RootStartContext<'_>,
+/// Resolves the limit key digest of `limited`, or returns the quarantine
+/// detail when an input-field limit key was not stored on the step row. Pure.
+fn resolve_limit_key(
     run: &WorkflowRunLeafRow,
     step_seq: i32,
-    limited: Option<LimitedRoot<'_>>,
-) -> Result<Arrival, BrokerError> {
-    let Some(limited) = limited else {
-        return Ok(Arrival::Placed(Placement {
-            limit_key_digest: None,
-            state: EntryState::Ready,
-            parked_at: None,
-            limit_wait_seq: None,
-            due_at: ctx.db_now,
-        }));
-    };
-    let key_digest = match step_limit_key(limited.limit, limited.stored_key, run.id) {
-        StepLimitKey::Known(digest) => digest,
+    limited: &LimitedRoot<'_>,
+) -> Result<Uuid, QuarantineDetail> {
+    match step_limit_key(limited.limit, limited.stored_key, run.id) {
+        StepLimitKey::Known(digest) => Ok(digest),
         StepLimitKey::InputFieldKeyNotStored {
             limit_name,
             key_field,
-        } => {
-            return Ok(Arrival::KeyNotStored(key_not_stored(
-                step_seq,
-                limited.limit.run_limit_id,
-                limit_name,
-                key_field,
-            )))
-        }
-    };
+        } => Err(key_not_stored(
+            step_seq,
+            limited.limit.run_limit_id,
+            limit_name,
+            key_field,
+        )),
+    }
+}
+
+/// Decodes one row of [`CALL_RUN_LIMIT_ARRIVE_LOCKED_BATCH`] without allocating
+/// a `String` for `status`. Pure.
+fn decode_batch_arrival(
+    row: &tokio_postgres::Row,
+    run_id: Uuid,
+    item: &PendingLimitedRoot,
+    db_now: DateTime<Utc>,
+) -> Result<BatchArrival, BrokerError> {
+    let status: &str = column(row, &CALL_RUN_LIMIT_ARRIVE_LOCKED_BATCH, "status")?;
+    let due_at: Option<DateTime<Utc>> = column(row, &CALL_RUN_LIMIT_ARRIVE_LOCKED_BATCH, "due_at")?;
+    let wait_seq: Option<i64> = column(row, &CALL_RUN_LIMIT_ARRIVE_LOCKED_BATCH, "wait_seq")?;
+    match status {
+        "REFUSED" => Ok(BatchArrival::Refused),
+        "WAITING" => Ok(BatchArrival::Placed(Placement {
+            limit_key_digest: Some(item.key_digest),
+            state: EntryState::WaitingForPlace,
+            parked_at: Some(db_now),
+            limit_wait_seq: wait_seq,
+            due_at: db_now,
+        })),
+        "HELD" => Ok(BatchArrival::Placed(Placement {
+            limit_key_digest: Some(item.key_digest),
+            state: EntryState::Ready,
+            parked_at: None,
+            limit_wait_seq: None,
+            due_at: due_at.map_or(db_now, |held| held.max(db_now)),
+        })),
+        other => Err(ContractBreach::impossible(
+            format!(
+                "the arrival of step {} of graph run {run_id} at run limit {}",
+                item.step_seq, item.run_limit_id
+            ),
+            format!("it answered the status {other:?}, not HELD, WAITING or REFUSED"),
+        )
+        .into()),
+    }
+}
+
+/// Runs one batched `perennial_run_limit_arrive_locked` statement for every
+/// limited root validated in the pass and finalizes each root in step order.
+///
+/// Errors: a statement failed, or a row broke its contract.
+pub(super) async fn arrive_pending_roots_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut StepOutcomes,
+    starts: &mut PendingRootStarts,
+) -> Result<LeafAnswer<Vec<(i32, DispatchStepResult)>>, BrokerError> {
+    if starts.pending_arrivals.is_empty() {
+        return Ok(LeafAnswer::Answered(Vec::new()));
+    }
+    let pending = std::mem::take(&mut starts.pending_arrivals);
+    let limit_ids: Vec<i32> = pending.iter().map(|item| item.run_limit_id).collect();
+    let digests: Vec<Uuid> = pending.iter().map(|item| item.key_digest).collect();
+    let subject_ids: Vec<Uuid> = pending.iter().map(|item| item.subject_id).collect();
+    let subject_kinds: Vec<i16> = pending.iter().map(|item| item.subject.code()).collect();
     let rows = query_in(
         tx,
         ctx.log,
-        &CALL_RUN_LIMIT_ARRIVE_LOCKED
+        &CALL_RUN_LIMIT_ARRIVE_LOCKED_BATCH
             .bind()
-            .value(&limited.limit.run_limit_id)
-            .value(&key_digest)
-            .value(&limited.subject_id)
-            .value(&limited.subject.code())
+            .value(&limit_ids)
+            .value(&digests)
+            .value(&subject_ids)
+            .value(&subject_kinds)
             .value(&ctx.begun.retention_class_id)
             .finish(),
         ctx.deadline,
     )
     .await?;
-    let row = one_row(rows, &CALL_RUN_LIMIT_ARRIVE_LOCKED)?;
-    let status: String = column(&row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
-    let due_at: Option<DateTime<Utc>> = column(&row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "due_at")?;
-    let wait_seq: Option<i64> = column(&row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "wait_seq")?;
-    match status.as_str() {
-        "REFUSED" => Ok(Arrival::Refused),
-        "WAITING" => Ok(Arrival::Placed(Placement {
-            limit_key_digest: Some(key_digest),
-            state: EntryState::WaitingForPlace,
-            parked_at: Some(ctx.db_now),
-            limit_wait_seq: wait_seq,
-            due_at: ctx.db_now,
-        })),
-        "HELD" => Ok(Arrival::Placed(Placement {
-            limit_key_digest: Some(key_digest),
-            state: EntryState::Ready,
-            parked_at: None,
-            limit_wait_seq: None,
-            due_at: due_at.map_or(ctx.db_now, |held| held.max(ctx.db_now)),
-        })),
-        other => Err(ContractBreach::impossible(
+    if rows.len() != pending.len() {
+        return Err(ContractBreach::impossible(
+            format!("the statement {ROOT_LIMIT_ARRIVE_BATCH}"),
             format!(
-                "the arrival of step {step_seq} of graph run {} at run limit {}",
-                run.id, limited.limit.run_limit_id
+                "it answered {} rows for the arrival of {}",
+                rows.len(),
+                pending.len()
             ),
-            format!("it answered the status {other:?}, not HELD, WAITING or REFUSED"),
         )
-        .into()),
+        .into());
+    }
+    let mut results = Vec::with_capacity(pending.len());
+    let mut target = ArrivalTarget {
+        run,
+        steps,
+        outcomes,
+        starts,
+    };
+    for (item, row) in pending.into_iter().zip(&rows) {
+        let step_seq = item.step_seq;
+        let arrival = decode_batch_arrival(row, target.run.id, &item, ctx.db_now)?;
+        let res = finalize_pending_root_in(tx, ctx, &mut target, item, arrival).await?;
+        if matches!(res, DispatchStepResult::LeafGone) {
+            return Ok(LeafAnswer::LeafGone);
+        }
+        results.push((step_seq, res));
+    }
+    target.starts.tasks.sort_by_key(|root| root.step_seq);
+    target.starts.children.sort_by_key(|root| root.step_seq);
+    Ok(LeafAnswer::Answered(results))
+}
+
+/// Mutable slice state updated when a batched run-limit arrival settles.
+struct ArrivalTarget<'a> {
+    run: &'a mut WorkflowRunLeafRow,
+    steps: &'a mut BTreeMap<i32, StepRow>,
+    outcomes: &'a mut StepOutcomes,
+    starts: &'a mut PendingRootStarts,
+}
+
+/// Applies one batched arrival answer (`Placed` or `Refused`) to its pending
+/// task or child root.
+async fn finalize_pending_root_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    target: &mut ArrivalTarget<'_>,
+    item: PendingLimitedRoot,
+    arrival: BatchArrival,
+) -> Result<DispatchStepResult, BrokerError> {
+    let step_seq = item.step_seq;
+    match (item.kind, arrival) {
+        (PendingRootKind::Task(task), BatchArrival::Placed(placement)) => {
+            let task_run_id = task.task_run_id;
+            target
+                .starts
+                .tasks
+                .push(task.into_started(step_seq, placement, ctx.db_now));
+            let rank_bound = target.run.next_ended_rank;
+            if let Some(step) = target.steps.get_mut(&step_seq) {
+                start_task_step(step, task_run_id, ctx.db_now, rank_bound);
+            }
+            target.run.open_steps += 1;
+            Ok(DispatchStepResult::Started)
+        }
+        (PendingRootKind::Child(child), BatchArrival::Placed(placement)) => {
+            let child_run_id = child.child_run_id;
+            target
+                .starts
+                .children
+                .push(child.into_started(step_seq, placement, ctx.db_now));
+            if let Some(step) = target.steps.get_mut(&step_seq) {
+                start_child_step(step, child_run_id, ctx.db_now);
+            }
+            target.run.open_steps += 1;
+            Ok(DispatchStepResult::Started)
+        }
+        (kind, BatchArrival::Refused) => {
+            let (input, message) = match kind {
+                PendingRootKind::Task(task) => (task.input, "run limit is full (REFUSE)"),
+                PendingRootKind::Child(child) => {
+                    (child.input, "child workflow run limit is full (REFUSE)")
+                }
+            };
+            hold_for_its_hooks(
+                ctx,
+                target.outcomes,
+                step_seq,
+                RefusedStepInput::Stored(input),
+            );
+            refuse_root_in(
+                tx,
+                ctx,
+                target.run,
+                target.steps,
+                target.outcomes,
+                step_seq,
+                BuiltInCode::RunLimitFull,
+                message,
+            )
+            .await
+        }
     }
 }
 
@@ -1487,6 +1793,38 @@ fn start_task_step(step: &mut StepRow, task_run_id: Uuid, now: DateTime<Utc>, ra
     step.dirty = true;
 }
 
+/// Starts the child step `step` in memory with `child_run_id`.
+fn start_child_step(step: &mut StepRow, child_run_id: Uuid, now: DateTime<Utc>) {
+    step.state = 3;
+    step.child_workflow_run_id = Some(child_run_id);
+    step.started_at = Some(now);
+    step.dirty = true;
+}
+
+/// Queues a limited root for the pass's batched arrival, or answers a
+/// quarantine when its input-field limit key was not stored on the step row.
+fn queue_limited_root(
+    run: &WorkflowRunLeafRow,
+    starts: &mut PendingRootStarts,
+    step_seq: i32,
+    limited: &LimitedRoot<'_>,
+    kind: PendingRootKind,
+) -> DispatchStepResult {
+    let key_digest = match resolve_limit_key(run, step_seq, limited) {
+        Ok(digest) => digest,
+        Err(detail) => return DispatchStepResult::quarantine(detail),
+    };
+    starts.pending_arrivals.push(PendingLimitedRoot {
+        step_seq,
+        run_limit_id: limited.limit.run_limit_id,
+        key_digest,
+        subject_id: limited.subject_id,
+        subject: limited.subject,
+        kind,
+    });
+    DispatchStepResult::PendingArrival
+}
+
 /// Prepares the start of task step `step_seq`: its input, its place under its
 /// run limit, and its record in `starts`; the step is started in memory.
 ///
@@ -1541,27 +1879,8 @@ pub(super) async fn prepare_task_root_in(
         WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::quarantine(detail)),
     }
     let limited = limited_task(meta, spec, steps.get(&step_seq), task_run_id)?;
-    let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
-        Arrival::Placed(placement) => placement,
-        Arrival::Refused => {
-            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
-            let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
-            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
-        }
-        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::quarantine(detail)),
-    };
-    let (run_due_at, resolved_deadline) = step_timing(
-        spec.deadline,
-        ctx.db_now,
-        initial_deadline,
-        placement.due_at,
-    );
-    let (deadline, deadline_scope) = resolved_deadline.columns();
-    starts.tasks.push(StartedTaskRoot {
+    let task_data = PendingTaskData {
         task_run_id,
-        step_seq,
-        placement,
-        run_due_at,
         task_name_id: meta.task_name_id,
         route_id,
         options_id: meta.options_id,
@@ -1569,9 +1888,21 @@ pub(super) async fn prepare_task_root_in(
         priority,
         max_attempts: meta.max_attempts,
         input,
-        deadline,
-        deadline_scope,
-    });
+        spec_deadline: spec.deadline,
+        initial_deadline,
+    };
+    if let Some(limited) = limited {
+        return Ok(queue_limited_root(
+            run,
+            starts,
+            step_seq,
+            &limited,
+            PendingRootKind::Task(task_data),
+        ));
+    }
+    starts
+        .tasks
+        .push(task_data.into_started(step_seq, Placement::free(ctx.db_now), ctx.db_now));
     if let Some(step) = steps.get_mut(&step_seq) {
         start_task_step(step, task_run_id, ctx.db_now, rank_bound);
     }
@@ -1639,48 +1970,6 @@ async fn refuse_deep_child_in(
     Ok(Some(DispatchStepResult::of_immediate_failure(failed)))
 }
 
-/// The record of a child root from its prepared parts. Pure.
-fn started_child_root(
-    child_run_id: Uuid,
-    step_seq: i32,
-    placement: Placement,
-    meta: &ChildVersionDispatchMeta,
-    spec: &GraphChildNodeSpec,
-    input: Vec<u8>,
-    timing: (DateTime<Utc>, Option<DateTime<Utc>>),
-) -> StartedChildRoot {
-    let (run_due_at, run_deadline) = timing;
-    let start_priority = spec.priority_override.map(|given| given.clamp(1, 100));
-    let priority = start_priority.unwrap_or(meta.wake_up_priority);
-    // A graph child (form 1) waits for its build; a durable child (form 2)
-    // starts at its first segment.
-    let (build_stage, segment, segment_first_seq): (Option<i16>, Option<i32>, Option<i32>) =
-        if meta.form == 1 {
-            (Some(2), None, None)
-        } else {
-            (None, Some(1), Some(0))
-        };
-    StartedChildRoot {
-        child_run_id,
-        step_seq,
-        placement,
-        run_due_at,
-        request_digest: workflow_request_digest(&spec.workflow_name, &input, &[]),
-        workflow_version_id: meta.workflow_version_id,
-        form: meta.form,
-        build_stage,
-        segment,
-        segment_first_seq,
-        run_limit_id: meta.run_limit_id,
-        route_id: meta.route_id,
-        start_priority,
-        priority,
-        run_deadline,
-        entry_deadline: child_entry_deadline(placement.state.code(), run_deadline),
-        input,
-    }
-}
-
 /// Prepares the start of child workflow step `step_seq`: its input, its place
 /// under its run limit, and its record in `starts`; the step is started in
 /// memory.
@@ -1737,36 +2026,23 @@ pub(super) async fn prepare_child_root_in(
         WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::quarantine(detail)),
     }
     let limited = limited_child(meta, spec, steps.get(&step_seq), child_run_id)?;
-    let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
-        Arrival::Placed(placement) => placement,
-        Arrival::Refused => {
-            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
-            let code = BuiltInCode::RunLimitFull;
-            let message = "child workflow run limit is full (REFUSE)";
-            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
-        }
-        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::quarantine(detail)),
-    };
-    let timing = child_timing(
-        spec.deadline,
-        meta.run_deadline,
-        (ctx.db_now, initial_deadline),
-        placement.due_at,
-    );
-    starts.children.push(started_child_root(
-        child_run_id,
+    let child_data = PendingChildData::from_meta(child_run_id, meta, spec, input, initial_deadline);
+    if let Some(limited) = limited {
+        return Ok(queue_limited_root(
+            run,
+            starts,
+            step_seq,
+            &limited,
+            PendingRootKind::Child(child_data),
+        ));
+    }
+    starts.children.push(child_data.into_started(
         step_seq,
-        placement,
-        meta,
-        spec,
-        input,
-        timing,
+        Placement::free(ctx.db_now),
+        ctx.db_now,
     ));
     if let Some(step) = steps.get_mut(&step_seq) {
-        step.state = 3;
-        step.child_workflow_run_id = Some(child_run_id);
-        step.started_at = Some(ctx.db_now);
-        step.dirty = true;
+        start_child_step(step, child_run_id, ctx.db_now);
     }
     run.open_steps += 1;
     Ok(DispatchStepResult::Started)
@@ -1789,6 +2065,53 @@ fn expect_rows_written(
     ))
 }
 
+/// Columns shared between `perennial_task_runs` and `perennial_attempt_queue`
+/// inserts so each array is built once per chunk.
+struct SharedTaskRootColumns {
+    ids: Vec<Uuid>,
+    digests: Vec<Option<Uuid>>,
+    task_names: Vec<i32>,
+    routes: Vec<i32>,
+    step_seqs: Vec<i32>,
+    limits: Vec<Option<i32>>,
+    priorities: Vec<i16>,
+    deadlines: Vec<Option<DateTime<Utc>>>,
+}
+
+impl SharedTaskRootColumns {
+    fn of(roots: &[StartedTaskRoot]) -> Self {
+        let len = roots.len();
+        let mut ids = Vec::with_capacity(len);
+        let mut digests = Vec::with_capacity(len);
+        let mut task_names = Vec::with_capacity(len);
+        let mut routes = Vec::with_capacity(len);
+        let mut step_seqs = Vec::with_capacity(len);
+        let mut limits = Vec::with_capacity(len);
+        let mut priorities = Vec::with_capacity(len);
+        let mut deadlines = Vec::with_capacity(len);
+        for root in roots {
+            ids.push(root.task_run_id);
+            digests.push(root.placement.limit_key_digest);
+            task_names.push(root.task_name_id);
+            routes.push(root.route_id);
+            step_seqs.push(root.step_seq);
+            limits.push(root.run_limit_id);
+            priorities.push(root.priority);
+            deadlines.push(root.deadline);
+        }
+        Self {
+            ids,
+            digests,
+            task_names,
+            routes,
+            step_seqs,
+            limits,
+            priorities,
+            deadlines,
+        }
+    }
+}
+
 /// Writes the task runs of `roots` with one feed group, and their entries.
 async fn write_task_roots_in(
     tx: &mut Transaction<'_>,
@@ -1797,18 +2120,11 @@ async fn write_task_roots_in(
 ) -> Result<(), BrokerError> {
     let workflow_run_id = ctx.begun.workflow_run_id;
     let retention = ctx.begun.retention_class_id;
-    let ids: Vec<Uuid> = roots.iter().map(|r| r.task_run_id).collect();
-    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
+    let shared = SharedTaskRootColumns::of(roots);
     let run_due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.run_due_at).collect();
-    let task_names: Vec<i32> = roots.iter().map(|r| r.task_name_id).collect();
-    let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
     let options: Vec<i32> = roots.iter().map(|r| r.options_id).collect();
-    let step_seqs: Vec<i32> = roots.iter().map(|r| r.step_seq).collect();
-    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
-    let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
     let attempts: Vec<i16> = roots.iter().map(|r| r.max_attempts).collect();
     let inputs: Vec<&[u8]> = roots.iter().map(|r| r.input.as_slice()).collect();
-    let deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.deadline).collect();
     let deadline_scopes: Vec<Option<i16>> = roots.iter().map(|r| r.deadline_scope).collect();
     let feed_groups = execute_in(
         tx,
@@ -1818,18 +2134,18 @@ async fn write_task_roots_in(
             .value(&workflow_run_id)
             .value(&ctx.db_now)
             .value(&retention)
-            .value(&ids)
-            .value(&digests)
+            .value(&shared.ids)
+            .value(&shared.digests)
             .value(&run_due_ats)
-            .value(&task_names)
-            .value(&routes)
+            .value(&shared.task_names)
+            .value(&shared.routes)
             .value(&options)
-            .value(&step_seqs)
-            .value(&limits)
-            .value(&priorities)
+            .value(&shared.step_seqs)
+            .value(&shared.limits)
+            .value(&shared.priorities)
             .value(&attempts)
             .value(&inputs)
-            .value(&deadlines)
+            .value(&shared.deadlines)
             .value(&deadline_scopes)
             .value(&ctx.begun.run_trace_id)
             .finish(),
@@ -1837,7 +2153,7 @@ async fn write_task_roots_in(
     )
     .await?;
     expect_rows_written(ROOT_TASK_RUNS_INSERT, feed_groups, 1)?;
-    write_task_entries_in(tx, ctx, roots).await
+    write_task_entries_in(tx, ctx, roots, &shared).await
 }
 
 /// Writes the first attempt queue entries of the task runs of `roots`.
@@ -1845,21 +2161,14 @@ async fn write_task_entries_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     roots: &[StartedTaskRoot],
+    shared: &SharedTaskRootColumns,
 ) -> Result<(), BrokerError> {
     let workflow_run_id = ctx.begun.workflow_run_id;
     let retention = ctx.begun.retention_class_id;
-    let ids: Vec<Uuid> = roots.iter().map(|r| r.task_run_id).collect();
-    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
     let entry_due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
     let parked: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.placement.parked_at).collect();
     let wait_seqs: Vec<Option<i64>> = roots.iter().map(|r| r.placement.limit_wait_seq).collect();
-    let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
-    let task_names: Vec<i32> = roots.iter().map(|r| r.task_name_id).collect();
-    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
-    let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
     let states: Vec<i16> = roots.iter().map(|r| r.placement.state.code()).collect();
-    let deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.deadline).collect();
-    let step_seqs: Vec<i32> = roots.iter().map(|r| r.step_seq).collect();
     let entries = execute_in(
         tx,
         ctx.log,
@@ -1867,18 +2176,18 @@ async fn write_task_entries_in(
             .bind()
             .value(&workflow_run_id)
             .value(&retention)
-            .value(&ids)
-            .value(&digests)
+            .value(&shared.ids)
+            .value(&shared.digests)
             .value(&entry_due_ats)
             .value(&parked)
             .value(&wait_seqs)
-            .value(&routes)
-            .value(&task_names)
-            .value(&limits)
-            .value(&priorities)
+            .value(&shared.routes)
+            .value(&shared.task_names)
+            .value(&shared.limits)
+            .value(&shared.priorities)
             .value(&states)
-            .value(&deadlines)
-            .value(&step_seqs)
+            .value(&shared.deadlines)
+            .value(&shared.step_seqs)
             .finish(),
         ctx.deadline,
     )
@@ -1888,6 +2197,33 @@ async fn write_task_entries_in(
         entries,
         roots.len(),
     )?)
+}
+
+/// Columns shared between `perennial_workflow_runs` and `perennial_wake_up_queue`
+/// inserts so each array is built once per chunk.
+struct SharedChildRootColumns {
+    ids: Vec<Uuid>,
+    digests: Vec<Option<Uuid>>,
+    limits: Vec<Option<i32>>,
+}
+
+impl SharedChildRootColumns {
+    fn of(roots: &[StartedChildRoot]) -> Self {
+        let len = roots.len();
+        let mut ids = Vec::with_capacity(len);
+        let mut digests = Vec::with_capacity(len);
+        let mut limits = Vec::with_capacity(len);
+        for root in roots {
+            ids.push(root.child_run_id);
+            digests.push(root.placement.limit_key_digest);
+            limits.push(root.run_limit_id);
+        }
+        Self {
+            ids,
+            digests,
+            limits,
+        }
+    }
 }
 
 /// Writes the child runs of `roots` with one feed group, and their first
@@ -1900,10 +2236,8 @@ async fn write_child_roots_in(
     roots: &[StartedChildRoot],
 ) -> Result<(), BrokerError> {
     let retention = ctx.begun.retention_class_id;
-    let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
-    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
+    let shared = SharedChildRootColumns::of(roots);
     let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.run_due_at).collect();
-    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
     let requests: Vec<Uuid> = roots.iter().map(|r| r.request_digest).collect();
     let versions: Vec<i32> = roots.iter().map(|r| r.workflow_version_id).collect();
     let step_seqs: Vec<i32> = roots.iter().map(|r| r.step_seq).collect();
@@ -1924,15 +2258,15 @@ async fn write_child_roots_in(
             .value(&ctx.db_now)
             .value(&child_depth)
             .value(&retention)
-            .value(&ids)
+            .value(&shared.ids)
             .value(&requests)
-            .value(&digests)
+            .value(&shared.digests)
             .value(&due_ats)
             .value(&versions)
             .value(&step_seqs)
             .value(&segments)
             .value(&first_seqs)
-            .value(&limits)
+            .value(&shared.limits)
             .value(&forms)
             .value(&stages)
             .value(&inputs)
@@ -1944,7 +2278,7 @@ async fn write_child_roots_in(
     )
     .await?;
     expect_rows_written(ROOT_CHILD_RUNS_INSERT, feed_groups, 1)?;
-    write_child_entries_in(tx, ctx, roots).await
+    write_child_entries_in(tx, ctx, roots, &shared).await
 }
 
 /// Writes the first wake-up entries of the child runs of `roots`.
@@ -1952,15 +2286,13 @@ async fn write_child_entries_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     roots: &[StartedChildRoot],
+    shared: &SharedChildRootColumns,
 ) -> Result<(), BrokerError> {
     let retention = ctx.begun.retention_class_id;
-    let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
-    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
     let due_ats: Vec<DateTime<Utc>> = roots
         .iter()
         .map(|r| first_wake_up_due(r.placement.due_at, r.run_deadline))
         .collect();
-    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
     let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
     let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
     let parked: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.placement.parked_at).collect();
@@ -1974,14 +2306,14 @@ async fn write_child_entries_in(
         &INSERT_CHILD_WAKE_UP_QUEUE_ROWS
             .bind()
             .value(&retention)
-            .value(&ids)
-            .value(&digests)
+            .value(&shared.ids)
+            .value(&shared.digests)
             .value(&due_ats)
             .value(&parked)
             .value(&wait_seqs)
             .value(&entry_deadlines)
             .value(&routes)
-            .value(&limits)
+            .value(&shared.limits)
             .value(&priorities)
             .value(&states)
             .finish(),
