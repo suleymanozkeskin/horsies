@@ -55,6 +55,7 @@ use super::statement::{
     BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SchemaChangeText,
     SqlScript,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
@@ -543,7 +544,7 @@ impl PooledConnection {
     }
 }
 
-impl Transaction<'_> {
+impl<'conn> Transaction<'conn> {
     /// Marks the workflow run whose run, wake-up, step or wait end facts this
     /// transaction writes. Before `COMMIT` the commit hook reads the end-fact
     /// rows that this transaction wrote; after the commit it builds and
@@ -927,6 +928,7 @@ impl Transaction<'_> {
     /// setting `statement_timeout` to 0 for the rest of the transaction
     /// ([`PooledConnection::run_schema_change_in_transaction`]). Failures as
     /// in [`Transaction::query`].
+    #[compiled_once('conn)]
     pub async fn run_schema_change(
         &mut self,
         change: &SchemaChangeText,
@@ -955,6 +957,7 @@ impl Transaction<'_> {
     /// The commit command of a transaction that owes permit returns
     /// (`begin_owing_permit_returns`) makes them first, in the same round trip.
     /// A refused return is a refused commit: nothing committed.
+    #[compiled_once('conn)]
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = COMMIT_STATEMENT_NAME;
         if let Some(failure) = self.ahead.drop_all() {

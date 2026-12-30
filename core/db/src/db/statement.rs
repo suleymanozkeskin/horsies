@@ -33,6 +33,7 @@ use tokio_postgres::{Row, RowStream, Statement};
 
 use super::pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::width::u64_of_usize;
 use perennial_core_model::core::ByteSize;
 
@@ -882,6 +883,7 @@ fn at(stage: Stage) -> impl Fn(tokio_postgres::Error) -> AttemptError {
 /// Runs a statement and reads every row. The bytes that the driver encodes
 /// for the parameter values add to `sent`, and each row that the driver
 /// hands over adds to `read` ([`read_rows`]).
+#[compiled_once]
 pub(crate) async fn query_rows(
     client: &ClientWrapper,
     protocol: StatementProtocol,
@@ -1123,6 +1125,7 @@ pub(crate) async fn prepared_form(
 /// statement protocol so one-off leaf names do not accumulate in the
 /// connection's prepared statement cache. Reads every row and the count of
 /// the command.
+#[compiled_once]
 pub(crate) async fn query_rows_unnamed(
     client: &ClientWrapper,
     sql: &str,
@@ -1345,6 +1348,7 @@ pub(crate) async fn execute_count_unnamed(
 
 /// Runs a statement and reads the count of affected rows. The bytes that the
 /// driver encodes for the parameter values add to `sent`.
+#[compiled_once]
 pub(crate) async fn execute_count(
     client: &ClientWrapper,
     protocol: StatementProtocol,
