@@ -956,7 +956,7 @@ fn a_parent_gone_in_the_middle_of_a_frame_is_the_end_of_the_stream() {
 /// After a body returned with work left, the child ends that work (the task's
 /// grace and the cancel rounds) well inside the parent's backstop.
 #[test]
-fn the_parent_waits_past_the_end_of_left_work_and_the_marker() {
+fn the_parent_waits_past_the_end_of_left_work() {
     let rounds =
         super::run_work::CANCEL_ROUND_INTERVAL * (1 + super::run_work::EXTRA_CANCEL_ROUNDS);
     for micros in [

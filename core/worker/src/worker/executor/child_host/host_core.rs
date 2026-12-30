@@ -73,8 +73,8 @@ pub enum HostCoreWatch {
     /// No core next to the child host: every run serves on.
     NoHostCore,
     /// The host's read of its core. It must return at once and must not
-    /// panic; the child host calls it before each start write and before
-    /// each finalizing marker.
+    /// panic; the child host calls it before the body of each run and after
+    /// it.
     Host(HostCoreRead),
 }
 
@@ -91,9 +91,9 @@ impl HostCoreWatch {
 /// Where a run met the stopped host core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CoreStopMoment {
-    /// Before the start write of the task.
+    /// Before the body of the task.
     AtStart(Uuid),
-    /// After the body of the task, before its finalizing marker.
+    /// After the body of the task.
     AfterBody(Uuid),
 }
 

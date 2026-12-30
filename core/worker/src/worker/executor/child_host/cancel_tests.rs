@@ -11,10 +11,9 @@
 //! reports it as left or stuck, and keeps its seat until the host ends it.
 //!
 //! The stopped host core: each serve loop reads the host's core before the
-//! start write and before the finalizing marker. A stopped core refuses the
-//! start, or keeps the body's result with no marker; the frame says
-//! `ends_itself`, and the serve loop ends with `CoreStopped`. A running core
-//! serves on.
+//! body of a run and after it. A stopped core starts no body, or keeps the
+//! body's result; the frame says `ends_itself`, and the serve loop ends with
+//! `CoreStopped`. A running core serves on.
 
 use std::future::Future;
 use std::os::unix::net::UnixStream;
@@ -604,8 +603,7 @@ pub(super) async fn until_the_frames_are_handled(
 }
 
 /// An isolated async body gets the operator cancel as its signal; what it
-/// returns is dropped, `run_cancelled` replaces the result, and no marker
-/// is written.
+/// returns is dropped, and `run_cancelled` replaces the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_async_body_gets_the_cancel_and_the_run_ends_cancelled() {
     let (task_id, begun_at) = begun_attempt();
@@ -2313,8 +2311,7 @@ impl AsyncTaskFn for LeavesWorkAndStopsTheCore {
 }
 
 /// An isolated body that left work and stopped the host core: the work
-/// ends in the grace, no marker is written, `left_work_ended` goes out, and
-/// the serve ends.
+/// ends in the grace, `left_work_ended` goes out, and the serve ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped() {
     let (task_id, begun_at) = begun_attempt();

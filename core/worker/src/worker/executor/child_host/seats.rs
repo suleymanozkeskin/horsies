@@ -3,7 +3,7 @@
 //! - Isolated: one task at a time; the parent holds the deadline. A body
 //!   that returns while work it started with `spawn_in_run` is alive sends
 //!   `body_returned`; the child waits the cancel grace of the task for that
-//!   work, aborts it in rounds, writes the marker and sends
+//!   work, aborts it in rounds and sends
 //!   `left_work_ended`, or sends `left_work_stuck` for work that did not stop.
 //! - Shared async: up to `seats` async bodies at once on the child's
 //!   runtime. At the deadline the run's cancel signal fires and
@@ -16,8 +16,7 @@
 //!   child. The parent reads from `second_cancel` which of the two ended the
 //!   run. A body that returns before its deadline with work alive waits
 //!   the cancel grace for it, then sends `leftover_cancel` and aborts it in
-//!   rounds, then `leftover_stuck`. A run that timed out or needed a cancel
-//!   writes no marker. A body, or work it started with `spawn_in_run`,
+//!   rounds, then `leftover_stuck`. A body, or work it started with `spawn_in_run`,
 //!   that holds a runtime thread for 5 s in one poll is reported with
 //!   `loop_blocked` and its run as the culprit, and the parent kills the
 //!   child. The encode of a result that a body
@@ -80,11 +79,11 @@
 //! Work that a body starts with plain `tokio::spawn` is not tracked; work
 //! started with `spawn_in_run` belongs to the run (`run_work`).
 //!
-//! The stopped host core (`host_core`): each kind reads it before the start
-//! write and before the finalizing marker of a run. A stopped core gives
-//! the end with `child: ends_itself`, no start or no marker, and the serve
-//! loop ends with [`TaskServeEnd::CoreStopped`] once the frame is queued. A
-//! shared child ends after the first such frame.
+//! The stopped host core (`host_core`): each kind reads it before the body
+//! of a run and after it. A stopped core starts no body, or keeps the
+//! body's result. The end has `child: ends_itself`, and the serve loop ends
+//! with [`TaskServeEnd::CoreStopped`] once the frame is queued. A shared
+//! child ends after the first such frame.
 //!
 //! A start refused for good (`Started::Refused`): the run ends with the stop
 //! `START_REFUSED`, and the worker charges the attempt. A shared child ends
@@ -241,8 +240,8 @@ fn before_start(context: &HostContext, task_id: Uuid) -> RunAfter {
     }
 }
 
-/// Check the host core after the body of task `task_id` ended: no finalizing
-/// marker write exists in Protocol v11, so a running host core serves on.
+/// The host core after the body of task `task_id` ended: `ServesOn` while it
+/// runs.
 fn after_body(context: &HostContext, task_id: Uuid) -> RunAfter {
     match context.host.host_core.read() {
         HostCoreState::Running => RunAfter::ServesOn,
@@ -484,7 +483,7 @@ async fn send_isolated_result(
 
 /// One run of an isolated child and its report (Python `_report_run`), with
 /// `scope` as its run: a stop of the parent fires the signal of `scope`. A
-/// stopped host core before the start write or before the marker gives
+/// stopped host core before or after its body gives
 /// [`RunAfter::EndsItself`] once the frame is queued.
 pub(super) async fn run_isolated(
     context: &HostContext,
@@ -768,10 +767,9 @@ async fn end_cancelled_run(
 /// `TaskLoop.end_left_work`): `body_returned` with what it returned and the
 /// start of the attempt, then up to `grace` (the task's cancel grace, or the
 /// core default when none is declared) for the work, then the cancel rounds.
-/// Work that ended gives the marker, then `left_work_ended`; work that did not
-/// stop gives `left_work_stuck` and no marker: the parent kills the child. A
-/// stopped host core before the marker gives no marker, and the child ends
-/// after `left_work_ended`.
+/// Work that ended gives `left_work_ended`; work that did not stop gives
+/// `left_work_stuck`, and the parent kills the child. With a stopped host core
+/// the child ends after `left_work_ended`.
 async fn end_left_work(
     context: &HostContext,
     facts: &RunFacts,
