@@ -209,24 +209,19 @@ async def _stage(env: Tier2FaultEnv, run_id: str, worker_id: int) -> Staged:
     )
     if not isinstance(started, perennial.Started):
         raise RuntimeError(f'the start of the workflow failed: {started}')
-    inline = await app.start(instance.fault_l55_inline_step, instance.L55StepInput(run_id=run_id, label=INLINE_LABEL, gate=END_GATE))
-    if not isinstance(inline, perennial.Started):
-        raise RuntimeError(f'the start of the durable function failed: {inline}')
-    staged = Staged(
-        files=run_id,
-        worker_id=worker_id,
-        no_retry=await _send(instance.l55_retry_on_process_loss, run_id, 'no_retry', END_GATE),
-        retry=await _send(instance.l55_retry_on_lost_end, run_id, 'retry', END_GATE),
-        capped=await _send(instance.l55_capped, run_id, 'capped', END_GATE),
-        workflow=started.run,
-        inline=inline.run,
-        running=await _send(instance.l55_retry_on_process_loss, run_id, 'running', RUNNING_GATE),
-    )
+    no_retry = await _send(instance.l55_retry_on_process_loss, run_id, 'no_retry', END_GATE)
+    retry = await _send(instance.l55_retry_on_lost_end, run_id, 'retry', END_GATE)
+    capped = await _send(instance.l55_capped, run_id, 'capped', END_GATE)
+    running = await _send(instance.l55_retry_on_process_loss, run_id, 'running', RUNNING_GATE)
 
     async def begun() -> bool:
         return len(await asyncio.to_thread(read_begun_runs, env.standby_direct_db_url, worker_id)) == STAGED + 1
 
     await _wait_until('the begin of the five bodies on the standby', begun, timeout_s=STAGE_TIMEOUT_S)
+    # The inline step begins last: its timeout is below the wake-up time limit, so its body can wait for the gate only for a short time.
+    inline = await app.start(instance.fault_l55_inline_step, instance.L55StepInput(run_id=run_id, label=INLINE_LABEL, gate=END_GATE))
+    if not isinstance(inline, perennial.Started):
+        raise RuntimeError(f'the start of the durable function failed: {inline}')
     await _wait_until('the inline step', lambda: _began(env, run_id, INLINE_LABEL), timeout_s=STAGE_TIMEOUT_S)
     await _wait_until(
         'the turn of the inline step on the standby',
@@ -234,8 +229,17 @@ async def _stage(env: Tier2FaultEnv, run_id: str, worker_id: int) -> Staged:
         timeout_s=STAGE_TIMEOUT_S,
     )
     runs = await asyncio.to_thread(read_begun_runs, env.standby_direct_db_url, worker_id)
-    staged.lost = runs - {db_uuid_of(staged.running)}
-    return staged
+    return Staged(
+        files=run_id,
+        worker_id=worker_id,
+        no_retry=no_retry,
+        retry=retry,
+        capped=capped,
+        workflow=started.run,
+        inline=inline.run,
+        running=running,
+        lost=runs - {db_uuid_of(running)},
+    )
 
 
 async def _end_the_bodies(env: Tier2FaultEnv, staged: Staged, *, lose: bool) -> None:
