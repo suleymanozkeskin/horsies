@@ -35,8 +35,7 @@ pub use fn_trait::{
     RegisteredTask,
 };
 pub use info::{
-    AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
-    TaskEndFacts, TaskInfo, TaskRunOrigin,
+    AttemptStopCause, InvocationKind, ResultSlot, TaskAttemptInfo, TaskInfo, TaskRunOrigin,
 };
 pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck};
 pub use options::{

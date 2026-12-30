@@ -14,7 +14,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::kit::{bounded_text, closed_choice, StoredVersion};
+use super::kit::{bounded_text, StoredVersion};
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
@@ -37,7 +37,7 @@ use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CallName;
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, RegisteredName};
-use crate::{wire_answer_rw, wire_request};
+use crate::{closed_choice, wire_answer_rw, wire_request};
 
 wire_request!(ReadDatabaseTime {});
 

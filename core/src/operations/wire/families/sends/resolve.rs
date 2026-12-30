@@ -553,33 +553,6 @@ pub(crate) async fn holding_class_of_workflow_calls(
     column(&row, &FIRST_WORKFLOW_CLASS, "retention_class_id").map_err(|error| error.failure(&site))
 }
 
-/// The ids of the retention classes of `family` that `retentions` name, in
-/// the order of `retentions`: one read for each distinct retention (at most
-/// one for each item of a batch).
-///
-/// Errors: as [`retention_class_id`].
-pub(crate) async fn retention_class_ids(
-    on: &Connected,
-    call: CallName,
-    family: RetentionFamily,
-    retentions: &[RetentionWire],
-) -> Result<Vec<i16>, Failure> {
-    let mut read: HashMap<RetentionWire, i16> = HashMap::new();
-    let mut ids = Vec::with_capacity(retentions.len());
-    for retention in retentions {
-        let id = match read.get(retention) {
-            Some(id) => *id,
-            None => {
-                let id = retention_class_id(on, call, family, *retention).await?;
-                let _earlier: Option<i16> = read.insert(*retention, id);
-                id
-            }
-        };
-        ids.push(id);
-    }
-    Ok(ids)
-}
-
 /// Where the workflow run `run` lives: its retention class.
 ///
 /// Errors: `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention` or

@@ -472,12 +472,6 @@ impl CoreHandle {
         })
     }
 
-    /// The process listener of the handle: the one that serves every
-    /// channel read of the process (feed doorbell, task and run waits).
-    pub(crate) fn listener(&self) -> &ProcessListener {
-        &self.listener
-    }
-
     /// Builds the pools with the process environment.
     pub(crate) fn open(
         config: &PostgresConfig,

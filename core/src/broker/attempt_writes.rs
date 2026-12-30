@@ -34,22 +34,6 @@ use crate::core::lifecycle::{AttemptFence, ExitFacts};
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
-/// Where a retried task attempt executes next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RetryPlacement {
-    /// Keep the task's current claim route.
-    SameClass,
-    /// Move the next attempt onto the queue's `ISOLATED` route (solo probation).
-    Isolated,
-}
-
-impl RetryPlacement {
-    /// Whether this placement requires the queue's `ISOLATED` execution route.
-    pub const fn is_isolated(self) -> bool {
-        matches!(self, Self::Isolated)
-    }
-}
-
 /// Request to finish a running attempt as succeeded (`RunEndKind::Completed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishAttemptSuccess {

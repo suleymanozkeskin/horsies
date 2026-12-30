@@ -71,9 +71,7 @@
 )]
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -113,6 +111,7 @@ use super::{WorkerRunEnd, WorkerStopped};
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
+use crate::own_frame::in_own_frame;
 use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
@@ -251,14 +250,16 @@ pub(super) async fn serve_until_stopped(
             OwnStopPolicy::LeaveToTheReaper
         }
     };
-    let stopped = stop_on_the_heap(
-        booted,
-        settle_tasks,
-        services,
-        &wake_ups,
-        ahead.as_ref(),
-        own_stop,
-    )
+    let stopped = in_own_frame(|| {
+        stop_serving(
+            booted,
+            settle_tasks,
+            services,
+            &wake_ups,
+            ahead.as_ref(),
+            own_stop,
+        )
+    })
     .await;
     // A settle task can panic while the worker stops.
     let death = deaths.first();
@@ -2118,26 +2119,6 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
     }
 }
 
-/// [`stop_serving`] on the heap and without its type: a worker stops once, its stop is a large
-/// future, and the program of a user nests the future of the worker.
-fn stop_on_the_heap<'a>(
-    booted: BootedWorker,
-    settle_tasks: SettleTasks,
-    services: ServicesEnd,
-    wake_ups: &'a WakeUpService,
-    ahead: &'a ClaimedAhead,
-    own_stop: OwnStopPolicy,
-) -> Pin<Box<dyn Future<Output = WorkerStopped> + Send + 'a>> {
-    Box::pin(stop_serving(
-        booted,
-        settle_tasks,
-        services,
-        wake_ups,
-        ahead,
-        own_stop,
-    ))
-}
-
 /// Stops a serving worker whose services ended as `services`: the claims
 /// that wait for a seat are released, each on a task of its own, the pools
 /// stop by their drain timeout (a running wake-up is cancelled; a wake-up
@@ -2255,14 +2236,17 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         held_command_relay: HeldCommandRelayEnd::NotRun,
         linger_wakes: LingerWakeEnd::NotRun,
     };
-    stop_on_the_heap(
-        booted,
-        SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
-        services,
-        &WakeUpService::NotServed,
-        &ClaimedAhead::default(),
-        OwnStopPolicy::WriteWhenHoldingNothing,
-    )
+    let (wake_ups, ahead) = (WakeUpService::NotServed, ClaimedAhead::default());
+    in_own_frame(|| {
+        stop_serving(
+            booted,
+            SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
+            services,
+            &wake_ups,
+            &ahead,
+            OwnStopPolicy::WriteWhenHoldingNothing,
+        )
+    })
     .await
 }
 

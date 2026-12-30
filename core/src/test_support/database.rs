@@ -1,16 +1,8 @@
-//! Test databases on the statement layer (tokio-postgres), the same way for
-//! every core test.
+//! Test databases on the statement layer (tokio-postgres), with no schema.
 //!
-//! - One database per test. [`TestDatabase::create`] copies the template of
-//!   this process, which holds the installed schema (the whole migration
-//!   chain, Rust family); [`TestDatabase::create_empty`] creates an empty one
-//!   (install tests). [`database_of_this_test`] gives the tests of the
-//!   shared-pool helpers one copied database per test runtime.
-//! - The template is built once per process, by `super::install_template`,
-//!   which the including module supplies: the library's tests install on the
-//!   core pools; an integration test installs through its public API.
-//! - A fixture whose setup never changes prepares one database per process
-//!   ([`PreparedDatabase`]): its tests copy that one in place of the template.
+//! - One database per test. [`TestDatabase::create_empty`] creates an empty one, and
+//!   [`TestDatabase::copy_of`] copies a database by its name. The databases with the installed
+//!   schema are in the module `installed_database`.
 //! - Every name starts with one prefix, `PERENNIAL_TEST_DATABASE_PREFIX`
 //!   (default `perennial_test_`), the variable of the Python suites
 //!   (`clients/python/tests/session_database.py`): `<prefix>rs_<32 hex>` for a test
@@ -95,13 +87,10 @@ const INACTIVE_DATABASES_SQL: &str = "SELECT d.datname::text
 /// Set once this process swept the leftovers of earlier processes.
 static SWEPT: OnceCell<()> = OnceCell::const_new();
 
-/// The template of this process: its name.
-static TEMPLATE: OnceCell<String> = OnceCell::const_new();
-
 /// The database of one test runtime, set once by its first test.
 type RuntimeDatabaseCell = Arc<OnceCell<Arc<RuntimeDatabase>>>;
 
-/// The database of each live test runtime ([`database_of_this_test`]).
+/// The database of each live test runtime ([`copy_for_this_test`]).
 static RUNTIME_DATABASES: LazyLock<Mutex<HashMap<RuntimeId, RuntimeDatabaseCell>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -260,33 +249,6 @@ pub(crate) async fn server_address(db_url: &str) -> SocketAddr {
         .expect("at least one PostgreSQL socket address")
 }
 
-/// Gives every registered worker of the database at `url` the death span
-/// `span`, for a test whose reaper judges after a short time.
-pub(crate) async fn set_death_spans(url: &str, span: std::time::Duration) {
-    let change = "UPDATE perennial.perennial_workers \
-                  SET death_span = $1::bigint * interval '1 microsecond'";
-    set_a_span_of_every_worker(url, change, span).await;
-}
-
-/// Gives every registered worker of the database at `url` the settle span
-/// `span`, for a test whose reaper settles begun work after a short time.
-pub(crate) async fn set_settle_spans(url: &str, span: std::time::Duration) {
-    let change = "UPDATE perennial.perennial_workers \
-                  SET settle_span = $1::bigint * interval '1 microsecond'";
-    set_a_span_of_every_worker(url, change, span).await;
-}
-
-/// Runs `change` with `span` in microseconds.
-async fn set_a_span_of_every_worker(url: &str, change: &str, span: std::time::Duration) {
-    let micros = i64::try_from(span.as_micros()).expect("a short span");
-    let changed = connect(url)
-        .await
-        .execute(change, &[&micros])
-        .await
-        .expect("set the spans");
-    assert!(changed > 0, "a worker is registered");
-}
-
 /// Opens one direct connection to `url`. Its driver runs as a task of the
 /// current runtime and ends with it.
 ///
@@ -324,28 +286,6 @@ async fn run(client: &Client, sql: &str) {
         .batch_execute(sql)
         .await
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
-}
-
-/// The template of this process, built at the first call.
-async fn template_name() -> &'static str {
-    TEMPLATE.get_or_init(build_template).await.as_str()
-}
-
-/// Creates the template and installs the schema into it. The installer's
-/// connections are closed when it returns, so the template can be copied.
-async fn build_template() -> String {
-    sweep_once().await;
-    let name = format!(
-        "{}{TEMPLATE_KIND}{}",
-        database_name_prefix(),
-        Uuid::new_v4().simple()
-    );
-    let admin = admin_connection().await;
-    run(&admin, COPY_LOCK_SQL).await;
-    run(&admin, &format!("CREATE DATABASE \"{name}\"")).await;
-    run(&admin, COPY_UNLOCK_SQL).await;
-    super::install_template(&with_database(&server_url(), &name)).await;
-    name
 }
 
 /// Drops, once per process and before its first creation, what earlier
@@ -457,89 +397,11 @@ pub(crate) async fn drop_database_now(name: &str) {
     run(&admin, &drop_sql(name)).await;
 }
 
-/// A database that a fixture sets up once per process, with no session on
-/// it: each test of the fixture copies it. `Found` is what the setup returned,
-/// for example the registered ids, which are the same in every copy.
-///
-/// The rows keep the time of the setup: a fixture sets again what a test
-/// compares with the present time. The partitions of a coverage pass reach
-/// `LEAF_LEAD_TIME_LEAVES` leaves of at least one day ahead, which is longer than
-/// a test process lives.
-pub(crate) struct PreparedDatabase<Found> {
-    prepared: OnceCell<Prepared<Found>>,
-}
-
-struct Prepared<Found> {
-    name: String,
-    found: Found,
-}
-
-impl<Found: Clone> PreparedDatabase<Found> {
-    pub(crate) const fn new() -> Self {
-        Self {
-            prepared: OnceCell::const_new(),
-        }
-    }
-
-    /// The prepared database. The first call of the process copies the
-    /// template and runs `set_up` with the URL of the copy.
-    async fn get<SetUp>(&'static self, set_up: fn(String) -> SetUp) -> &'static Prepared<Found>
-    where
-        SetUp: std::future::Future<Output = Found>,
-    {
-        self.prepared
-            .get_or_init(|| async move {
-                let name = copy_database(template_name().await).await;
-                let found = set_up(with_database(&server_url(), &name)).await;
-                close_sessions_of(&name).await;
-                Prepared { name, found }
-            })
-            .await
-    }
-
-    /// A database of the calling test: a copy of the prepared one.
-    pub(crate) async fn copy<SetUp>(
-        &'static self,
-        set_up: fn(String) -> SetUp,
-    ) -> (TestDatabase, Found)
-    where
-        SetUp: std::future::Future<Output = Found>,
-    {
-        let prepared = self.get(set_up).await;
-        let source = Source::Prepared(&prepared.name);
-        let name = create_database(source, RuntimeEntry::NoEntry).await;
-        (TestDatabase::open(name).await, prepared.found.clone())
-    }
-
-    /// The database of the running test ([`database_of_this_test`]), made as a
-    /// copy of the prepared one. When an earlier call in the test made it from
-    /// the template, `set_up` runs on it now.
-    pub(crate) async fn database_of_this_test<SetUp>(
-        &'static self,
-        set_up: fn(String) -> SetUp,
-    ) -> (Arc<RuntimeDatabase>, Found)
-    where
-        SetUp: std::future::Future<Output = Found>,
-    {
-        let prepared = self.get(set_up).await;
-        let database = runtime_database_from(Source::Prepared(&prepared.name)).await;
-        let found = match database.source {
-            Source::Prepared(_) => prepared.found.clone(),
-            Source::Template | Source::Empty | Source::EmptyIgnoringPunctuation => {
-                set_up(database.url.clone()).await
-            }
-        };
-        (database, found)
-    }
-}
-
 /// What a new test database starts from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum Source {
-    /// A copy of the template of this process: the installed schema.
-    Template,
-    /// A copy of the prepared database with this name.
-    Prepared(&'static str),
+    /// A copy of the database with this name, which has no session on it.
+    CopyOf(&'static str),
     /// An empty database.
     Empty,
     /// An empty database whose default collation ignores punctuation at the
@@ -556,12 +418,27 @@ fn punctuation_blind_options() -> String {
         .to_owned()
 }
 
+/// Creates an empty database with the name of a template. The caller sets it up, ends its
+/// sessions and copies it. Returns its name.
+pub(crate) async fn create_empty_template() -> String {
+    sweep_once().await;
+    let name = format!(
+        "{}{TEMPLATE_KIND}{}",
+        database_name_prefix(),
+        Uuid::new_v4().simple()
+    );
+    let admin = admin_connection().await;
+    run(&admin, COPY_LOCK_SQL).await;
+    run(&admin, &format!("CREATE DATABASE \"{name}\"")).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
+    name
+}
+
 /// Creates a test database and schedules its drop at the shutdown of the
 /// current runtime. Returns its name.
 async fn create_database(source: Source, entry: RuntimeEntry) -> String {
     let create = match source {
-        Source::Template => format!("TEMPLATE \"{}\"", template_name().await),
-        Source::Prepared(name) => format!("TEMPLATE \"{name}\""),
+        Source::CopyOf(name) => format!("TEMPLATE \"{name}\""),
         Source::Empty => {
             sweep_once().await;
             String::new()
@@ -686,9 +563,9 @@ pub(crate) struct TestDatabase {
 }
 
 impl TestDatabase {
-    /// A copy of the template: the installed schema, Rust family.
-    pub(crate) async fn create() -> TestDatabase {
-        TestDatabase::open(create_database(Source::Template, RuntimeEntry::NoEntry).await).await
+    /// A copy of the database `name`, which has no session on it ([`close_sessions_of`]).
+    pub(crate) async fn copy_of(name: &'static str) -> TestDatabase {
+        TestDatabase::open(create_database(Source::CopyOf(name), RuntimeEntry::NoEntry).await).await
     }
 
     /// An empty database.
@@ -756,13 +633,18 @@ impl TestDatabase {
 /// The copied database of one test runtime, shared by every caller in it.
 pub(crate) struct RuntimeDatabase {
     url: String,
-    source: Source,
+    copy_of: &'static str,
     setup: OnceCell<()>,
 }
 
 impl RuntimeDatabase {
     pub(crate) fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The name of the database that this one is a copy of.
+    pub(crate) fn copy_of(&self) -> &'static str {
+        self.copy_of
     }
 
     /// A setup that the first caller in the test runs once on this database
@@ -772,16 +654,12 @@ impl RuntimeDatabase {
     }
 }
 
-/// The database of the running test: a copy of the template, created at the
+/// The database of the running test: a copy of the database `name`, created at the
 /// first call in this test runtime and shared by every later call in it
-/// (spawned tasks included), dropped when the runtime shuts down.
-pub(crate) async fn database_of_this_test() -> Arc<RuntimeDatabase> {
-    runtime_database_from(Source::Template).await
-}
-
-/// The database of the running test, made from `source` when this is the
-/// first call in the test.
-async fn runtime_database_from(source: Source) -> Arc<RuntimeDatabase> {
+/// (spawned tasks included), dropped when the runtime shuts down. A later call
+/// gets the database of the first one, whatever `name` it gives
+/// ([`RuntimeDatabase::copy_of`]).
+pub(crate) async fn copy_for_this_test(name: &'static str) -> Arc<RuntimeDatabase> {
     let runtime = Handle::current().id();
     let cell = Arc::clone(
         RUNTIME_DATABASES
@@ -792,10 +670,10 @@ async fn runtime_database_from(source: Source) -> Arc<RuntimeDatabase> {
     );
     let database = cell
         .get_or_init(|| async move {
-            let name = create_database(source, RuntimeEntry::Of(runtime)).await;
+            let copy = create_database(Source::CopyOf(name), RuntimeEntry::Of(runtime)).await;
             Arc::new(RuntimeDatabase {
-                url: with_database(&server_url(), &name),
-                source,
+                url: with_database(&server_url(), &copy),
+                copy_of: name,
                 setup: OnceCell::new(),
             })
         })

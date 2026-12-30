@@ -28,12 +28,10 @@ use crate::operations::wire::context::members::{
     EndingTaskPolicyWire, HandleWire, LongText, MatchKeyWire, NameText, RunLocationWire,
     SentSignalWire, TaskLocationWire, TimerWire,
 };
-use crate::operations::wire::context::scalars::{
-    read_plain_member, FloatText, HostText, Int32, Small, TextSlot,
-};
+use crate::operations::wire::context::scalars::{FloatText, HostText, Int32, Small, TextSlot};
 use crate::operations::wire::context::CONTEXT_SLOT_BYTES_MAXIMUM;
 pub use crate::operations::wire::families::reads::arguments::ChangeTokenWire;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
+use crate::operations::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Span, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};

@@ -17,8 +17,7 @@
 use serde_json::{json, Value};
 
 use crate::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
-use crate::operations::wire::context::scalars::read_plain_member;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::Text;
 use crate::operations::wire::shape::{WireField, WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};

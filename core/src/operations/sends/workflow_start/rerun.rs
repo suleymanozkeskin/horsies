@@ -81,11 +81,6 @@ impl RerunWorkflowRun {
         self.ids = MadeIds::ago(age);
         self
     }
-
-    /// The request.
-    pub(crate) fn request(&self) -> &WorkflowRerunRequest {
-        &self.request
-    }
 }
 
 fn validation_site() -> CallSite {

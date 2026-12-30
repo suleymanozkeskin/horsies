@@ -8,7 +8,7 @@ use super::detail::tests::sample_detail;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowEventKind};
+use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowEventKind, WorkflowStateChangeCause};
 use crate::db::{CheckoutClass, IsolationLevel};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
@@ -461,13 +461,12 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
     assert_eq!(scalar(&h, current_rows, run).await, 0);
     let ending = h.read_events(run).await.into_iter().find(|e| {
         e.kind == WorkflowEventKind::StateChange
-            && e.code
-                == Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code())
+            && e.code == Some(WorkflowStateChangeCause::EndingByDeadline.to_db_code())
     });
     assert!(ending.is_some(), "the run entered ending by its deadline");
     assert_eq!(
         stored_ending_cause(&h, run).await,
-        Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code()),
+        Some(WorkflowStateChangeCause::EndingByDeadline.to_db_code()),
         "the begin of a wake-up of a quarantined run stores the cause that entered its ending"
     );
     h.teardown().await;
