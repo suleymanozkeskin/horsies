@@ -62,6 +62,7 @@ use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{column, execute_in, query_in, StatementLog};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
+use perennial_core_store::broker::step_value_home::HeldStepValue;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::TaskSendDeadline;
 use perennial_core_store::history::identity::fingerprint::workflow_request_digest;
@@ -730,6 +731,8 @@ impl PendingRootStarts {
 /// the slice's run, its time and its limits. Not mutated by a root.
 pub struct RootStartContext<'a> {
     pub log: StatementLog,
+    pub(super) steps_leaf: &'a str,
+    pub(super) task_ends_leaf: &'a str,
     pub(super) outcomes_leaf: &'a str,
     pub(super) signals_leaf: &'a str,
     pub begun: &'a BegunWakeUp,
@@ -801,8 +804,8 @@ async fn load_bound_signal_payloads_in(
             if step.state != 4 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
                 continue;
             }
-            if let Some(signal_seq) = outcomes.of_step(step_seq).and_then(|o| o.signal_seq) {
-                let _one_step_each = step_of_signal.insert(signal_seq, step_seq);
+            if let Some(HeldStepValue::TookSignal { signal_seq }) = outcomes.of_step(step_seq) {
+                let _one_step_each = step_of_signal.insert(*signal_seq, step_seq);
             }
         }
     }
@@ -1278,20 +1281,21 @@ async fn upstream_plain_value_in(
     let Some(outcome) = outcomes.of_step(source_seq) else {
         return Ok(LeafAnswer::Answered(None));
     };
-    let read = match outcome.signal_seq {
-        Some(signal_seq) => {
+    let read = match outcome {
+        HeldStepValue::TookSignal { signal_seq } => {
             load_signal_payload_in(
                 tx,
                 ctx.log,
                 ctx.signals_leaf,
                 ctx.begun.workflow_run_id,
                 ctx.begun.retention_class_id,
-                signal_seq,
+                *signal_seq,
                 ctx.deadline,
             )
             .await?
         }
-        None => LeafAnswer::Answered(outcome.envelope.clone()),
+        HeldStepValue::Succeeded(result) => LeafAnswer::Answered(Some(result.to_vec())),
+        HeldStepValue::Failed(_) => LeafAnswer::Answered(None),
     };
     let stored = match read {
         LeafAnswer::Answered(Some(stored)) => stored,

@@ -55,7 +55,7 @@ use perennial_core_store::broker::core_rows::{
 };
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::process_listener::RUN_REPLY_CHANNEL;
-use perennial_core_store::broker::step_value_home::HeldStepError;
+use perennial_core_store::broker::step_value_home::{HeldStepError, SharedBytes};
 use perennial_core_store::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
@@ -438,10 +438,10 @@ impl DurableContext {
 
     /// The stored record of an ended recorded step: its answer bytes, or its refusal detail.
     fn replayed_record(&self, row: &RecordedStepRow) -> Result<Vec<u8>, DurableBodyError> {
-        let unreadable = |what: String| {
+        let unreadable = |what: &str| {
             DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
                 UnreadableRecord::RecordedCall,
-                &what,
+                what,
             ))
         };
         let step_seq = row.step_seq;
@@ -449,7 +449,7 @@ impl DurableContext {
             Some(RecordedValue::Succeeded(answer)) => Ok(answer.to_vec()),
             Some(RecordedValue::Failed(refusal)) => {
                 let detail = refusal.data.as_deref().ok_or_else(|| {
-                    unreadable(format!(
+                    unreadable(&format!(
                         "recorded refusal of step {step_seq} holds no stored detail"
                     ))
                 })?;
@@ -458,13 +458,13 @@ impl DurableContext {
                     CodecRoot::workflow_run(self.root_workflow_run_id),
                 );
                 decode_stored_bytes(None, detail, &ctx).map_err(|err| {
-                    unreadable(format!("recorded refusal of step {step_seq}: {err}"))
+                    unreadable(&format!("recorded refusal of step {step_seq}: {err}"))
                 })
             }
-            Some(RecordedValue::TookSignal(_)) => Err(unreadable(format!(
+            Some(RecordedValue::TookSignal(_)) => Err(unreadable(&format!(
                 "recorded call step {step_seq} took a signal, which no call does"
             ))),
-            None => Err(unreadable(format!(
+            None => Err(unreadable(&format!(
                 "recorded call step {step_seq} has no value"
             ))),
         }
@@ -480,8 +480,9 @@ impl DurableContext {
     ) -> Result<(RecordedStepRow, RecordedStepValue), DurableBodyError> {
         let (state, outcome_kind, error_code_id, envelope, value) = match &write.outcome {
             RecordedOutcome::Completed(bytes) => {
-                let value = RecordedValue::Succeeded(bytes.clone().into());
-                (DurableStepState::Succeeded, 1_i16, None, bytes.clone(), value)
+                let answer = SharedBytes::new(bytes.clone());
+                let value = RecordedValue::Succeeded(answer.clone());
+                (DurableStepState::Succeeded, 1_i16, None, answer, value)
             }
             RecordedOutcome::Refused { code, detail } => {
                 let id =
@@ -491,7 +492,13 @@ impl DurableContext {
                     encode_step_error_envelope(code.as_str(), None, Some(&stored_detail));
                 let error = HeldStepError::as_stored(code.as_str(), None, Some(stored_detail));
                 let value = RecordedValue::Failed(error);
-                (DurableStepState::Failed, 2_i16, Some(id), envelope, value)
+                (
+                    DurableStepState::Failed,
+                    2_i16,
+                    Some(id),
+                    SharedBytes::new(envelope),
+                    value,
+                )
             }
         };
         let meta = DurableStepMetadata::for_target(write.target_text.clone());

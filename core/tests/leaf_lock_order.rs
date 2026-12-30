@@ -49,7 +49,8 @@ const SHARED_PARTS: [(&str, &str); 2] = [
 ];
 
 /// The functions whose statement meets no drop: `(file, function, reason)`.
-const NO_DROP_BESIDE_IT: [(&str, &str, &str); 12] = [
+const NO_DROP_BESIDE_IT: [(&str, &str, &str); 13] = [
+    ("durable/graph_steps.rs", "load_step_values_in", LIVE),
     (
         "durable/inline_step.rs",
         "set_live_facts_of_open_step_in",

@@ -285,10 +285,10 @@ pub struct StoredSignal {
 }
 
 /// The quarantine of a run whose step `step_seq` has no readable value.
-fn unreadable_value(step_seq: i32, what: String) -> ReplayMismatch {
+fn unreadable_value(step_seq: i32, what: &str) -> ReplayMismatch {
     ReplayMismatch::of(
         step_seq,
-        QuarantineDetail::record_unreadable(UnreadableRecord::StepOutcome, &what),
+        QuarantineDetail::record_unreadable(UnreadableRecord::StepOutcome, what),
     )
 }
 
@@ -663,7 +663,9 @@ impl ReplayCursor {
 
     /// The recorded value of a step of the active segment; none for a step with none.
     pub fn recorded_value(&self, step_seq: i32) -> Option<&RecordedValue> {
-        self.recorded_values.get(&step_seq).map(|recorded| &recorded.value)
+        self.recorded_values
+            .get(&step_seq)
+            .map(|recorded| &recorded.value)
     }
 
     /// Returns the currently armed suspend signal, if any.
@@ -995,7 +997,7 @@ impl ReplayCursor {
             }
             return Err(unreadable_value(
                 step_seq,
-                format!("ended step {step_seq} ({}) has no value", step.kind.label()),
+                &format!("ended step {step_seq} ({}) has no value", step.kind.label()),
             )
             .into());
         };
@@ -1028,7 +1030,7 @@ impl ReplayCursor {
             }
             RecordedValue::TookSignal(_) => Err(unreadable_value(
                 step_seq,
-                format!("step {step_seq} took a signal where a value is read"),
+                &format!("step {step_seq} took a signal where a value is read"),
             )
             .into()),
         }

@@ -37,7 +37,7 @@ const VALUES_ON_STEP_ROWS: &str = "durable_load_segment_values_on_step_rows";
 const VALUES_ON_END_ROWS: &str = "durable_load_segment_values_on_end_rows";
 
 /// The steps of the active segment whose values a turn reads.
-pub(super) struct SegmentSteps<'a> {
+pub(super) struct StepsToReadValuesOf<'a> {
     pub run: WorkflowRunLocation,
     /// The values of the steps up to this one are known already.
     pub after_seq: i32,
@@ -54,7 +54,7 @@ pub(super) async fn load_segment_values_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &LeafNames,
-    segment: &SegmentSteps<'_>,
+    segment: &StepsToReadValuesOf<'_>,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Vec<RecordedStepValue>>, BrokerError> {
     let on_step_rows = values_on_step_rows_in(tx, log, leaves, segment, deadline).await?;
@@ -75,7 +75,7 @@ pub(super) async fn load_segment_values_in(
 
 /// The task runs whose end rows hold the values of the steps of `segment` that succeeded or
 /// failed, each with its step. Pure.
-fn ended_work_of(segment: &SegmentSteps<'_>) -> HashMap<Uuid, i32> {
+fn ended_work_of(segment: &StepsToReadValuesOf<'_>) -> HashMap<Uuid, i32> {
     segment
         .steps
         .iter()
@@ -100,7 +100,7 @@ async fn values_on_step_rows_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &LeafNames,
-    segment: &SegmentSteps<'_>,
+    segment: &StepsToReadValuesOf<'_>,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Vec<RecordedStepValue>>, BrokerError> {
     let sql = format!(
@@ -136,9 +136,11 @@ async fn values_on_step_rows_in(
             &segment.after_seq,
         ],
         deadline,
-    );
-    let rows = match read.await {
+    )
+    .await;
+    let rows = match read {
         Ok(rows) => rows,
+        // The leaf of the steps or of the signals is gone.
         Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),
         Err(failure) => return Err(failure.into()),
     };
@@ -146,7 +148,10 @@ async fn values_on_step_rows_in(
     for row in &rows {
         let step_seq: i32 = get_col(row, VALUES_ON_STEP_ROWS, "step_seq")?;
         let signal = outcome_signal_of(row, VALUES_ON_STEP_ROWS)?;
-        let value = match (signal, StepValueRead::of_step_row(row, VALUES_ON_STEP_ROWS)?) {
+        let value = match (
+            signal,
+            StepValueRead::of_step_row(row, VALUES_ON_STEP_ROWS)?,
+        ) {
             (Some(signal), _) => RecordedValue::TookSignal(signal),
             (None, read) => value_of(segment.run, step_seq, read)?,
         };
@@ -159,7 +164,7 @@ async fn values_on_end_rows_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &LeafNames,
-    segment: &SegmentSteps<'_>,
+    segment: &StepsToReadValuesOf<'_>,
     work: &HashMap<Uuid, i32>,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Vec<RecordedStepValue>>, BrokerError> {
@@ -179,9 +184,11 @@ async fn values_on_end_rows_in(
         &[ParameterType::UuidArray, ParameterType::Int2],
         &[&task_runs, &segment.run.retention_class_id],
         deadline,
-    );
-    let rows = match read.await {
+    )
+    .await;
+    let rows = match read {
         Ok(rows) => rows,
+        // The leaf of the task run ends is gone.
         Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),
         Err(failure) => return Err(failure.into()),
     };

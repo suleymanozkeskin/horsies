@@ -5091,7 +5091,10 @@ mod zero_copy_end_tests {
 
         // The code twice, the stored message (its text, then its bound), and the holder
         // of the shared data.
-        assert!(allocs <= 5, "begun.failed copies more than the code and the message ({allocs})");
+        assert!(
+            allocs <= 5,
+            "begun.failed copies more than the code and the message ({allocs})"
+        );
         match outcome {
             InlineStepOutcome::Failed {
                 error_code,

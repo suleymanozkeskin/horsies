@@ -33,7 +33,7 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::stored_error_message;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::workflow_engine::args_merge::decode_step_error_envelope;
+use crate::workflow_engine::args_merge::{decode_step_error_envelope, ArgsMergeError};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::catalog::RunEndKind;
 
@@ -221,6 +221,18 @@ pub struct HeldStepError {
 }
 
 impl HeldStepError {
+    /// The error whose packed form is `packed`. Pure.
+    ///
+    /// Errors: `packed` is no step error envelope, or does not decode.
+    pub fn of_packed(packed: &[u8]) -> Result<Self, ArgsMergeError> {
+        let error = decode_step_error_envelope(packed)?;
+        Ok(Self {
+            code: error.code,
+            message: error.message,
+            data: error.data_stored.map(SharedBytes::new),
+        })
+    }
+
     /// The error that a turn writes now, as a later read of its row gives it: the
     /// message has its stored form ([`stored_error_message`]). `data` is as stored.
     pub fn as_stored(code: &str, message: Option<&str>, data: Option<Vec<u8>>) -> Self {

@@ -28,7 +28,7 @@ use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
 use super::kept_front::{ended_through, KeptFront};
 use super::phase1_reads::ReadsBehindTheLock;
-use super::segment_values::{load_segment_values_in, SegmentSteps};
+use super::segment_values::{load_segment_values_in, StepsToReadValuesOf};
 use super::*;
 use crate::durable::child_cascade::{
     is_pause_of_the_parent, keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
@@ -706,7 +706,7 @@ async fn read_body_journal_in(
         retention_class_id: cx.begun.retention_class_id,
     };
     let first_seq = state.run.segment_first_seq;
-    let segment = SegmentSteps {
+    let segment = StepsToReadValuesOf {
         run,
         after_seq: cx.kept_front.through(first_seq),
         steps: &state.steps,

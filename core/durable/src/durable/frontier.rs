@@ -235,8 +235,8 @@ use phase1::{
     Phase1Input, Phase1Output, Phase1Result,
 };
 mod phase1_reads;
-pub(super) mod step_batch;
 mod segment_values;
+pub(super) mod step_batch;
 mod step_batch_rows;
 mod step_task;
 mod task_stops;
@@ -2018,7 +2018,11 @@ impl DurableContext {
                             },
                             Some(RecordedStepValue {
                                 step_seq,
-                                value: RecordedValue::Failed(HeldStepError::as_stored(code, Some(&msg), None)),
+                                value: RecordedValue::Failed(HeldStepError::as_stored(
+                                    code,
+                                    Some(&msg),
+                                    None,
+                                )),
                             }),
                             starts_hooks,
                         ));
@@ -2518,7 +2522,11 @@ impl DurableContext {
                     },
                     Some(RecordedStepValue {
                         step_seq,
-                        value: RecordedValue::Failed(HeldStepError::as_stored(code, Some(&msg), None)),
+                        value: RecordedValue::Failed(HeldStepError::as_stored(
+                            code,
+                            Some(&msg),
+                            None,
+                        )),
                     }),
                     starts_hooks,
                 ));
@@ -2683,7 +2691,11 @@ impl DurableContext {
                             },
                             Some(RecordedStepValue {
                                 step_seq,
-                                value: RecordedValue::Failed(HeldStepError::as_stored(code, Some(&msg), None)),
+                                value: RecordedValue::Failed(HeldStepError::as_stored(
+                                    code,
+                                    Some(&msg),
+                                    None,
+                                )),
                             }),
                             starts_hooks,
                         ));

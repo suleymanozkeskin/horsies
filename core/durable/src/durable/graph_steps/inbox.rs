@@ -23,7 +23,7 @@ use super::slice::{SliceContext, SliceState};
 use super::{
     error_code_id_in, inbox_shape_defect, inbox_step_missing, insert_step_outcome_in,
     load_ended_child_row_in, started_child_step_without_child, try_match_graph_signal_in,
-    upsert_published_value_in, EndedChildRow, InboxRow, StepOutcomeRow, DELETE_INBOX_ITEMS,
+    upsert_published_value_in, EndedChildRow, InboxRow, DELETE_INBOX_ITEMS,
 };
 use crate::durable::child_cascade::keep_carried_items_in;
 use perennial_core_db::db::Transaction;
@@ -31,6 +31,7 @@ use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::execute_in;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::{HeldStepError, HeldStepValue, SharedBytes};
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::workflow_engine::args_merge::encode_plain_null_bytes;
 use perennial_core_store::workflow_engine::child_failure::{
@@ -400,32 +401,39 @@ async fn record_child_outcome_in(
 ) -> Result<LeafAnswer<StepEnd>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let begun = ctx.start.begun;
-    let (end, error_code_id, envelope) = if child.state == WorkflowRunState::Completed.to_db_code()
-    {
-        let output = child.result_or_error;
-        let output = output.unwrap_or_else(encode_plain_null_bytes);
-        (StepEnd::Succeeded, None, output)
-    } else {
-        let ended = EndedChild {
-            run: WorkflowRunLocation {
-                workflow_run_id: child.id,
-                retention_class_id: begun.retention_class_id,
-            },
-            state: child.state,
-            stored: child.result_or_error.as_deref(),
+    let (end, error_code_id, envelope, value) =
+        if child.state == WorkflowRunState::Completed.to_db_code() {
+            let output = child.result_or_error;
+            let output = output.unwrap_or_else(encode_plain_null_bytes);
+            let output = SharedBytes::new(output);
+            let value = HeldStepValue::Succeeded(output.clone());
+            (StepEnd::Succeeded, None, output, value)
+        } else {
+            let ended = EndedChild {
+                run: WorkflowRunLocation {
+                    workflow_run_id: child.id,
+                    retention_class_id: begun.retention_class_id,
+                },
+                state: child.state,
+                stored: child.result_or_error.as_deref(),
+            };
+            let read = Box::pin(child_run_failure_in(tx, log, ended, deadline));
+            let LeafAnswer::Answered(ChildRunFailure { code, envelope }) = read.await? else {
+                return Ok(LeafAnswer::LeafGone);
+            };
+            let find = error_code_id_in(tx, log, ctx.start.reg, &code, deadline);
+            let error_code_id = Box::pin(find).await?;
+            let end = match child_ended_with_its_parent(child.state, state.steps.run.state) {
+                true => StepEnd::Cancelled,
+                false => StepEnd::Failed,
+            };
+            let error = HeldStepError::of_packed(&envelope).map_err(|cause| {
+                let error = format!("the error of the child workflow run {}", child.id);
+                ContractBreach::does_not_decode(error, cause)
+            })?;
+            let value = HeldStepValue::Failed(error);
+            (end, Some(error_code_id), SharedBytes::new(envelope), value)
         };
-        let read = Box::pin(child_run_failure_in(tx, log, ended, deadline));
-        let LeafAnswer::Answered(ChildRunFailure { code, envelope }) = read.await? else {
-            return Ok(LeafAnswer::LeafGone);
-        };
-        let find = error_code_id_in(tx, log, ctx.start.reg, &code, deadline);
-        let error_code_id = Box::pin(find).await?;
-        let end = match child_ended_with_its_parent(child.state, state.steps.run.state) {
-            true => StepEnd::Cancelled,
-            false => StepEnd::Failed,
-        };
-        (end, Some(error_code_id), envelope)
-    };
     let insert = Box::pin(insert_step_outcome_in(
         tx,
         log,
@@ -437,16 +445,12 @@ async fn record_child_outcome_in(
         if error_code_id.is_some() { 2 } else { 1 },
         error_code_id,
         None,
-        Some(&envelope),
+        Some(envelope.as_slice()),
         deadline,
     ));
     let LeafAnswer::Answered(()) = insert.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let outcome = StepOutcomeRow {
-        signal_seq: None,
-        envelope: Some(envelope),
-    };
-    state.outcomes.insert(step_seq, outcome);
+    state.outcomes.insert(step_seq, value);
     Ok(LeafAnswer::Answered(end))
 }

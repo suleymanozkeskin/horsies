@@ -534,24 +534,24 @@ async fn a_build_whose_steps_leaf_is_gone_answers_that_the_run_is_absent() {
 }
 
 // ---------------------------------------------------------------------------
-// The leaf of the outcomes: the reads
+// The leaf of the task run ends, which the read of the step values names
 // ---------------------------------------------------------------------------
 
 /// The consumer starts, and its input binds the outcome of the signal wait
-/// (`graph_steps_load_outcomes`), whose leaf is gone: the consumer does not start.
+/// (`graph_steps_load_step_values`), whose leaf is gone: the consumer does not start.
 #[tokio::test]
 async fn a_node_that_binds_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent() {
     let h = harness_of(|| hands_the_payload_to(GraphTaskNodeSpec::new("t.b"), "order")).await;
     let run = run_that_needs_the_payload(&h).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
 }
 
 /// The key of the run limit of the consumer comes from the outcome of the signal wait.
-/// The slice reads it (`graph_steps_load_outcomes`) before every start, and its leaf is
+/// The slice reads it (`graph_steps_load_step_values`) before every start, and its leaf is
 /// gone.
 #[tokio::test]
 async fn a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent() {
@@ -563,28 +563,28 @@ async fn a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_
     .await;
     let run = run_that_needs_the_payload(&h).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
 }
 
 /// Every step has ended, and the slice reads the outcome of the output node
-/// (`graph_steps_load_outcomes`), whose leaf is gone: the run does not complete with no
+/// (`graph_steps_load_step_values`), whose leaf is gone: the run does not complete with no
 /// output.
 #[tokio::test]
 async fn a_run_whose_output_has_no_outcomes_leaf_answers_that_the_run_is_absent() {
     let h = harness_of(gives_the_payload_as_its_output).await;
     let run = run_that_needs_the_payload(&h).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
 }
 
 /// The only task failed, so the end rule cannot hold. The failure of the run names the
-/// error of the task (`graph_steps_load_outcomes`), whose leaf is gone: the run does not
+/// error of the task (`graph_steps_load_step_values`), whose leaf is gone: the run does not
 /// fail with no cause.
 #[tokio::test]
 async fn a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
@@ -592,7 +592,7 @@ async fn a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the
     let run = built_run(&h).await;
     run_one_task(&h, fails()).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
@@ -600,7 +600,7 @@ async fn a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the
 
 /// One task failed while the other one ran, so the run is in its ending. The other one
 /// ended, and the drain ends the run with the error of the failed task
-/// (`graph_steps_load_outcomes`), whose leaf is gone.
+/// (`graph_steps_load_step_values`), whose leaf is gone.
 #[tokio::test]
 async fn a_drained_run_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent() {
     let h = harness_of(needs_two_tasks).await;
@@ -619,7 +619,7 @@ async fn a_drained_run_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absen
     let ended = TaskHandlerOutcome::ok_bytes(b"1".to_vec());
     h.finish_running_attempt(&running, ended, None).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;

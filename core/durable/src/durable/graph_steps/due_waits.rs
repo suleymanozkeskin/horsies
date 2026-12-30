@@ -20,8 +20,7 @@ use super::run_steps::{StepEnd, SIGNAL_WAIT_STEP, SLEEP_STEP, STEP_STARTED};
 use super::slice::{SliceContext, SliceState};
 use super::starts::NodeStart;
 use super::{
-    error_code_id_in, try_consume_buffered_signal_in, StepOutcomeRow, DELETE_OPEN_WAITS,
-    INSERT_OPEN_WAIT,
+    error_code_id_in, try_consume_buffered_signal_in, DELETE_OPEN_WAITS, INSERT_OPEN_WAIT,
 };
 use perennial_core_db::db::{ParameterType, Transaction};
 use perennial_core_model::catalog::BuiltInCode;
@@ -29,6 +28,7 @@ use perennial_core_store::broker::claims::is_undefined_table;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{execute_in, execute_unnamed_in};
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::{HeldStepError, HeldStepValue};
 use perennial_core_store::workflow_engine::args_merge::{
     encode_plain_null_bytes, encode_step_error_envelope,
 };
@@ -261,15 +261,20 @@ async fn record_ended_waits_in(
     if step_seqs.is_empty() {
         return Ok(LeafAnswer::Answered(()));
     }
-    let (outcome_kind, error_code_id, envelope): (i16, Option<i32>, Vec<u8>) = match end {
-        WaitEnd::SleepIsOver => (1, None, encode_plain_null_bytes()),
+    let (outcome_kind, error_code_id, envelope, value): (i16, Option<i32>, Vec<u8>, _) = match end {
+        WaitEnd::SleepIsOver => {
+            let value = HeldStepValue::Succeeded(encode_plain_null_bytes().into());
+            (1, None, encode_plain_null_bytes(), value)
+        }
         WaitEnd::NoSignalCame => {
             let code = BuiltInCode::SignalWaitTimedOut.as_str();
             let (log, reg, deadline) = (ctx.start.log, ctx.start.reg, ctx.start.deadline);
             let find = error_code_id_in(tx, log, reg, code, deadline);
             let error_code_id = Box::pin(find).await?;
-            let error = encode_step_error_envelope(code, Some("graph signal wait timed out"), None);
-            (2, Some(error_code_id), error)
+            let message = Some("graph signal wait timed out");
+            let error = encode_step_error_envelope(code, message, None);
+            let value = HeldStepValue::Failed(HeldStepError::as_stored(code, message, None));
+            (2, Some(error_code_id), error, value)
         }
     };
     let outcome = (outcome_kind, error_code_id, envelope.as_slice());
@@ -278,11 +283,7 @@ async fn record_ended_waits_in(
         return Ok(LeafAnswer::LeafGone);
     };
     for step_seq in step_seqs {
-        let outcome = StepOutcomeRow {
-            signal_seq: None,
-            envelope: Some(envelope.clone()),
-        };
-        state.outcomes.insert(*step_seq, outcome);
+        state.outcomes.insert(*step_seq, value.clone());
     }
     Ok(LeafAnswer::Answered(()))
 }

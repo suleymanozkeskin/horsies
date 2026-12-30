@@ -25,8 +25,8 @@ use crate::durable::journal_state::StoredChangeAnswer;
 use crate::durable::journal_state::StoredRecordedWaitAnswer as RecordedWaitAnswer;
 use crate::durable::observed_definitions::require_observed_receiver_in;
 use crate::durable::replay::{
-    OutcomeNotDecoded, OutcomeSignal, RecordedStepRow, RecordedStepValue, RecordedValue, ReplayDecision,
-    StoredSignal,
+    OutcomeNotDecoded, OutcomeSignal, RecordedStepRow, RecordedStepValue, RecordedValue,
+    ReplayDecision, StoredSignal,
 };
 use crate::durable::waits::answers::{
     AnswerInserts, AnswerSizes, AnsweredWait, MemberPosition, RecordRoom,
@@ -1035,10 +1035,16 @@ impl DurableContext {
                 return self.decode_received(plan, signal).map(Some);
             }
             RecordedValue::TookSignal(OutcomeSignal::Named { .. }) => {
-                return Err(record_unreadable(row.step_seq, "names a signal that has no row"));
+                return Err(record_unreadable(
+                    row.step_seq,
+                    "names a signal that has no row",
+                ));
             }
             RecordedValue::Failed(_) => {
-                return Err(record_unreadable(row.step_seq, "holds an error and no answer"));
+                return Err(record_unreadable(
+                    row.step_seq,
+                    "holds an error and no answer",
+                ));
             }
         };
         let answer = RecordedWaitAnswer::decode(stored)

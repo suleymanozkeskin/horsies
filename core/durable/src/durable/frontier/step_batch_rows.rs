@@ -258,8 +258,7 @@ impl DurableContext {
             .await?;
         self.insert_step_rows_in(tx, (&meta, now), placed, deadline)
             .await?;
-        let code_ids = self
-            .write_refusals_in(tx, now, &refused, hook_plan, deadline)
+        self.write_refusals_in(tx, now, &refused, hook_plan, deadline)
             .await?;
         self.count_group_in(tx, count_of(&starting), count_of(&refused), deadline)
             .await?;
@@ -460,7 +459,7 @@ impl DurableContext {
     }
 
     /// Writes the outcomes and the change events of the refused steps, and starts their
-    /// hooks. Gives the id of each error code. Runs no statement when none is refused.
+    /// hooks. Runs no statement when none is refused.
     async fn write_refusals_in(
         &self,
         tx: &mut Transaction<'_>,
@@ -468,11 +467,11 @@ impl DurableContext {
         refused: &[(&NewBatchStep, &RefusedAtStart)],
         hook_plan: Option<&StepHookPlan>,
         deadline: WorkDeadline,
-    ) -> Result<BTreeMap<&'static str, i32>, BrokerError> {
-        let mut code_ids = BTreeMap::new();
+    ) -> Result<(), BrokerError> {
         if refused.is_empty() {
-            return Ok(code_ids);
+            return Ok(());
         }
+        let mut code_ids = BTreeMap::new();
         for code in refused
             .iter()
             .map(|(_, refusal)| refusal.code)
@@ -532,7 +531,7 @@ impl DurableContext {
                 .start_for_ended_and_refused_in(tx, self.log, steps, now, deadline)
                 .await?;
         }
-        Ok(code_ids)
+        Ok(())
     }
 
     async fn insert_refused_outcomes_in(

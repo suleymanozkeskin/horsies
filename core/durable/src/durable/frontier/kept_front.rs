@@ -194,7 +194,9 @@ mod tests {
     fn outcome(step_seq: i32) -> RecordedStepValue {
         RecordedStepValue {
             step_seq,
-            value: crate::durable::replay::RecordedValue::Succeeded(step_seq.to_be_bytes().to_vec().into()),
+            value: crate::durable::replay::RecordedValue::Succeeded(
+                step_seq.to_be_bytes().to_vec().into(),
+            ),
         }
     }
 

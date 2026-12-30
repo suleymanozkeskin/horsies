@@ -30,11 +30,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::segment_values::{load_segment_values_in, SegmentSteps};
+use super::segment_values::{load_segment_values_in, StepsToReadValuesOf};
 use super::{
-    durable_run_input, load_active_segment_steps_in,
-    load_durable_run_row_in, DurableContext, DurableRunInput, LeafNames, VersionMeta,
-    LOAD_VERSION_META,
+    durable_run_input, load_active_segment_steps_in, load_durable_run_row_in, DurableContext,
+    DurableRunInput, LeafNames, VersionMeta, LOAD_VERSION_META,
 };
 use crate::durable::body_panic::{legacy_result, settle_ended_body, BodyFuture, CaughtBody};
 use crate::durable::context_database::ContextDatabase;
@@ -412,7 +411,7 @@ async fn read_journal(
         return Ok(None);
     };
     loaded.run = loaded.run.with_the_counters_of_now(&steps);
-    let segment = SegmentSteps {
+    let segment = StepsToReadValuesOf {
         run,
         after_seq: loaded.run.segment_first_seq,
         steps: &steps,
