@@ -1,0 +1,57 @@
+# What each part of scripts/write_generated_files.sh reads, for a run that names the files of a change
+# (`scripts/write_generated_files.sh --changed <file>`). A run without that option starts every part.
+#
+# `always`: the part compiles nothing and ends in seconds, so it runs for every change, and no list of its
+# inputs can go stale.
+# `reads`: the part runs when a file of the change matches. The files that it writes are in the list too: a
+# change of one by hand must meet its program. `@name` stands for the paths of `[sets]`.
+#
+# A part that runs can change files. They count for the parts after it, so no list names the parts before.
+# .github/scripts/test_generated_files_map.py holds this file and the script together.
+
+[sets]
+# Every program that contains the core. A change of a dependency or of the compiler can change what it writes.
+core = ["core/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
+
+[always]
+parts = [
+    "the code sets and the defaults of the model",
+    "the specification: rust/tools/gen_code_sets",
+    "the specification: rust/tools/gen_blocking",
+    "the specification: typescript/gen_code_sets",
+    "the blocking stubs of the specification",
+    "the capability table",
+    "the code sets in the fixtures of the core",
+    "the reason catalogs of the TypeScript generator",
+    "the ceiling of a stored value in the texts",
+    "the row rules",
+    "the Rust client: gen_code_sets",
+    "the Rust client: gen_mirror",
+    "the Rust client: gen_blocking",
+    "the Python client: gen_outcome_types",
+    "the Python client: gen_app_calls",
+    "the Python client: gen_context_calls",
+    "the Python client: gen_init",
+    "the texts of the Python client",
+    "the inventory of the numeric constants",
+    "the build texts of the clients",
+    "the errors page of the TypeScript client",
+    "the page changelog",
+    "the page metric-reference",
+    "the page outbox-ddl",
+    "the page index llms.txt",
+]
+
+[reads]
+"the catalogs of the Python client" = ["@core", "clients/python/codegen/**", "clients/python/perennial/_catalog/**", "clients/python/perennial/_core.pyi"]
+"the catalogs of the TypeScript client" = ["@core", "clients/typescript/codegen/**", "clients/typescript/perennial/src/_catalog/**", "clients/typescript/perennial/src/engine/reason_codes.ts"]
+"the wire answers and the refusals" = ["@core"]
+"the event fixtures" = ["@core"]
+"the contract of the web pages" = ["@core", "webui/src/**"]
+"the public surface of the core" = ["@core"]
+"the snapshot of the metric catalog" = ["@core"]
+"the contract snapshot" = ["@core", "tools/contract-check/**"]
+"the build of the web UI" = ["webui/**", "core/webui-dist/**"]
+"the outcomes of the wire answers" = ["@core", "clients/python/**", "spec/model/**"]
+"the blocking workflows of the generated tests" = ["clients/python/tests/e2e/generated/**"]
+"the errors page of the Python client" = ["clients/python/perennial/**", "spec/model/**", "website/scripts/errors_reference.py", "website/src/content/docs/tasks/errors.md"]
