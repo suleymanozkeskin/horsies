@@ -247,20 +247,17 @@ pub(crate) async fn raised_server_error(
     message: &str,
 ) -> tokio_postgres::error::DbError {
     let database = TestDatabase::create_empty().await;
-    let pool = sql::TestPool::connect(database.url())
+    let refused = database
+        .client()
+        .batch_execute(&format!(
+            "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
+        ))
         .await
-        .expect("connect the empty test database");
-    let refused = sql::raw_sql(&format!(
-        "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
-    ))
-    .execute(&pool)
-    .await
-    .expect_err("the server raises the SQLSTATE");
+        .expect_err("the server raises the SQLSTATE");
     let error = refused
-        .as_database_error()
+        .as_db_error()
         .expect("the refusal is a server error")
         .clone();
-    pool.close().await;
     database.drop().await;
     error
 }
