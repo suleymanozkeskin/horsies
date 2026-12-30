@@ -69,13 +69,24 @@ def __getattr__(name: str) -> perennial.AsyncPerennial:
     return create_app(perennial.Worker('two-releases', shared_async=seats, workflows=perennial.WorkflowPolicy(wake_up_crash_limit=3)))
 
 
-def _run_of(kind: str, text: str) -> Any:
-    parsed = perennial.TaskRunId.parse(text) if kind == 'double' else perennial.WorkflowRunId.parse(text)
-    match parsed:
+def _parsed[Id](answer: perennial.Ok[Id] | perennial.Err[Any]) -> Id:
+    match answer:
         case perennial.Ok(value=run_id):
-            return {'double': double, 'steps': steps, 'pair': pair}[kind].ref(run_id)
+            return run_id
         case perennial.Err(error=error):
             raise SystemExit(str(error))
+
+
+async def _read(app: perennial.AsyncPerennial, kind: str, text: str) -> str:
+    match kind:
+        case 'double':
+            return repr(await app.state(double.ref(_parsed(perennial.TaskRunId.parse(text)))))
+        case 'steps':
+            return repr(await app.state(steps.ref(_parsed(perennial.WorkflowRunId.parse(text)))))
+        case 'pair':
+            return repr(await app.state(pair.ref(_parsed(perennial.WorkflowRunId.parse(text)))))
+        case _:
+            raise SystemExit(f'{kind} is no kind of run')
 
 
 async def _work(app: perennial.AsyncPerennial) -> list[list[str]]:
@@ -97,7 +108,7 @@ async def _command(words: list[str]) -> Any:
             case ['work']:
                 return await _work(app)
             case ['read', *pairs]:
-                return [repr(await app.state(_run_of(kind, text))) for kind, text in zip(pairs[::2], pairs[1::2], strict=True)]
+                return [await _read(app, kind, text) for kind, text in zip(pairs[::2], pairs[1::2], strict=True)]
             case ['send']:
                 return repr(await app.send(double, 0))
             case _:

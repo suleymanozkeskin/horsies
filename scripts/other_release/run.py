@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -173,7 +173,7 @@ def check(stage: Stage, case: Case) -> None:
 
 
 @contextlib.contextmanager
-def stage_of(server: str, number: int, pg_dump: list[str]) -> Iterator[Stage]:
+def stage_of(server: str, number: int, pg_dump: list[str]) -> Generator[Stage]:
     """A new database. It is dropped when the case holds, and stays for a look when it does not."""
     database = f'perennial_two_releases_{os.getpid()}_{number}'
     url = urlunsplit(urlsplit(server)._replace(path=f'/{database}'))
