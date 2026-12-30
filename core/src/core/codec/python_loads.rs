@@ -154,6 +154,16 @@ impl std::fmt::Display for TextPosition {
     }
 }
 
+/// The outcome of reading a JSON text as a top-level object by Python's
+/// `loads_json` rule.
+pub(crate) enum PythonObjectRead<'a> {
+    /// The top-level value is a JSON object, with each member's decoded key
+    /// and raw value slice in source order.
+    Object(Vec<(String, &'a str)>),
+    /// The top-level value is valid JSON of another Python type.
+    Other(PythonType),
+}
+
 /// Scan `text` by the rules of Python's `loads_json`. `Ok` holds the type of
 /// the value that Python reads; `Err` the first refusal that Python raises.
 /// An empty text is [`LoadsRefusal::EmptyText`]: `loads_json` refuses it
@@ -164,12 +174,56 @@ pub fn check_python_loads(text: &str) -> Result<PythonType, LoadsRefusal> {
         return Err(LoadsRefusal::EmptyText);
     }
     let chars: Vec<char> = text.chars().collect();
-    Scanner {
+    let (kind, _) = Scanner {
         chars: &chars,
         lone_surrogate: false,
         max_depth: 0,
     }
-    .run()
+    .run(false)?;
+    Ok(kind)
+}
+
+/// Scan `text` once by Python's `loads_json` rules and, when the top-level
+/// value is a JSON object, return its decoded keys and raw value slices in
+/// source order. Pure.
+pub(crate) fn read_python_object_members(text: &str) -> Result<PythonObjectRead<'_>, LoadsRefusal> {
+    if text.is_empty() {
+        return Err(LoadsRefusal::EmptyText);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (kind, raw_members) = Scanner {
+        chars: &chars,
+        lone_surrogate: false,
+        max_depth: 0,
+    }
+    .run(true)?;
+    if kind != PythonType::Dict {
+        return Ok(PythonObjectRead::Other(kind));
+    }
+    let offsets = (!text.is_ascii()).then(|| {
+        let mut map = Vec::with_capacity(chars.len() + 1);
+        for (byte_index, _) in text.char_indices() {
+            map.push(byte_index);
+        }
+        map.push(text.len());
+        map
+    });
+    let mut members = Vec::with_capacity(raw_members.len());
+    for TopMemberSpan { key, start, end } in raw_members {
+        let key: String = key
+            .into_iter()
+            .map(|point| {
+                char::from_u32(point)
+                    .expect("a checked JSON object key without lone surrogates is Unicode text")
+            })
+            .collect();
+        let (start_byte, end_byte) = match &offsets {
+            Some(map) => (map[start], map[end]),
+            None => (start, end),
+        };
+        members.push((key, &text[start_byte..end_byte]));
+    }
+    Ok(PythonObjectRead::Object(members))
 }
 
 /// What the scan reads next.
@@ -200,6 +254,13 @@ enum Container {
     Object,
 }
 
+/// One top-level object member captured during the single-pass scan.
+struct TopMemberSpan {
+    key: Vec<u32>,
+    start: usize,
+    end: usize,
+}
+
 struct Scanner<'a> {
     chars: &'a [char],
     lone_surrogate: bool,
@@ -210,12 +271,17 @@ impl Scanner<'_> {
     /// The scan of the whole text (`json.loads`, then `_reject_lone_surrogate`
     /// and `_reject_deep_nesting`). Each turn of the loop reads at least one
     /// character or ends the scan, so the loop ends within the text.
-    fn run(mut self) -> Result<PythonType, LoadsRefusal> {
+    fn run(
+        mut self,
+        collect_top_members: bool,
+    ) -> Result<(PythonType, Vec<TopMemberSpan>), LoadsRefusal> {
         if self.chars.first() == Some(&'\u{feff}') {
             return Err(self.decode_error(DecodeMessage::UnexpectedBom, 0));
         }
         let mut stack: Vec<Frame> = Vec::new();
         let mut top: Option<PythonType> = None;
+        let mut top_members: Vec<TopMemberSpan> = Vec::new();
+        let mut pending_top: Option<(Vec<u32>, usize)> = None;
         let mut index = self.skip_whitespace(0);
         let mut read = Read::Value;
         loop {
@@ -224,13 +290,38 @@ impl Scanner<'_> {
                     let (kind, next, then) = self.value(index, &mut stack)?;
                     top = top.or(Some(kind));
                     (index, read) = (next, then);
+                    if collect_top_members && stack.len() == 1 && read == Read::AfterValue {
+                        if let Some((key, start)) = pending_top.take() {
+                            top_members.push(TopMemberSpan {
+                                key,
+                                start,
+                                end: index,
+                            });
+                        }
+                    }
                 }
                 Read::Key => {
-                    index = self.key(index, &mut stack)?;
+                    let capture = collect_top_members && stack.len() == 1;
+                    let (key, next) = self.key(index, &mut stack, capture)?;
+                    if let Some(key) = key {
+                        pending_top = Some((key, next));
+                    }
+                    index = next;
                     read = Read::Value;
                 }
                 Read::AfterValue if stack.is_empty() => break,
-                Read::AfterValue => (index, read) = self.after_value(index, &mut stack)?,
+                Read::AfterValue => {
+                    (index, read) = self.after_value(index, &mut stack)?;
+                    if collect_top_members && stack.len() == 1 && read == Read::AfterValue {
+                        if let Some((key, start)) = pending_top.take() {
+                            top_members.push(TopMemberSpan {
+                                key,
+                                start,
+                                end: index,
+                            });
+                        }
+                    }
+                }
             }
         }
         let end = self.skip_whitespace(index);
@@ -240,7 +331,10 @@ impl Scanner<'_> {
         match (self.lone_surrogate, self.max_depth > MAX_JSON_DEPTH) {
             (true, _) => Err(LoadsRefusal::LoneSurrogate),
             (false, true) => Err(LoadsRefusal::TooDeep),
-            (false, false) => Ok(top.expect("a scan that ends has read the top value")),
+            (false, false) => Ok((
+                top.expect("a scan that ends has read the top value"),
+                top_members,
+            )),
         }
     }
 
@@ -322,12 +416,19 @@ impl Scanner<'_> {
     }
 
     /// Read the key at `index` of the innermost object, then its `:`
-    /// (CPython `_parse_object_unicode`). Returns the index of its value.
-    fn key(&mut self, index: usize, stack: &mut [Frame]) -> Result<usize, LoadsRefusal> {
+    /// (CPython `_parse_object_unicode`). Returns the captured key when
+    /// `capture_key` is set, and the index of its value.
+    fn key(
+        &mut self,
+        index: usize,
+        stack: &mut [Frame],
+        capture_key: bool,
+    ) -> Result<(Option<Vec<u32>>, usize), LoadsRefusal> {
         if self.chars.get(index).copied() != Some('"') {
             return Err(self.decode_error(DecodeMessage::ExpectingPropertyName, index));
         }
         let (key, end) = self.string(index)?;
+        let captured = capture_key.then(|| key.clone());
         match stack.last_mut() {
             Some(Frame::Object {
                 keys,
@@ -339,7 +440,7 @@ impl Scanner<'_> {
         if self.chars.get(colon).copied() != Some(':') {
             return Err(self.decode_error(DecodeMessage::ExpectingColon, colon));
         }
-        Ok(self.skip_whitespace(colon + 1))
+        Ok((captured, self.skip_whitespace(colon + 1)))
     }
 
     /// Read what follows a value inside the innermost container: its close,

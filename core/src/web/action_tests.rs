@@ -70,6 +70,7 @@ fn state_on(url: &str) -> WebState {
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
         due_history: Arc::new(super::due_history::DueHistory::not_sampled()),
+        connected_cache: Arc::default(),
     }
 }
 

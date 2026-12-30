@@ -3363,6 +3363,9 @@ impl<In, T, E> StepCall<In, T, E> {
     pub(crate) fn options(&self) -> &StepCallOptions {
         &self.options
     }
+    pub(crate) fn into_parts(self) -> (&'static str, EncodedInput, StepCallOptions) {
+        (self.task_name, self.encoded_input, self.options)
+    }
 }
 
 impl<In: Serialize, T, E> InlineStepCall<In, T, E> {
@@ -3403,6 +3406,9 @@ impl<In, T, E> InlineStepCall<In, T, E> {
     pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
+    pub(crate) fn into_parts(self) -> (&'static str, EncodedInput, Option<Vec<&'static str>>) {
+        (self.task_name, self.encoded_input, self.candidates)
+    }
 }
 
 impl<In: Serialize, T, E> DatabaseStepCall<In, T, E> {
@@ -3442,6 +3448,9 @@ impl<In, T, E> DatabaseStepCall<In, T, E> {
     }
     pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
+    }
+    pub(crate) fn into_parts(self) -> (&'static str, EncodedInput, Option<Vec<&'static str>>) {
+        (self.task_name, self.encoded_input, self.candidates)
     }
 }
 

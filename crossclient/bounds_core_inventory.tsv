@@ -534,6 +534,7 @@ core/src/core/id_texts/envelope.rs	CHECKSUM_LEN	usize	4	no
 core/src/core/id_texts/envelope.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
 core/src/core/id_texts/envelope.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
 core/src/core/id_texts/envelope.rs	PREFIX_LEN	usize	3	no
+core/src/core/id_texts/envelope.rs	RUN_ID_LEN	usize	16	no
 core/src/core/id_texts/envelope.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
 core/src/core/id_texts/feed_position.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
 core/src/core/id_texts/feed_position.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
