@@ -1191,6 +1191,93 @@ uses = [
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Bounds of the schema install (the core)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "MIGRATION_CHECKSUM_BYTES"
+value = 48
+unit = "bytes"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The length of a SHA-384 digest: the checksum of a migration that the database stores."
+reason_source = "core/src/broker/migrations.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "CHECKSUM_BYTES", expr = "48" },
+]
+
+[[bound]]
+name = "MIGRATION_LOCK_TIMEOUT_MINIMUM"
+value = 1
+unit = "milliseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The shortest `lock_timeout` of a migration transaction: PostgreSQL counts it in whole milliseconds and reads 0 as no limit."
+reason_source = "core/src/broker/migrations.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "LOCK_WAIT_FLOOR", expr = "Duration::from_millis(1)" },
+]
+
+[[bound]]
+name = "MIGRATION_LOCK_TIMEOUT_MAXIMUM"
+value = 2147483647
+unit = "milliseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest `lock_timeout` that PostgreSQL accepts: the setting is a signed 32-bit count of milliseconds."
+reason_source = "core/src/broker/migrations.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "LOCK_WAIT_SERVER_MAXIMUM", expr = "Duration::from_millis(i32::MAX as u64)" },
+]
+
+[[bound]]
+name = "INSTALL_LOCK_POLL"
+value = 25
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The pause between two tries of an installer to take the install lock that another installer holds. A shorter pause starts the waiting installer sooner and sends more statements; the lock alone decides who installs, so the value changes only the delay; chosen, no constraint, change freely."
+reason_source = "the loop of `LockSession::acquire` in core/src/broker/migrations.rs (the value changes only the delay of the loop)"
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_LOCK_POLL", expr = "Duration::from_millis(25)" },
+]
+
+[[bound]]
+name = "INSTALL_LOCK_WAIT"
+value = 300
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The longest wait of an installer for the install lock of another installer. A longer wait lets a slower install of another process end before this one gives up; at the bound this installer changed nothing and fails with `WaitBoundReached`, which the caller may retry; chosen, no constraint, change freely."
+reason_source = "the loop of `LockSession::acquire` in core/src/broker/migrations.rs (the lock is not held at the bound)"
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_LOCK_WAIT", expr = "Duration::from_secs(300)" },
+]
+
+[[bound]]
+name = "INSTALL_MAX_ATTEMPTS"
+value = 5
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The most runs of one install that meets a deadlock or its lock wait. More runs pass through a longer conflict with other transactions; the migration that failed is rolled back before the next run, and after the last run the install returns the failure; chosen, no constraint, change freely."
+reason_source = "the loop of `install_with_baseline_at_version_on` in core/src/broker/migrations.rs (each run reads the state of the schema again)"
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_MAX_ATTEMPTS", expr = "5" },
+]
+
+[[bound]]
+name = "CATALOG_ROW_LIMIT"
+value = 64
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "Limits the migration rows that one read of the schema state takes, newest first. No reason for 64 is written. It is not free tuning: a database with more than 64 applied migrations gives a list without its oldest rows, and `classify_chain` then answers `NotOwnChain`, so a correct database is refused. 0.9.0 ships 1 migration, so the limit is not reachable. The constraint is the number of migrations that a build knows: derive the limit from it, or read one row more and refuse the list that is cut."
+uses = [
+  { language = "core", file = "core/src/broker/migrations.rs", name = "CATALOG_ROW_LIMIT", expr = "64" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
 
