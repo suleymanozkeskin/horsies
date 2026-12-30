@@ -128,54 +128,53 @@ const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
 /// Description stored in [`MIGRATIONS_TABLE`] for the readable baseline install.
 const READABLE_BASELINE_DESCRIPTION: &str = "baseline schema (readable CHECK form)";
 
-/// Declares the default baseline SQL files once so file names and
-/// `(name, text)` pairs cannot diverge.
-macro_rules! baseline_sql_files {
-    ($($file:literal),+ $(,)?) => {
-        /// The file names of the default baseline migration, in apply order.
-        #[cfg(test)]
-        pub(crate) const BASELINE_SQL_FILES: &[&str] = &[$($file),+];
-
-        /// The files of the default baseline migration as
-        /// `(file name, text)` pairs, in apply order.
-        pub const BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
-            $(($file, include_str!(concat!("../../baseline/", $file)))),+
-        ];
-    };
-}
-
-baseline_sql_files!(
+// One constant for each baseline file, as a `(file name, text)` pair: the two lists
+// below name the same texts.
+const BOOKKEEPING_FILE: (&str, &str) = (
     "0000_bookkeeping.sql",
-    "0001_schema.sql",
-    "0002_row_rules.sql",
-    "0003_bookkeeping_helpers.sql",
-    "0004_task_functions.sql",
-    "0005_workflow_functions.sql",
+    include_str!("../../baseline/0000_bookkeeping.sql"),
 );
+const SCHEMA_FILE: (&str, &str) = (
+    "0001_schema.sql",
+    include_str!("../../baseline/0001_schema.sql"),
+);
+const ROW_RULES_FILE: (&str, &str) = (
+    "0002_row_rules.sql",
+    include_str!("../../baseline/0002_row_rules.sql"),
+);
+const BOOKKEEPING_HELPERS_FILE: (&str, &str) = (
+    "0003_bookkeeping_helpers.sql",
+    include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
+);
+const TASK_FUNCTIONS_FILE: (&str, &str) = (
+    "0004_task_functions.sql",
+    include_str!("../../baseline/0004_task_functions.sql"),
+);
+const WORKFLOW_FUNCTIONS_FILE: (&str, &str) = (
+    "0005_workflow_functions.sql",
+    include_str!("../../baseline/0005_workflow_functions.sql"),
+);
+
+/// The files of the default baseline migration as `(file name, text)` pairs, in
+/// apply order. A `static`, because the client libraries read it: a `const` would
+/// store the texts again in each crate that names it.
+pub static BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
+    BOOKKEEPING_FILE,
+    SCHEMA_FILE,
+    ROW_RULES_FILE,
+    BOOKKEEPING_HELPERS_FILE,
+    TASK_FUNCTIONS_FILE,
+    WORKFLOW_FUNCTIONS_FILE,
+];
 
 /// The files of the baseline migration in readable CHECK form (without
 /// `0002_row_rules.sql`), as `(file name, text)` pairs in apply order.
-pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
-    (
-        "0000_bookkeeping.sql",
-        include_str!("../../baseline/0000_bookkeeping.sql"),
-    ),
-    (
-        "0001_schema.sql",
-        include_str!("../../baseline/0001_schema.sql"),
-    ),
-    (
-        "0003_bookkeeping_helpers.sql",
-        include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
-    ),
-    (
-        "0004_task_functions.sql",
-        include_str!("../../baseline/0004_task_functions.sql"),
-    ),
-    (
-        "0005_workflow_functions.sql",
-        include_str!("../../baseline/0005_workflow_functions.sql"),
-    ),
+pub static READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
+    BOOKKEEPING_FILE,
+    SCHEMA_FILE,
+    BOOKKEEPING_HELPERS_FILE,
+    TASK_FUNCTIONS_FILE,
+    WORKFLOW_FUNCTIONS_FILE,
 ];
 
 /// Which CHECK-constraint form of the baseline schema to install.

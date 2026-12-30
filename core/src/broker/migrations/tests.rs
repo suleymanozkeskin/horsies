@@ -108,10 +108,13 @@ fn embedded_baseline_files_match_core_baseline_directory() {
         .collect();
     on_disk.sort();
 
-    let embedded: Vec<&str> = BASELINE_SQL_FILES.to_vec();
+    let embedded: Vec<&str> = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .map(|(name, _text)| *name)
+        .collect();
     assert_eq!(
         on_disk, embedded,
-        "core/baseline/*.sql files must exactly match BASELINE_SQL_FILES"
+        "core/baseline/*.sql files must exactly match BASELINE_SQL_FILE_TEXTS"
     );
 
     let tagged = migration_sql_file_texts();
