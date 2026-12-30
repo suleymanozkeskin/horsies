@@ -157,7 +157,6 @@ def check(stage: Stage, case: Case) -> None:
     stage.stop(installs, first)
 
     before = stage.dump()
-    hold(all(run.encode() in before for run in runs[1::2]), 'the dump holds the three runs')
     worker = stage.worker(refused)
     code = worker.ended(f'the {refused.name} worker')
     hold(code == DEPLOYMENT_PROBLEM and case.code in worker.said(), f'the {refused.name} worker is refused: exit code {code}, {case.code}')
@@ -170,6 +169,7 @@ def check(stage: Stage, case: Case) -> None:
     hold(stage.app(installs, 'read', *runs) == read, f'{installs.name} reads its runs as before')
     hold(all(end.startswith('Completed') for _, _, end in stage.app(installs, 'work')), f'{installs.name} goes on')
     stage.stop(installs, second)
+    hold(stage.dump() != before, 'the dump after that work differs, so the comparison sees work')
 
 
 @contextlib.contextmanager

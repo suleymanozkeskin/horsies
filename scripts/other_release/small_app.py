@@ -46,7 +46,7 @@ async def steps(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.Wo
 @perennial.graph('two_releases_pair', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE, check_inputs=(1,))
 def pair(g: perennial.GraphBuilder, value: int) -> perennial.GraphEnd[int]:
     first = g.task('first', double, value)
-    second = g.task('second', double, first.output)
+    second = g.task('second', double, value, waits_for=perennial.AllOf(first))
     return g.end(output=second, completes_when=perennial.AllOf(second))
 
 
@@ -66,7 +66,7 @@ def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name != 'app':
         raise AttributeError(name)
     seats = perennial.SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=5))
-    return create_app(perennial.Worker('two-releases', shared_async=seats))
+    return create_app(perennial.Worker('two-releases', shared_async=seats, workflows=perennial.WorkflowPolicy(wake_up_crash_limit=3)))
 
 
 def _run_of(kind: str, text: str) -> Any:
@@ -85,7 +85,7 @@ async def _work(app: perennial.AsyncPerennial) -> list[list[str]]:
     ):
         match answer:
             case perennial.Sent(run=run) | perennial.Started(run=run):
-                ended.append([kind, str(run.id), repr(await app.wait(run, max_wait=END_BOUND))])
+                ended.append([kind, run.id.to_text(), repr(await app.wait(run, max_wait=END_BOUND))])
             case other:
                 raise SystemExit(f'{kind}: {other!r}')
     return ended
