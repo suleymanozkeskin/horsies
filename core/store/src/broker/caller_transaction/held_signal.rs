@@ -16,6 +16,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::ClusterValueLimit;
 use std::collections::BTreeSet;
 
 use uuid::Uuid;
@@ -177,13 +178,12 @@ pub(crate) async fn read_clock_and_limit<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
 ) -> Result<(CallClock, usize), SignalCallerError> {
     let clock = run.read_clock().await?;
-    let Some(limit) = clock.stored_value_limit else {
-        return Err(HeldSignalCallError::ClusterSettingsNotRegistered.into());
-    };
-    let limit_bytes = usize::try_from(limit)
-        .unwrap_or(STORED_VALUE_MAXIMUM)
-        .min(STORED_VALUE_MAXIMUM);
-    Ok((clock.now, limit_bytes))
+    match clock.stored_value_limit {
+        ClusterValueLimit::Registered { bytes } => Ok((clock.now, bytes)),
+        ClusterValueLimit::NoSettingsRow => {
+            Err(HeldSignalCallError::ClusterSettingsNotRegistered.into())
+        }
+    }
 }
 
 /// The period range that covers the call id in the receiving run's class,

@@ -19,6 +19,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::{cluster_value_limit_of, value_limit_columns, ClusterValueLimit};
 use uuid::Uuid;
 
 use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
@@ -34,20 +35,21 @@ use perennial_core_db::db::TypedStatement;
 /// statement gives one row in every state of the database.
 static READ_CALLER_CLOCK: TypedStatement = TypedStatement::new(
     "caller_read_clock",
-    "SELECT \
+    concat!("SELECT \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS called_at, \
-         cs.stored_value_limit, \
+         ", value_limit_columns!("cs"), ", \
          i.installation_id \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN perennial.perennial_cluster_settings cs ON true \
-     LEFT JOIN perennial.perennial_installation i ON true",
+     LEFT JOIN perennial.perennial_installation i ON true"),
     &[],
 );
 
 static CLOCK_COLUMNS: &[CallerColumn] = &[
     column("db_now", CallerType::Timestamptz),
     column("called_at", CallerType::Timestamptz),
+    column("stored_value_limit_kind", CallerType::Int2),
     column("stored_value_limit", CallerType::Int8),
     column("installation_id", CallerType::Uuid),
 ];
@@ -57,9 +59,7 @@ static CLOCK_COLUMNS: &[CallerColumn] = &[
 pub(crate) struct CallerClock {
     /// The clock of the database at the call.
     pub now: CallClock,
-    /// The registered limit of a stored value in bytes; none when the cluster
-    /// settings are not registered.
-    pub stored_value_limit: Option<i64>,
+    pub stored_value_limit: ClusterValueLimit,
 }
 
 impl<T: CallerTransaction> CallerRun<'_, T> {
@@ -88,7 +88,12 @@ impl<T: CallerTransaction> CallerRun<'_, T> {
                 transaction_start: read(&row, &statement, "db_now")?,
                 called_at: read(&row, &statement, "called_at")?,
             },
-            stored_value_limit: read_opt(&row, &statement, "stored_value_limit")?,
+            stored_value_limit: cluster_value_limit_of(
+                READ_CALLER_CLOCK.name(),
+                read_opt(&row, &statement, "stored_value_limit_kind")?,
+                read_opt(&row, &statement, "stored_value_limit")?,
+            )
+            .map_err(BrokerError::from)?,
         })
     }
 }

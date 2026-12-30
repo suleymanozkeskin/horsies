@@ -25,6 +25,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::within_value_limit;
 use super::{
     send_failure, CallFacts, Doorbells, ItemTimes, OneStatementRequest, StatementRows,
     CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
@@ -77,7 +78,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          WHERE t.options_id = coalesce($21::integer, t.options_id) \
              AND q.priority = coalesce($22::smallint, q.priority) \
              AND t.retention_class_id = coalesce($23::smallint, t.retention_class_id) \
-             AND $26::bigint <= s.stored_value_limit \
+             AND ", within_value_limit!("$26::bigint", "s"), " \
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
              AND held.at IS NOT NULL \
              AND ($24::timestamptz IS NULL \

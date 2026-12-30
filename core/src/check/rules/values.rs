@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_model::check_words::DeclaredStoredValueLimit;
 use super::found::Found;
 use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
 use perennial_core_model::check_words::declared::{
@@ -105,9 +106,11 @@ pub(crate) fn time_zone_problems(defs: &DeclaredDefinitions, found: &mut Found) 
 /// A limit outside its bound is `VALUE_OUT_OF_BOUND`, and no size is judged by
 /// it. Pure.
 pub(super) fn usable_stored_value_limit(defs: &DeclaredDefinitions) -> Option<usize> {
-    defs.cluster_settings
-        .stored_value_limit
-        .whole()
+    let declared = match &defs.cluster_settings.stored_value_limit {
+        DeclaredStoredValueLimit::AtMostBytes(bytes) => bytes.whole(),
+        DeclaredStoredValueLimit::LargestStorable => Some(STORED_VALUE_MAXIMUM as i64),
+    };
+    declared
         .filter(|limit| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as i64).contains(limit))
         .and_then(|limit| usize::try_from(limit).ok())
 }
@@ -120,13 +123,12 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
     let cap = usable_stored_value_limit(defs);
     for schedule in defs.code_schedules.listed() {
         let size = schedule.input.len();
-        if cap.is_some_and(|cap| size > cap) {
+        if let Some(cap) = cap.filter(|cap| size > *cap) {
             found.add(
                 CheckProblemCode::ScheduleInputTooLarge,
                 &format!("schedule {}", schedule.name),
                 &format!(
-                    "the input has {size} bytes; the cluster stored value limit is {}",
-                    defs.cluster_settings.stored_value_limit
+                    "the input has {size} bytes; the cluster stored value limit is {cap}"
                 ),
                 schedule.site.location(),
             );

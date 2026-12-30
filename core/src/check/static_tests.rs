@@ -195,7 +195,7 @@ pub(crate) fn clean_definitions() -> AppDefinitions {
         ],
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 1_048_576,
+            stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(1_048_576),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 7,

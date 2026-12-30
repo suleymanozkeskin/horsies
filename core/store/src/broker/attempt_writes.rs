@@ -8,6 +8,7 @@
 //! delegate to [`crate::broker::output_chunks`] and
 //! [`crate::broker::published_values`].
 
+use crate::broker::cluster_value_limit::{cluster_value_limit, value_limit_columns, ClusterValueLimit};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -169,10 +170,9 @@ static CHECKOUT_TAG: TypedStatement =
 
 static RESOLVE_PUBLISHED_VALUE_SLOT: TypedStatement = TypedStatement::new(
     "attempt_writes_resolve_published_value_slot",
-    "SELECT vn.value_name_id AS value_name_id, \
-            (SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1) \
-                AS stored_value_limit \
+    concat!("SELECT vn.value_name_id AS value_name_id, ", value_limit_columns!("cs"), " \
      FROM perennial.perennial_task_runs tr \
+     LEFT JOIN perennial.perennial_cluster_settings cs ON true \
      LEFT JOIN perennial.perennial_value_names vn \
             ON vn.owner_kind = 1 \
            AND vn.workflow_id IS NULL \
@@ -212,16 +212,16 @@ pub async fn resolve_published_value_slot(
         return Ok(PublishedValueSlot::RunMissing);
     };
     let value_name_id: Option<i32> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "value_name_id")?;
-    let limit: Option<i64> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "stored_value_limit")?;
-    let Some(limit) = limit else {
-        return Err(ContractBreach::row_missing(
-            format!("the cluster of task run {task_run_id}"),
-            "perennial_cluster_settings",
-        )
-        .into());
+    let stored_value_limit = match cluster_value_limit(&row, &RESOLVE_PUBLISHED_VALUE_SLOT)? {
+        ClusterValueLimit::Registered { bytes } => bytes,
+        ClusterValueLimit::NoSettingsRow => {
+            return Err(ContractBreach::row_missing(
+                format!("the cluster of task run {task_run_id}"),
+                "perennial_cluster_settings",
+            )
+            .into())
+        }
     };
-    let stored_value_limit = usize::try_from(limit)
-        .map_err(|_| ContractBreach::outside_its_set("the cluster", "stored value limit", limit))?;
     Ok(match value_name_id {
         Some(value_name_id) => PublishedValueSlot::Declared {
             value_name_id,

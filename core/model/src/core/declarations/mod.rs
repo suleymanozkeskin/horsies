@@ -17,7 +17,7 @@ mod workflow;
 
 pub use app::{AppCodec, AppDefinitions};
 pub use cluster::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, BATCHES_AT_ONCE_MAXIMUM,
+    ClusterCapDeclaration, ClusterSettingsDeclaration, StoredValueLimitDeclaration, BATCHES_AT_ONCE_MAXIMUM,
     MAX_CLUSTER_WINDOW_DAYS, STORED_VALUE_MIN_BYTES,
 };
 pub(crate) use deadline::stored_length_micros;

@@ -49,7 +49,9 @@ use crate::broker::core_rows::{column, query_in, query_leaf_in, query_on, read_o
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
@@ -136,7 +138,11 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
 /// The stored value limit that the last worker start registered.
 static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
     "terminalization_read_registered_limit",
-    "SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1",
+    concat!(
+        "SELECT ",
+        value_limit_columns!("cs"),
+        " FROM perennial.perennial_cluster_settings cs LIMIT 1"
+    ),
     &[],
 );
 
@@ -1193,10 +1199,11 @@ fn prepared_under_registered_limit<'item>(
     let Some(row) = rows.first() else {
         return Ok(prepared);
     };
-    let stored: i64 =
-        column(row, &READ_REGISTERED_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
-    let registered = stored_value_limit_bytes(READ_REGISTERED_LIMIT.name(), stored)
-        .map_err(BrokerError::from)?;
+    let registered =
+        match cluster_value_limit(row, &READ_REGISTERED_LIMIT).map_err(BrokerError::from)? {
+            ClusterValueLimit::Registered { bytes } => bytes,
+            ClusterValueLimit::NoSettingsRow => return Ok(prepared),
+        };
     if registered <= options.effective_stored_value_limit() {
         return Ok(prepared);
     }

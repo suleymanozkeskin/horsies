@@ -422,7 +422,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             },
         ]),
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 2_097_152,
+            stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(2_097_152),
             cluster_cap: Some(cap_of(50, Some(8))),
             worker_snapshot_days: 14,
             incident_record_days: 21,

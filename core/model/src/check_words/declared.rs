@@ -822,11 +822,19 @@ pub enum DeclaredClusterCap {
     },
 }
 
+/// The size limit of one stored value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredStoredValueLimit {
+    /// At most this many bytes (`STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM`).
+    AtMostBytes(DeclaredNumber),
+    /// The largest value that storage can carry.
+    LargestStorable,
+}
+
 /// The settings of the whole cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredClusterSettings {
-    /// The most bytes of one stored value.
-    pub stored_value_limit: DeclaredNumber,
+    pub stored_value_limit: DeclaredStoredValueLimit,
     pub cluster_cap: DeclaredClusterCap,
     /// 1 to `MAX_CLUSTER_WINDOW_DAYS`.
     pub worker_snapshot_days: DeclaredNumber,
@@ -905,7 +913,7 @@ impl DeclaredDefinitions {
 mod widened_for_tests {
     use super::*;
     use crate::core::declarations::{
-        AppDefinitions, ClusterCapDeclaration, RetentionKind, ScheduleTargetSpec, TaskPlacement,
+        AppDefinitions, ClusterCapDeclaration, StoredValueLimitDeclaration, RetentionKind, ScheduleTargetSpec, TaskPlacement,
         WorkflowVersionBody,
     };
 
@@ -1212,7 +1220,14 @@ mod widened_for_tests {
             None => (None, None),
         };
         DeclaredClusterSettings {
-            stored_value_limit: cluster.stored_value_limit.into(),
+            stored_value_limit: match cluster.stored_value_limit {
+                StoredValueLimitDeclaration::AtMostBytes(bytes) => {
+                    DeclaredStoredValueLimit::AtMostBytes(bytes.into())
+                }
+                StoredValueLimitDeclaration::LargestStorable => {
+                    DeclaredStoredValueLimit::LargestStorable
+                }
+            },
             cluster_cap: cap_of(cap_limit, cap_stripes),
             worker_snapshot_days: cluster.worker_snapshot_days.into(),
             incident_record_days: cluster.incident_record_days.into(),

@@ -41,7 +41,7 @@ use perennial_core_store::history::rerun::CallerTransaction;
 /// refuses a limit outside the bound of its type, so such a limit here is a
 /// defect.
 fn stored_value_limit_of(settings: &CheckedSettings) -> StoredValueLimitBytes {
-    let bytes = settings.definitions().cluster_settings.stored_value_limit;
+    let bytes = settings.definitions().cluster_settings.stored_value_limit.bytes();
     match u64::try_from(bytes).map(StoredValueLimitBytes::new) {
         Ok(Some(limit)) => limit,
         Ok(None) | Err(_) => raise_defect(

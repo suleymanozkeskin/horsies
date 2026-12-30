@@ -251,7 +251,7 @@ async fn start_fixture() -> StartFixture {
         }],
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
+            stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8_388_608),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,

@@ -39,6 +39,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::within_value_limit;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -116,7 +117,7 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
                  WHEN 3 THEN t.due_at + $9::bigint * interval '1 microsecond' \
              END AS deadline \
          ) e \
-         WHERE $24::bigint <= s.stored_value_limit \
+         WHERE ", within_value_limit!("$24::bigint", "s"), " \
              AND wv.retention_class_id = coalesce($26::smallint, wv.retention_class_id) \
              AND (e.deadline IS NULL OR e.deadline > t.due_at) \
              AND held.at IS NOT NULL \
