@@ -26,31 +26,38 @@ ProfileName = Literal['fast', 'default-bounds']
 DEFAULT_DB_URL: Final = (
     'postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_default'
 )
-# Mirror core/worker/src/worker/liveness.rs, ride_through.rs, core/db/src/db/listener.rs, and url.rs.
-# Guarded against drift by core::worker::liveness::ride_through::tests::
-# tier1_fault_harness_profiles_match_core_bounds.
+# The regain model of the 0.8 worker: it probed a session lock and took the lock again after a loss. The worker of today has no
+# such model: it beats, and it stops itself after a silence (core/model/src/core/worker_liveness.rs). The harness keeps the numbers
+# as the time that it allows. "No source" below means: the core has no such number now.
+# No source.
 LIVENESS_PROBE_INTERVAL_MS: Final = 5_000
+# No source.
 SESSION_CONNECTS_PER_REGAIN: Final = 2
+# core/db/src/db/url.rs DEFAULT_CONNECT_TIMEOUT.
 DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
+# core/db/src/db/session_lock.rs SESSION_LOCK_RECONNECT_LIMIT.
 SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
+# core/db/src/db/session_lock.rs SESSION_LOCK_STATEMENT_BOUND.
 SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
+# No source. The margin of today is DEFAULT_LIVENESS_MARGIN_MICROS of core/model/src/core/defaults.rs, 30 s.
 OWNER_GONE_MARGIN_MS: Final = 15_000
-# End-send schedule mirroring core/worker/src/worker/end_write_span.rs (`wait_after`) and the
-# phase-2 retry delay mirroring core/worker/src/worker/execution.rs (`phase_retry_delay`).
-# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+# The waits between two sends of one end: END_RESEND_FIRST_WAIT and END_RESEND_LONGEST_WAIT of
+# core/durable/src/durable/inline_step.rs, in `wait_after` of core/worker/src/worker/end_write_span.rs.
+# Pinned against the core in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 END_SEND_FIRST_WAIT_MS: Final = 500
 END_SEND_LONGEST_WAIT_MS: Final = LIVENESS_PROBE_INTERVAL_MS
+# No source: the worker of today has no second phase after an end with a retry of its own.
 PHASE2_RETRY_BASE_DELAY_S: Final = 0.5
 PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
-# Claim-pass retry schedule mirroring core/model/src/core/config/resilience.rs (`Default` of
-# `WorkerResilienceConfig`) and core/worker/src/worker/backoff.rs (`RetryBackoff`: the delay of attempt n is
-# min(max, initial * 2^(n-1)) with jitter up to the factor below). The fault app keeps these defaults.
-# Pinned against core/src in faults/tier1/tests_unit/test_claim_link.py.
+# START_RETRY_FIRST_WAIT, START_RETRY_LONGEST_WAIT and 1 + START_RETRY_JITTER_SHARE of core/worker/src/worker/backoff.rs: the
+# delay of attempt n is min(longest, first * 2^(n-1)) with jitter up to the factor.
+# Pinned against the core in faults/tier1/tests_unit/test_claim_link.py.
 CLAIM_RETRY_INITIAL_MS: Final = 500
 CLAIM_RETRY_MAX_MS: Final = 30_000
 CLAIM_RETRY_JITTER_MAX_FACTOR: Final = 1.25
-# Worker stop bounds mirroring core/worker/src/worker/stop_bounds.rs and its referenced modules.
-# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+# The parts of the time that the harness allows a worker for its stop. The core has no such sum any more. Each part names its
+# source, and faults/tier1/tests_unit/test_rubric_and_invariants.py compares the ones that have a source with the core.
+# core/db/src/db/statement.rs CANCEL_REQUEST_BOUND and CANCEL_GRACE.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
 CANCEL_GRACE_MS: Final = 5_000
 WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
@@ -59,16 +66,19 @@ WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
 # makes this time longer when it is longer itself.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CALLER_WORK_BOUND_MS: Final = 30_000
-# Child finalizing marker bounds mirroring core/store/src/broker/child_writes.rs.
-# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+# core/db/src/db/deadline.rs FINALIZING_MARKER_BOUND. No code of the core writes such a marker now, so the number is only a time
+# that the harness allows. Pinned in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FINALIZING_MARKER_BOUND_MS: Final = 10_000
 FINALIZING_MARKER_END_MS: Final = FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
 FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
+# No source. CHILD_KILL_WAIT of core/model/src/core/worker_liveness.rs is 5 s today (the next constant).
 CHILD_KILL_WAIT_MS: Final = 30_000
 # Mirrors core/model/src/core/defaults.rs CHILD_KILL_WAIT_MICROS (the worker liveness killing bound).
 LIVENESS_CHILD_KILL_WAIT_MS: Final = 5_000
+# core/worker/src/worker/executor/supervisor/channel.rs CHILD_STOP_TIMEOUT.
 CHILD_STOP_TIMEOUT_MS: Final = 10_000
-# Child crash detection bounds mirroring core/worker/src/worker/executor/supervisor/{exit_watch,channel}.rs.
+# Child crash detection bounds mirroring core/worker/src/worker/executor/supervisor/exit_watch.rs
+# (POLLED_EXIT_INTERVAL) and channel.rs (CHANNEL_LOST_GRACE, DRAIN_DEADLINE).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CHILD_POLLED_EXIT_INTERVAL_MS: Final = 50
 CHILD_CHANNEL_LOST_GRACE_MS: Final = 200
@@ -76,8 +86,12 @@ CHILD_DRAIN_DEADLINE_MS: Final = 5_000
 CHILD_CRASH_DETECT_BOUND_MS: Final = (
     CHILD_POLLED_EXIT_INTERVAL_MS + CHILD_CHANNEL_LOST_GRACE_MS + CHILD_DRAIN_DEADLINE_MS
 )
+# The rule of POOL_STOP_AFTER_DRAIN_DEADLINE in core/worker/src/worker/executor/slots/pool.rs, with the kill wait above: 60 s here
+# and 10 s in the core.
 POOL_STOP_AFTER_DRAIN_DEADLINE_MS: Final = CHILD_KILL_WAIT_MS * 2
+# core/worker/src/worker/finalize_batch.rs FINALIZE_BATCH_CLOSE_TIMEOUT.
 FINALIZE_BATCH_CLOSE_TIMEOUT_MS: Final = WORST_END_AFTER_DEADLINE_MS
+# core/worker/src/worker/executor/handler_child/mod.rs HANDLER_STOP_FLUSH and STOP_KILL_WAITS.
 HANDLER_STOP_FLUSH_MS: Final = 2_000
 HANDLER_STOP_KILL_WAITS: Final = 2
 HANDLER_STOP_BOUND_MS: Final = (
@@ -85,6 +99,7 @@ HANDLER_STOP_BOUND_MS: Final = (
     + CHILD_STOP_TIMEOUT_MS
     + CHILD_KILL_WAIT_MS * HANDLER_STOP_KILL_WAITS
 )
+# No source for the two. DEFAULT_WATCH_INTERVAL of core/worker/src/worker/liveness.rs is 100 ms today.
 BEAT_WATCH_INTERVAL_MS: Final = 250
 LIVENESS_WATCH_INTERVAL_MS: Final = 250
 STOP_STEPS_AFTER_BATCHER_CLOSE_MS: Final = (
@@ -93,11 +108,15 @@ STOP_STEPS_AFTER_BATCHER_CLOSE_MS: Final = (
     + LIVENESS_WATCH_INTERVAL_MS
     + SESSION_LOCK_STATEMENT_BOUND_MS
 )
+# No source. SPAWNER_STOP_BOUND of core/worker/src/worker/from_manifest/boot.rs is 10 s today.
 SPAWNER_STOP_WAIT_MS: Final = CHILD_KILL_WAIT_MS
+# No source for the three: the batches of the claim pass and of the recovery of the 0.8 worker.
 MAX_SETTLED_CLAIMS: Final = 1_000
 MAX_RELEASED_CLAIMS: Final = 1_000
 RECOVERY_BATCH_LIMIT: Final = 10_000
+# core/worker/src/worker/liveness.rs SELF_STOPPED_BY_LIVENESS_EXIT_CODE.
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 5
+# core/worker/src/worker/executor/protocol/exit_codes.rs RUN_LEASE_ENDED_EXIT_CODE.
 RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
@@ -146,7 +165,7 @@ def end_send_wait_s(failed_sends: int) -> float:
 def phase2_retry_delay_s(attempt: int) -> float:
     """Delay in seconds before phase-2 retry ``attempt`` (first is 1). Pure.
 
-    Mirrors ``phase_retry_delay`` in ``core/worker/src/worker/execution.rs``.
+    A schedule of the harness: the core has no second phase with a retry of its own now.
     """
     if attempt < 1:
         raise ValueError(f'attempt must be >= 1, got {attempt}')
@@ -309,7 +328,7 @@ class ProfileTiming:
 
     @property
     def regain_overhead_ms(self) -> int:
-        """Single-host regain overhead ``O`` in ms (``core/worker/src/worker/liveness/ride_through.rs``)."""
+        """Single-host regain overhead ``O`` in ms: the model of the 0.8 worker, with no source in the core now."""
         return (
             LIVENESS_PROBE_INTERVAL_MS
             + SESSION_CONNECTS_PER_REGAIN * self.effective_connect_timeout_ms
@@ -354,7 +373,7 @@ class ProfileTiming:
 
     @property
     def outcome_write_drain_ms(self) -> int:
-        """``OutcomeWriteDrain::of_end_writes`` in ms (``core/worker/src/worker/stop_bounds.rs``)."""
+        """The time that the harness allows for the last end writes, in ms. The core has no such sum now."""
         return (
             max(self.held_span_ms, self.runner_heartbeat_interval_ms)
             + WORST_END_AFTER_DEADLINE_MS
@@ -362,11 +381,11 @@ class ProfileTiming:
 
     @property
     def outcome_write_drain_s(self) -> float:
-        """``OutcomeWriteDrain::of_end_writes`` in seconds."""
+        """The time that the harness allows for the last end writes, in seconds."""
         return self.outcome_write_drain_ms / 1000.0
 
     def lock_release_bound_ms(self, *, claim_budget: int | None = None) -> int:
-        """``StopBounds::lock_release`` in ms (``core/worker/src/worker/stop_bounds.rs``)."""
+        """The time that the harness allows a stopping worker to its last write, in ms. The core has no such sum now."""
         budget = WORKER_TOTAL_SEATS if claim_budget is None else claim_budget
         if budget < 1:
             raise ValueError(f'claim_budget must be >= 1, got {budget}')
@@ -391,12 +410,12 @@ class ProfileTiming:
         )
 
     def worker_stop_bound_ms(self, *, claim_budget: int | None = None) -> int:
-        """``StopBounds::worker_stop`` in ms (``core/worker/src/worker/stop_bounds.rs``)."""
+        """The time that the harness allows a worker for its whole stop, in ms. The core has no such sum now."""
         return self.lock_release_bound_ms(claim_budget=claim_budget) + SPAWNER_STOP_WAIT_MS
 
     @property
     def worker_stop_bound_s(self) -> float:
-        """``StopBounds::worker_stop`` for the ``fault-worker`` profile in seconds."""
+        """The time that the harness allows ``fault-worker`` for its whole stop, in seconds."""
         return self.worker_stop_bound_ms() / 1000.0
 
     @property

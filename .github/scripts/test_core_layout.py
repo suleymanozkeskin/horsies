@@ -302,7 +302,6 @@ def _pattern(glob: str) -> re.Pattern[str]:
 
 # By file: every path that the file names and that is not there has this reason.
 _SAMPLES = 'The paths are samples of a test or of a text about the form.'
-_REMOVED = 'A comment names the file that a number of the harness came from. The core has no such file any more.'
 FILES_WITH_A_REASON = {
     '.github/scripts/test_core_layout.py': _SAMPLES,
     '.github/scripts/test_group_verify.py': _SAMPLES,
@@ -312,14 +311,6 @@ FILES_WITH_A_REASON = {
     'clients/typescript/tests/lint/stub-guard.test.ts': _SAMPLES,
     'faults/tests_unit/test_evidence.py': _SAMPLES,
     'faults/tests_unit/test_fault_runner.py': _SAMPLES,
-    'faults/tier1/app/config.py': _REMOVED,
-    'faults/tier1/harness/l36_helpers.py': _REMOVED,
-    'faults/tier1/harness/report.py': _REMOVED,
-    'faults/tier1/tests/test_l01_db_outage_at_finalize.py': _REMOVED,
-    'faults/tier1/tests/test_l15_web_under_db_failure.py': _REMOVED,
-    'faults/tier1/tests/test_l36_finalize_and_phase2_reply_reset.py': _REMOVED,
-    'faults/tier1/tests_unit/test_rubric_and_invariants.py': _REMOVED,
-    'faults/tier2/harness/verdicts.py': _REMOVED,
     'scripts/move_core_module.py': _SAMPLES,
     'tools/row-rules/generate.py': 'The head of 0002_row_rules.sql. A change of that text changes the checksum of the baseline.',
 }
