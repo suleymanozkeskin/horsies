@@ -84,7 +84,6 @@ use super::failure::{
 use super::feed_tap::FeedTap;
 use super::idle_transaction::{
     session_idle_bound_sql, session_statement_limit_sql, IdleBoundAtBegin, ServerIdleLimit,
-    READ_SHARED_SERVER_SQL,
 };
 use super::install_lock::InstallLockHeld;
 use super::leaf_statements::{
@@ -96,6 +95,7 @@ use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::read_ahead::{AheadRead, PreparedForm};
 use super::retention_class_cache::RetentionClassCache;
 use super::send_defaults_cache::SendDefaultsCache;
+use super::session_settings::{CoreSettings, READ_SHARED_SERVER_SQL};
 use super::statement::{
     begin_and_query_rows_leaf, execute_count, execute_count_unnamed, prepared_form, prepared_text,
     query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_together, query_rows_unnamed,
@@ -624,7 +624,19 @@ pub enum SessionSetup {
     /// `RESET ALL` the same script gives them back.
     Ran(Arc<str>),
     /// PgBouncer transaction mode: the server session is shared, so nothing was set.
-    SharedSession,
+    /// It has the settings that the pooler and the server gave it.
+    SharedSession(CoreSettings),
+}
+
+impl SessionSetup {
+    /// Whether the session has the settings of the core. A session of its own has them: the
+    /// connection does not open when they cannot be set. Pure.
+    pub fn core_settings(&self) -> CoreSettings {
+        match self {
+            Self::Ran(_) => CoreSettings::Present,
+            Self::SharedSession(settings) => settings.clone(),
+        }
+    }
 }
 
 /// What a checkout does with a pooled connection before it hands it out.
@@ -817,12 +829,12 @@ async fn set_up_session(
             }
             StatementProtocol::UnnamedOnly => read_shared_server(client)
                 .await
-                .map(|(limit, server)| SessionStart {
+                .map(|(limit, server, settings)| SessionStart {
                     idle_bound_at_begin: IdleBoundAtBegin::SetForEachTransaction(limit),
-                    session_setup: SessionSetup::SharedSession,
+                    session_setup: SessionSetup::SharedSession(settings),
                     server,
                 })
-                .map_err(|error| (READ_SHARED_SERVER_SQL, error)),
+                .map_err(|error| (READ_SHARED_SERVER_SQL.as_str(), error)),
         }
     };
     let cause = match tokio::time::timeout(bound, setup).await {
@@ -836,16 +848,20 @@ async fn set_up_session(
     })
 }
 
-/// The bound of an idle transaction that the server gives, and the start of that server,
-/// in one unnamed statement.
+/// The bound of an idle transaction that the server gives, the start of that server, and
+/// whether the server session has the settings of the core, in one unnamed statement.
 async fn read_shared_server(
     client: &ClientWrapper,
-) -> Result<(ServerIdleLimit, ServerSeen), tokio_postgres::Error> {
-    let rows = client.query_typed(READ_SHARED_SERVER_SQL, &[]).await?;
-    let row = rows.first().expect("a SELECT with no FROM gives one row");
+) -> Result<(ServerIdleLimit, ServerSeen, CoreSettings), tokio_postgres::Error> {
+    let rows = client.query_typed(&READ_SHARED_SERVER_SQL, &[]).await?;
+    let row = rows.first().expect("an aggregate with no GROUP BY gives one row");
     Ok((
         ServerIdleLimit::of_millis(row.try_get("millis")?),
         ServerSeen::of_read(row.try_get("server_start")?),
+        CoreSettings::of_read(
+            row.try_get("setting_values")?,
+            row.try_get("setting_sources")?,
+        ),
     ))
 }
 

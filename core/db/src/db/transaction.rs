@@ -1169,7 +1169,7 @@ impl Transaction<'_> {
     pub async fn rollback_after_sql_of_the_user(self, deadline: WorkDeadline) -> RollbackOutcome {
         let locks = match self.session_setup() {
             SessionSetup::Ran(_) => SessionLocks::Released,
-            SessionSetup::SharedSession => SessionLocks::Kept,
+            SessionSetup::SharedSession(_) => SessionLocks::Kept,
         };
         self.rollback_with(locks, deadline).await
     }

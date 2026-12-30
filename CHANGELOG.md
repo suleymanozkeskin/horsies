@@ -12,6 +12,11 @@ and there is no migration contract between pre-1.0 versions.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
+- **`perennial check --live` reports `POOLED_SESSION_LACKS_PLANNER_SETTINGS`**, a
+  finding, when the sessions of a transaction pooler lack a planner setting that
+  Perennial sets on a direct connection. A claim can then be slower. The finding
+  gives the `connect_query` for the entry in `pgbouncer.ini`, and a worker logs it
+  at its start.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or

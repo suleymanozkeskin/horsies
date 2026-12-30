@@ -1,6 +1,7 @@
 //! The checks of the live check that read the settings of the server of the
 //! Perennial database: synchronous replication, the default isolation level, the
-//! idle transaction timeout and the compression of the stored values.
+//! idle transaction timeout, the planner settings behind a transaction pooler and the
+//! compression of the stored values.
 
 #![deny(
     clippy::too_many_lines,
@@ -12,7 +13,7 @@
 )]
 
 use super::{LiveFinding, SynchronousReplicationGap};
-use perennial_core_db::db::CorePool;
+use perennial_core_db::db::{CorePool, CoreSettings};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
@@ -67,6 +68,16 @@ fn statement_limit_finding(limit: StatementLimit) -> Option<LiveFinding> {
     }
 }
 
+/// The finding of a pooled session without the planner settings of the core. Pure.
+fn planner_settings_finding(settings: &CoreSettings) -> Option<LiveFinding> {
+    match settings.lacking_for_the_planner() {
+        [] => None,
+        lacking => Some(LiveFinding::PooledSessionLacksPlannerSettings {
+            lacking: lacking.to_vec(),
+        }),
+    }
+}
+
 impl From<IdleTimeoutFinding> for LiveFinding {
     fn from(finding: IdleTimeoutFinding) -> Self {
         match finding {
@@ -84,7 +95,7 @@ impl From<IdleTimeoutFinding> for LiveFinding {
 
 /// The findings that `settings` give, in the order: synchronous replication,
 /// default isolation level, idle timeout off, idle timeout not below the wake-up time limit,
-/// statement timeout off. Pure.
+/// statement timeout off, planner settings of a pooled session. Pure.
 pub(super) fn findings_of_settings(
     settings: &ServerSettings,
     wake_up_time_limit: WakeUpTimeLimit,
@@ -98,6 +109,7 @@ pub(super) fn findings_of_settings(
         IdleTimeoutFinding::of(settings.idle_timeout, wake_up_time_limit).map(LiveFinding::from),
     );
     findings.extend(statement_limit_finding(settings.statement_limit));
+    findings.extend(planner_settings_finding(&settings.core_settings));
     findings
 }
 
