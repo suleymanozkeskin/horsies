@@ -56,7 +56,9 @@
 //!   when its guard drops.
 
 use std::fmt;
+use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -744,8 +746,11 @@ impl Manager for CoreManager {
 
     async fn create(&self) -> Result<CoreConnection, ConnectError> {
         let _opening = self.places.opening();
-        // On the heap: each checkout holds this future, and few of them open a connection.
-        Box::pin(self.open()).await
+        // On the heap: each checkout holds this future, and few of them open a connection. Without
+        // its type: the future of a worker nests this one, and so does the program of a user.
+        let open: Pin<Box<dyn Future<Output = Result<CoreConnection, ConnectError>> + Send + '_>> =
+            Box::pin(self.open());
+        open.await
     }
 
     async fn recycle(
