@@ -864,8 +864,10 @@ pub enum StatementProtocol {
 pub enum Stage {
     /// The prepare round trip; the statement did not run.
     Prepare,
-    /// The run of the statement.
+    /// The run of the statement, whose text goes with it.
     Run,
+    /// The run of a prepared statement by the name that its connection gave it.
+    RunByName,
 }
 
 /// A driver error and the step it came from.
@@ -912,7 +914,7 @@ pub(crate) async fn query_rows(
             client
                 .query_raw(&prepared, statement.metered_iter(sent))
                 .await
-                .map_err(at(Stage::Run))?
+                .map_err(at(Stage::RunByName))?
         }
     };
     read_rows(rows, sql, read)
@@ -1022,7 +1024,7 @@ async fn run_prepared(
     let rows = client
         .query_raw(prepared, statement.metered_iter(sent))
         .await
-        .map_err(at(Stage::Run))?;
+        .map_err(at(Stage::RunByName))?;
     read_rows(rows, statement.statement().sql(), read)
         .await
         .map(|answer| answer.rows)
@@ -1085,7 +1087,7 @@ async fn run_together_read(
             metered_iter(read.values.iter().copied(), read.sent),
         )
         .await
-        .map_err(at(Stage::Run))?;
+        .map_err(at(Stage::RunByName))?;
     read_rows(rows, read.sql, read.read)
         .await
         .map_err(at(Stage::Run))
@@ -1203,7 +1205,7 @@ pub(crate) async fn query_rows_leaf(
     let rows = client
         .query_raw(&statement, metered_iter(values.iter().copied(), sent))
         .await
-        .map_err(at(Stage::Run))?;
+        .map_err(at(Stage::RunByName))?;
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
 }
 
@@ -1234,7 +1236,7 @@ pub(crate) async fn begin_and_query_rows_leaf(
         let rows = client
             .query_raw(prepared, metered_iter(values.iter().copied(), sent))
             .await
-            .map_err(at(Stage::Run))?;
+            .map_err(at(Stage::RunByName))?;
         read_rows(rows, sql, read).await.map_err(at(Stage::Run))
     };
     // `biased`: the first poll of `run_command` writes `BEGIN` before
@@ -1371,7 +1373,7 @@ pub(crate) async fn execute_count(
             client
                 .execute_raw(&prepared, statement.metered_iter(sent))
                 .await
-                .map_err(at(Stage::Run))
+                .map_err(at(Stage::RunByName))
         }
     }
 }
