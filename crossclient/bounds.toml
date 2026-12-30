@@ -635,6 +635,18 @@ uses = [
 ]
 
 [[bound]]
+name = "SHORTEST_STATEMENT_LIMIT"
+value = 1
+unit = "milliseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "PostgreSQL counts `statement_timeout` in whole milliseconds and reads 0 as no limit. A commit command whose deadline has less time left than that asks for this value, so the return of its permits always has a limit."
+reason_source = "PostgreSQL documentation, Client Connection Defaults, `statement_timeout`; core/src/db/transaction.rs `SHORTEST_STATEMENT_LIMIT`"
+uses = [
+  { language = "core", file = "core/src/db/transaction.rs", name = "SHORTEST_STATEMENT_LIMIT", expr = "Duration::from_millis(1)" },
+]
+
+[[bound]]
 name = "BLOCKING_THREADS_MAXIMUM"
 value = 16
 unit = "count"
