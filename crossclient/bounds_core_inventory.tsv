@@ -288,6 +288,8 @@ core/model/src/core/config/byte_size.rs	BYTES_PER_GIBIBYTE	u64	1_024 * BYTES_PER
 core/model/src/core/config/byte_size.rs	BYTES_PER_KIBIBYTE	u64	1_024	no
 core/model/src/core/config/byte_size.rs	BYTES_PER_MEBIBYTE	u64	1_024 * BYTES_PER_KIBIBYTE	no
 core/model/src/core/config/child_sizing.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER	usize	8	no
+core/model/src/core/config/child_sizing.rs	DATABASE_STEP_CONNECTIONS_CAP	u32	40	no
+core/model/src/core/config/child_sizing.rs	DATABASE_STEP_SEATS_PER_CONNECTION	u32	10	no
 core/model/src/core/config/child_sizing.rs	DEFAULT_DATABASE_STEP_CONNECTIONS	u32	0	no
 core/model/src/core/config/child_sizing.rs	DEFAULT_ISOLATED_POOL_CONNECTIONS	u32	1	no
 core/model/src/core/config/child_sizing.rs	EXECUTOR_THREADS_FLOOR	u32	2	no
@@ -299,6 +301,10 @@ core/model/src/core/config/child_sizing.rs	PARENT_SEATS_PER_POOL_CONNECTION	u32	
 core/model/src/core/config/child_sizing.rs	POOL_CONNECTIONS_FLOOR	u32	2	no
 core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_EXECUTOR_THREADS_CAP	u32	32	no
 core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_POOL_CONNECTIONS_CAP	u32	40	no
+core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_POOL_GROW_SHARE_PARTS	NonZeroU32	NonZeroU32::new(2).expect("above 0")	no
+core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_POOL_INTERVAL	Duration	Duration::from_secs(1)	no
+core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_POOL_SHRINK_SHARE_PARTS	NonZeroU32	NonZeroU32::new(8).expect("above 0")	no
+core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE	u32	20	no
 core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_SEATS_PER_EXECUTOR_THREAD	u32	1	no
 core/model/src/core/config/child_sizing.rs	SHARED_ASYNC_SEATS_PER_POOL_CONNECTION	u32	10	no
 core/model/src/core/config/child_sizing.rs	SHARED_THREAD_POOL_CONNECTIONS_CAP	u32	26	no

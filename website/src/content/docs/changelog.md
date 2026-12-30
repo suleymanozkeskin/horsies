@@ -51,6 +51,10 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **An inline step that succeeds at its first attempt makes two row updates
+  less.** Its begin and its end no longer update the row of its run. A reader
+  computes the open steps of the run and the rank of the next end from the last
+  two steps. The answers do not change.
 - **Breaking: an inline step in this state ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
   0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
@@ -62,10 +66,6 @@ and there is no migration contract between pre-1.0 versions.
   8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
-- **An inline step that succeeds at its first attempt makes two row updates
-  less.** Its begin and its end no longer update the row of its run. A reader computes the
-  open steps of the run and the rank of the next end from the last two steps.
-  The answers do not change.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
   result or its error on the end row of that task run,
@@ -111,6 +111,13 @@ and there is no migration contract between pre-1.0 versions.
   `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
+- **A shared async child process opens its connections by need.** It opens 1 for
+  each 20 seats at once, and 1 more, up to 1 for each 10 seats, after each
+  second in which its calls waited for a connection for more than half of the
+  time. It closes 1 again when all of them were in use for less than an eighth
+  of the time, for 10 seconds in a row. Behind PgBouncer in transaction mode it
+  opens them at once, as in 0.9.0. The most connections of a worker do not
+  change.
 - **Rust: a statement of a caller transaction on `tokio-postgres` is one round
   trip.** The server, not the adapter, refuses a parameter text that does not
   fit its type: the error has the SQLSTATE of the server (`22P02`), and the

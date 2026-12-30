@@ -223,8 +223,8 @@ export const Instant: T.InstantApi = engine_Instant;
 export const ok: T.okApi = engine_ok;
 export const err: T.errApi = engine_err;
 
-/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
- * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
+/** The codes of an attempt that was lost with its process and that did not cause the loss. A retry policy names them
+ * with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
 
 /** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not

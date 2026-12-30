@@ -286,6 +286,7 @@ jobs:
             cargo clippy --workspace --all-targets -- -D warnings
             cargo clippy --workspace --all-targets --features perennial-core/web -- -D warnings
             cargo clippy --workspace --all-targets --features perennial-core/web,perennial-core/metrics-endpoint -- -D warnings
+            cargo clippy -p perennial-python -p perennial-typescript -p perennial-engine -- -D warnings
             cargo clippy -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- -D warnings
           '
 

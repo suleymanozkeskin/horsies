@@ -48,7 +48,7 @@ const SHARED_PARTS: [(&str, &str); 2] = [
 ];
 
 /// The functions whose statement meets no drop: `(file, function, reason)`.
-const NO_DROP_BESIDE_IT: [(&str, &str, &str); 13] = [
+const NO_DROP_BESIDE_IT: [(&str, &str, &str); 12] = [
     ("durable/graph_steps.rs", "load_step_values_in", LIVE),
     (
         "durable/inline_step.rs",
@@ -56,7 +56,6 @@ const NO_DROP_BESIDE_IT: [(&str, &str, &str); 13] = [
         LIVE,
     ),
     ("durable/inline_step.rs", "release_attempt_in", LIVE),
-    ("durable/inline_step.rs", "begin_new_step_sql", LIVE),
     ("durable/inline_step.rs", "read_committed_begin_in", LIVE),
     ("durable/inline_step.rs", "folded_end_success_sql", LIVE),
     ("durable/inline_step.rs", "success_writes_sql", LIVE),

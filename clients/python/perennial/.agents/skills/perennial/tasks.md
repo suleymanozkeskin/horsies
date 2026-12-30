@@ -56,6 +56,7 @@ Rules of a definition:
 - The return type is `TaskResult[T, E]`. `T` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
 - A task returns `Ok(value)` or `Err(declared_error)`. The body does not raise for an expected failure.
   A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
+  The stored end holds the type and the text of the exception (`ValueError: amount is negative`). The traceback is not stored: the worker writes it to its log.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error is a subclass of `perennial.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
   The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
@@ -66,6 +67,7 @@ Rules of a definition:
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, aware `datetime`, `date`, `time`, `Decimal`, `timedelta`,
   enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, dataclasses, `TypedDict` types, pydantic models, unions of these, run ids and run refs.
+  For any JSON value: `Any`, `object`, `dict`, `dict[str, Any]`, `list[Any]`, or a recursive alias `type Json = None | bool | int | float | str | list[Json] | dict[str, Json]`. The keys of a JSON object are text (`dict[int, Any]` is refused). Such a value reads back as parsed JSON: a dataclass under `Any` reads back as a `dict`.
   A type that cannot cross the wire is refused at `create` (`TYPE_CANNOT_CROSS_WIRE`). A value that does not fit the input type is refused at the call, before any write: `NotSent(InvalidCall)` with `INPUT_REFUSED`.
   Two members of a union must not share one JSON form: `check` and `create` refuse `datetime | str`, `bytes | str`, `UUID | str` and `timedelta | int` (`UNION_MEMBERS_SHARE_JSON_FORM`).
 - A value must read back equal. A class whose `__post_init__`, validator or own `__init__` changes a field again at each read is refused, and so is a set field with `init=False`: a returned value ends the attempt with `RESULT_DOES_NOT_READ_BACK`, and a call answers `INPUT_REFUSED`.
@@ -120,7 +122,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
-  The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has the two `ATTEMPT_LOST_...` codes and not the crash code. Otherwise the run ends failed.
+  The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has both `ATTEMPT_LOST_...` codes of this rule and not the crash code. Otherwise the run ends failed.
 After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat.
 
 ## Retry
@@ -315,10 +317,11 @@ async def wait_for_charge(app: AsyncPerennial, run: TaskRunRef[ChargeInput, Rece
 - A declared error of the task comes back as itself, not wrapped. A match on `CardDeclined(...)` is proven by the type checker.
 - `wait` reads the end of the run. `max_wait=timedelta(0)` reads the current answer once.
 - `StillOpen(state)` means `max_wait` passed. It is not a failure.
+- The end time of a run is the `ended_at` of each ended attempt (`app.attempts`) and of `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled` and `DeadlinePassed`. `Completed`, a declared error and `TaskRunFacts` carry none (issue #3121): read the last attempt.
 - Do not wait inside a task body. `attempt.app` has no waits.
 - Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`. See `monitoring.md`.
 - A stored id: `TaskRunId.parse(text)` gives `Ok(id)` or `Err(InvalidCall)`, and `charge_card.ref(id)` makes the typed ref for `app.wait` and the reads.
-  `TaskRunRef.of_id(id)` is for a tool that has no definition: it leaves the values encoded.
+  `TaskRunRef.of_id(id)` is for a tool that has no definition: it leaves the values encoded. A wait by it gives `Completed(EncodedValue)` (`text` is the JSON text of the value) or the declared error as an `EncodedError` (`code`, and `data`: an `EncodedValue`, `None` or `ErrorDataErased`).
 
 ## Lost replies
 
