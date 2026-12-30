@@ -2325,6 +2325,20 @@ impl PooledConnection {
             .await
     }
 
+    /// [`Self::execute`] for a write that a later pass repeats until it holds
+    /// ([`CommitOfRun::RepeatedUntilItHolds`]): the core cancels it at `deadline`.
+    ///
+    /// Errors: as [`Self::execute`]. After each of them the write can have happened or
+    /// not, and the caller leaves the repeat to its next pass.
+    pub async fn execute_repeated(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<u64, StatementFailure> {
+        self.execute_showing(statement, CommitOfRun::RepeatedUntilItHolds, deadline)
+            .await
+    }
+
     /// [`Self::execute`] inside the open transaction of this connection.
     pub(super) async fn execute_in_transaction(
         &mut self,
@@ -3392,7 +3406,9 @@ impl PooledConnection {
         let left = self.time_left(statement, deadline)?;
         let bound = deadline.statement_bound();
         Ok(match commit {
-            CommitOfRun::ShowsNothing => Bounding::CancelAfter { left, bound },
+            CommitOfRun::ShowsNothing | CommitOfRun::RepeatedUntilItHolds => {
+                Bounding::CancelAfter { left, bound }
+            }
             CommitOfRun::ShowsItsWrites => Bounding::NeverCancelled {
                 wait: left,
                 bound,

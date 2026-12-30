@@ -45,6 +45,10 @@ const NOTICE_BOUND: Duration = Duration::from_secs(2);
 /// listener that reads no notice ([`COMMIT_WATCH_SPAN`]).
 const WATCHED_NOTICE_BOUND: Duration = Duration::from_secs(1);
 
+/// The longest wait for a drain that went on past its deadline: it ends within milliseconds
+/// after its lock is free, also on a loaded host.
+const LATE_DRAIN_BOUND: Duration = Duration::from_secs(30);
+
 /// The deadline of a drain that the held outbox blocks.
 const BLOCKED_DRAIN_DEADLINE: Duration = Duration::from_millis(300);
 
@@ -168,9 +172,10 @@ async fn a_drain_run_ends_at_its_drain_bound() {
     assert_eq!(outbox_rows(&pool).await, 1);
 }
 
-/// A drain that fails takes nothing: its rows stay owed.
+/// A drain that waits for a lock past its deadline fails for its caller, and its rows stay
+/// owed while it waits. No cancel ends it: when the lock is free, it takes them.
 #[tokio::test]
-async fn a_failed_drain_keeps_its_rows() {
+async fn a_drain_past_its_deadline_fails_and_takes_its_rows_when_the_lock_is_free() {
     let pool = migrated_pool().await;
     owe(&pool, 3).await;
     let holder = hold_the_outbox(&pool).await;
@@ -184,11 +189,23 @@ async fn a_failed_drain_keeps_its_rows() {
         matches!(end, DrainRunEnd::Failed { drains: 0, .. }),
         "{end:?}"
     );
+    let owed: i64 = holder
+        .query_one(OUTBOX_ROWS_SQL, &[])
+        .await
+        .expect("count the owed rows in the session that holds them")
+        .get(0);
+    assert_eq!(owed, 3);
     holder
         .batch_execute("ROLLBACK")
         .await
         .expect("release the outbox");
-    assert_eq!(outbox_rows(&pool).await, 3);
+    tokio::time::timeout(LATE_DRAIN_BOUND, async {
+        while outbox_rows(&pool).await != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the late drain takes the rows");
 }
 
 // ---------------------------------------------------------------------------

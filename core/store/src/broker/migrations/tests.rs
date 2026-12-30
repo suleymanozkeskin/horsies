@@ -1458,6 +1458,10 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
             | "perennial_give_back_unbegun_wake_up" => {
                 [expected.as_slice(), &["lock_timeout=1s".to_owned()]].concat()
             }
+            // The index of the pending groups is a BRIN index: only a bitmap scan reads it.
+            "perennial_feed_sequence" | "perennial_feed_waiting" => {
+                [expected.as_slice(), &["enable_bitmapscan=on".to_owned()]].concat()
+            }
             _ => expected,
         };
         assert_eq!(config, expected, "{name}");

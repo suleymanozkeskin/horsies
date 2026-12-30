@@ -15,7 +15,7 @@ use super::reader::{
     FeedReadRequest, FeedReaderName, FeedReaderNameError, FeedRegisterError, FeedStart,
     PositionedEvent,
 };
-use super::sequencer::{sequence_once, SequenceBatch};
+use super::sequencer::{sequence_once, SequenceBatch, SequenceScope};
 use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::process_listener::ProcessListener;
@@ -37,9 +37,15 @@ fn lag(seconds: u64) -> FeedMaxLag {
 }
 
 async fn sequence(fx: &TaskSendFixture) {
-    let _moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the sequencer");
+    let _moved = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the sequencer");
 }
 
 async fn write_groups(fx: &TaskSendFixture, groups: &[usize]) {

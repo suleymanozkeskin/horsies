@@ -222,17 +222,10 @@ async fn erase_the_segment_in(
     run: uuid::Uuid,
     deadline: perennial_core_db::db::WorkDeadline,
 ) {
-    execute_unnamed_in(
-        tx,
-        StatementLog::Off,
-        "test_drop_form_check",
-        lift_the_form_check,
-        &[],
-        &[],
-        deadline,
-    )
-    .await
-    .expect("lift the form CHECK in this transaction");
+    // A script: to lift a row rule takes several commands.
+    tx.run_script_text("test_drop_form_check", lift_the_form_check, deadline)
+        .await
+        .expect("lift the form CHECK in this transaction");
     execute_unnamed_in(
         tx,
         StatementLog::Off,

@@ -35,7 +35,7 @@ use crate::broker::worker_state_read_tests::{insert_snapshot, Snapshot};
 use crate::feed::health::{FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact};
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
-use crate::feed::sequencer::{sequence_once, SequenceBatch};
+use crate::feed::sequencer::{sequence_once, SequenceBatch, SequenceScope};
 use crate::feed::support::{event_of, write_group};
 
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -217,7 +217,7 @@ fn the_sequencer_stall_rule_fails_at_the_limit_with_groups_pending() {
     );
     let detail = decide_feed_sequencer_lag(&pending(limit)).detail;
     assert!(
-        detail.contains("this process has seen the same oldest group for 10000 ms"),
+        detail.contains("a group has waited for 10000 ms or longer"),
         "{detail}"
     );
 }
@@ -392,37 +392,90 @@ fn settings(watch: &FeedSequencerWatch, ranges_required: u32) -> HealthReadSetti
     }
 }
 
-fn pending_group(oldest_xact_id: Option<i64>, groups: u64) -> PendingSnapshot {
+fn pending_group(oldest_xact_id: Option<i64>, next_xact_id: i64, groups: u64) -> PendingSnapshot {
     PendingSnapshot {
         groups: PendingGroups::Exactly(groups),
         oldest_pending_xact_id: oldest_xact_id,
+        next_xact_id,
+        open_xact_ids: Vec::new(),
     }
 }
 
-/// The watch keeps the instant a group was first seen while it stays the
-/// oldest pending group; another oldest group or an empty table restarts it.
-#[test]
-fn the_watch_measures_how_long_the_same_oldest_group_has_waited() {
-    let watch = FeedSequencerWatch::new();
-    let start = Instant::now();
-    let waited = |facts: FeedSequencerFacts| match facts {
+fn waited(facts: FeedSequencerFacts) -> Duration {
+    match facts {
         FeedSequencerFacts::Pending { oldest_waited, .. } => oldest_waited,
         FeedSequencerFacts::NothingPending => panic!("a group is pending"),
-    };
-    let first = watch.observe(&pending_group(Some(7), 2), start);
+    }
+}
+
+/// The watch keeps a moment while a group from before it is pending, and
+/// begins again when all of them have moved or nothing is pending.
+#[test]
+fn the_watch_measures_how_long_a_group_has_waited_at_least() {
+    let watch = FeedSequencerWatch::new();
+    let start = Instant::now();
+    let after = |seconds| start + Duration::from_secs(seconds);
+    let first = watch.observe(&pending_group(Some(7), 10, 2), start);
     assert_eq!(waited(first), Duration::ZERO, "the first sight");
-    let later = start + Duration::from_secs(30);
-    let same = watch.observe(&pending_group(Some(7), 3), later);
+    let same = watch.observe(&pending_group(Some(7), 50, 3), after(30));
     assert_eq!(waited(same), Duration::from_secs(30), "the same group");
-    let moved = watch.observe(&pending_group(Some(9), 1), later + Duration::from_secs(1));
-    assert_eq!(waited(moved), Duration::ZERO, "another oldest group");
-    let empty = watch.observe(&pending_group(None, 0), later + Duration::from_secs(2));
+    let moved = watch.observe(&pending_group(Some(49), 60, 1), after(31));
+    assert_eq!(
+        waited(moved),
+        Duration::ZERO,
+        "every group from before moved"
+    );
+    let empty = watch.observe(&pending_group(None, 70, 0), after(32));
     assert_eq!(empty, FeedSequencerFacts::NothingPending);
-    let again = watch.observe(&pending_group(Some(9), 1), later + Duration::from_secs(40));
+    let again = watch.observe(&pending_group(Some(49), 80, 1), after(70));
     assert_eq!(
         waited(again),
         Duration::ZERO,
-        "an empty read forgets the group"
+        "an empty read forgets the moment"
+    );
+}
+
+/// A transaction that was open at the first read ends later: its id is low, but its group waits
+/// only since then.
+#[test]
+fn a_group_of_a_transaction_that_was_open_has_not_waited_since_the_first_read() {
+    let watch = FeedSequencerWatch::new();
+    let start = Instant::now();
+    let first = PendingSnapshot {
+        open_xact_ids: vec![5],
+        ..pending_group(Some(7), 10, 1)
+    };
+    watch.observe(&first, start);
+    let late = watch.observe(
+        &pending_group(Some(5), 90, 1),
+        start + Duration::from_secs(60),
+    );
+    assert_eq!(waited(late), Duration::ZERO);
+    let still = watch.observe(
+        &pending_group(Some(5), 95, 1),
+        start + Duration::from_secs(75),
+    );
+    assert_eq!(waited(still), Duration::from_secs(15));
+}
+
+/// A sequencer that moves groups and still falls behind: each read finds
+/// another oldest group, and each of them is older than the first read.
+#[test]
+fn the_check_fails_when_the_sequencer_moves_groups_more_slowly_than_they_are_written() {
+    let watch = FeedSequencerWatch::new();
+    let start = Instant::now();
+    let read = |second: u64, oldest: i64, next: i64| {
+        let at = start + Duration::from_secs(second);
+        decide_feed_sequencer_lag(&watch.observe(&pending_group(Some(oldest), next, 9), at)).status
+    };
+    assert_eq!(read(0, 1_000, 500_000), HealthStatus::Passing);
+    assert_eq!(read(5, 2_000, 600_000), HealthStatus::Passing);
+    assert_eq!(read(10, 3_000, 700_000), HealthStatus::Failing);
+    assert_eq!(read(60, 499_999, 800_000), HealthStatus::Failing);
+    assert_eq!(
+        read(61, 500_000, 900_000),
+        HealthStatus::Passing,
+        "every group from before the first read moved"
     );
 }
 
@@ -431,7 +484,7 @@ fn the_watch_measures_how_long_the_same_oldest_group_has_waited() {
 #[test]
 fn a_reader_is_behind_by_the_groups_from_its_saved_position_to_the_last_group() {
     let lag = |last: i64, saved: i64| FeedLagFacts {
-        pending: pending_group(None, 0),
+        pending: pending_group(None, 1, 0),
         current_position: FeedPosition::end_of_group(last).expect("a position"),
         newest_sequenced_at: None,
         readers: vec![ReaderLagFact {
@@ -481,6 +534,7 @@ async fn seed_workers_and_feed(fixture: &TaskSendFixture) {
         &fixture.core,
         StatementLog::Off,
         SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
         None,
     )
     .await

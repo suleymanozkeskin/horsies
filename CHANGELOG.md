@@ -64,6 +64,15 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **The event feed keeps up with a long backlog and a high write rate.** The
+  sequencer takes up to 100,000 writing transactions at once, before 1,000, and
+  does not read the groups that it has moved. With 2 million groups waiting and
+  5,000 new ones per second, the backlog is gone in under 20 seconds. Before, it
+  grew.
+- **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
+  slow.** It fails when an event group has waited for 10 seconds or longer. Before,
+  it failed only when the same group stayed the oldest for that time, so a
+  sequencer that moved groups more slowly than they were written passed.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
@@ -181,7 +190,9 @@ and there is no migration contract between pre-1.0 versions.
   pool until the server answers. Before, the core cancelled the wait: the commit
   was then visible on the primary, and a failover could lose it after
   `app.wait` had given `Completed`. A single statement that writes follows the
-  same rule. The server ends one that still waits for a lock at the
+  same rule, but not the delete of a delivered row in the outbox of an app
+  database: the relay repeats it, so the core still cancels one that waits. The
+  server ends one that still waits for a lock at the
   `statement_timeout` that the core now sets for each session (40 s with the
   default settings). After a failover that leaves the connections to the old
   server open, such a connection closes when the URL leads to the new server.

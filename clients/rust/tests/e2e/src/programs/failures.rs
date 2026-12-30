@@ -6,13 +6,13 @@
 use std::time::Duration;
 
 use perennial::blocking;
-use perennial::{StoredValueLimit, 
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Client, Cluster, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError, PerennialError,
     RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartBy,
-    StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
-    sets::StepEndReason,
+    StepError, StepFacts, StoredValueLimit, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    WorkflowPolicy, sets::StepEndReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -494,7 +494,11 @@ macro_rules! async_program {
                     .task::<Exhausts>()
                     .task::<Blocked>()
                     .durable_function::<FailureCatalogue>()
-                    .cluster(Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)))
+                    .cluster(
+                        Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(
+                            STORED_VALUE_LIMIT_BYTES,
+                        )),
+                    )
             }
 
             pub fn catalogue_call(
@@ -842,7 +846,10 @@ pub mod shared_thread {
             .blocking_task::<Exhausts>()
             .blocking_task::<Blocked>()
             .blocking_durable_function::<FailureCatalogue>()
-            .cluster(Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)))
+            .cluster(
+                Cluster::new()
+                    .stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)),
+            )
     }
 
     pub fn catalogue_call(

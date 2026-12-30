@@ -3026,6 +3026,24 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-stuck-delete-of-an-applied-row-gives-its-connection-back"
+file = "core/worker/src/worker/relay.rs"
+find = "    let deleted = repeated_write_on(&mut app_conn, log, &bound, deadline)"
+replace = "    let deleted = app_conn.execute(&bound, deadline)"
+command = 'cargo test -p perennial-core-worker --lib -- worker::relay::pass_bound_tests::an_applied_row_whose_delete_waits_in_a_trigger_keeps_no_other_call_waiting --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stuck-claim-of-an-outbox-gives-its-connection-back"
+file = "core/store/src/broker/outbox/owner.rs"
+find = "        let _written_or_taken = repeated_write_on(&mut conn, log, &bound, deadline)"
+replace = "        let _written_or_taken = conn.execute(&bound, deadline)"
+command = 'cargo test -p perennial-core-worker --lib -- worker::relay::pass_bound_tests::a_relay_that_waited_for_the_owner_of_its_outbox_works_in_the_next_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-relay-without-its-listen-tries-it-again"
 file = "core/worker/src/worker/relay/app_databases.rs"
 find = "    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);"

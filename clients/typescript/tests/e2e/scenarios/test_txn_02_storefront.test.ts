@@ -288,6 +288,25 @@ describe("TXN-02 the storefront on its own database", () => {
             { kind: "COMPLETED", value: { effect: "checkout", cartId: "c00" } },
             JSON.stringify(firstEnd),
           );
+
+          // The relay gives the held delete up at its work deadline and applies the email row next. The kill takes an
+          // email that runs, and an email has no retry. So its end comes first.
+          await harness.waitUntil(
+            async () => {
+              const state = await app.state(c00.sent.run);
+
+              return state.kind === "FOUND" ? true : undefined;
+            },
+            { bound: STEP_BOUND, what: "c00: the poll relay applied the email send" },
+          );
+
+          const firstEmail = await helpers.waitForEnd(app, c00.sent.run, { bound: STEP_BOUND });
+
+          assert.deepEqual(
+            firstEmail,
+            { kind: "COMPLETED", value: { effect: "email", cartId: "c00" } },
+            JSON.stringify(firstEmail),
+          );
           assert.equal(await outboxRows(appUrl), 30, "the applied rows were not deleted: the trigger holds the delete");
 
           for (const held of first.slice(1)) {

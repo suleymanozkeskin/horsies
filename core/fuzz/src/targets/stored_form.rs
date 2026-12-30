@@ -1,14 +1,14 @@
 //! The stored-form readers fed arbitrary text as a corrupted row: no panic,
 //! a typed refusal or a value that reads back to the same value.
 
-use perennial_core_model::events::{decode_event, encode_event, WireValue};
+use perennial_core::values::JsonText;
 use perennial_core_durable::host::{SubWorkflowSummary, TaskError};
+use perennial_core_model::events::{decode_event, encode_event, WireValue};
 use perennial_core_store::text_forms::signal::OutcomeUnknownSignal;
 use perennial_core_store::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use perennial_core_store::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use perennial_core_store::text_forms::workflow_rerun::LostWorkflowRerun;
 use perennial_core_store::text_forms::{runs_of_text, subtag_of_text};
-use perennial_core::values::JsonText;
 
 use crate::{targets::Outcome, Target};
 

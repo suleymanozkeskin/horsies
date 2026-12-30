@@ -414,8 +414,10 @@ core/model/src/core/defaults.rs	FEED_PAGE_ROWS	usize	1_000	no
 core/model/src/core/defaults.rs	FEED_POSITION_SAVE_INTERVAL_SECS	u64	10	no
 core/model/src/core/defaults.rs	FEED_READER_MIN_LAG_SECS	u64	60	no
 core/model/src/core/defaults.rs	FEED_REASON_MAXIMUM	usize	1_024	no
-core/model/src/core/defaults.rs	FEED_SEQUENCE_BATCH	usize	1_000	no
+core/model/src/core/defaults.rs	FEED_SEQUENCE_BATCH	usize	100_000	no
+core/model/src/core/defaults.rs	FEED_SEQUENCE_BYTES	u64	32 * 1024 * 1024	no
 core/model/src/core/defaults.rs	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
+core/model/src/core/defaults.rs	FEED_WHOLE_TABLE_INTERVAL_SECS	u64	60	no
 core/model/src/core/defaults.rs	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
 core/model/src/core/defaults.rs	FLEET_COUNT_LIMIT	i64	100_000	no
 core/model/src/core/defaults.rs	FRONTIER_TARGETS_MAXIMUM	usize	64	no
@@ -923,7 +925,7 @@ core/store/src/broker/workflow_waits.rs	MIN_WORKFLOW_WAIT_REPOLL_SLICE	Duration	
 core/store/src/feed/decode.rs	INCIDENT_DATA_BYTES	usize	10	no
 core/store/src/feed/decode.rs	SIGNAL_CONSUMED_DATA_BYTES	usize	28	no
 core/store/src/feed/decode.rs	WAKE_UP_DATA_BYTES	usize	20	no
-core/store/src/feed/health.rs	PENDING_COUNT_CAP	i64	100_000	no
+core/store/src/feed/health.rs	PENDING_COUNT_CAP	i32	100_000	no
 core/store/src/feed/health.rs	READER_LIST_CAP	i64	1_000	no
 core/store/src/feed/held_call_refused.rs	DEFINITION_NOT_NAMED	u8	5	no
 core/store/src/feed/held_call_refused.rs	DEFINITION_NOT_READABLE	u8	0	no
