@@ -16,10 +16,12 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 ### Upgrade
-- **Stop every 0.9.0 worker and every 0.9.0 app before a 0.9.1 process
-  starts.** 0.9.1 raises the oldest version that the database serves, and a
-  0.9.0 process does not work on it. An install with a live 0.9.0 worker is
-  refused.
+- **Breaking: stop every 0.9.0 worker and every 0.9.0 app before a 0.10.0
+  process starts.** 0.10.0 raises the oldest version that the database serves,
+  and a 0.9.0 process does not work on it. An install with a live 0.9.0 worker
+  is refused. The page
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/)
+  has the steps.
 
 ### Added
 - **The error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, in the Python,
@@ -34,7 +36,8 @@ and there is no migration contract between pre-1.0 versions.
   Then nothing ends a statement whose caller waits no more.
 
 ### Changed
-- **An inline step in this state ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
+- **Breaking: an inline step in this state ends with
+  `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
   0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
