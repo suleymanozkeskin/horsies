@@ -519,9 +519,9 @@ pub(crate) enum StoredValueLimit {
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
 #[derive(Debug, Clone)]
 pub struct CallSpecs {
-    pub(crate) tasks: Vec<TaskCallSpec>,
-    pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
-    pub(crate) workflows: Vec<WorkflowCallSpec>,
+    tasks: Vec<TaskCallSpec>,
+    database_steps: Vec<DatabaseStepCallSpec>,
+    workflows: Vec<WorkflowCallSpec>,
     task_index: std::collections::HashMap<&'static str, usize>,
     database_step_index: std::collections::HashMap<&'static str, usize>,
     workflow_index: std::collections::HashMap<(&'static str, u16), usize>,
