@@ -396,8 +396,8 @@ def test_the_list_of_constants_leaves_out_a_gated_item_and_nothing_after_it(tmp_
     (tmp_path / 'core' / 'tests' / 'fixtures').mkdir(parents=True)
     (tmp_path / 'core' / 'tests' / 'fixtures' / 'crates.toml').write_text('[[crate]]\nfolder = "core"\n', encoding='utf-8')
     (tmp_path / 'crossclient' / 'bounds.toml').write_text('bound = []\n', encoding='utf-8')
-    lexer = REPOSITORY_ROOT / 'scripts' / 'move_core_module.py'
-    (tmp_path / 'scripts' / lexer.name).write_text(lexer.read_text(encoding='utf-8'), encoding='utf-8')
+    for name in ('move_core_module.py', 'rust_gates.py'):
+        (tmp_path / 'scripts' / name).write_text((REPOSITORY_ROOT / 'scripts' / name).read_text(encoding='utf-8'), encoding='utf-8')
     script = tmp_path / 'crossclient' / INVENTORY_SCRIPT.name
     script.write_text(INVENTORY_SCRIPT.read_text(encoding='utf-8'), encoding='utf-8')
     (source / 'lib.rs').write_text(

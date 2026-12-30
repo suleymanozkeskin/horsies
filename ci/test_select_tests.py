@@ -102,7 +102,7 @@ class SelectionTests(unittest.TestCase):
         readers = {"answer-record-python", "answer-record-typescript", "answer-record-rust"}
         for path in (
             "core/operations/src/operations/wire/families/reads.rs",
-            "core/model/src/refusal/codes.rs",
+            "core/model/src/refusal/code.rs",
             "core/model/src/catalog/closed_codes.rs",
             "core/tests/fixtures/wire_answers/shapes.json",
             "core/tests/fixtures/event_wire/vectors.json",
