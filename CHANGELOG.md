@@ -9,6 +9,16 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 ### Changed
+- **A connection pool closes its idle connections.** A connection that waited
+  for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
+  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
+  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
+  part of the database settings of the three clients, and it holds for the
+  pools of a worker and of its child processes.
+- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
+  trip.** The server, not the adapter, refuses a parameter text that does not
+  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
+  transaction is then aborted. The `sqlx` adapter does not change.
 - **`perennial-core`: the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
@@ -33,6 +43,11 @@ and there is no migration contract between pre-1.0 versions.
   Before, the claim and its permits stayed taken until the lease ended, again
   and again, with no log line. The task run keeps its attempts and begins when
   the partition is there again.
+- **The statement log reaches the child processes of a worker.** With
+  `Database(log_statements=True)` (TypeScript `logStatements`, Rust
+  `.log_statements(true)`), a worker logged its own statements only. The
+  statements of a durable function and of its steps are on `perennial.sql`
+  now too.
 
 ## [0.9.0] - 2026-12-29
 

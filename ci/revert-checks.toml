@@ -1023,8 +1023,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-write-that-names-a-leaf-is-held-prepared"
 file = "core/src/broker/core_rows.rs"
-find = "    let run = query_leaf_in("
-replace = "    let run = query_unnamed_in("
+find = '''            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|_answer| ())'''
+replace = '''            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|_answer| ())'''
 command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_set_tests::the_statements_of_a_queued_step_are_prepared_once_for_a_connection_and_a_leaf --exact'
 expect = "fail"
 timeout_minutes = 45

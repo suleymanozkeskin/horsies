@@ -268,6 +268,7 @@ core/src/core/config/bounded.rs	MAX_CLAIM_LIMIT	u32	i32::MAX as u32	no
 core/src/core/config/bounded.rs	MAX_PASS_BATCH_SIZE	u32	i32::MAX as u32	no
 core/src/core/config/broker.rs	BROKER_MAX_OVERFLOW_DEFAULT	u32	0	no
 core/src/core/config/broker.rs	BROKER_POOL_SIZE_DEFAULT	u32	15	no
+core/src/core/config/broker.rs	POOL_IDLE_CLOSE_DEFAULT_SECONDS	u32	600	no
 core/src/core/config/byte_size.rs	BYTES_PER_GIBIBYTE	u64	1_024 * BYTES_PER_MEBIBYTE	no
 core/src/core/config/byte_size.rs	BYTES_PER_KIBIBYTE	u64	1_024	no
 core/src/core/config/byte_size.rs	BYTES_PER_MEBIBYTE	u64	1_024 * BYTES_PER_KIBIBYTE	no
@@ -534,6 +535,7 @@ core/src/core/id_texts/envelope.rs	CHECKSUM_LEN	usize	4	no
 core/src/core/id_texts/envelope.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
 core/src/core/id_texts/envelope.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
 core/src/core/id_texts/envelope.rs	PREFIX_LEN	usize	3	no
+core/src/core/id_texts/envelope.rs	RUN_ID_LEN	usize	16	no
 core/src/core/id_texts/envelope.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
 core/src/core/id_texts/feed_position.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
 core/src/core/id_texts/feed_position.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
@@ -625,6 +627,7 @@ core/src/db/listener.rs	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	no
 core/src/db/listener.rs	RECONNECT_BACKOFF_FIRST	Duration	Duration::from_millis(200)	no
 core/src/db/listener.rs	RECONNECT_BACKOFF_LIMIT	Duration	Duration::from_secs(5)	no
 core/src/db/payload.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
+core/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/pooling_check.rs	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no
@@ -634,6 +637,8 @@ core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
 core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
 core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
+core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	5	no
+core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
 core/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no

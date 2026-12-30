@@ -10,8 +10,11 @@
 //! base64url decoding or allocating decode buffers.
 
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
-use super::base64url::{append_base64url_nopad_parts, b64url_encoded_len, decode_base64url_nopad};
+use super::base64url::{
+    append_base64url_nopad_parts, b64url_encoded_len, decode_base64url_nopad, B64URL_ALPHABET,
+};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID,
@@ -213,6 +216,40 @@ pub(crate) fn compute_text_form_checksum(header_and_payload: &[u8]) -> [u8; CHEC
     hasher.update(header_and_payload);
     let digest = hasher.finalize();
     [digest[0], digest[1], digest[2], digest[3]]
+}
+
+/// The bytes of a run id.
+const RUN_ID_LEN: usize = 16;
+
+/// The bytes of the text of a run id: its prefix and the base64url text of the header, the id
+/// and the checksum.
+pub(crate) const RUN_ID_TEXT_LEN: usize =
+    PREFIX_LEN + (ENVELOPE_HEADER_LEN + RUN_ID_LEN + CHECKSUM_LEN).div_ceil(3) * 4 - 2;
+
+/// Writes the text form of the run id `id` of `kind` (a task run id or a workflow run id)
+/// into `out`, with no allocation: the text that `to_text` of that id gives. Pure.
+pub(crate) fn write_run_id_text(
+    kind: TextFormKind,
+    id: Uuid,
+    out: &mut [u8; RUN_ID_TEXT_LEN],
+) -> &str {
+    const CHECKED_LEN: usize = ENVELOPE_HEADER_LEN + RUN_ID_LEN;
+    let mut raw = [0_u8; CHECKED_LEN + CHECKSUM_LEN];
+    raw[0] = kind.format_version();
+    raw[1] = kind.kind_byte();
+    raw[ENVELOPE_HEADER_LEN..CHECKED_LEN].copy_from_slice(id.as_bytes());
+    let checksum = compute_text_form_checksum(&raw[..CHECKED_LEN]);
+    raw[CHECKED_LEN..].copy_from_slice(&checksum);
+
+    out[..PREFIX_LEN].copy_from_slice(kind.prefix().as_bytes());
+    for (group, text) in raw.chunks(3).zip(out[PREFIX_LEN..].chunks_mut(4)) {
+        let byte = |index: usize| u32::from(group.get(index).copied().unwrap_or_default());
+        let bits = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for (place, letter) in text.iter_mut().enumerate() {
+            *letter = B64URL_ALPHABET[((bits >> (18 - 6 * place)) & 0x3f) as usize];
+        }
+    }
+    std::str::from_utf8(out).expect("the prefix and the alphabet are ASCII")
 }
 
 /// The bytes of a text form before its letters: the header, the payload and the checksum.

@@ -48,7 +48,7 @@ use crate::worker::relay::{
     log_relay_failures, relay_held_commands, PassLimits, RelayError, RelayInputs, RelayPassReport,
     RelaySource,
 };
-use crate::worker::retry::{evaluate_retry, read_stored_options, RetryDecision, RECLAIM_FLOOR};
+use crate::worker::retry::{evaluate_retry, RetryDecision, StoredOptionsCache, RECLAIM_FLOOR};
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 use crate::workflow_engine::graph_shape_sweep::{sweep_graph_shapes, GraphShapeSweepPosition};
 
@@ -294,6 +294,7 @@ impl TaskEndDeadWorkerReleaser {
 /// facts, and the step and the trace that its log record names.
 struct LostTaskRun {
     max_attempts: i16,
+    options_id: i32,
     options_encoded: Vec<u8>,
     step_seq: Option<i32>,
     trace_id: Option<Uuid>,
@@ -344,7 +345,7 @@ async fn read_lost_task_runs(
     let mut result = HashMap::with_capacity(entries.len());
     for ((retention_class_id, leaf_name), ids) in by_leaf {
         let sql = format!(
-            "SELECT t.id, t.max_attempts, o.options AS options_encoded, t.step_seq, t.trace_id \
+            "SELECT t.id, t.max_attempts, t.options_id, o.options AS options_encoded, t.step_seq, t.trace_id \
              FROM perennial.{leaf_name} t \
              JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
              WHERE t.id = ANY($1::uuid[]) \
@@ -371,6 +372,7 @@ async fn read_lost_task_runs(
                 lost_column(row, "id")?,
                 LostTaskRun {
                     max_attempts: lost_column(row, "max_attempts")?,
+                    options_id: lost_column(row, "options_id")?,
                     options_encoded: lost_column(row, "options_encoded")?,
                     step_seq: lost_column(row, "step_seq")?,
                     trace_id: lost_column(row, "trace_id")?,
@@ -396,14 +398,17 @@ fn lost_column<'row, T: FromSql<'row>>(
 
 /// Evaluates whether a dead worker's `state = 3` attempt should retry with
 /// `ATTEMPT_LOST_WITH_WORKER` based on stored `retry_policy` task options.
-fn compute_recovery_retry(attempt: i16, lost: Option<&LostTaskRun>) -> Option<EndTaskRunRetry> {
+fn compute_recovery_retry(
+    attempt: i16,
+    lost: Option<&LostTaskRun>,
+    options_cache: &StoredOptionsCache,
+) -> Option<EndTaskRunRetry> {
     let meta = lost?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
         return None;
     }
-    let text = std::str::from_utf8(&meta.options_encoded).ok()?;
     let code = BuiltInCode::AttemptLostWithWorker.as_str();
-    let stored = read_stored_options(Some(text));
+    let stored = options_cache.get_or_read(meta.options_id, &meta.options_encoded);
     match evaluate_retry(
         stored.retry(),
         attempt,
@@ -438,6 +443,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
 
             let lost_runs = read_lost_task_runs(pool, log, entries).await?;
             let mut total_handled: u64 = 0;
+            let options_cache = StoredOptionsCache::default();
 
             for chunk in entries.chunks(END_BATCH_MAXIMUM) {
                 let mut items = Vec::with_capacity(chunk.len());
@@ -459,7 +465,11 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                     // State 5 (StopRequested) never retries; perennial_end_task_run overrides
                     // to Cancelled using stop_cause.
                     let retry = if entry.state == BEGUN {
-                        compute_recovery_retry(entry.attempt, lost_runs.get(&entry.task_run_id))
+                        compute_recovery_retry(
+                            entry.attempt,
+                            lost_runs.get(&entry.task_run_id),
+                            &options_cache,
+                        )
                     } else {
                         None
                     };
@@ -481,17 +491,14 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                 )
                 .await?;
 
-                for (task_run_id, outcome) in &batch_outcome.results {
+                for (entry, (task_run_id, outcome)) in chunk.iter().zip(&batch_outcome.results) {
+                    debug_assert_eq!(entry.task_run_id, *task_run_id);
                     match outcome {
                         EndTaskRunItemOutcome::Applied { next_attempt, .. }
                         | EndTaskRunItemOutcome::AlreadyApplied { next_attempt, .. } => {
                             total_handled += 1;
                             if next_attempt.is_none() {
-                                if let Some(entry) =
-                                    chunk.iter().find(|e| e.task_run_id == *task_run_id)
-                                {
-                                    log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
-                                }
+                                log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
                             }
                         }
                         EndTaskRunItemOutcome::LostClaim { .. }
@@ -2256,6 +2263,7 @@ mod dead_worker_releaser_tests {
                 checkout_wait: Duration::from_secs(5),
                 idle_ping: crate::db::IdlePing::Off,
                 max_age: crate::db::ConnectionAge::Unlimited,
+                idle_close: crate::db::IdleClose::Never,
                 protocol: crate::db::StatementProtocol::PreparedPerConnection,
             },
             Arc::new(connect),

@@ -41,7 +41,9 @@ fn database_json() -> Value {
         "connection": {
             "tcp_keepalives": {"kind": "on", "idle_seconds": 30, "interval_seconds": 10, "probes": 3},
             "tcp_user_timeout": {"kind": "after", "microseconds": 30_000_000},
+            "pool_idle_close": {"kind": "never"},
             "server_sessions": {"kind": "kept"},
+            "statement_log": "off",
         },
     })
 }

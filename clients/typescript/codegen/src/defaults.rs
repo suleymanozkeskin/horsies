@@ -73,6 +73,7 @@ fn client_defaults_object() -> String {
          \x20   poolSize: {pool_size},\n\
          \x20   acquireTimeoutSeconds: {acquire_timeout},\n\
          \x20   recycleAfterSeconds: {recycle_after},\n\
+         \x20   closeIdleAfterSeconds: {close_idle_after},\n\
          \x20   tcpUserTimeoutSeconds: {tcp_user_timeout},\n\
          \x20 }},\n\
          \x20 cluster: {{\n\
@@ -108,6 +109,7 @@ fn client_defaults_object() -> String {
         pool_size = int_lit(i128::from(d.database.pool_size)),
         acquire_timeout = whole_seconds("database.acquire_timeout", d.database.acquire_timeout),
         recycle_after = whole_seconds("database.recycle_after", d.database.recycle_after),
+        close_idle_after = whole_seconds("database.close_idle_after", d.database.close_idle_after),
         tcp_user_timeout = whole_seconds("database.tcp_user_timeout", d.database.tcp_user_timeout),
         stored_value_limit = int_lit(i128::from(d.cluster.stored_value_limit_bytes)),
         repeat_records = whole_seconds("cluster.repeat_records", d.cluster.repeat_records),
@@ -145,6 +147,10 @@ fn flat_default_sections() -> Vec<String> {
             d.database.acquire_timeout,
         ),
         seconds_const("DATABASE_RECYCLE_AFTER_SECONDS", d.database.recycle_after),
+        seconds_const(
+            "DATABASE_CLOSE_IDLE_AFTER_SECONDS",
+            d.database.close_idle_after,
+        ),
         seconds_const(
             "DATABASE_TCP_USER_TIMEOUT_SECONDS",
             d.database.tcp_user_timeout,

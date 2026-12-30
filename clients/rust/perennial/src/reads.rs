@@ -216,7 +216,7 @@ fn error_code_unknown(code: &str) -> String {
 fn end_to_answer<T, E, N: EndReasonWire, S>(
     call: CallName,
     run: RunId,
-    end: EndRead,
+    end: EndRead<'_>,
     read_error: fn(&str, &str) -> Result<E, StoredErrorUnread>,
 ) -> Result<WaitAnswer<T, S>, WaitError<E, N>>
 where
@@ -274,7 +274,7 @@ pub(crate) async fn wait_task<T: DeserializeOwned, E: StoredError>(
         Ok(TaskWaitAnswer::Ended(end)) => end_to_answer(
             call,
             RunId::Task(id.clone()),
-            task_end_read(&end),
+            task_end_read(*end),
             E::read_stored,
         ),
         Err(refusal) => Err(wait_error_of(refusal)),
@@ -306,7 +306,7 @@ pub(crate) async fn wait_workflow<T: DeserializeOwned, E: StoredError, N: EndRea
         Ok(WorkflowWaitAnswer::TimedOut { state }) => Ok(WaitAnswer::StillOpen(StillOpen {
             state: crate::mirror::workflow_run_state_code_of_core(state),
         })),
-        Ok(WorkflowWaitAnswer::Ended(state)) => match &state.end {
+        Ok(WorkflowWaitAnswer::Ended(state)) => match state.end {
             Some(end) => end_to_answer(
                 call,
                 RunId::Workflow(id.clone()),

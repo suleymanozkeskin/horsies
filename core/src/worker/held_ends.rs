@@ -210,13 +210,19 @@ struct Ledger {
     /// Of `handed_over`: the attempts whose slot let go of the run and whose
     /// end no writer holds yet. Read by the claim gate.
     in_transit: usize,
-    /// The newest hand-over of each subject, so that the hold of its end ends
-    /// its transit.
-    hand_overs: HashMap<EndSubject, Arc<Mutex<HandOverStage>>>,
+    /// Next monotonic id assigned to a hand-over.
+    next_hand_over_id: u64,
+    /// Stage of every active hand-over, stored by value under the ledger lock
+    /// with zero per-hand-over heap allocation.
+    hand_over_stages: HashMap<u64, HandOverStage>,
+    /// The newest hand-over id of each subject, so that the hold of its end
+    /// ends its transit.
+    latest_hand_over: HashMap<EndSubject, u64>,
 }
 
 /// Where one hand-over is. Read and changed only under the ledger lock, so
-/// `in_transit` counts each hand-over in transit exactly once.
+/// `in_transit` counts each hand-over in transit exactly once. Absence from
+/// [`Ledger::hand_over_stages`] means the hand-over already ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HandOverStage {
     /// The slot holds the run.
@@ -225,8 +231,6 @@ enum HandOverStage {
     InTransit,
     /// The writer holds or held the end, so it is counted there.
     Held,
-    /// The hand-over dropped.
-    Ended,
 }
 
 struct Shared {
@@ -303,7 +307,7 @@ pub struct KeptEnd<'held> {
 pub struct EndHandOver {
     ends: HeldEnds,
     subject: EndSubject,
-    stage: Arc<Mutex<HandOverStage>>,
+    id: u64,
 }
 
 impl fmt::Debug for EndHandOver {
@@ -320,7 +324,7 @@ impl fmt::Debug for EndHandOver {
 #[must_use = "dropping the slot guard puts the end in transit at once"]
 pub struct HandOverSlotGuard {
     ends: HeldEnds,
-    stage: Arc<Mutex<HandOverStage>>,
+    id: u64,
 }
 
 impl fmt::Debug for HandOverSlotGuard {
@@ -384,7 +388,9 @@ impl HeldEnds {
                 kept_bytes: ByteSize::from_bytes(0),
                 handed_over: 0,
                 in_transit: 0,
-                hand_overs: HashMap::new(),
+                next_hand_over_id: 0,
+                hand_over_stages: HashMap::new(),
+                latest_hand_over: HashMap::new(),
             }),
         }))
     }
@@ -443,20 +449,22 @@ impl HeldEnds {
     /// run; from the drop of the guard to the hold of the end, the claim gate
     /// counts the end as one in transit. Charges no bytes. Never waits.
     pub fn hand_over(&self, subject: EndSubject) -> (EndHandOver, HandOverSlotGuard) {
-        let stage = Arc::new(Mutex::new(HandOverStage::WithSlot));
         let mut ledger = self.lock();
         ledger.handed_over += 1;
-        let _older = ledger.hand_overs.insert(subject, Arc::clone(&stage));
+        let id = ledger.next_hand_over_id;
+        ledger.next_hand_over_id = id.wrapping_add(1);
+        let _replaced_stage = ledger.hand_over_stages.insert(id, HandOverStage::WithSlot);
+        let _older = ledger.latest_hand_over.insert(subject, id);
         drop(ledger);
         (
             EndHandOver {
                 ends: self.clone(),
                 subject,
-                stage: Arc::clone(&stage),
+                id,
             },
             HandOverSlotGuard {
                 ends: self.clone(),
-                stage,
+                id,
             },
         )
     }
@@ -704,21 +712,16 @@ impl Drop for KeptEnd<'_> {
     }
 }
 
-/// The stage of one hand-over, under the ledger lock that the caller holds.
-fn lock_stage(stage: &Mutex<HandOverStage>) -> MutexGuard<'_, HandOverStage> {
-    // A poisoned lock means a panic while the stage was held; the stage is
-    // still a valid value, so it is used as it is.
-    stage.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The end of `subject` is held from now on: an end in transit leaves the
 /// count of the transit, and a slot that still holds the run puts nothing in
 /// transit when it lets go.
 fn end_the_transit_of(subject: EndSubject, ledger: &mut Ledger) {
-    let Some(stage) = ledger.hand_overs.get(&subject).map(Arc::clone) else {
+    let Some(&id) = ledger.latest_hand_over.get(&subject) else {
         return;
     };
-    let mut stage = lock_stage(&stage);
+    let Some(stage) = ledger.hand_over_stages.get_mut(&id) else {
+        return;
+    };
     match *stage {
         HandOverStage::WithSlot => *stage = HandOverStage::Held,
         HandOverStage::InTransit => {
@@ -728,22 +731,26 @@ fn end_the_transit_of(subject: EndSubject, ledger: &mut Ledger) {
             ledger.in_transit = in_transit;
             *stage = HandOverStage::Held;
         }
-        HandOverStage::Held | HandOverStage::Ended => {}
+        HandOverStage::Held => {}
     }
 }
 
 impl Drop for HandOverSlotGuard {
     fn drop(&mut self) {
         let mut ledger = self.ends.lock();
-        let mut stage = lock_stage(&self.stage);
+        let Some(stage) = ledger.hand_over_stages.get_mut(&self.id) else {
+            // The hand-over already ended before the slot let go: nothing is
+            // in transit.
+            return;
+        };
         match *stage {
             HandOverStage::WithSlot => {
                 *stage = HandOverStage::InTransit;
                 ledger.in_transit += 1;
             }
-            // The writer held the end, or the submitter left, before the
-            // slot let go: nothing is in transit.
-            HandOverStage::Held | HandOverStage::Ended => {}
+            // The writer held the end before the slot let go: nothing is in
+            // transit.
+            HandOverStage::Held => {}
             HandOverStage::InTransit => {
                 panic!("a hand-over has one slot guard, and it drops once")
             }
@@ -754,30 +761,25 @@ impl Drop for HandOverSlotGuard {
 impl Drop for EndHandOver {
     fn drop(&mut self) {
         let mut ledger = self.ends.lock();
-        let mut stage = lock_stage(&self.stage);
-        // A later hand-over of the same subject has its own stage in the ledger.
-        if ledger
-            .hand_overs
-            .get(&self.subject)
-            .is_some_and(|newest| Arc::ptr_eq(newest, &self.stage))
-        {
-            let _own = ledger.hand_overs.remove(&self.subject);
+        // A later hand-over of the same subject has its own id in the ledger.
+        if ledger.latest_hand_over.get(&self.subject) == Some(&self.id) {
+            let _own = ledger.latest_hand_over.remove(&self.subject);
         }
+        let stage = ledger.hand_over_stages.remove(&self.id);
         // Only `hand_over` counts one up, and each hand-over drops once; only
         // its slot guard counts it in transit, and only the hold takes it out.
-        let in_transit = match *stage {
-            HandOverStage::WithSlot | HandOverStage::Held => Some(ledger.in_transit),
-            HandOverStage::InTransit => ledger.in_transit.checked_sub(1),
-            HandOverStage::Ended => None,
+        let in_transit = match stage {
+            Some(HandOverStage::WithSlot | HandOverStage::Held) => Some(ledger.in_transit),
+            Some(HandOverStage::InTransit) => ledger.in_transit.checked_sub(1),
+            None => None,
         };
         let (Some(handed_over), Some(in_transit)) = (ledger.handed_over.checked_sub(1), in_transit)
         else {
             panic!(
                 "an end hand-over at {:?} gives back more than the ledger holds ({:?})",
-                *stage, *ledger
+                stage, *ledger
             );
         };
-        *stage = HandOverStage::Ended;
         ledger.handed_over = handed_over;
         ledger.in_transit = in_transit;
     }

@@ -303,7 +303,7 @@ fn published_of_row(
         return Ok(RunPublishedValue::NotNewerThanToken { publish_count });
     }
     let kind_code: Option<i16> = column(row, "step_kind")?;
-    let stored: Option<Vec<u8>> = column(row, "stored_value")?;
+    let stored: Option<&[u8]> = column(row, "stored_value")?;
     let (Some(kind_code), Some(stored)) = (kind_code, stored) else {
         return Err(ContractBreach::fact_missing(&step, "step row, or it has no value").into());
     };
@@ -312,7 +312,7 @@ fn published_of_row(
         stored_role(&step, kind_code)?,
         CodecRoot::workflow_run(root),
     );
-    let value = match decode_stored_bytes(codec, &stored, &context) {
+    let value = match decode_stored_bytes(codec, stored, &context) {
         Ok(plain) => PublishedValueData::Decoded(plain),
         Err(ValueCodecError::Erased(erased)) => PublishedValueData::Erased(erased),
         Err(error) => return Err(PublishedValueError::Codec(error)),
