@@ -19,10 +19,10 @@ This page builds a program with one task. The program has three files. `tasks.py
 ## Install
 
 ```bash
-uv add "perennial-engine~=0.9.0"
+uv add "perennial-engine~=0.10.0"
 ```
 
-The range takes each patch release of 0.9 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+The range takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 Prebuilt wheels exist for Linux x86_64 and aarch64 (`manylinux_2_28`) and macOS arm64. On other platforms, pip and uv build Perennial from the source distribution. The build needs a Rust toolchain and a C compiler.
 

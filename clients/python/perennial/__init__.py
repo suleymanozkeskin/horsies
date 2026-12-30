@@ -1,4 +1,4 @@
-"""Perennial Python client public API (0.9.0).
+"""Perennial Python client public API (0.10.0).
 
 Importing `perennial` starts no runtime, no thread, and no database connection.
 Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.
@@ -617,7 +617,7 @@ perennial._outcomes.bind_runtime_names()
 
 import perennial.sets as sets
 
-__version__ = '0.9.0'
+__version__ = '0.10.0'
 
 _core.set_defect_class(PerennialDefect)
 

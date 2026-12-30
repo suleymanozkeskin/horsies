@@ -27,7 +27,7 @@ cargo add serde --features derive
 cargo add tokio --features rt-multi-thread,macros
 ```
 
-Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
+Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
 
 A task is a type with `#[perennial::task]` on `impl Task`. `Definitions` lists it. `Config` and `Client::create` make the app:
 

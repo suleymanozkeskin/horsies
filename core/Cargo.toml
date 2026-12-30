@@ -65,10 +65,10 @@ web = [
 [dependencies]
 # The `CodeCatalog` derive of the code enums and the `ManifestSchema` derive
 # of the manifest types.
-perennial-core-model = { version = "0.9.0", path = "model" }
-perennial-core-telemetry = { version = "0.9.0", path = "telemetry" }
-perennial-core-db = { version = "0.9.0", path = "db" }
-perennial-core-derive = { version = "0.9.0", path = "derive" }
+perennial-core-model = { version = "0.10.0", path = "model" }
+perennial-core-telemetry = { version = "0.10.0", path = "telemetry" }
+perennial-core-db = { version = "0.10.0", path = "db" }
+perennial-core-derive = { version = "0.10.0", path = "derive" }
 async-stream = { version = "0.3", optional = true }
 async-trait = { version = "0.1", optional = true }
 axum = { version = "0.8", optional = true }
@@ -142,9 +142,9 @@ libc = "0.2"
 workspace = true
 
 [dev-dependencies]
-perennial-core-db = { version = "0.9.0", path = "db", features = ["test-support"] }
-perennial-core-telemetry = { version = "0.9.0", path = "telemetry", features = ["test-support"] }
-perennial-core-model = { version = "0.9.0", path = "model", features = ["test-support"] }
+perennial-core-db = { version = "0.10.0", path = "db", features = ["test-support"] }
+perennial-core-telemetry = { version = "0.10.0", path = "telemetry", features = ["test-support"] }
+perennial-core-model = { version = "0.10.0", path = "model", features = ["test-support"] }
 perennial-check-rules = { path = "check-rules" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
 serial_test = "3"
