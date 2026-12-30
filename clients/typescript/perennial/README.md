@@ -74,6 +74,7 @@ drops the outcome of a Perennial call is an error. Its version is the version of
 - [Defining Tasks](https://suleymanozkeskin.github.io/perennial/typescript/tasks/defining-tasks/)
 - [Workflow API](https://suleymanozkeskin.github.io/perennial/typescript/concepts/workflows/workflow-api/)
 - [Worker Setup](https://suleymanozkeskin.github.io/perennial/typescript/workers/worker-setup/)
+- [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/) from 0.9.0
 - [Migrating to 0.9.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-9-0/) from 0.8.2
 
 ## Changes
