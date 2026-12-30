@@ -28,7 +28,6 @@ const CHILD_WRITE_CHECKOUT_WAIT: Duration = Duration::from_secs(30);
 const CHILD_STATEMENT_BOUND: Duration = Duration::from_secs(10);
 const START_ATTEMPT_BOUND: Duration =
     CHILD_WRITE_CHECKOUT_WAIT.saturating_add(CHILD_STATEMENT_BOUND);
-const FINALIZING_MARKER_BOUND: Duration = Duration::from_secs(10);
 
 /// The longest end of a statement after its deadline: the cancel request and
 /// the wait for its reply. When the reply does not come, the connection is
@@ -46,9 +45,8 @@ pub enum DeadlineClass {
     /// One send of the durable end path: the runner heartbeat interval, or
     /// the time left in the end-write span when that is shorter.
     EndWrite,
-    /// One child write (a start attempt, the rest of a start attempt, the
-    /// finalizing marker): its declared bound, with a cap on each checkout
-    /// and each statement.
+    /// One child write (a start attempt, the rest of a start attempt): its
+    /// declared bound, with a cap on each checkout and each statement.
     ChildWrite,
     /// Work for a caller (a send, a start, a read, a web action): the caller
     /// bound of the pool over the whole unit, its checkout included. The
@@ -238,13 +236,6 @@ impl WorkDeadline {
         WorkDeadline::child_write(START_ATTEMPT_BOUND.saturating_sub(elapsed))
     }
 
-    /// The finalizing marker of a run that begins now:
-    /// [`FINALIZING_MARKER_BOUND`] (Python `FINALIZING_MARKER_TIMEOUT_S`).
-    /// Reads the monotonic clock.
-    pub fn finalizing_marker() -> WorkDeadline {
-        WorkDeadline::child_write(FINALIZING_MARKER_BOUND)
-    }
-
     /// A unit of work of `bound` for a caller that starts now.
     pub fn caller_work(bound: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::CallerWork, bound)
@@ -367,11 +358,6 @@ mod tests {
                 WorkDeadline::start_attempt(),
                 DeadlineClass::ChildWrite,
                 START_ATTEMPT_BOUND,
-            ),
-            (
-                WorkDeadline::finalizing_marker(),
-                DeadlineClass::ChildWrite,
-                FINALIZING_MARKER_BOUND,
             ),
             (
                 WorkDeadline::caller_work(INTERVAL),
