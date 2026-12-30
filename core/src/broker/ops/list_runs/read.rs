@@ -149,7 +149,6 @@ fn name_of_workflow(target: &WorkflowTarget) -> (Option<String>, Option<i16>) {
 type RunPlace = (Uuid, i16);
 
 const ABOVE_EVERY_RUN: RunPlace = (Uuid::max(), i16::MAX);
-const BELOW_EVERY_RUN: RunPlace = (Uuid::nil(), i16::MIN);
 
 /// The place below which each run has an id time before `before`. Pure.
 fn place_before(before: RunsBefore) -> RunPlace {
