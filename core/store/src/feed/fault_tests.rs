@@ -13,7 +13,8 @@ use uuid::Uuid;
 use super::load_support::{check_feed_order, reader_loop, run_writers, sequencer_loop, LoadPlan};
 use super::position::FeedPosition;
 use super::sequencer::{
-    sequence_once, sequence_until_idle, IdleStop, SequenceBatch, SequencerError, SequencerOutcome,
+    sequence_once, sequence_until_idle, IdleStop, SequenceBatch, SequenceScope, SequencerError,
+    SequencerOutcome,
 };
 use super::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, sequenced_groups, write_group,
@@ -45,7 +46,7 @@ async fn slow_sequencer(
         client
             .batch_execute(
                 "BEGIN; SET LOCAL synchronous_commit = on; \
-                 SELECT perennial.perennial_feed_sequence(1000); SELECT pg_sleep(60); COMMIT",
+                 SELECT perennial.perennial_feed_sequence(1000, 1000000, false); SELECT pg_sleep(60); COMMIT",
             )
             .await
     });
@@ -155,9 +156,15 @@ async fn sequencer_fault_a_sequencer_backend_terminated_in_mid_transaction_leave
     }
     let (pid, held) = slow_sequencer(fx.pool.url()).await;
     wait_until_sleeping(&observer, pid).await;
-    let tried = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the second sequencer");
+    let tried = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the second sequencer");
     assert_eq!(
         tried,
         SequencerOutcome::AnotherSequencerRuns,
@@ -175,9 +182,15 @@ async fn sequencer_fault_a_sequencer_backend_terminated_in_mid_transaction_leave
     );
     assert!(sequenced_groups(&observer).await.is_empty());
     assert_eq!(counter_next_position(&observer).await, Some(1));
-    let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the next sequencer");
+    let moved = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the next sequencer");
     assert!(
         matches!(moved, SequencerOutcome::Moved { groups: 5, .. }),
         "{moved:?}"
@@ -209,7 +222,14 @@ async fn sequencer_fault_a_missing_leaf_fails_the_sequencer_and_every_group_stay
         )
         .await;
     }
-    let failed = sequence_once(&core, StatementLog::Off, SequenceBatch::DESIGN, None).await;
+    let failed = sequence_once(
+        &core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await;
     assert!(
         matches!(failed, Err(SequencerError::NotCommitted(_))),
         "three leaves of 5 (the one of the counter and two ahead) cover positions 1 to 15; position 16 has no leaf: {failed:?}"

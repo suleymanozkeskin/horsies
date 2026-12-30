@@ -28,7 +28,7 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::good_reads::LastGoodRead;
 use perennial_core_store::feed::position::FeedPosition;
 use perennial_core_store::feed::reader::FeedReadError;
-use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch};
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequenceScope};
 use perennial_core_store::feed::support::{feed_fixture, send_plain};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
@@ -45,9 +45,15 @@ fn end_of(group: i64) -> FeedPositionText {
 }
 
 async fn sequence(fx: &TaskSendFixture) {
-    let _moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the sequencer");
+    let _moved = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the sequencer");
 }
 
 fn register(name: &str, start: FeedStartAt) -> RegisterFeedReader {

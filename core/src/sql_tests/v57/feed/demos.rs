@@ -29,7 +29,9 @@ use perennial_core_store::feed::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
     FeedReadRequest, FeedReaderName, FeedStart,
 };
-use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::feed::sequencer::{
+    sequence_once, SequenceBatch, SequenceScope, SequencerOutcome,
+};
 use perennial_core_store::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, send_plain, sequenced_groups,
     write_group,
@@ -90,9 +92,15 @@ async fn register(core: &perennial_core_db::db::CorePool, name: &str) -> FeedRea
 }
 
 async fn sequence(core: &perennial_core_db::db::CorePool) -> SequencerOutcome {
-    sequence_once(core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the sequencer")
+    sequence_once(
+        core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the sequencer")
 }
 
 #[tokio::test]
@@ -217,7 +225,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     let failing = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let error = failing
         .batch_execute(
-            "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000); SELECT 1 / 0; COMMIT",
+            "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000, 1000000, false); SELECT 1 / 0; COMMIT",
         )
         .await;
     assert!(error.is_err(), "an error inside the sequencer transaction");
@@ -249,7 +257,14 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
         )
         .await;
     }
-    let refused = sequence_once(&core, StatementLog::Off, SequenceBatch::DESIGN, None).await;
+    let refused = sequence_once(
+        &core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await;
     assert!(refused.is_err(), "no leaf holds position 16");
     assert_eq!(pending_groups(&writer).await, 16);
     let _third = covered_feed_leaf(&core, 16, 5).await;
@@ -279,7 +294,7 @@ async fn demo_d4_a_second_sequencer_finds_the_lock_held_and_no_writer_waits_for_
     let held = tokio::spawn(async move {
         first
             .batch_execute(&format!(
-                "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000); \
+                "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000, 1000000, false); \
                  SELECT pg_sleep({}); COMMIT",
                 D4_HOLD.as_secs_f64()
             ))

@@ -33,7 +33,7 @@ use perennial_core_db::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL;
-use perennial_core_model::core::defaults::FEED_SEQUENCE_BATCH;
+use perennial_core_model::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_BYTES};
 
 /// The most pending transactions that one sequencer call takes.
 ///
@@ -65,9 +65,41 @@ impl SequenceBatch {
         }
     }
 
+    /// Half of this batch, and at least one writing transaction: for the pass after one that did
+    /// not end before its deadline. Pure.
+    #[must_use]
+    pub fn halved(self) -> SequenceBatch {
+        SequenceBatch((self.0 / 2).max(1))
+    }
+
+    /// Two times this batch, and at most the batch of the design. Pure.
+    #[must_use]
+    pub fn doubled(self) -> SequenceBatch {
+        SequenceBatch(self.0.saturating_mul(2).min(Self::DESIGN.0))
+    }
+
     fn get(self) -> i32 {
         self.0
     }
+}
+
+/// Where a sequencer transaction looks for pending groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SequenceScope {
+    /// From the place that the last pass left on.
+    FromTheLastPass,
+    /// Every row. It also finds a group whose transaction id is below that place: a group that was
+    /// written after the database was restored on a server with lower transaction ids.
+    WholeTable,
+}
+
+/// Whether a group that a pass saw can still be pending after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupsLeft {
+    /// The pass took every group of its snapshot.
+    None,
+    /// The pass reached a bound: the next one runs at once.
+    Possible,
 }
 
 /// What one sequencer transaction did.
@@ -75,7 +107,11 @@ impl SequenceBatch {
 pub enum SequencerOutcome {
     /// `groups` group rows moved, with the next dense positions. The last of
     /// them has position `last_position`, read in the same transaction.
-    Moved { groups: u32, last_position: i64 },
+    Moved {
+        groups: u32,
+        last_position: i64,
+        left: GroupsLeft,
+    },
     /// No group was pending. Nothing was written.
     NothingPending,
     /// Another sequencer holds the lock. Nothing was written.
@@ -85,18 +121,20 @@ pub enum SequencerOutcome {
     CounterRowMissing,
 }
 
-/// The answer of `perennial_feed_sequence` is outside its list (-2, -1, 0, n).
+/// The answer of `perennial_feed_sequence` is outside its list: -2, -1, 0 with no rows left, or the
+/// count of moved groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("perennial_feed_sequence answered {answer}; its answers are -2, -1, 0 and the count of moved groups")]
+#[error("perennial_feed_sequence answered {answer} with rows left: {rows_left}; its answers are -2, -1, 0 with no rows left, and the count of moved groups")]
 pub struct SequencerAnswerOutsideCatalog {
     pub answer: i32,
+    pub rows_left: bool,
 }
 
 /// The answer of `perennial_feed_sequence`, before the transaction reads the
 /// last position of a pass that moved groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SequencerAnswer {
-    Moved { groups: u32 },
+    Moved { groups: u32, left: GroupsLeft },
     NothingPending,
     AnotherSequencerRuns,
     CounterRowMissing,
@@ -104,14 +142,24 @@ pub enum SequencerAnswer {
 
 impl SequencerAnswer {
     /// The answer of a stored value. Pure.
-    pub fn from_stored(answer: i32) -> Result<SequencerAnswer, SequencerAnswerOutsideCatalog> {
+    pub fn from_stored(
+        answer: i32,
+        rows_left: bool,
+    ) -> Result<SequencerAnswer, SequencerAnswerOutsideCatalog> {
+        let left = match rows_left {
+            true => GroupsLeft::Possible,
+            false => GroupsLeft::None,
+        };
         match answer {
             -2 => Ok(SequencerAnswer::CounterRowMissing),
             -1 => Ok(SequencerAnswer::AnotherSequencerRuns),
-            0 => Ok(SequencerAnswer::NothingPending),
+            0 => match left {
+                GroupsLeft::None => Ok(SequencerAnswer::NothingPending),
+                GroupsLeft::Possible => Err(SequencerAnswerOutsideCatalog { answer, rows_left }),
+            },
             groups => u32::try_from(groups)
-                .map(|groups| SequencerAnswer::Moved { groups })
-                .map_err(|_| SequencerAnswerOutsideCatalog { answer }),
+                .map(|groups| SequencerAnswer::Moved { groups, left })
+                .map_err(|_| SequencerAnswerOutsideCatalog { answer, rows_left }),
         }
     }
 }
@@ -147,8 +195,12 @@ static SET_SYNCHRONOUS_COMMIT: TypedStatement = TypedStatement::new(
 
 static SEQUENCE: TypedStatement = TypedStatement::new(
     "feed_sequencer_sequence",
-    "SELECT perennial.perennial_feed_sequence($1) AS moved",
-    &[ParameterType::Int4],
+    "SELECT moved, rows_left FROM perennial.perennial_feed_sequence($1, $2, $3)",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Bool,
+    ],
 );
 
 static RING_DOORBELL: TypedStatement = TypedStatement::new(
@@ -187,7 +239,8 @@ async fn ring_and_read_last(
 
 /// Runs one sequencer transaction and commits it synchronously.
 ///
-/// Effects: moves at most `batch` writing transactions of pending groups;
+/// Effects: moves at most `batch` writing transactions of pending groups that `scope` holds, and
+/// takes none more once their packed events have [`FEED_SEQUENCE_BYTES`];
 /// when groups moved, owes one notice on [`FEED_DOORBELL_CHANNEL`] and reads
 /// the last position of the feed in the same transaction, and pokes the notice pump of `notice_pump` after the
 /// commit. It does not loop, never retries and takes no lock that a writer
@@ -199,6 +252,7 @@ pub async fn sequence_once(
     pool: &CorePool,
     log: StatementLog,
     batch: SequenceBatch,
+    scope: SequenceScope,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<SequencerOutcome, SequencerError> {
     let deadline = pool.worker_parent_work_deadline();
@@ -226,15 +280,23 @@ pub async fn sequence_once(
     let rows = query_in(
         &mut transaction,
         log,
-        &SEQUENCE.bind().value(&batch.get()).finish(),
+        &SEQUENCE
+            .bind()
+            .value(&batch.get())
+            .value(&(FEED_SEQUENCE_BYTES as i64))
+            .value(&matches!(scope, SequenceScope::WholeTable))
+            .finish(),
         deadline,
     )
     .await
     .map_err(SequencerError::NotCommitted)?;
-    let answer: i32 = column(&one_row(rows, &SEQUENCE)?, &SEQUENCE, "moved")?;
-    let outcome = match SequencerAnswer::from_stored(answer)? {
-        SequencerAnswer::Moved { groups } => SequencerOutcome::Moved {
+    let row = one_row(rows, &SEQUENCE)?;
+    let answer: i32 = column(&row, &SEQUENCE, "moved")?;
+    let rows_left: bool = column(&row, &SEQUENCE, "rows_left")?;
+    let outcome = match SequencerAnswer::from_stored(answer, rows_left)? {
+        SequencerAnswer::Moved { groups, left } => SequencerOutcome::Moved {
             groups,
+            left,
             last_position: ring_and_read_last(&mut transaction, log, deadline).await?,
         },
         SequencerAnswer::NothingPending => SequencerOutcome::NothingPending,
@@ -293,7 +355,15 @@ pub async fn sequence_until_idle(
     let mut groups_moved = 0_u64;
     while passes < SEQUENCE_PASS_LIMIT {
         passes += 1;
-        let stopped_by = match sequence_once(pool, log, batch, notice_pump).await? {
+        let stopped_by = match sequence_once(
+            pool,
+            log,
+            batch,
+            SequenceScope::FromTheLastPass,
+            notice_pump,
+        )
+        .await?
+        {
             SequencerOutcome::Moved { groups, .. } => {
                 groups_moved += u64::from(groups);
                 continue;
