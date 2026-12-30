@@ -43,12 +43,12 @@ part() { # [--after <preparation>] <what is written> <command> [arguments]
   local after="" what verdict
   if [ "$1" = --after ]; then after="$2"; shift 2; fi
   what="$1"
-  if [ "$list" = yes ]; then echo "$what"; return; fi
+  if [ "$list" = yes ]; then echo "$what"; return 0; fi
   if [ -n "$changed" ]; then
     verdict="$(python3 -I scripts/generated_files_map.py asks "$state" "$what")"
     case "$verdict" in
       run\ *) ;;
-      *) echo "left out  $what: ${verdict#skip }"; return ;;
+      *) echo "left out  $what: ${verdict#skip }"; return 0 ;;
     esac
   fi
   [ -z "$after" ] || prepared "$after"
@@ -57,7 +57,7 @@ part() { # [--after <preparation>] <what is written> <command> [arguments]
 }
 made=" "
 prepared() { # <preparation>
-  case "$made" in *" $1 "*) return ;; esac
+  case "$made" in *" $1 "*) return 0 ;; esac
   "prepare_$1"
   made="$made$1 "
 }

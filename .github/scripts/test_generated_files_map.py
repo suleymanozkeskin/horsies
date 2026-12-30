@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -149,6 +150,57 @@ class ARun(unittest.TestCase):
         done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'asks', str(self.state), 'no such part'], cwd=self.tree, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertIn("'no such part' has no row", done.stderr)
+
+
+class TheScript(unittest.TestCase):
+    """The functions of the script, with small programs in the place of the real ones."""
+
+    def run_parts(self, body: str, changed: str | None) -> subprocess.CompletedProcess[str]:
+        """Runs `body` behind the functions of the script, in a copy that has the map and no other file."""
+        text = SCRIPT.read_text()
+        functions = text[: text.index('# The model gives the code sets')]
+        with tempfile.TemporaryDirectory() as made:
+            tree = Path(made) / 'tree'
+            (tree / 'scripts').mkdir(parents=True)
+            for name in ('generated_files_map.py', 'generated_files.toml'):
+                (tree / 'scripts' / name).write_text((ROOT / 'scripts' / name).read_text())
+            (tree / 'scripts/write.sh').write_text(functions + body)
+            arguments = []
+            if changed is not None:
+                (Path(made) / 'changed').write_text(changed)
+                arguments = ['--changed', str(Path(made) / 'changed')]
+            environment = {'PATH': os.environ['PATH'], 'PERENNIAL_TEST_DATABASE_URL': 'none'}
+            return subprocess.run(['bash', str(tree / 'scripts/write.sh'), *arguments], capture_output=True, text=True, env=environment)
+
+    BODY = """
+prepare_a_program() { echo "prepared"; }
+part --after a_program "the event fixtures" true
+part --after a_program "the wire answers and the refusals" true
+part "the row rules" true
+echo "the end"
+"""
+
+    def test_a_preparation_is_made_once_for_all_parts_that_need_it(self) -> None:
+        for changed in (None, f'{CORE_FILE}\n'):
+            with self.subTest(changed=changed):
+                done = self.run_parts(self.BODY, changed)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.count('prepared'), 1)
+                self.assertTrue(done.stdout.endswith('the end\n'), done.stdout)
+
+    def test_a_part_that_is_left_out_names_its_cause_and_prepares_nothing(self) -> None:
+        done = self.run_parts(self.BODY, 'CHANGELOG.md\n')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('left out  the event fixtures: no changed file matches core/**', done.stdout)
+        self.assertNotIn('prepared', done.stdout)
+        self.assertIn('s  the row rules', done.stdout)
+
+    def test_a_program_that_fails_ends_the_script_with_its_output(self) -> None:
+        done = self.run_parts('part "the row rules" bash -c "echo the cause; exit 3"\necho "the end"\n', None)
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('the cause', done.stdout)
+        self.assertIn('::error::the row rules: its program ended with 3', done.stdout)
+        self.assertNotIn('the end\n', done.stdout)
 
 
 if __name__ == '__main__':
