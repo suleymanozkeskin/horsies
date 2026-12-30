@@ -578,7 +578,7 @@ The numbers in the table are the values of this run. They are no bounds for othe
 
 A read can see such a commit before the failover. Then `app.wait` gives `Completed` with a value. After the failover the task is not completed: it can run again and give another value, or end with `ATTEMPT_LOST_WITH_WORKER` when it has no retry.
 
-To make this rare, name more than one standby, for example `synchronous_standby_names = 'ANY 1 (standby_a, standby_b)'`. A commit then waits only when no standby answers.
+To make this rare, name more than one standby, for example `synchronous_standby_names = 'ANY 1 (standby_a, standby_b)'`. A commit then waits only when no standby answers. One of the standbys can then be behind, so [promote the standby that has every commit](/perennial/operations/deployment-topology/#promote-the-standby-that-has-every-commit).
 
 ### PgBouncer in Transaction Mode
 
