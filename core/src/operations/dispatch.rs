@@ -271,12 +271,90 @@ fn is_size_limit_defect(kind: &RefusalKind) -> bool {
     )
 }
 
+/// Why a call has no answer of its try to give, with what its judgement needs. It names
+/// neither the answer type nor the operation, so its judgement is compiled once, not for
+/// each operation.
+enum Unanswered {
+    /// The reply is lost: `kind` is the class that a lost reply of the call answers.
+    ReplyLost {
+        subject: RefusalSubject,
+        kind: RefusalKind,
+    },
+    Failed {
+        subject: RefusalSubject,
+        failure: Failure,
+    },
+}
+
+impl Unanswered {
+    fn reply_lost(meta: impl SettleMeta) -> Self {
+        Self::ReplyLost {
+            subject: meta.subject(),
+            kind: meta.into_lost_kind(),
+        }
+    }
+}
+
+/// The refusal of a call that is no progress write. A defect is raised; a refusal outside
+/// `allowed` is the defect [`DefectCause::RefusalOutsideCallContract`].
+#[inline(never)]
+fn refusal_of_call(unanswered: Unanswered, allowed: AllowedRefusals<'_>) -> Refusal {
+    match unanswered {
+        Unanswered::ReplyLost { subject, kind } => {
+            Refusal::new(kind, subject, RefusalDetail::new(LOST_REPLY_DETAIL))
+        }
+        Unanswered::Failed { subject, failure } => refusal_of_failure(failure, subject, allowed),
+    }
+}
+
+/// Records why a progress write was not kept. Its call then answers success.
+///
+/// Errors: the refusal of a value over its registered size limit, or of an argument that the
+/// call refuses. A defect is raised.
+#[inline(never)]
+fn record_unkept_progress_write(
+    unanswered: Unanswered,
+    allowed: AllowedRefusals<'_>,
+) -> Result<(), Refusal> {
+    match unanswered {
+        Unanswered::ReplyLost { subject, kind } => {
+            record_progress_write_failure(&subject, &kind, LOST_REPLY_DETAIL);
+            Ok(())
+        }
+        Unanswered::Failed {
+            subject,
+            failure: Failure::Refused { kind, detail, .. },
+        } if !is_size_limit_defect(&kind) => {
+            record_progress_write_failure(&subject, &kind, detail.as_str());
+            Ok(())
+        }
+        Unanswered::Failed { subject, failure } => {
+            Err(refusal_of_failure(failure, subject, allowed))
+        }
+    }
+}
+
+/// Recovers the test runtime of `faults` after the crash at `point`. A production client has
+/// no crash point. A recovery that fails is the defect
+/// [`DefectCause::TestRuntimeRecoveryFailed`], raised.
+async fn recover_after_crash(point: CrashPoint, faults: &FaultSeam) {
+    if let FaultSeam::TestRuntime(hooks) = faults {
+        if hooks.recover_after_crash(point).await.is_err() {
+            dispatch_defect(DefectCause::TestRuntimeRecoveryFailed);
+        }
+    }
+}
+
 /// The judgement of an applied operation: the success, the lost reply form,
 /// or the refusal of the call. A defect is raised; a refusal outside
 /// `allowed` is the defect [`DefectCause::RefusalOutsideCallContract`].
 ///
 /// `meta` is evaluated only when a reply is lost, a crash occurs, or the
 /// operation fails — never on an unarmed happy-path answer.
+///
+/// Every operation has a copy of this function, so it only takes the answer apart and moves
+/// it. The judgement of a call with no answer is in [`refusal_of_call`] and
+/// [`record_unkept_progress_write`].
 pub(crate) async fn settle<A, M: SettleMeta>(
     applied: Applied<A>,
     call: CallName,
@@ -285,49 +363,28 @@ pub(crate) async fn settle<A, M: SettleMeta>(
     faults: &FaultSeam,
     progress: Option<fn() -> A>,
 ) -> Result<A, Refusal> {
-    let lost = |meta: M, answer: Option<A>| {
-        let subject = meta.subject();
-        let kind = meta.into_lost_kind();
-        match (progress, answer) {
-            (Some(_), Some(answer)) => {
-                record_progress_write_failure(&subject, &kind, LOST_REPLY_DETAIL);
-                Ok(answer)
-            }
-            (Some(answered), None) => {
-                record_progress_write_failure(&subject, &kind, LOST_REPLY_DETAIL);
-                Ok(answered())
-            }
-            (None, _) => Err(Refusal::new(
-                kind,
-                subject,
-                RefusalDetail::new(LOST_REPLY_DETAIL),
-            )),
-        }
-    };
-    match applied {
+    let (answer, unanswered) = match applied {
         Applied::Answered(answer) => match faults.take_lost_reply(call) {
-            LostReplyArm::NotArmed => Ok(answer),
+            LostReplyArm::NotArmed => return Ok(answer),
             LostReplyArm::ArmedForNextTry | LostReplyArm::ArmedUntilGiveUp => {
-                lost(meta, Some(answer))
+                (Some(answer), Unanswered::reply_lost(meta))
             }
         },
         Applied::Crashed(point) => {
-            if let FaultSeam::TestRuntime(hooks) = faults {
-                if hooks.recover_after_crash(point).await.is_err() {
-                    dispatch_defect(DefectCause::TestRuntimeRecoveryFailed);
-                }
-            }
-            lost(meta, None)
+            recover_after_crash(point, faults).await;
+            (None, Unanswered::reply_lost(meta))
         }
-        Applied::Failed(failure) => match (progress, failure) {
-            (Some(answered), Failure::Refused { kind, detail, .. })
-                if !is_size_limit_defect(&kind) =>
-            {
-                record_progress_write_failure(&meta.subject(), &kind, detail.as_str());
-                Ok(answered())
-            }
-            (_, failure) => Err(refusal_of_failure(failure, meta.subject(), allowed)),
-        },
+        Applied::Failed(failure) => {
+            let subject = meta.subject();
+            (None, Unanswered::Failed { subject, failure })
+        }
+    };
+    match progress {
+        None => Err(refusal_of_call(unanswered, allowed)),
+        Some(answered) => {
+            record_unkept_progress_write(unanswered, allowed)?;
+            Ok(answer.unwrap_or_else(answered))
+        }
     }
 }
 

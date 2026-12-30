@@ -19,6 +19,7 @@ pub mod limits;
 pub mod list_runs;
 pub mod refused_calls;
 pub mod registered;
+pub(crate) mod server_settings;
 pub(crate) mod step_times;
 pub mod value_compression;
 pub(crate) mod worker_configuration;

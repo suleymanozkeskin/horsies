@@ -38,7 +38,7 @@ Row ``L44-net-cut`` (cell ``L17/net-cut``) and row
   it (``INCONCLUSIVE`` on ``fast`` when ON < OFF cannot be exercised, unless a
   real recovery or window failure occurs -> ``RED``).
 
-Row ``L44-socket`` (cell ``connection-bounds/silent-socket``):
+Row ``L44-socket`` (cell ``P15/silent-socket``):
 - Runs two direct-connected ``Perennial`` clients inside ``client-direct`` with
   default ``PostgresConfig`` socket settings (server keepalives OFF),
   disconnects ``client-direct`` from ``fault_net``, and proves active-write

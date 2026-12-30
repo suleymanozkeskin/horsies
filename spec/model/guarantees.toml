@@ -1,0 +1,896 @@
+# What the guarantees page claims. A person writes this file; faults/evidence_page writes the status and the results from a run.
+# A test is the id of an entry of faults/manifest.toml. A client with no proof has no table. not_covered says what the tests of this
+# client do not check of the claim and of the behaviour near it; an empty text says that they cover the whole claim.
+
+[[claim]]
+id = "attempt-lost-with-worker"
+area = "Task Execution"
+promises = ["L2", "R10", "RR4", "C19"]
+guarantee = "A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER`, when a worker runs after the kill. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last."
+precondition = "Another worker (or the same worker, started again) runs after the kill. No lost commit."
+python.tests = [
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_ran_when_its_worker_was_killed_fails_as_a_lost_attempt",
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_a_killed_worker_was_running_completes_on_another_worker_when_the_loss_is_retried",
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_uses_its_retry_budget_on_two_workers_is_attempted_by_both",
+]
+python.not_covered = "The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that ran when its worker was killed fails as a lost attempt",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that a killed worker was running completes on another worker when the loss is retried",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that uses its retry budget on two workers is attempted by both",
+]
+typescript.not_covered = "The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child."
+rust.tests = [
+  "perennial-test-worker --exact test_a_killed_worker_loses_its_runs_and_a_retry_policy_recovers_them",
+]
+rust.not_covered = "The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child. The names of the two workers in the attempt rows."
+
+[[claim]]
+id = "claim-ahead-runs-once"
+area = "Task Execution"
+promises = ["C1", "R7"]
+guarantee = "A task that a worker claimed ahead and did not start runs once, on a live worker, after the first worker is killed. A second worker that starts while the first holds a claim ahead does not run the body again. With short leases and two workers that claim ahead, each body runs once."
+precondition = "No lost commit."
+python.tests = [
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_claimed_ahead_by_a_worker_that_is_killed_is_taken_by_a_live_worker_and_runs_once",
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_never_runs_twice_when_leases_are_short_and_two_workers_claim_ahead",
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_second_worker_that_starts_while_the_first_holds_a_claim_ahead_does_not_run_the_body_again",
+]
+python.not_covered = "A lost reply of a start."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead by a killed worker is taken by a live worker and runs once",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead and a task with two workers and short leases never run a body twice",
+]
+typescript.not_covered = "A lost reply of a start. A second worker that starts while the first holds a claim ahead."
+rust.tests = [
+  "perennial-test-worker --exact test_a_prefetched_claim_of_a_killed_worker_runs_once_on_the_other_worker",
+]
+rust.not_covered = "A lost reply of a start. A second worker that starts while the first holds a claim ahead. Two workers that claim ahead with short leases."
+
+[[claim]]
+id = "child-crash-one-attempt"
+area = "Task Execution"
+promises = ["X1", "R14", "R15"]
+guarantee = "A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start",
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_and_the_worker_survives",
+]
+python.not_covered = "The bound of a task that crashes at each attempt, end to end."
+rust.tests = [
+  "perennial-test-worker --exact crash_mid_body_fails_once_and_worker_stays_healthy",
+]
+rust.not_covered = "The bound of a task that crashes at each attempt, end to end. A run of many tasks that each kill their own child."
+
+[[claim]]
+id = "timeout-and-containment"
+area = "Task Execution"
+promises = ["X1", "X5", "X6", "R16"]
+guarantee = "A timeout in one child leaves the healthy sibling children running. A task that times out fails without a retry, and the worker then runs the next task. The kill at the timeout reaches the subprocesses that the task started. A thread task past its timeout ends when its body returns, its neighbour is not lost, and the next task runs on a new child."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_leaves_the_healthy_sibling_children_running",
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_fails_the_task_without_a_retry_and_the_worker_then_completes_another_task",
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_kill_reaches_the_subprocesses_of_the_task",
+  "clients/python/tests/e2e/test_task_shared_children_live.py::test_a_timed_out_thread_task_ends_when_its_body_returns_its_neighbour_is_not_lost_and_the_next_task_runs_on_a_new_child",
+]
+python.not_covered = "No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The scenario test `tests/e2e/scenarios/test_mod_02_noisy.py` covers the culprit of a blocked loop."
+typescript.tests = [
+  "clients/typescript/tests/e2e/thread_seats_live.test.ts::a timed-out thread task ends when its body returns, its neighbour keeps its value, and the next task runs in a new child",
+]
+typescript.not_covered = "No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The scenario test `tests/e2e/scenarios/test_mod_02_noisy.py` covers the culprit of a blocked loop. A timeout beside healthy sibling children. A timeout that ends without a retry. The kill of the subprocesses of a task."
+
+[[claim]]
+id = "parent-death"
+area = "Task Execution"
+promises = ["L11"]
+guarantee = "A child process exits within 3 s when its worker parent is killed while the task runs."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_child_exits_at_once_when_its_parent_is_killed_while_the_task_runs",
+]
+python.not_covered = "A parent that is paused instead of killed."
+typescript.tests = [
+  "clients/typescript/tests/e2e/thread_seat_isolation_live.test.ts::a child of a CLI worker ends with its parent while a seat body runs",
+]
+typescript.not_covered = "A parent that is paused instead of killed. That the child exits within 3 s: the test only waits for its end."
+rust.tests = [
+  "perennial-test-worker --exact the_children_of_a_worker_whose_parent_is_killed_while_a_task_runs_stop_within_the_bound",
+]
+rust.not_covered = "A parent that is paused instead of killed. That the child exits within 3 s: the test allows 10 s."
+
+[[claim]]
+id = "drain-on-stop"
+area = "Task Execution"
+promises = ["L12", "R13"]
+guarantee = "After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` or `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_sigterm_to_every_process_of_the_worker_still_lets_the_running_task_finish",
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_the_worker_records_at_once",
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_task_that_holds_the_gil_past_the_claim_lease_is_not_failed_as_stale",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a task still running at the drain deadline fails as a crash that the worker records at once",
+]
+typescript.not_covered = "A `SIGTERM` to every process of the worker while a task runs. A body that blocks past its claim lease."
+rust.tests = [
+  "perennial-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker",
+]
+rust.not_covered = "A `SIGTERM` to every process of the worker while a task runs. The time in which the end is recorded. A body that blocks past its claim lease."
+
+[[claim]]
+id = "cancel-running"
+area = "Task Execution"
+promises = ["C16", "X12"]
+guarantee = "A cancel that a running body refuses leaves the body running. A cancel that stops it ends the run `Cancelled`. A cancel of a thread run that waits for a seat ends it `Cancelled`, and its body never starts. The body reads the cause `TIMEOUT_PASSED` after a timeout, and a later cancel does not change that cause."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_cancel_running_live.py::test_a_cancel_that_refuses_a_running_body_leaves_it_running_and_a_cancel_that_stops_it_ends_the_run_cancelled",
+  "clients/python/tests/e2e/test_second_set2_live.py::test_a_cancel_of_a_thread_run_that_waits_for_a_seat_ends_it_cancelled_and_its_body_never_starts",
+  "clients/python/tests/e2e/test_second_set2_live.py::test_the_timeout_gives_the_body_the_cause_timeout_passed_and_a_later_cancel_does_not_change_that_cause",
+]
+python.not_covered = "A lost cancel notice."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [ISOLATED]",
+  "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [SHARED_ASYNC]",
+  "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [SHARED_THREAD]",
+]
+typescript.not_covered = "A lost cancel notice. A cancel of a thread run that waits for a seat. The cause that the body reads after a timeout."
+rust.tests = [
+  "perennial-test-worker --exact an_isolated_async_body_sees_the_cancel",
+  "perennial-test-worker --exact an_isolated_blocking_body_sees_the_cancel",
+  "perennial-test-worker --exact a_shared_async_body_sees_the_cancel",
+  "perennial-test-worker --exact a_shared_thread_body_sees_the_cancel",
+]
+rust.not_covered = "A lost cancel notice. A cancel that a running body refuses. A cancel of a thread run that waits for a seat. The cause that the body reads after a timeout."
+
+[[claim]]
+id = "fencing-token"
+area = "Task Execution"
+promises = ["C19", "RR5"]
+guarantee = "A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/perennial/concepts/fencing-token/)."
+precondition = "You compare the tokens of one operation key only."
+python.tests = [
+  "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_fencing_token_monotonic_and_task_timeout",
+  "clients/python/tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run",
+  "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py::test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same",
+  "clients/python/tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::each execution seat gives the fencing token of the first attempt of its run",
+  "clients/typescript/tests/integration/old_task_bodies_and_send_options.test.ts::attempt n has the number n and the fencing token n, and the run is the same in every attempt",
+]
+typescript.not_covered = "Two reads in one attempt: the token is a readonly field of the attempt."
+rust.tests = [
+  "perennial-test-worker --exact test_fencing_tokens_across_execution_modes_and_retry",
+]
+rust.not_covered = "Two reads in one attempt. That the first token is exactly 1: the test asks for at least the attempt number."
+
+[[claim]]
+id = "fencing-token-across-reruns"
+area = "Task Execution"
+promises = ["C19", "C20"]
+guarantee = "Each attempt of a rerun gives a greater token than every attempt before it, in the run that it reruns and in all earlier runs of the chain. A store that keeps the greatest token refuses the late write of an earlier attempt."
+precondition = "You compare the tokens of one operation key only."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py::test_tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes",
+  "clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py::test_tok_01_the_late_write_of_a_frozen_attempt_is_refused_after_an_operator_rerun",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_tok_01_rerun_tokens.test.ts::tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes",
+]
+typescript.not_covered = "The late write of an attempt whose worker was paused."
+rust.tests = [
+  "perennial-test-worker --exact the_fencing_token_of_a_rerun_is_above_every_attempt_before_it_in_the_chain",
+]
+rust.not_covered = "A store that refuses a late write."
+
+[[claim]]
+id = "queue-and-cluster-caps"
+area = "Task Execution"
+promises = ["C4", "C5"]
+guarantee = "A cluster cap holds the number of running tasks across two workers. A queue cap holds the number of running tasks of that queue across two workers."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_cluster_live.py::test_the_cluster_cap_holds_the_number_of_running_tasks_across_two_workers",
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_queue_cap_holds_the_number_of_running_tasks_of_that_queue_across_two_workers",
+]
+python.not_covered = "Queue priority has no proof of its ordering wording."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::the cluster cap holds the number of running tasks across two workers",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a queue cap holds across two workers and two queues run at the same time each at its cap",
+]
+typescript.not_covered = "Queue priority has no proof of its ordering wording."
+rust.tests = [
+  "perennial-test-worker --exact test_cluster_cap_holds_across_two_workers",
+]
+rust.not_covered = "Queue priority has no proof of its ordering wording. A queue cap across two workers."
+
+[[claim]]
+id = "database-outage-worker-stays"
+area = "Task Execution"
+promises = ["L4", "L5"]
+guarantee = "A worker whose database does not answer keeps running for 6 s, and logs that it tries again with the connection error."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_whose_database_does_not_answer_keeps_running_logs_that_it_tries_again_and_stops_at_sigterm",
+]
+python.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness)."
+typescript.tests = [
+  "clients/typescript/tests/e2e/database_topologies_live.test.ts::a worker whose database does not answer keeps running, logs that it tries again, and stops at SIGTERM",
+]
+typescript.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness). That the worker keeps running for 6 s: the test checks it when the log line comes."
+rust.tests = [
+  "perennial-test-worker --exact a_worker_whose_database_does_not_answer_tries_again_and_stops_at_sigterm",
+]
+rust.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness). That the worker keeps running for 6 s: the test checks it when the log line comes."
+
+[[claim]]
+id = "end-write-losses"
+area = "Task Execution"
+promises = ["E3", "L5", "L2"]
+guarantee = "The end of an attempt is stored once when the worker sends it again while its first statement still runs, and when the answer is lost twice. When the database comes back at about the time that the worker stops itself, the attempt ends in one of two ways: its result is stored, or it ends as lost with its worker. A recovery that loses the answer to its own write ends the lost attempt once."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_sent_again_beside_its_first_statement_that_still_runs_is_stored_once",
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_whose_answer_is_lost_twice_is_stored_once",
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_of_the_two_ends",
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_recovery_that_loses_the_answer_to_its_own_write_ends_the_lost_attempt_once",
+]
+python.not_covered = ""
+
+[[claim]]
+id = "two-token-reads-in-attempt"
+area = "Task Execution"
+promises = ["C19"]
+guarantee = "Two reads of the fencing token in one attempt give the same token; the body raises if they differ."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts",
+]
+python.not_covered = ""
+
+[[claim]]
+id = "graph-fanout-live"
+area = "Graphs"
+promises = ["G1"]
+guarantee = "A graph that fans out over three files, one of them corrupt, completes on a live worker with 2 good files, 1 corrupt file and 0 unfinished files."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_graph_fanout",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::graph_fanout: a graph run of two good files and one corrupt file completes on the live worker",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "standard-programs --exact a_batch_runs_on_a_live_worker",
+]
+rust.not_covered = "The same number of files: the test uses one good file and one corrupt file."
+
+[[claim]]
+id = "graph-crash-recovery"
+area = "Graphs"
+promises = ["W8", "RR1", "D04p"]
+guarantee = "After a crash at a named point of the engine (after the last task ended, after a task failed), the graph still completes or fails with the stored result and error, and no task runs twice. A graph whose worker died while a child graph was open completes, with the child and the parent, after recovery."
+precondition = "No lost commit."
+python.tests = [
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_the_last_task_ended_still_completes_the_graph_with_its_result_and_runs_no_task_twice",
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_a_task_failed_still_fails_the_graph_with_the_stored_error_and_skips_the_rest",
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_lost_worker_while_a_child_is_open_lets_the_child_and_the_parent_complete_after_the_recovery",
+]
+python.not_covered = "A long database outage. A real process kill at each point (these tests inject the crash point in the engine)."
+
+[[claim]]
+id = "graph-cancel-paused"
+area = "Graphs"
+promises = ["G9", "G7"]
+guarantee = "A paused graph can be cancelled. The task that still waited is skipped, and the finished task keeps its result."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_paused_graph_can_be_cancelled_and_the_task_that_was_still_waiting_is_skipped",
+]
+python.not_covered = ""
+
+[[claim]]
+id = "child-graph-failure"
+area = "Graphs"
+promises = ["W2"]
+guarantee = "A failure in a nested child graph fails every parent, and each step names its own child run."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_flow_child_workflows.py::test_a_failure_in_a_nested_child_fails_every_parent_and_each_step_names_its_own_child_run",
+]
+python.not_covered = ""
+
+[[claim]]
+id = "child-graph-cycle-refused"
+area = "Graphs"
+promises = []
+guarantee = "Two graphs that name each other as children are refused when the app is created, as unbounded child graph nesting."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_flow_start_and_keys.py::test_two_graphs_that_name_each_other_as_children_are_refused_at_create_as_unbounded_nesting",
+]
+python.not_covered = ""
+
+[[claim]]
+id = "keyed-start-once"
+area = "Graphs"
+promises = ["S4", "S5", "S6", "R03p"]
+guarantee = "A second keyed start with the same input gives the same run. Another input under the same key is a key conflict. Concurrent starts under one key give one run."
+precondition = "The key is inside its keep window."
+python.tests = [
+  "clients/python/tests/integration/test_flow_start_and_keys.py::test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_another_input_is_a_key_conflict",
+  "clients/python/tests/integration/test_flow_start_and_keys.py::test_concurrent_starts_under_one_key_give_one_run_and_with_two_inputs_one_wins_and_the_other_conflicts",
+]
+python.not_covered = "A lost start reply (the repair is the same call again)."
+typescript.tests = [
+  "clients/typescript/tests/integration/concurrent_keyed_workflow_start.test.ts::concurrent keyed starts under one key give one run and with two inputs one wins and the other conflicts",
+  "clients/typescript/tests/e2e/scenarios/test_lim_03_keys.test.ts::lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable",
+]
+typescript.not_covered = "A lost start reply (the repair is the same call again)."
+rust.tests = [
+  "perennial-test-worker --exact two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow",
+  "perennial-e2e --exact lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable",
+]
+rust.not_covered = "A lost start reply (the repair is the same call again)."
+
+[[claim]]
+id = "durable-order-live"
+area = "Durable Functions"
+promises = ["R44p"]
+guarantee = "On a live worker, the program `durable_order` runs a keyed start, takes a payment signal and sends its reply. The program `operator_repair` takes a run that the worker quarantined to completion with the result 42 after the operator unblocks it on a fixed worker. On the test runtime, `durable_order` runs a keyed start, a reserve step, a payment signal with a reply, a sleep of 1 hour on the virtual clock, and a ship step."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_durable_order_and_operator_repair",
+  "clients/python/tests/integration/test_spec_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime",
+]
+python.not_covered = "A durable function across a real worker kill in the middle of a turn."
+typescript.tests = [
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::durable_order: the live worker takes the order to the payment wait, takes the signal and replies",
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker",
+]
+typescript.not_covered = "The same program on the test runtime, with its sleep and its ship step."
+
+[[claim]]
+id = "invoice-lifecycle-live"
+area = "Durable Functions"
+promises = []
+guarantee = "On a live worker, the program `acme-billing` takes an approval signal, gives its reply, and then waits in its sleep of two days. A cancel ends the run."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_acme_billing_invoice_lifecycle",
+]
+python.not_covered = "The charge notice that the program sends after the approval: the test does not read it."
+typescript.tests = [
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::acme-billing: invoice_lifecycle takes a finance approval with a reply and cancels in its charge-notice sleep",
+]
+typescript.not_covered = "The charge notice that the program sends after the approval: the test does not read it."
+
+[[claim]]
+id = "replay-is-deterministic"
+area = "Durable Functions"
+promises = ["D29p", "D43p", "C25p"]
+guarantee = "`ctx.now`, `ctx.new_id`, `ctx.record` and `ctx.patch_applies` give the same answers on replay. `app.ops.replay_test` replays an open run with zero divergences. A refused `new_segment` (a step is open) gives the same refusal when the wake-up after the wait replays it."
+precondition = "The function makes the same calls with the same inputs."
+python.tests = [
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_replay_determinism_and_ops_replay_test",
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_refused_new_segment_gives_the_same_refusal_on_replay",
+]
+python.not_covered = "A side effect of a helper that never reaches a recorded call repeats on each replay: no test."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_01_loans.test.ts::ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one",
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error",
+]
+typescript.not_covered = "A side effect of a helper that never reaches a recorded call repeats on each replay: no test. That `now`, `newId` and `record` give the same answers on replay."
+rust.tests = [
+  "perennial-e2e --exact ver_01_isolated",
+]
+rust.not_covered = "A side effect of a helper that never reaches a recorded call repeats on each replay: no test. That `now`, `new_id` and `record` give the same answers on replay. The replay of a refused `new_segment`."
+
+[[claim]]
+id = "parallel-steps"
+area = "Durable Functions"
+promises = ["D13p", "D15p"]
+guarantee = "An inline step, a fan-out with `start_step` and `wait_all`, and the stop of an extra pending step give the result `Completed(32)` for the input 4."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_inline_step_parallel_wait_all_and_stop_steps",
+]
+python.not_covered = "Replay of a fan-out after a worker kill."
+typescript.tests = [
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: runStep (ok, declared error, retry, system failure), startStep, waitAll, stopSteps",
+]
+typescript.not_covered = "Replay of a fan-out after a worker kill."
+
+[[claim]]
+id = "signals"
+area = "Durable Functions"
+promises = ["R14p"]
+guarantee = "A signal with a `dedup_key` and another payload returns `NotSignaled(SignalDedupKeyConflict)`, and the first reply reaches `wait_reply`. A signal over its `buffer_limit` while unconsumed returns `NotSignaled(SignalBufferFull)`. A second reply to one signal is a defect that quarantines the run."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_signal_reply_dedup_conflict",
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_signal_buffer_full_refusal",
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_second_reply_to_one_signal_is_a_defect_that_quarantines_the_run",
+]
+python.not_covered = "A signal that arrives at the moment of a suspend, on a live worker."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_sig_01_tickets.test.ts::sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order",
+  "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out",
+]
+typescript.not_covered = "A signal that arrives at the moment of a suspend, on a live worker. A second reply to one signal."
+rust.tests = [
+  "perennial-e2e --exact sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order_isolated",
+  "perennial-e2e --exact sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out_isolated",
+]
+rust.not_covered = "A signal that arrives at the moment of a suspend, on a live worker. A second reply to one signal."
+
+[[claim]]
+id = "signal-at-a-suspend"
+area = "Durable Functions"
+promises = ["D26p"]
+guarantee = "A signal that arrives while its run suspends is not lost and is taken once: it starts the next wake-up of the run."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up",
+  "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_commits_while_the_suspend_of_its_run_waits_starts_the_next_wake_up",
+]
+python.not_covered = ""
+
+[[claim]]
+id = "segments"
+area = "Durable Functions"
+promises = ["D45p", "D50p"]
+guarantee = "`ctx.segment_steps_left()` is at least 1 in each segment that the test runs. `ctx.new_segment` rolls the run into a fresh segment, and the run ends with the result of the last segment."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_new_segment_and_segment_steps_left",
+]
+python.not_covered = "A run that fills a segment (`SEGMENT_FULL`) and an operator command on it: core test only."
+typescript.tests = [
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error",
+]
+typescript.not_covered = "A run that fills a segment (`SEGMENT_FULL`) and an operator command on it: core test only. The number of steps that are left in the segment."
+
+[[claim]]
+id = "end-request-and-operator-commands"
+area = "Durable Functions"
+promises = ["P8-7", "G7", "G19", "R33p", "R42p"]
+guarantee = "`app.request_end` delivers the request to `EndRequest.arrival()`, and `end_run_cancelled()` ends the run `Cancelled`. `pause` and `resume` move a run to paused and back. A run that crashed its turn up to the limit is quarantined, and the operator commands `fail` and `cancel` end a quarantined run."
+precondition = "The crash limit of the worker policy bounds the turns."
+python.tests = [
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_request_end_arrival_and_end_run_cancelled",
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_lifecycle_commands",
+]
+python.not_covered = "Quarantine by a real process crash. `move_to_version`."
+typescript.tests = [
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error",
+  "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands",
+]
+typescript.not_covered = "A run that is quarantined after the crash limit. The commands `fail` and `cancel` on a quarantined run: the test uses them on runs that are not quarantined."
+
+[[claim]]
+id = "run-limit-wait-cycle-refused"
+area = "Durable Functions"
+promises = ["P8-1"]
+guarantee = "Two durable functions with a run limit that run each other are refused when the app is created, with `RUN_LIMIT_WAIT_CYCLE` for each limit."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_wait_edges_create.py::test_create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/integration/wait_edges.test.ts::refuses two limited durable functions that run each other with RUN_LIMIT_WAIT_CYCLE",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-engine --exact wait_edges_e2e::create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle",
+]
+rust.not_covered = ""
+
+[[claim]]
+id = "database-step-atomic"
+area = "Durable Functions"
+promises = ["O05p", "O06p", "O07p"]
+guarantee = "A database step runs its SQL and `tx.now.send` in one transaction inside a durable function on a live worker. A `tx.now.send_batch` in a database step completes every batch run. A `tx.now.send` commits or rolls back with the caller SQL."
+precondition = "The Perennial tables are in the database of the step."
+python.tests = [
+  "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_database_step_task_in_durable_workflow",
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_database_step_send_batch_in_caller_transaction",
+  "clients/python/tests/integration/test_test_runtime_and_caller_tx.py::test_database_step_caller_tx_and_context_named_wire",
+]
+python.not_covered = "A `tx.now.send_batch` in a database step is proven in integration only."
+typescript.tests = [
+  "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::DatabaseStepTask: atomic app SQL + step record + tx.now.send commit, and savepoint rollback on declared error",
+]
+typescript.not_covered = "A `tx.now.send_batch` in a database step is proven in integration only. A `sendBatch` in a database step. A live worker: the test uses the test runtime."
+
+[[claim]]
+id = "replay-sends-no-step-again"
+area = "Durable Functions"
+promises = ["D04p"]
+guarantee = "A replay of a recorded step sends no task again."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill",
+  "clients/python/tests/e2e/scenarios/test_faults.py::test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill",
+]
+typescript.not_covered = "The death of the engine at each commit point."
+rust.tests = [
+  "perennial-e2e --exact ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill_isolated",
+]
+rust.not_covered = "The death of the engine at each commit point."
+
+[[claim]]
+id = "journal-mismatch"
+area = "Durable Functions"
+promises = ["D44p", "D31p"]
+guarantee = "A changed call sequence quarantines the run at the first changed position. No run fails, and no step runs twice."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_ver_02_claims.py::test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restore_them",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_02_claims.test.ts::ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-e2e --exact ver_02_isolated",
+]
+rust.not_covered = ""
+
+[[claim]]
+id = "versions-and-move-to-version"
+area = "Durable Functions"
+promises = ["D40p", "P8-10"]
+guarantee = "A start of a version that no worker registers is refused. A run keeps its version. `move_to_version` switches a run after a verified replay and leaves it intact on refusal."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_ver_03_pricing.py::test_ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_03_pricing.test.ts::ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-e2e --exact ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version",
+]
+rust.not_covered = ""
+
+[[claim]]
+id = "patches-across-a-deploy"
+area = "Durable Functions"
+promises = ["D43p"]
+guarantee = "The replay of a run that was recorded before a patch answers `false` for the patch; a new run gets the patch."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_ver_01_loans.py::test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_01_loans.test.ts::ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-e2e --exact ver_01_isolated",
+]
+rust.not_covered = ""
+
+[[claim]]
+id = "worker-kill-during-a-turn"
+area = "Durable Functions"
+promises = ["D01p", "G19", "D60p"]
+guarantee = "A worker kill during a turn of a durable function retries the turn; a run that crashes its turns up to the limit is quarantined."
+precondition = "The crash limit of the worker policy bounds the turns."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_composition.py::test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill",
+  "clients/python/tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_cmp_01_composition.test.ts::cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill",
+  "clients/typescript/tests/e2e/scenarios/test_flt_06_poison_wake_up.test.ts::flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-e2e --exact cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_isolated",
+  "perennial-e2e --exact flt_06_isolated",
+]
+rust.not_covered = ""
+
+[[claim]]
+id = "send-and-rerun-in-caller-transaction"
+area = "Caller Transaction and Outbox"
+promises = ["R07p", "O15p", "O22p"]
+guarantee = "A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort."
+precondition = "The Perennial tables are in the database of the transaction. The commit of the caller is not lost."
+python.tests = [
+  "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_committed_rerun_is_a_new_task_that_names_its_source_and_a_rolled_back_rerun_writes_nothing",
+  "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_send_and_a_rerun_after_a_failed_statement_are_refused_as_an_aborted_transaction_and_write_nothing",
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_blocking_caller_transaction_commit_and_rollback",
+]
+python.not_covered = "A connection lost before the commit, on a real database failure."
+typescript.tests = [
+  "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, unkeyed, on the perennial form: a commit runs once, a rollback never exists",
+  "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed task run, unkeyed, on the perennial form: a commit makes one new run, a rollback none",
+]
+typescript.not_covered = "A connection lost before the commit, on a real database failure. A send or a rerun after a failed statement."
+rust.tests = [
+  "perennial-engine --exact caller_transaction_e2e::a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause",
+  "perennial-engine --exact caller_transaction_e2e::a_send_on_a_healthy_caller_transaction_commits_with_the_caller",
+]
+rust.not_covered = "A connection lost before the commit, on a real database failure. A rerun. A rollback of a send. A blocking transaction."
+
+[[claim]]
+id = "outbox-relay"
+area = "Caller Transaction and Outbox"
+promises = ["O18p", "O16p", "O17p", "O21p", "O19p"]
+guarantee = "A call in a transaction on another database is written into `perennial_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call."
+precondition = "The app declares the separate database as an app database."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database",
+  "clients/python/tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline",
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_an_old_table",
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_txn_02_storefront.test.ts::txn_02_storefront_on_its_own_database",
+  "clients/typescript/tests/e2e/scenarios/test_ctl_02_03_payouts.test.ts::ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-e2e --exact txn_02_storefront_on_its_own_database",
+  "perennial-e2e --exact ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline_isolated",
+]
+rust.not_covered = ""
+
+[[claim]]
+id = "unkeyed-send-in-transaction"
+area = "Caller Transaction and Outbox"
+promises = ["R07p", "O22p"]
+guarantee = "On the Perennial database, a send or a start with no key is written in your transaction. Its run is readable at the commit, and a rollback leaves no run."
+precondition = "The Perennial tables are in the database of the transaction."
+python.tests = [
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction",
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction",
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database",
+]
+python.not_covered = "A connection lost before the commit on a real database failure."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction",
+]
+typescript.not_covered = "A connection lost before the commit on a real database failure."
+rust.tests = [
+  "perennial-test-worker --exact a_start_and_a_start_batch_in_a_transaction_run_after_its_commit_and_never_after_a_rollback",
+]
+rust.not_covered = "A connection lost before the commit on a real database failure. A send: the test makes starts."
+
+[[claim]]
+id = "keyed-send-start-signal-in-transaction"
+area = "Caller Transaction and Outbox"
+promises = ["R07p", "O15p", "O16p"]
+guarantee = "A keyed send, a keyed start and a signal in your transaction are held in `perennial_caller_commands`, and a relay of the worker applies them after your commit."
+precondition = "The Perennial tables or a declared app database hold the call."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction",
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once",
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction",
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_signal_in_a_caller_transaction",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction",
+]
+typescript.not_covered = "A keyed send in two transactions that both commit."
+
+[[claim]]
+id = "schedule-fires-survive-restart"
+area = "Schedules"
+promises = ["SC11"]
+guarantee = "A scheduler that starts again keeps the fires that it made and fires on with later times. A paused schedule makes no run while a running schedule of the same scheduler does."
+precondition = "One scheduler row set. The database clock does not step back."
+python.tests = [
+  "clients/python/tests/e2e/test_flow_live.py::test_a_scheduler_that_starts_again_keeps_the_fires_it_made_and_fires_on_with_later_times",
+  "clients/python/tests/e2e/test_flow_live.py::test_a_paused_schedule_makes_no_run_while_a_running_schedule_of_the_same_scheduler_does",
+]
+python.not_covered = "Two schedulers under a kill or a network fault. A lost fire reply. A clock step."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_sch_02_operations.test.ts::sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life",
+]
+typescript.not_covered = "Two schedulers under a kill or a network fault. A lost fire reply. A clock step."
+rust.tests = [
+  "perennial-e2e --exact sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life",
+]
+rust.not_covered = "Two schedulers under a kill or a network fault. A lost fire reply. A clock step."
+
+[[claim]]
+id = "key-replay-window"
+area = "Admission and Keys"
+promises = ["S4", "R03p", "P8-9"]
+guarantee = "A key replays inside its keep window after the run ended. A keep of zero frees the key at the end."
+precondition = "The key is inside its keep window."
+python.tests = [
+  "clients/python/tests/integration/test_execution_class_and_key_storage.py::test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_zero_frees_the_key_at_the_end",
+]
+python.not_covered = "A key after retention removed the run."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_lim_03_keys.test.ts::lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable",
+]
+typescript.not_covered = "A key after retention removed the run. A keep of zero."
+rust.tests = [
+  "perennial-e2e --exact lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable",
+]
+rust.not_covered = "A key after retention removed the run. A keep of zero."
+
+[[claim]]
+id = "key-conflict-writes-nothing"
+area = "Admission and Keys"
+promises = ["S5"]
+guarantee = "A second keyed send with another input is a key conflict that names the first run. The conflict is the same answer each time, and it writes no run. The same input again gives the first run."
+precondition = "The key is inside its keep window."
+python.tests = [
+  "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_that_names_the_first_run_and_writes_nothing",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_lim_03_keys.test.ts::lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable",
+]
+typescript.not_covered = "That a repeated conflict gives the same answer, and that it writes no run."
+rust.tests = [
+  "perennial-e2e --exact lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable",
+]
+rust.not_covered = "That a repeated conflict gives the same answer, and that it writes no run."
+
+[[claim]]
+id = "schema-admission"
+area = "Admission and Keys"
+promises = []
+guarantee = "A send to an installed database that is in another state (an edited checksum, the family of another client, a newer schema, no family row) is refused with its deploy code and writes nothing. A later migration that stays compatible with the build admits the database."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/integration/test_install_and_admission.py::test_a_send_to_an_installed_database_that_is_in_another_state_is_refused_with_its_deploy_code_and_writes_nothing",
+  "clients/python/tests/integration/test_install_and_admission.py::test_a_later_migration_that_stays_compatible_with_this_build_admits_the_database_and_keeps_the_bookkeeping",
+]
+python.not_covered = "A process of an earlier build that starts after a migration, under load."
+
+[[claim]]
+id = "configuration-refused-at-create"
+area = "Admission and Keys"
+promises = []
+guarantee = "Each invalid value that the specification lists is an `InvalidConfig` at create."
+precondition = "None."
+python.tests = [
+  "clients/python/tests/unit/test_pu_config_checks.py",
+  "clients/python/tests/unit/test_pu_definition_checks.py",
+  "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py",
+]
+python.not_covered = ""
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "The database refuses connections, does not answer, or is paused for 30 s after the body of an isolated task returned"
+result = "The worker kept the result and stored it once. The task had one attempt"
+rows = ["L1-refuse", "L1-blackhole", "L1-pause"]
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "The database refuses connections for 5 s after the body of a shared async task or a shared thread task returned, and after 64 bodies returned together"
+result = "The same"
+rows = ["L1-modes"]
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "The connection is reset after the write, before the reply"
+result = "Each result was stored once, in each execution mode, and in a batch of 64 tasks"
+rows = ["L36"]
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "`SIGTERM` 1 s into an outage of 15 s, with 4 results held"
+result = "The worker stayed until the database answered, stored the 4 results once, and exited with code 0"
+rows = ["L20"]
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "The outage is longer than the bounds of the worker"
+result = "The worker stopped itself before another worker recovered its attempts. The results that it held were lost, and the attempts ended by recovery"
+rows = ["L21", "L25-past-bound", "L49-past-span"]
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "The worker is killed during the end write"
+result = "The attempt ended with `ATTEMPT_LOST_WITH_WORKER`. With a retry on that code, a second attempt completed"
+rows = ["L2"]
+
+[[fault]]
+section = "A Loss of the Database During an End Write"
+fault = "The PostgreSQL server is killed inside the end write of two tasks, and starts again on the same data"
+result = "The worker stored each of the two results once, with one attempt"
+rows = ["L52-server-kill"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The primary is killed and its synchronous standby is promoted"
+result = "A send, a keyed send, a task end and a step of a graph were kept, each committed less than 0.05 s before the kill. With synchronous replication off, the same four were lost"
+rows = ["L24-no-loss", "L25-no-loss"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The same, with an outage of 48 s"
+result = "The worker did not restart, and took its work up again after the failover"
+rows = ["L24-regain"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The same under load, through PgBouncer, with an outage of 80 s"
+result = "4 workers held 64 results and stored each one once"
+rows = ["L49-count-fill"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The primary is paused, and its standby is promoted"
+result = "A call on the paused primary ended with an unknown outcome after 40 s and did not hang. The results that the worker held were stored"
+rows = ["L26"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The synchronous standby stops"
+result = "A send ended after its bound of 30 s with an outcome that permits the repeat. It did not answer \"sent\""
+rows = ["L27-standby-lost", "B1"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The replication to an **asynchronous** standby is cut, and then the standby is promoted"
+result = "What the standby had was kept. What it had not received was lost: sends, starts, a cancel and a task end. A keyed call that was repeated made a new run"
+rows = ["L46"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "PostgreSQL restarts while 8 graphs run"
+result = "All 8 graphs completed with the right results"
+rows = ["L4"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The primary is killed after 6 accepted signals to waiting durable runs, and its standby is promoted"
+result = "With synchronous replication each run took its signal once. With asynchronous replication, cut before the signals, all 6 were lost"
+rows = ["L50-signals", "L50-signals-async"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The standby is promoted while the old primary lives and takes writes"
+result = "The old primary acknowledged no task end. Its worker stopped itself, and each of the two runs ended once on the new primary"
+rows = ["L51-two-primaries"]
+
+[[fault]]
+section = "PgBouncer in Transaction Mode"
+fault = "PgBouncer stops for 4 s while 16 tasks end"
+result = "Each of the 16 results was stored once, and the worker went on"
+rows = ["L41"]
+
+[[fault]]
+section = "PgBouncer in Transaction Mode"
+fault = "A statement reaches its time limit, and its cancel arrives at another PgBouncer process"
+result = "With peered processes the statement was cancelled. With processes that are not peered it stayed on the server, and the call still ended, with a lost reply"
+rows = ["L28-peered", "L28-unpeered"]
+
+[[fault]]
+section = "PgBouncer in Transaction Mode"
+fault = "A failover under load through PgBouncer"
+result = "See `L49-count-fill` above"
+rows = ["L49-count-fill"]

@@ -61,6 +61,7 @@ from faults.runner.resolve import (
     cargo_package_selector,
     ts_title_pattern,
     _extract_regex_titles,
+    _pytest_node_matches,
     resolve_entries,
     strip_js_comments,
 )
@@ -86,19 +87,6 @@ from faults.runner.safety import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / 'faults' / 'manifest.toml'
-# What no active promise of spec/model/promises.toml states. A name leaves this set when a promise states it.
-WITHOUT_A_PROMISE = frozenset(
-    {
-        'async-failover-loss-bounded',
-        'cancel',
-        'connection-bounds',
-        'db-clock',
-        'fencing-token',
-        'liveness-after-failover',
-        'retention-horizons',
-        'type-contract',
-    },
-)
 
 
 def _sample_entry(
@@ -127,21 +115,21 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert isinstance(res, Ok), res
     manifest = res.value
 
-    # 77 promises of spec/model/promises.toml and the 8 names of WITHOUT_A_PROMISE
-    assert len(manifest.guarantees) == 85
+    # Each is a promise of spec/model/promises.toml.
+    assert len(manifest.guarantees) == 111
 
-    # Every cell in the matrix (203 distinct cells after retiring the 17
+    # Every cell in the matrix (261 distinct cells after retiring the 17
     # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path,
     # wake-up, lost-reply repeat, refused begin, rerun token, suspend race, pooler scenario,
-    # end write boundary and failover form proof cells), deriving each cell's
+    # end write boundary, failover form and guarantees page proof cells), deriving each cell's
     # kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 203
+    assert len(cell_kind_by_cell) == 261
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 83
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 117
+    assert kind_counts[CellKind.LINK] == 175
     assert kind_counts[CellKind.SUITE_GAP] == 0
     assert kind_counts[CellKind.UNMAPPED] == 0
 
@@ -201,14 +189,14 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert lock_entries[0].id == 'L1-lock'
 
 
-def test_every_guarantee_is_an_active_promise_or_a_name_without_one() -> None:
+def test_every_guarantee_is_an_active_promise() -> None:
     manifest = load_manifest(MANIFEST_PATH)
     assert isinstance(manifest, Ok), manifest
     promises = tomllib.loads((REPO_ROOT / 'spec' / 'model' / 'promises.toml').read_text(encoding='utf-8'))['promises']
     active = {promise['id'] for promise in promises if promise['status'] != 'retired'}
     listed = set(manifest.value.guarantees)
 
-    assert listed - active == WITHOUT_A_PROMISE
+    assert listed <= active
     assert listed == {entry.guarantee for entry in manifest.value.entries}
     assert [entry.cell for entry in manifest.value.entries if not entry.cell.startswith(f'{entry.guarantee}/')] == []
 
@@ -436,6 +424,21 @@ def test_manifest_schema_accepts_a_judge_policy(tmp_path: Path, body: str) -> No
     path = tmp_path / 'judge.toml'
     path.write_text(_JUDGE_ROW_HEAD + body + 'kind = "ROW"\n', encoding='utf-8')
     assert isinstance(load_manifest(path), Ok)
+
+
+@pytest.mark.parametrize(('entry_id', 'loads'), [('a/test_b.py', True), ('a/test_b.py::test_c', True), ('a/test_b', False)])
+def test_a_pytest_entry_names_a_test_or_a_whole_file(tmp_path: Path, entry_id: str, loads: bool) -> None:
+    path = tmp_path / 'pytest.toml'
+    path.write_text(_JUDGE_ROW_HEAD + f'runner = "pytest"\nid = "{entry_id}"\nrequires = []\nkind = "LINK"\n', encoding='utf-8')
+    assert isinstance(load_manifest(path), Ok) is loads
+
+
+def test_a_whole_file_resolves_only_when_the_file_has_a_test() -> None:
+    collected = {'a/test_b.py::test_c[x]'}
+    assert _pytest_node_matches('a/test_b.py', collected)
+    assert _pytest_node_matches('a/test_b.py::test_c', collected)
+    assert not _pytest_node_matches('a/test_b.py::test', collected)
+    assert not _pytest_node_matches('a/test_other.py', collected)
 
 
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
@@ -758,11 +761,13 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
             profile='fast',
             started_at='2026-01-01T00:00:00+00:00',
             finished_at='2026-01-01T00:01:00+00:00',
+            source={'core/a.rs': 'e69de29b'},
         ),
         results=results,
     )
     payload = json.loads(json_path.read_text(encoding='utf-8'))
     assert payload['run_id'] == 'run123'
+    assert payload['source'] == {'core/a.rs': 'e69de29b'}
     assert payload['git_sha'] == 'abc123def456'
     assert payload['guarantees'][0]['verdict'] == 'RED'
     assert payload['cells'][0]['kind'] == 'SUITE-GAP'
@@ -1086,6 +1091,14 @@ def test_harness_resolver_isolates_a_broken_file_from_healthy_files(tmp_path: Pa
     assert 'test_bad.py' in report.unresolved[0].reason
 
 
+def test_a_title_per_mode_resolves_only_in_the_form_that_the_run_finds(tmp_path: Path) -> None:
+    ts_file = tmp_path / 'modes.test.ts'
+    ts_file.write_text('test(`good [${mode}]`, run);\ntest(`bad[${mode}]`, run);\n', encoding='utf-8')
+    titles = _extract_regex_titles(ts_file, _TS_TEST_TITLE_RE)
+    assert 'good' in titles
+    assert 'bad' not in titles
+
+
 def test_ts_title_pattern_makes_a_template_hole_match_anything_and_escapes_the_rest() -> None:
     pattern = ts_title_pattern('send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form (a+b)')
     assert re.fullmatch(pattern, 'send, keyed, on the pg form (a+b)')
@@ -1132,6 +1145,8 @@ def test_resolve_ts_entries_refuses_unexpanded_template_title_and_matches_expand
 def test_ts_test_command_selects_one_test_on_each_runtime() -> None:
     bun = _ts_test_command('bun', 'tests/e2e/a.test.ts', 'a title')
     assert bun[:3] == ['bun', 'test', 'tests/e2e/a.test.ts'] and '--timeout' in bun and bun[-2] == '-t'
+    programs = 'tests/e2e/spec_programs_live.test.ts'
+    assert _ts_test_command('bun', programs, 'a')[:5] == ['bun', 'test', '--preload', './tests/support/spec_programs_preload.ts', programs]
     node = _ts_test_command('node', 'tests/e2e/a.test.ts', 'a title')
     assert node[0] == 'node' and node[-1] == 'tests/e2e/a.test.ts' and '--test' in node
     with pytest.raises(ValueError, match='unknown TypeScript runtime'):
