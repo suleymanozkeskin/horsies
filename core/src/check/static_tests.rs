@@ -2768,13 +2768,8 @@ fn the_largest_storable_value_is_no_problem_and_bounds_a_schedule_input_by_the_c
         vec![schedule("s", above_the_default)],
     );
     let found = fixture.problems();
-    assert!(
-        found
-            .iter()
-            .all(|problem| problem.code != CheckProblemCode::ScheduleInputTooLarge
-                && problem.code != CheckProblemCode::ValueOutOfBound),
-        "{found:?}"
-    );
+    assert!(!found.contains(&CheckProblemCode::ValueOutOfBound));
+    assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
 }
 
 #[test]

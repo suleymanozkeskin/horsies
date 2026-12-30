@@ -17,6 +17,10 @@ and there is no migration contract between pre-1.0 versions.
   has the steps.
 
 ### Added
+- **`StoredValueLimit.LARGEST_STORABLE`** (Rust: `LargestStorable`), for an app
+  that wants no limit of its own for a stored value. It is the largest value
+  that Perennial can store, 255 MiB in this release, and it follows a later
+  release that can store more.
 - **The deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, in the Python,
   TypeScript and Rust clients: an older release installed the database, and this
   release cannot upgrade it.
@@ -45,9 +49,12 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
+  `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
+  `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
+  `stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
-  highest `stored_value_limit_bytes` of the cluster settings; the default stays
-  8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
+  highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also

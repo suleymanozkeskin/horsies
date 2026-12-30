@@ -20,6 +20,10 @@ pub const STORED_VALUE_MIN_BYTES: u64 =
 /// two bytes for each stored byte. A run row holds two values: its input, and its
 /// result or error with the wrapper margin. `scripts/stored_value_ceiling.py`
 /// writes this number into the schema, the specification and the pages.
+///
+/// A build also refuses to read a value above its own ceiling. So the migration that
+/// raises this number raises the lowest compatible schema version too: an older
+/// worker never runs on a database with larger values.
 pub const STORED_VALUE_MAXIMUM: usize = 267_386_880;
 
 /// The longest `give_up_after`, in whole microseconds: the core counts it in 64 bits.
@@ -63,7 +67,7 @@ const _: () = {
 /// more.
 pub const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
 
-/// Default cluster `stored_value_limit_bytes`: [`PAYLOAD_LIMIT`].
+/// Default cluster `stored_value_limit`: at most [`PAYLOAD_LIMIT`].
 ///
 /// Engine tuning: a value that stays below it, together with the ids of its
 /// statement, travels on a connection that goes back to its pool. A larger limit

@@ -265,13 +265,29 @@ The codec gets the role of each value. A role fixes the stored bound.
 
 | Role | Stored bound |
 |------|--------------|
-| `INPUT`, `OUTPUT`, `SIGNAL_PAYLOAD`, `PUBLISHED_VALUE`, `STORED_SCHEDULE_INPUT` | 268,435,456 bytes |
-| `ERROR_DATA`, `REPLY` | 269,484,032 bytes (the value bound plus 1,048,576) |
+| `INPUT`, `OUTPUT`, `SIGNAL_PAYLOAD`, `PUBLISHED_VALUE`, `STORED_SCHEDULE_INPUT` | 267,386,880 bytes |
+| `ERROR_DATA`, `REPLY` | 268,435,456 bytes (the value bound plus 1,048,576) |
 | `RECORDED_VALUE` | 1,048,576 bytes, and 1,048,575 plain bytes |
 | `OUTPUT_CHUNK` | 65,537 bytes (65,536 and the header) |
 | `KEY_TEXT`, `MATCH_KEY_TEXT` | 1,024 bytes stored, 255 bytes plain |
 
-The cluster setting `stored_value_limit_bytes` can lower these bounds. Its default is 8,388,608 bytes. The minimum is 1,024 bytes. The schema bound stays the ceiling.
+### The Size Limit of a Stored Value
+
+The cluster setting `stored_value_limit` (TypeScript: `storedValueLimit`) can lower these bounds. It is one of two choices:
+
+| Choice | Meaning |
+|--------|---------|
+| `StoredValueLimit.at_most_bytes(n)` | At most `n` bytes, 1,024 to 267,386,880. The default is 8,388,608 bytes (8 MiB). |
+| `StoredValueLimit.LARGEST_STORABLE` | The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit follows the release when a later one can store more. |
+
+- **Why 255 MiB:** `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea` as hex, so two characters for each byte. The row of a workflow run holds two values, its input and its result.
+- **Why 8 MiB by default:** a connection that carried more than 8 MiB in one statement or one row is closed when it goes back to its pool, so that it does not keep that memory. A larger limit is correct. Each larger value then costs a new connection.
+- **What a large value costs:** several copies of it exist at once. A task of the Python client that returns 256 MiB takes about 3 times that size in the worker, 2 times in the child process and 4 times in the PostgreSQL process.
+- The database holds the choice and not the number of `LARGEST_STORABLE`. `perennial check --live` reports `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` when a live worker registered the other choice, also when both give the same number.
+
+For larger data, store the data in a file store and send its address.
+
+### Results above the Limit
 
 A task that returns a value above the limit ends with `RESULT_TOO_LARGE`:
 

@@ -51,7 +51,16 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 ## The Limit of a Stored Value
 
-`stored_value_limit_bytes` (TypeScript: `storedValueLimitBytes`) is at most 255 MiB, before 256 MiB. The default stays 8 MiB. A larger number is refused by the check of the settings.
+The setting is a named choice now. The old name is gone:
+
+| Client | 0.9.0 | 0.10.0 |
+| --- | --- | --- |
+| Python | `Cluster(stored_value_limit_bytes=n)` | `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))` |
+| TypeScript | `cluster: { storedValueLimitBytes: n }` | `cluster: { storedValueLimit: StoredValueLimit.atMostBytes(n) }` |
+| Rust | `Cluster::new().stored_value_limit_bytes(n)` | `Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(n))` |
+
+- `n` is at most 255 MiB, before 256 MiB. A larger number is refused by the check of the settings. The default stays 8 MiB.
+- An app that wants no limit of its own takes `StoredValueLimit.LARGEST_STORABLE` (Rust: `StoredValueLimit::LargestStorable`). It is the largest value that Perennial can store, 255 MiB in this release, and it follows a later release that can store more. See [The Size Limit of a Stored Value](/perennial/internals/serialization/#the-size-limit-of-a-stored-value).
 
 ## Rust: Statements of a Caller Transaction
 
