@@ -218,7 +218,7 @@ pub(crate) async fn store_versions_up_to(
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              SELECT version, 'a version of the test', now(), '\\x00'::bytea, 0, \
-                    CASE WHEN version = $1 THEN $2 ELSE 1 END \
+                    CASE WHEN version = $1 THEN $2::bigint ELSE 1 END \
              FROM generate_series( \
                  (SELECT max(version) + 1 FROM perennial.perennial_migrations), $1::bigint \
              ) AS version",
