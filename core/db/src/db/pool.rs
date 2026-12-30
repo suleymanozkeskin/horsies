@@ -108,6 +108,7 @@ use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME
 #[cfg(any(test, feature = "test-support"))]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 use crate::process_runtime::spawn_on_process_runtime;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::width::usize_of_u32;
@@ -1343,6 +1344,7 @@ impl CorePool {
     }
 
     /// Checks out a connection, waiting at most `wait` for all steps together.
+    #[compiled_once]
     async fn checkout_bounded(
         &self,
         class: CheckoutClass,
@@ -1367,6 +1369,7 @@ impl CorePool {
     /// The steps of [`CorePool::checkout_bounded`]. The connection is
     /// discarded when it is dropped before the statement-pooling check
     /// passed: a check cut by the bound may leave a transaction open.
+    #[compiled_once]
     async fn checkout_steps(
         &self,
         class: CheckoutClass,
@@ -1431,6 +1434,7 @@ impl CorePool {
     /// Errors: [`CheckoutFailure`]; `TimedOut` also when `deadline` had
     /// passed before the call (then `waited` is zero: no wait took place). After an error nothing was sent and no
     /// connection is held.
+    #[compiled_once]
     pub async fn checkout_before(
         &self,
         class: CheckoutClass,
@@ -1447,6 +1451,7 @@ impl CorePool {
 
     /// Checks out a connection within `deadline` and runs one statement on
     /// it, within the same `deadline`.
+    #[compiled_once]
     pub async fn query(
         &self,
         class: CheckoutClass,
@@ -1462,6 +1467,7 @@ impl CorePool {
 
     /// Checks out a connection within `deadline` and runs one statement that only
     /// reads on it, within the same `deadline` ([`PooledConnection::read`]).
+    #[compiled_once]
     pub async fn read(
         &self,
         class: CheckoutClass,
@@ -1869,6 +1875,7 @@ impl PooledConnection {
     }
 
     /// Runs `statement`, whose commit shows `commit` to others.
+    #[compiled_once]
     async fn query_showing(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -2214,6 +2221,7 @@ impl PooledConnection {
     }
 
     /// Runs `statement`, whose commit shows `commit` to others.
+    #[compiled_once]
     async fn execute_showing(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -2515,6 +2523,7 @@ impl PooledConnection {
     /// statement. A `COMMIT` is never cancelled ([`CommitOfRun`]): with no reply at
     /// its deadline it is `OutcomeUnknown`, and its connection waits for the reply
     /// ([`kept_commits`]).
+    #[compiled_once]
     pub async fn command(
         &mut self,
         command: TransactionCommand,
@@ -2569,6 +2578,7 @@ impl PooledConnection {
 
     /// [`Self::run_script`] of a text that is known only at run time. `name` names it in
     /// errors and logs.
+    #[compiled_once]
     pub async fn run_script_text(
         &mut self,
         name: &'static str,
@@ -2657,6 +2667,7 @@ impl PooledConnection {
     /// Runs a leaf-targeted query using the unnamed statement protocol so
     /// runtime-validated relation names do not accumulate in the connection's
     /// prepared statement cache. Reads every row and the count of the command.
+    #[compiled_once]
     pub async fn query_unnamed(
         &mut self,
         name: &'static str,
@@ -3609,6 +3620,7 @@ impl CancelTarget {
     /// that the server handled it. After any other outcome, and after a drop of
     /// this future, a part of the request can be on its way. So a session that
     /// runs statements after this call can meet a [`LateCancel`].
+    #[compiled_once]
     pub async fn send(self) -> CancelRequestOutcome {
         match tokio::time::timeout(self.bound, self.token.cancel_query(self.tls)).await {
             Ok(Ok(())) => CancelRequestOutcome::Sent,
