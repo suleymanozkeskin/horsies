@@ -13,7 +13,7 @@ Two questions choose the form:
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit()` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
-| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read. See [Failover of an App Database](/perennial/operations/send-in-your-transaction/#failover-of-an-app-database). |
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the Perennial
 database. A new run with no key is written in that transaction; every other call is held. `tx.now()` writes a send, a start, a

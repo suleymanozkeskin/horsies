@@ -149,7 +149,7 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operation_key` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
-- `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
+- `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token. After a database failover that lost the begin of an attempt (asynchronous replication), two runs of the body can have one token: the operation key still names one operation.
 
 ## Queues, priority, retention, run limits
 
@@ -393,7 +393,7 @@ A new run with no key is written in that transaction; every other call is held. 
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit` | Perennial applies the call after your commit. The apply can refuse it: read its answer. |
-| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read: use synchronous replication on it, and promote its synchronous standby. `check --live` does not read its replication settings. |
 
 - `tx.now` writes the call in that transaction: `send`, `start`, `send_batch`, `start_batch`, `rerun`. The run exists if and only if the caller commits.
 - `tx.after_commit` holds the call: `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. Perennial applies it after the commit, and the apply can refuse it.

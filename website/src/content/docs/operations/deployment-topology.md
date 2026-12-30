@@ -87,7 +87,8 @@ Work that ran at the cut and ended before the primary died:
 - **A lost attempt can have done its work.** Its body can have ended with success before the failover. Before a function takes another way, for example a refund, let it ask the other system for the first effect, or give each effect a key.
 - A second run of a body can return another value than the one that a client had read.
 - Write only through `tx.connection` in a database step. Its body can run a second time, also with `Retry.none()`. A write through `tx.connection` is then stored once. An effect outside of that transaction happens twice.
-- To avoid these cases, let each commit wait for a synchronous standby, and promote that standby. It has every commit that it confirmed.
+- To avoid these cases, let each commit wait for a synchronous standby, and promote that standby. It has every commit that it confirmed. With more than one standby, promote the one with the newest confirmed commit. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
+- **A second run of a body can have the token of the first.** When the new primary does not have the begin of an attempt, it gives the same attempt number again. The first body can still run at that time. See [Fencing Token](/perennial/concepts/fencing-token/#the-fencing-token).
 
 ## Next Steps
 

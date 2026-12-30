@@ -1,4 +1,4 @@
-# The promises of Perennial 0.9.0. One source of promise ids, areas and texts.
+# The promises of Perennial. One source of promise ids, areas and texts.
 # Status is released, planned or retired. A retired promise states its reason.
 
 [[promises]]
@@ -273,7 +273,7 @@ promise = "check_live reports a dropped version with open runs."
 id = "C19"
 area = "Claim and run"
 status = "released"
-promise = "The fencing token is equal within an attempt and greater for each retry."
+promise = "The fencing token is equal within an attempt and greater for each retry, while no failover loses the begin of an attempt."
 
 [[promises]]
 id = "C19p"
@@ -667,7 +667,7 @@ promise = "Operation keys include the segment."
 id = "D48p"
 area = "Durable functions"
 status = "planned"
-promise = "Every function declares two segment limits: entries and bytes. Each is at or below an engine maximum. There is no built-in value."
+promise = "A durable function has a limit of the calls in one segment: 1 to 10,000, and 1,000 when it sets none."
 
 [[promises]]
 id = "D49p"
@@ -1741,7 +1741,7 @@ promise = "An unreachable database is never reported as a known schema state (`U
 id = "O13p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "With `SameAsEngineDatabase()`, the residual limit does not exist. A lost claim rolls back the whole transaction."
+promise = "When the tables of the app are in the Perennial database, a failover loses the rows of the caller and the call together, or neither. A lost claim rolls back the whole transaction."
 
 [[promises]]
 id = "O14"
@@ -1753,7 +1753,7 @@ promise = "One metric catalog; labels are names only."
 id = "O14p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "The full guarantee needs synchronous replication on both databases when they are separate."
+promise = "When the app database is separate, the full guarantee needs synchronous replication on both databases, and a failover to a standby that has every confirmed commit."
 
 [[promises]]
 id = "O15"
@@ -1983,13 +1983,13 @@ promise = "Perennial runs behind a transaction pooler when `pooler_session_url` 
 id = "P13"
 area = "SQL contracts"
 status = "released"
-promise = "With synchronous replication, a failover to the synchronous standby loses no commit that Perennial acknowledged. A call whose write the standby does not confirm ends at its time limit and does not acknowledge the write. A failover can lose this write. Perennial does not cancel its wait for the standby, so no reader sees it before the standby has it. When something else ends the wait, for example an operator who cancels it, a reader can see the write, and a failover can then take it back. With asynchronous replication, a failover can lose the last commits."
+promise = "With synchronous replication, a failover to a standby that has every confirmed commit loses no commit that Perennial acknowledged. With more than one standby, that is the one with the newest confirmed commit. A call whose write the standby does not confirm ends at its time limit and does not acknowledge the write. A failover can lose this write. Perennial does not cancel its wait for the standby, so no reader sees it before the standby has it. When something outside Perennial ends the wait, for example an operator, a pooler or a proxy that cancels it, a reader can see the write, and a failover can then take it back. With asynchronous replication, a failover can lose the last commits."
 
 [[promises]]
 id = "P14"
 area = "SQL contracts"
 status = "released"
-promise = "A clock error on a worker, a scheduler or a producer changes no lease, retry, schedule or key window, and it moves an absolute deadline by the clock error of the producer. A send from a producer whose clock error is too large is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE` and writes nothing."
+promise = "A clock error on a worker, a scheduler or a producer changes no lease, retry, schedule or key window, and it moves an absolute deadline by the clock error of the producer. These times come from the clock of the database server, and a step of that clock moves them. A send from a producer whose clock error is too large is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE` and writes nothing."
 
 [[promises]]
 id = "P15"
@@ -2073,7 +2073,7 @@ promise = "A run key lives as long as the run's retention class, and at least un
 id = "R6"
 area = "Retry and crash"
 status = "released"
-promise = "A retry policy that breaks a field rule is refused when the task is defined: `max_retries` 1 to 20, intervals 1 to 86,400 s, `retry_for` not empty. A misspelled code never registers."
+promise = "A retry policy that breaks a field rule is refused by the check and at the create of the app: `max_attempts` 2 to 32,767, a delay of at least 1 s, `jitter_pct` 0 to 100, at least one code. A code that the task does not declare is refused too."
 
 [[promises]]
 id = "R07p"
@@ -2253,7 +2253,7 @@ reason = "Three manual recovery calls were retired; the automatic monotonic reap
 id = "R21"
 area = "Retry and crash"
 status = "released"
-promise = "A cancel whose reply is lost ends the run once, and the same command again answers the stored answer of the first."
+promise = "A cancel whose reply is lost ends the run once. The same command again answers the stored answer of the first, within the time of the repeat records (1 day by default)."
 
 [[promises]]
 id = "R20p"
@@ -2569,7 +2569,7 @@ promise = "A key is 1 to 255 UTF-8 bytes. A key outside this is refused."
 id = "S8"
 area = "Send and keys"
 status = "released"
-promise = "The reservation window is 24 hours by default, more than 0 and at most 30 days, exact to the microsecond."
+promise = "A key holds for its `keep` after the run ended, exact to the microsecond on the clock of the database. The caller chooses `keep`: 0 frees the key at the end, and a key can be kept forever."
 
 [[promises]]
 id = "S9"
@@ -2629,7 +2629,7 @@ promise = "A call of the app inside a task child process of a worker is a defect
 id = "S18"
 area = "Send and keys"
 status = "released"
-promise = "A task send takes its retention class by precedence: the send, then the queue mapping, then the 30-day class. The class is fixed at enqueue."
+promise = "A run takes its retention class by precedence: the call, then the definition, then the `default_retention` of the definitions, which is 7 days when nothing is set. The class is fixed when the run is made."
 
 [[promises]]
 id = "S19"
@@ -2647,7 +2647,7 @@ promise = "A start with the same workflow id returns the first workflow. A start
 id = "S21"
 area = "Send and keys"
 status = "released"
-promise = "A send never joins the transaction of its caller. Send after the commit."
+promise = "A send joins a transaction of its caller only through that transaction: `tx.now` writes the run in it, and `tx.after_commit` holds the call until it commits. A send of the app does not join it."
 
 [[promises]]
 id = "S22"
