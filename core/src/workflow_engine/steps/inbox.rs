@@ -22,9 +22,8 @@ use super::run_steps::{RunSteps, StepEnd, STEP_KEPT_RUNNING, STEP_SUCCEEDED};
 use super::slice::{SliceContext, SliceState};
 use super::{
     error_code_id_in, inbox_shape_defect, inbox_step_missing, insert_step_outcome_in,
-    load_run_row_in, started_child_step_without_child, try_match_graph_signal_in,
-    upsert_published_value_in, InboxRow, RunRowProbe, StepOutcomeRow, WorkflowRunLeafRow,
-    DELETE_INBOX_ITEMS,
+    load_ended_child_row_in, started_child_step_without_child, try_match_graph_signal_in,
+    upsert_published_value_in, EndedChildRow, InboxRow, StepOutcomeRow, DELETE_INBOX_ITEMS,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::execute_in;
@@ -341,7 +340,7 @@ async fn take_child_end_in(
         return Err(started_child_step_without_child(run_id, step_seq));
     };
     let child = Box::pin(read_ended_child_in(tx, ctx, step_seq, child_id)).await?;
-    let record = Box::pin(record_child_outcome_in(tx, ctx, state, step_seq, *child));
+    let record = Box::pin(record_child_outcome_in(tx, ctx, state, step_seq, child));
     let LeafAnswer::Answered(end) = record.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
@@ -362,30 +361,27 @@ async fn read_ended_child_in(
     ctx: &SliceContext<'_>,
     step_seq: i32,
     child_id: Uuid,
-) -> Result<Box<WorkflowRunLeafRow>, BrokerError> {
+) -> Result<EndedChildRow, BrokerError> {
     let begun = ctx.start.begun;
-    let read = load_run_row_in(
+    let read = load_ended_child_row_in(
         tx,
         ctx.start.log,
         ctx.leaves.runs,
         child_id,
         begun.retention_class_id,
-        false,
         ctx.start.deadline,
     );
     match Box::pin(read).await? {
-        LeafAnswer::Answered(RunRowProbe::Found(child)) => Ok(child),
-        LeafAnswer::Answered(RunRowProbe::Absent) | LeafAnswer::LeafGone => {
-            Err(ContractBreach::row_missing(
-                format!(
-                    "the child run {child_id} of step {step_seq} of graph run {}, which has \
-                     ended,",
-                    begun.workflow_run_id
-                ),
-                ctx.leaves.runs,
-            )
-            .into())
-        }
+        LeafAnswer::Answered(Some(child)) => Ok(child),
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => Err(ContractBreach::row_missing(
+            format!(
+                "the child run {child_id} of step {step_seq} of graph run {}, which has \
+                 ended,",
+                begun.workflow_run_id
+            ),
+            ctx.leaves.runs,
+        )
+        .into()),
     }
 }
 
@@ -400,7 +396,7 @@ async fn record_child_outcome_in(
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     step_seq: i32,
-    child: WorkflowRunLeafRow,
+    child: EndedChildRow,
 ) -> Result<LeafAnswer<StepEnd>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let begun = ctx.start.begun;
