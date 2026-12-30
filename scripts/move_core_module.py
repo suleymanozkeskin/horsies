@@ -18,6 +18,7 @@ It writes:
 - each `core/.../src/...` path in the tracked files of the repository;
 - the package, its features and the test names of a `-p <crate>` command in ci/, .github/, scripts/ and faults/; a feature
   that the new crate does not have leaves the command, with a note;
+- the package and the test name of each unit test of the core in faults/manifest.toml;
 - the two files of the layer rule (core/tests/fixtures/layers/).
 
 It prints a note for each place that it cannot decide. It opens no item (the compiler names those), makes no crate, and does not
@@ -46,7 +47,12 @@ CRATE_LIST: Final[str] = 'core/tests/fixtures/crates.toml'
 LAYER_FILE: Final[str] = 'core/tests/fixtures/layers/modules.toml'
 KNOWN_USES_FILE: Final[str] = 'core/tests/fixtures/layers/known_upward_uses.txt'
 REVERT_CHECKS: Final[str] = 'ci/revert-checks.toml'
+FAULT_MANIFEST: Final[str] = 'faults/manifest.toml'
 FOLDERS_WITH_COMMANDS: Final[tuple[str, ...]] = ('ci/', '.github/', 'scripts/', 'faults/')
+# The keywords that can stand directly before a path.
+KEYWORDS: Final[frozenset[str]] = frozenset(
+    {'as', 'dyn', 'else', 'for', 'if', 'impl', 'in', 'match', 'mut', 'move', 'ref', 'return', 'where', 'while'},
+)
 INCLUDE_MACROS: Final[frozenset[str]] = frozenset({'include_str', 'include_bytes', 'include'})
 
 
@@ -659,6 +665,8 @@ class SourceEditor:
 
     def _path(self, at: int) -> int:
         """Rewrites the path at `at`; gives the index after it."""
+        if self.lexed.tokens[at].text in KEYWORDS:
+            return at + 1
         tokens = self.lexed.tokens
         before = tokens[at - 1].text if at else ''
         end = at
@@ -919,6 +927,24 @@ def _rewrite_commands(world: World, moves: Moves, file: str, text: str) -> tuple
     return _COMMAND.sub(new_command, text), notes
 
 
+_FAULT_ID: Final[re.Pattern[str]] = re.compile(r'(?m)^id = "(?P<crate>[\w-]+) --exact (?P<test>\w+(?:::\w+)+)"$')
+
+
+def _rewrite_fault_ids(world: World, moves: Moves, text: str) -> str:
+    """The ids `<crate> --exact <test>` of the fault manifest. Only an entry with `cargo_target = "lib"` names a unit test; the first
+    part of another test name is a module of a file in tests/."""
+
+    def new_id(found: re.Match[str]) -> str:
+        crate, path = found.group('crate'), tuple(found.group('test').split('::'))
+        if ModuleId(crate, path[:1]) not in world.modules:
+            return found.group()
+        new = moves.module(ModuleId(crate, path))
+        return f'id = "{new.crate} --exact {"::".join(new.path)}"'
+
+    entries = re.split(r'(?m)^(?=\[\[entry\]\]$)', text)
+    return ''.join(_FAULT_ID.sub(new_id, entry) if '\ncargo_target = "lib"\n' in entry else entry for entry in entries)
+
+
 def _rewrite_layers(moves: Moves, text: str) -> str:
     """The module paths of modules.toml. A module of another crate leaves the file: the compiler keeps its layer."""
     lines: list[str] = []
@@ -955,6 +981,8 @@ def _other_text(world: World, moves: Moves, file: str, text: str) -> tuple[str, 
     if file.startswith('core/tests/') and file.endswith('.rs'):
         text, more = _rewrite_scan_paths(world, moves, file, text)
         notes += more
+    if file == FAULT_MANIFEST:
+        text = _rewrite_fault_ids(world, moves, text)
     if file.startswith(FOLDERS_WITH_COMMANDS):
         text, more = _rewrite_commands(world, moves, file, text)
         notes += more

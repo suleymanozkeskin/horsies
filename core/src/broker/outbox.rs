@@ -152,9 +152,9 @@ pub(crate) use held_signal_calls::{outbox_signal_or_start_in_tx, signal_or_start
 pub(crate) use held_workflow_calls::test_definition_of;
 pub(crate) use held_workflow_calls::{
     batch_keying, decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
-    encode_workflow_applied_answer, hold_starts_in_caller, run_entries_of,
-    write_outbox_row_in_caller, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind, HeldWrite,
-    HeldWriteError,
+    encode_workflow_applied_answer, hold_starts_owned_in_caller, run_entries_of,
+    write_outbox_row_in_caller, write_outbox_row_owned_in_caller, HeldWorkflowCall,
+    HeldWorkflowCommand, HeldWorkflowKind, HeldWrite, HeldWriteError, HeldWriteOwned,
 };
 #[cfg(test)]
 pub(crate) use held_workflow_calls::{start_batch_in_caller_tx, start_in_caller_tx};

@@ -18,7 +18,7 @@ use crate::broker::workflow_history::{read_run_history, RunHistory};
 use crate::broker::workflow_reads::WorkflowReadOutcome;
 use crate::catalog::DeployCode;
 use crate::client::Connected;
-use crate::events::notice_of;
+use crate::events::from_feed::notice_of;
 use crate::feed::decode::{decode_event, needs_of, read_facts, FactsReadError, NameCache};
 use crate::feed::event::FeedEvent;
 use crate::operations::reads::answers::{HistoryEventRead, HistoryPage, Page};

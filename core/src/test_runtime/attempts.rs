@@ -251,7 +251,6 @@ impl Stepper<'_> {
                 log: StatementLog::Off,
             },
             value_codec_of(self.code.codec()),
-            0,
         );
         Arc::new(WorkerAttemptCalls::new(
             Arc::new(connected),

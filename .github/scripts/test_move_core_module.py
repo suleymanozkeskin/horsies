@@ -185,6 +185,14 @@ def test_a_command_keeps_the_features_that_its_new_crate_has(repository: Path, f
     assert noted is None or any(noted in note for note in notes)
 
 
+def test_a_path_directly_after_a_keyword_follows_too(repository: Path) -> None:
+    derive = 'fn made() { quote! { <T as ::perennial_core::host::Runs>::run(match crate::host::run() {}) } }\n'
+    _write(repository, {'core/src/worker.rs': derive})
+    _move(repository, 'host=perennial-core-lower:host')
+    written = _text(repository, 'core/src/worker.rs')
+    assert '<T as ::perennial_core_lower::host::Runs>::run(match perennial_core_lower::host::run() {})' in written
+
+
 def test_a_public_module_stays_public_at_its_old_place(repository: Path) -> None:
     _move(repository, 'host=perennial-core-lower:host')
     assert 'pub use perennial_core_lower::host;' in _text(repository, 'core/src/lib.rs')
@@ -205,6 +213,18 @@ def test_the_paths_and_commands_of_the_repository_follow(repository: Path) -> No
     assert _text(repository, 'ci/test-map.toml') == 'paths = ["core/lower/src/rows/**"]\nother = ["core/src/store/**"]\n'
     assert any('core/src/store/** has lost core/src/store/rows' in note for note in notes)
     assert _text(repository, 'docs.md') == 'See `core/lower/src/rows.rs:3` and core/lower/src/rows/wide.rs.\n'
+
+
+def test_the_id_of_a_unit_test_in_the_fault_manifest_follows(repository: Path) -> None:
+    def entry(test: str, target: str) -> str:
+        return f'[[entry]]\nrunner = "cargo"\nid = "{test}"\ncargo_target = "{target}"\nnote = "a note"\n\n'
+
+    moved, stays = 'perennial-core --exact store::rows::tests::a_row_has_a_key', 'perennial-core --exact worker::tests::a'
+    _write(repository, {'faults/manifest.toml': entry(moved, 'lib') + entry(stays, 'lib') + entry(moved, 'store_scan')})
+    _move(repository, 'store::rows=perennial-core-lower:rows')
+    new = 'perennial-core-lower --exact rows::tests::a_row_has_a_key'
+    # The last entry names a test of tests/store_scan.rs, and its module `store` is not the one of the library.
+    assert _text(repository, 'faults/manifest.toml') == entry(new, 'lib') + entry(stays, 'lib') + entry(moved, 'store_scan')
 
 
 def test_the_layer_files_follow_a_move_and_drop_what_leaves_the_crate(repository: Path) -> None:

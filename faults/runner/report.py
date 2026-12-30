@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -97,6 +97,8 @@ class RunReportMetadata:
     profile: str
     started_at: str
     finished_at: str
+    source: Mapping[str, str]
+    """The git blob id of each source file that the run ran, by its path."""
 
 
 def write_run_report(
@@ -159,6 +161,7 @@ def write_run_report(
             for c in cell_rollups
         ],
         'entries': [_serialize_entry(r) for r in results],
+        'source': dict(sorted(metadata.source.items())),
     }
 
     json_path = out_dir / 'report.json'

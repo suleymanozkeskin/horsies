@@ -39,8 +39,9 @@ use crate::broker::pools::app_outbox_relay_pool;
 use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
 use crate::catalog::DeployCode;
 use crate::check::{
-    CheckPassed, CheckedClient, DeclaredDefinitions, LiveCheckProblems, CHECK_PROBLEM_LIST_MAXIMUM,
+    CheckPassed, CheckedApp, DeclaredDefinitions, LiveCheckProblems, CHECK_PROBLEM_LIST_MAXIMUM,
 };
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::config::CheckedWorker;
 use crate::client::{ConfigSites, Connected};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
@@ -120,17 +121,17 @@ pub struct CheckLive {
 }
 
 impl CheckLive {
-    /// The live check of the client of `checked`. Pure.
-    pub fn of_client(checked: &CheckedClient) -> CheckLive {
+    /// The live check of the client of `settings` and `app`. Pure.
+    pub fn of_client(settings: &CheckedSettings, app: &CheckedApp) -> CheckLive {
         CheckLive {
-            definitions: Arc::clone(checked.definitions()),
-            code: Arc::clone(checked.code()),
-            declared: Arc::new(checked.declared_definitions().clone()),
-            config_sites: checked.config_sites().clone(),
+            definitions: Arc::clone(settings.definitions()),
+            code: Arc::clone(&app.code),
+            declared: Arc::clone(&app.declared),
+            config_sites: app.config_sites.clone(),
             settings: LiveCheckSettings {
-                database: checked.config().connect().config().clone(),
-                worker: checked.config().worker().clone(),
-                app_databases: checked.config().app_databases.app_databases(),
+                database: settings.config().connect().config().clone(),
+                worker: settings.config().worker().clone(),
+                app_databases: settings.config().app_databases.app_databases(),
             },
         }
     }

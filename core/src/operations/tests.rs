@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::FutureExt;
 use uuid::Uuid;
 
+use super::dispatch::{settle, AllowedRefusals, Applied, ReadySettleMeta, SettleMeta};
 use super::operation::EarlierCall;
 use super::*;
 use crate::broker::core_rows::StatementLog;
@@ -36,8 +37,8 @@ use crate::core::value_codec::NoValueCodec;
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    Failure, PerennialDefect, RefusalCode, RefusalDetail, RefusalKind, RunId, SubjectTarget,
-    TaskRunId,
+    Failure, PerennialDefect, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, RunId,
+    SubjectTarget, TaskRunId,
 };
 use crate::test_runtime::CrashPoint;
 
@@ -52,7 +53,6 @@ fn connected() -> Connected {
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     )
 }
 
@@ -589,4 +589,97 @@ async fn an_attempt_answers_the_refusals_of_a_no_wait_operation_as_values() {
         .await
         .expect_err("the call is refused");
     assert_eq!(refusal.code(), RefusalCode::KeyConflict);
+}
+
+/// The success of a progress write that was not kept.
+const NOT_KEPT: u32 = 0;
+
+/// The judgement of `applied` of a progress write, with a lost reply that answers a lost connection.
+async fn settle_progress(
+    applied: Applied<u32>,
+    faults: &FaultSeam,
+) -> Result<u32, crate::refusal::Refusal> {
+    let meta = ReadySettleMeta {
+        subject: RefusalSubject {
+            call: CallName::Send,
+            target: SubjectTarget::Run(run_id()),
+        },
+        lost_kind: RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
+    };
+    let allowed = AllowedRefusals::of_slice(&[RefusalCode::ValueOverRegisteredLimit]);
+    settle(
+        applied,
+        CallName::Send,
+        meta,
+        allowed,
+        faults,
+        Some(|| NOT_KEPT),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_progress_write_with_a_lost_reply_gives_its_own_answer() {
+    let hooks = Arc::new(Hooks::default());
+    hooks.arm(CallName::Send);
+    let answer = settle_progress(Applied::Answered(7), &seam(&hooks)).await;
+    assert_eq!(answer, Ok(7));
+}
+
+#[tokio::test]
+async fn a_progress_write_that_crashes_recovers_the_runtime_and_answers_success() {
+    let hooks = Arc::new(Hooks::default());
+    let point = CrashPoint::AfterSendCommit;
+    let answer = settle_progress(Applied::Crashed(point), &seam(&hooks)).await;
+    assert_eq!(answer, Ok(NOT_KEPT));
+    assert_eq!(hooks.recoveries(), [point]);
+}
+
+#[tokio::test]
+async fn a_refused_progress_write_answers_success_unless_its_value_is_over_its_limit() {
+    let lost = RefusalKind::Transient(TransientCode::DatabaseConnectionLost);
+    let answer = settle_progress(
+        Applied::Failed(Failure::refused(lost, "scripted")),
+        &FaultSeam::Production,
+    )
+    .await;
+    assert_eq!(answer, Ok(NOT_KEPT));
+
+    let over = RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit);
+    let refusal = settle_progress(
+        Applied::Failed(Failure::refused(over.clone(), "scripted")),
+        &FaultSeam::Production,
+    )
+    .await
+    .expect_err("a value over its limit is refused");
+    assert_eq!(refusal.kind, over);
+    assert_eq!(refusal.subject.target, SubjectTarget::Run(run_id()));
+}
+
+/// The subject and the lost reply of a call that nobody may ask for.
+struct Unread;
+
+impl SettleMeta for Unread {
+    fn subject(&self) -> RefusalSubject {
+        panic!("an answered call builds no subject");
+    }
+
+    fn into_lost_kind(self) -> RefusalKind {
+        panic!("an answered call builds no lost reply");
+    }
+}
+
+#[tokio::test]
+async fn an_answered_call_builds_neither_its_subject_nor_its_lost_reply() {
+    let allowed = AllowedRefusals::of_slice(&[]);
+    let answer = settle(
+        Applied::Answered(7),
+        CallName::Send,
+        Unread,
+        allowed,
+        &FaultSeam::Production,
+        None,
+    )
+    .await;
+    assert_eq!(answer, Ok(7));
 }

@@ -8,11 +8,31 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Changed
+- **`perennial-core`: the live check and the replay test run through
+  `ClientCore::run_app_code_request`**, for the new trait
+  `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
+  more. `CheckLive::of_client`, `InstallOutbox::of_client`, `resolve_database`,
+  `expected_perennial_name` and `BuildCaller::App` take the checked settings of
+  the client in place of `CheckedClient`, and the field
+  `CallerWireRequest.core` is private to the crate.
+
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
   `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
   and `error_slot`. Their output named a private module of `perennial-core`,
   so no other crate could use them.
+- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
+  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
+
+### Fixed
+- **A claimed task whose partition is missing in the database says so.** The
+  worker gives the claim back at once, logs a warning that names the partition,
+  the count of the attempts and one task run, and counts them in
+  `perennial.task.claims.released` under the new reason `partition_missing`.
+  Before, the claim and its permits stayed taken until the lease ended, again
+  and again, with no log line. The task run keeps its attempts and begins when
+  the partition is there again.
 
 ## [0.9.0] - 2026-12-29
 

@@ -70,6 +70,12 @@ use crate::operations::{
 };
 use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, RegisteredName, SubjectTarget};
 
+/// The fewest runs that one `replay_test` call takes.
+pub const REPLAY_RUNS_MINIMUM: u32 = 1;
+
+/// The most runs that one `replay_test` call takes.
+pub const REPLAY_RUNS_MAXIMUM: u32 = 1_000_000;
+
 /// Lists runs by a filter, one page at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListRuns {

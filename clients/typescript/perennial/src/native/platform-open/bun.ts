@@ -6,16 +6,16 @@
 // compiled single-file program carries the addon. A `require` in a `try` block of a platform package
 // that is not installed builds, and throws only when it runs. Bun defines `require` in an ES module.
 
-import { describeThrown } from "../addon-file.ts";
-import type { AddonOpen, NativePlatform } from "../addon-file.ts";
+import { platformPackageFailure, platformPackageName } from "../addon-file.ts";
+import type { AddonOpen, NativePlatform, PlatformPackageOpen } from "../addon-file.ts";
 import { impossibleValueDefect } from "../call/impossible-value.ts";
 
 /**
- * Require the platform package of `platform`. A package that is not installed, a file that does not
- * open, or a package that gives no object is `openFailed` with its cause. Each `require` is in a `try`
+ * Require the platform package of `platform`. A package that is not installed is `notInstalled`. A file that does not
+ * open, or a package that gives no object, is `openFailed`. Both have the cause. Each `require` is in a `try`
  * block of its own: `bun build --compile` then builds when a platform package is not installed.
  */
-export function openPlatformPackage(platform: NativePlatform): AddonOpen {
+export function openPlatformPackage(platform: NativePlatform): PlatformPackageOpen {
   switch (platform) {
     case "darwin-arm64":
       try {
@@ -23,7 +23,7 @@ export function openPlatformPackage(platform: NativePlatform): AddonOpen {
 
         return exports instanceof Object ? { kind: "opened", exports } : notAnObject(String(exports));
       } catch (cause) {
-        return { kind: "openFailed", cause: describeThrown(cause) };
+        return platformPackageFailure(platformPackageName(platform), cause);
       }
 
     case "linux-arm64-gnu":
@@ -32,7 +32,7 @@ export function openPlatformPackage(platform: NativePlatform): AddonOpen {
 
         return exports instanceof Object ? { kind: "opened", exports } : notAnObject(String(exports));
       } catch (cause) {
-        return { kind: "openFailed", cause: describeThrown(cause) };
+        return platformPackageFailure(platformPackageName(platform), cause);
       }
 
     case "linux-arm64-musl":
@@ -41,7 +41,7 @@ export function openPlatformPackage(platform: NativePlatform): AddonOpen {
 
         return exports instanceof Object ? { kind: "opened", exports } : notAnObject(String(exports));
       } catch (cause) {
-        return { kind: "openFailed", cause: describeThrown(cause) };
+        return platformPackageFailure(platformPackageName(platform), cause);
       }
 
     case "linux-x64-gnu":
@@ -50,7 +50,7 @@ export function openPlatformPackage(platform: NativePlatform): AddonOpen {
 
         return exports instanceof Object ? { kind: "opened", exports } : notAnObject(String(exports));
       } catch (cause) {
-        return { kind: "openFailed", cause: describeThrown(cause) };
+        return platformPackageFailure(platformPackageName(platform), cause);
       }
 
     case "linux-x64-musl":
@@ -59,7 +59,7 @@ export function openPlatformPackage(platform: NativePlatform): AddonOpen {
 
         return exports instanceof Object ? { kind: "opened", exports } : notAnObject(String(exports));
       } catch (cause) {
-        return { kind: "openFailed", cause: describeThrown(cause) };
+        return platformPackageFailure(platformPackageName(platform), cause);
       }
 
     default:

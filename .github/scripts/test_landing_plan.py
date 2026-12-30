@@ -37,17 +37,21 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
 @pytest.mark.parametrize(
     ('paths', 'checks'),
     [
-        (['core/src/lib.rs'], {'rust', 'generated'}),
+        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness'}),
         (['clients/python/perennial/_app.py'], {'python', 'generated'}),
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/quarantine.toml', 'README.md'], set[str]()),
+        (['faults/manifest.toml'], {'fault_harness'}),
+        (['.github/workflows/fault-suite.yml'], {'fault_harness'}),
+        (['.github/scripts/landing_plan.py', '.github/scripts/test_landing_plan.py'], set[str]()),
+        (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
-        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
+        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -127,6 +131,66 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
     assert 'run: bun run check:core-dist' in job
     # `bun run build` writes core/webui-dist, so a comparison after it finds no difference.
     assert 'run: bun run build' not in job
+
+
+def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    for path, runs in [
+        ('core/src/worker/liveness.rs', 'true'),
+        ('core/store/src/broker/pools.rs', 'true'),
+        ('faults/tier1/harness/verdicts.py', 'true'),
+        ('clients/rust/perennial/src/lib.rs', 'false'),
+        ('README.md', 'false'),
+    ]:
+        assert outputs_of(landing_plan.checks_of([path]), none)['run_fault_harness'] == runs, path
+
+
+def started_by(paths: list[str], *names: str) -> dict[str, str]:
+    """The outputs of a plan that start something."""
+    tests = landing_plan.with_the_guards_of(paths, landing_plan.named_tests(names or ['none'], REPOSITORY))
+    return {name: value for name, value in outputs_of(landing_plan.checks_of(paths), tests).items() if value not in ('', 'false')}
+
+
+SCRIPTS = '.github/scripts'
+
+
+@pytest.mark.parametrize(
+    ('paths', 'started'),
+    [
+        (
+            ['.github/workflows/fault-suite.yml'],
+            {
+                'run_fault_harness': 'true',
+                'ci_script_tests': f'{SCRIPTS}/test_group_verify.py {SCRIPTS}/test_images.py {SCRIPTS}/test_copy_images.py '
+                f'{SCRIPTS}/test_steps_fail_through_a_pipe.py',
+            },
+        ),
+        (
+            [f'{SCRIPTS}/landing_plan.py', f'{SCRIPTS}/test_landing_plan.py'],
+            {'ci_script_tests': f'{SCRIPTS}/test_landing_plan.py {SCRIPTS}/test_run_scopes.py'},
+        ),
+    ],
+)
+def test_a_change_of_a_guarded_file_runs_its_guards_and_nothing_more(paths: list[str], started: dict[str, str]) -> None:
+    assert started_by(paths) == started
+
+
+def test_a_guard_that_is_named_too_runs_once() -> None:
+    started = started_by([f'{SCRIPTS}/landing_plan.py'], 'ci/test_select_tests.py', f'{SCRIPTS}/test_run_scopes.py')
+    assert started['ci_script_tests'] == f'ci/test_select_tests.py {SCRIPTS}/test_run_scopes.py {SCRIPTS}/test_landing_plan.py'
+
+
+def test_each_guarded_file_and_each_of_its_guards_exists() -> None:
+    for path, guards in landing_plan.SCRIPT_TESTS_OF_PATH.items():
+        assert [name for name in (path, *guards) if not (REPOSITORY / name).is_file()] == []
+
+
+def test_the_job_of_the_fault_harness_runs_both_folders_when_the_plan_says_so() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    job = workflow.partition('\n  landing-fault-harness:\n')[2].partition('\n  landing-python:\n')[0]
+    assert "if: inputs.scope == 'landing' && needs.scope.outputs.run_fault_harness == 'true'" in job
+    for tier in ('tier1', 'tier2'):
+        assert f'-c faults/{tier}/pytest.ini --rootdir . faults/{tier}/tests_unit' in job
 
 
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:

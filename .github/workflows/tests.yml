@@ -625,6 +625,7 @@ jobs:
       run_generated: ${{ steps.landing.outputs.run_generated || steps.decide.outputs.run_generated }}
       # Outside a landing run the page job starts with the Python jobs and looks at the changed paths itself.
       run_webui: ${{ steps.landing.outputs.run_webui || steps.decide.outputs.run_python }}
+      run_fault_harness: ${{ steps.landing.outputs.run_fault_harness }}
       run_typescript: ${{ steps.decide_typescript.outputs.run_typescript }}
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
@@ -1676,6 +1677,50 @@ jobs:
         env:
           TESTS: ${{ needs.scope.outputs.ci_script_tests }}
         run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . $TESTS -v --tb=short
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # The unit tests of the fault harness. They compare its numbers with the constants in the sources of the core, so a constant
+  # that moves makes them red. They need no server and no build: the harness imports the released client.
+  landing-fault-harness:
+    needs: scope
+    if: inputs.scope == 'landing' && needs.scope.outputs.run_fault_harness == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      # The full run has these tests with the client of the commit. An ImportError or an AttributeError of `perennial` in this
+      # job means that the harness needs a name that the release 0.9.0 does not have. Then this job takes the client of the
+      # commit, as the job landing-python builds it. The version here does not go up, and no test is skipped.
+      - name: Install the dependencies and the released client
+        run: |
+          uv sync --dev --no-install-project
+          # `exclude-newer` of clients/python refuses each package of the last days. The date lets this one release through.
+          uv pip install --python clients/python/.venv --no-deps --exclude-newer-package 'perennial-engine=2026-12-30T00:00:00Z' perennial-engine==0.9.0
+
+      - name: Run the unit tests of the fault harness
+        run: |
+          uv run --no-sync python -m pytest -q --tb=short -c faults/tier1/pytest.ini --rootdir . faults/tier1/tests_unit
+          uv run --no-sync python -m pytest -q --tb=short -c faults/tier2/pytest.ini --rootdir . faults/tier2/tests_unit
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

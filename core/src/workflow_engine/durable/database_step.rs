@@ -238,7 +238,7 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     ],
 );
 
-const SAVEPOINT_NAME: &str = "perennial_db_step_body";
+const RELEASE_SAVEPOINT_SQL: &str = "RELEASE SAVEPOINT perennial_db_step_body";
 
 /// The last script before the body: the permit returns that the transaction owes, then the
 /// planner settings and the search path of the server, because the SQL of the body is the
@@ -551,7 +551,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         call: crate::operations::wire::WireCall,
         family: crate::broker::client_family::ClientFamily,
     ) -> crate::operations::wire::WireReply {
-        use crate::operations::list::caller_operation_of;
+        use crate::operations::call_list::caller_operation_of;
         use crate::operations::wire::families::caller;
         use crate::operations::wire::read::{ShapeCause, ShapeRefused, ValueArea};
         use crate::operations::wire::run::{
@@ -2606,14 +2606,12 @@ async fn insert_started_step_in(
         steps = step.steps_leaf,
         runs = step.run_leaf,
     );
-    let mut types = STEP_ROW_TYPES.to_vec();
-    types.extend([ParameterType::Timestamptz, ParameterType::Int8]);
     execute_unnamed_in(
         tx,
         call.log,
         "durable_db_step_insert_started_step",
         &sql,
-        &types,
+        &INSERT_STARTED_STEP_TYPES,
         &[
             &req.workflow_run_id,
             &step.task_run_id,
@@ -2633,9 +2631,9 @@ async fn insert_started_step_in(
     Ok(())
 }
 
-/// The parameter types of [`STEP_ROW_COLUMNS`] (with the kind as a
-/// literal).
-const STEP_ROW_TYPES: [ParameterType; 9] = [
+/// The parameter types of [`insert_started_step_in`]: [`STEP_ROW_COLUMNS`]
+/// plus `recorded_at` and `wake_up_span_id`.
+const INSERT_STARTED_STEP_TYPES: [ParameterType; 11] = [
     ParameterType::Uuid,
     ParameterType::Uuid,
     ParameterType::Uuid,
@@ -2645,6 +2643,26 @@ const STEP_ROW_TYPES: [ParameterType; 9] = [
     ParameterType::Int2,
     ParameterType::Bytea,
     ParameterType::Int4Array,
+    ParameterType::Timestamptz,
+    ParameterType::Int8,
+];
+
+/// The parameter types of [`insert_ended_step_in`]: [`STEP_ROW_COLUMNS`] plus
+/// `state`, `ended_at`, `ended_rank`, and `wake_up_span_id`.
+const INSERT_ENDED_STEP_TYPES: [ParameterType; 13] = [
+    ParameterType::Uuid,
+    ParameterType::Uuid,
+    ParameterType::Uuid,
+    ParameterType::Timestamptz,
+    ParameterType::Int4,
+    ParameterType::Int4,
+    ParameterType::Int2,
+    ParameterType::Bytea,
+    ParameterType::Int4Array,
+    ParameterType::Int2,
+    ParameterType::Timestamptz,
+    ParameterType::Int4,
+    ParameterType::Int8,
 ];
 
 /// Inserts the ended step of a step whose first attempt ends it: the row
@@ -2664,19 +2682,12 @@ async fn insert_ended_step_in(
          VALUES ($1, $2, $3, $4, $11, $5, $6, perennial.perennial_step_span_id($1, $5), 3::smallint, $7, $8, $9, $13, $10, $11, $12)",
         step.steps_leaf
     );
-    let mut types = STEP_ROW_TYPES.to_vec();
-    types.extend([
-        ParameterType::Int2,
-        ParameterType::Timestamptz,
-        ParameterType::Int4,
-        ParameterType::Int8,
-    ]);
     execute_unnamed_in(
         tx,
         call.log,
         "durable_db_step_insert_ended_step",
         &sql,
-        &types,
+        &INSERT_ENDED_STEP_TYPES,
         &[
             &req.workflow_run_id,
             &step.task_run_id,
@@ -2882,12 +2893,11 @@ async fn release_savepoint(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let sql = format!("RELEASE SAVEPOINT {SAVEPOINT_NAME}");
     execute_unnamed_in(
         tx,
         log,
         "durable_db_step_release_savepoint",
-        &sql,
+        RELEASE_SAVEPOINT_SQL,
         &[],
         &[],
         deadline,
@@ -3285,5 +3295,21 @@ mod pure_tests {
             StepBound::StepTimeout,
         );
         assert!(matches!(end, BodyEnd::Failed(_)));
+    }
+
+    #[test]
+    fn static_savepoint_and_step_insert_types_avoid_per_call_allocations() {
+        assert_eq!(
+            RELEASE_SAVEPOINT_SQL,
+            "RELEASE SAVEPOINT perennial_db_step_body"
+        );
+        assert_eq!(INSERT_STARTED_STEP_TYPES.len(), 11);
+        assert_eq!(INSERT_STARTED_STEP_TYPES[9], ParameterType::Timestamptz);
+        assert_eq!(INSERT_STARTED_STEP_TYPES[10], ParameterType::Int8);
+        assert_eq!(INSERT_ENDED_STEP_TYPES.len(), 13);
+        assert_eq!(INSERT_ENDED_STEP_TYPES[9], ParameterType::Int2);
+        assert_eq!(INSERT_ENDED_STEP_TYPES[10], ParameterType::Timestamptz);
+        assert_eq!(INSERT_ENDED_STEP_TYPES[11], ParameterType::Int4);
+        assert_eq!(INSERT_ENDED_STEP_TYPES[12], ParameterType::Int8);
     }
 }

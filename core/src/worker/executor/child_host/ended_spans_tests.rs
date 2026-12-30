@@ -26,9 +26,10 @@ use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
 use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
 use crate::core::task::ExecutionMode;
+use crate::events::from_feed::notice_of;
 use crate::events::StepNumber;
 use crate::events::{
-    notice_of, AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
+    AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
     SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, MAX_EVENT_NAME_CHARS,
     MAX_EVENT_SUSPECT_RUNS,
 };

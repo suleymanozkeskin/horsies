@@ -365,7 +365,7 @@ pub(crate) fn send(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked().definitions();
+    let defs = context.settings().definitions();
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
     let (raw, retention) = raw_task_item(
         defs,
@@ -400,7 +400,7 @@ pub(crate) fn send_batch(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked().definitions();
+    let defs = context.settings().definitions();
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
     let mut raw_items = Vec::with_capacity(request.items.0.len());
     let mut retentions = Vec::with_capacity(request.items.0.len());
@@ -489,7 +489,7 @@ fn prepare_start(
     contract: CallContract,
 ) -> Result<(PreparedWorkflowStart, OutboxRetention), BuildFailure> {
     let (raw, retention) = raw_start_item(
-        context.checked().definitions(),
+        context.settings().definitions(),
         target,
         item,
         trace,
@@ -572,7 +572,7 @@ pub(crate) fn start_batch(
 ) -> Result<OutboxRow, BuildFailure> {
     let trace = request.trace.as_ref().map(workflow_trace);
     let contract = contract_of::<StartWorkflowBatchInCaller>();
-    let defs = context.checked().definitions();
+    let defs = context.settings().definitions();
     let mut raw_items = Vec::with_capacity(request.items.0.len());
     let mut retentions = Vec::with_capacity(request.items.0.len());
     for item in &request.items.0 {
@@ -679,7 +679,7 @@ pub(crate) fn task_rerun(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked().definitions();
+    let defs = context.settings().definitions();
     let (source_name, definition) = match request.task.as_ref() {
         Some(name) => {
             let _task = task_declaration(defs, name.as_str())?;
@@ -789,7 +789,7 @@ pub(crate) fn workflow_rerun(
         target,
         form,
         definition,
-    } = workflow_rerun_target_of(context.checked().definitions(), request)?;
+    } = workflow_rerun_target_of(context.settings().definitions(), request)?;
     let command_id = match request.run.map(|run| run.uuid()) {
         Some(id) if is_client_uuid7(id) => id,
         Some(id) => {
@@ -853,7 +853,7 @@ pub(crate) fn signal(
         .into());
     };
     check_signal(
-        context.checked().definitions(),
+        context.settings().definitions(),
         workflow.as_str(),
         request.signal.name.0.as_str(),
     )?;
@@ -916,7 +916,7 @@ pub(crate) fn signal_or_start(
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
     check_signal(
-        context.checked().definitions(),
+        context.settings().definitions(),
         request.workflow.name.as_str(),
         request.signal.name.0.as_str(),
     )?;

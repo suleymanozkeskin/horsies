@@ -30,15 +30,14 @@
 
 use uuid::Uuid;
 
-use super::header::{MAX_BODY_BYTES, MAX_META_BYTES};
 use super::metadata::{Fields, MalformedFrame};
 use super::values::DispatchNumber;
 use crate::core::codec::check_json_bytes;
+pub use crate::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+pub use crate::operations::wire::frame_bounds::{
+    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
+};
 use crate::operations::wire::{WireCall, WireReply};
-
-/// The most bytes of the metadata of one relayed call or reply: the bound of
-/// the metadata of a frame.
-pub const ATTEMPT_CALL_META_MAXIMUM: usize = MAX_META_BYTES as usize;
 
 /// The most calls of one seat occupant that wait for a reply at once. A
 /// further call waits in the child and sends nothing.
@@ -52,20 +51,6 @@ pub const ATTEMPT_CALL_META_MAXIMUM: usize = MAX_META_BYTES as usize;
 /// of the worker, and the frames that wait in the parent for one seat stay
 /// few.
 pub const ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT: usize = 4;
-
-/// The most relayed calls that the worker parent runs at once, for all its
-/// children together: the size of its semaphore.
-///
-/// Measurement (same test; 200 occupants with 4 calls in flight each): with
-/// 1, 2, 4, 6, 8, 12, 16 and 22 places the worker makes 3,200, 5,600, 9,300,
-/// 10,400, 11,600, 12,700, 11,300 and 12,400 calls per second, and the
-/// slowest call takes 7.8, 8.3, 10.4, 14.6, 19.3, 31.3, 27.7 and 35.8 ms.
-/// Eight places reach 91 percent of the best rate. More places add at most 10
-/// percent and double the slowest call, and they take connections that a
-/// `begin`, the end batch and the beat may need. A worker pool smaller than
-/// eight batch connections serves fewer calls at once: the others wait for a
-/// batch checkout, which never takes the reserved connections.
-pub const ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER: usize = 8;
 
 /// The number of one call on the link of one child, from 1. The child counts
 /// up; the reply names the number of its call.
@@ -137,10 +122,6 @@ impl AttemptOccupant {
         }
     }
 }
-
-/// The most bytes of the metadata and the values of one relayed call together:
-/// the bound of the body of a frame.
-pub const ATTEMPT_CALL_BODY_MAXIMUM: usize = MAX_BODY_BYTES as usize;
 
 /// Why a call does not travel in a frame. Nothing of it was sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

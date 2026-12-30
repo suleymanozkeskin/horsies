@@ -252,7 +252,6 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     ));
     let runner = Arc::new(WorkerAttemptCalls::new(
         connected,
@@ -580,7 +579,6 @@ async fn measured(
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     ));
     let permits = Arc::new(tokio::sync::Semaphore::new(places));
     let handle = crate::client::AttemptHandle::direct(

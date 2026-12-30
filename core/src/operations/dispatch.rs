@@ -58,15 +58,96 @@ pub(crate) enum Dispatched<A> {
 /// The detail of the answer that a lost reply gives.
 const LOST_REPLY_DETAIL: &str = "the reply of the call was lost";
 
-/// The class that a lost reply of an operation answers.
-pub(crate) fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
+/// The refusal codes that one copy of a call may answer: the call's slice,
+/// plus `OutcomeUnknowable` when the caller ran a repeat copy. `Copy` so
+/// checking never allocates a `Vec<RefusalCode>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AllowedRefusals<'a> {
+    listed: &'a [RefusalCode],
+    extra_outcome_unknowable: bool,
+}
+
+impl<'a> AllowedRefusals<'a> {
+    /// Allows only the `listed` refusal codes.
+    pub(crate) const fn of_slice(listed: &'a [RefusalCode]) -> Self {
+        Self {
+            listed,
+            extra_outcome_unknowable: false,
+        }
+    }
+
+    /// Allows `listed`, plus `OutcomeUnknowable` for [`CallCopy::Repeat`].
+    pub(crate) const fn of_copy(copy: CallCopy, listed: &'a [RefusalCode]) -> Self {
+        Self {
+            listed,
+            extra_outcome_unknowable: matches!(copy, CallCopy::Repeat),
+        }
+    }
+
+    /// Whether `code` is permitted for this call copy.
+    pub(crate) fn contains(self, code: RefusalCode) -> bool {
+        (self.extra_outcome_unknowable && code == RefusalCode::OutcomeUnknowable)
+            || self.listed.contains(&code)
+    }
+}
+
+impl<'a> From<&'a [RefusalCode]> for AllowedRefusals<'a> {
+    fn from(listed: &'a [RefusalCode]) -> Self {
+        Self::of_slice(listed)
+    }
+}
+
+/// Lazy refusal metadata passed into [`settle`] so an unarmed happy-path answer
+/// never allocates `RefusalSubject` or `LostReplyRepair`. Owned and `Send` so
+/// futures stay `Send` without requiring `Sync`.
+pub(crate) trait SettleMeta: Send {
+    fn subject(&self) -> RefusalSubject;
+    fn into_lost_kind(self) -> RefusalKind;
+}
+
+/// Lazy [`SettleMeta`] backed directly by a [`CoreOperation`].
+pub(crate) struct OpSettleMeta<O>(pub(crate) O);
+
+impl<O: CoreOperation> SettleMeta for OpSettleMeta<O> {
+    fn subject(&self) -> RefusalSubject {
+        RefusalSubject {
+            call: O::CALL,
+            target: self.0.target(),
+        }
+    }
+
+    fn into_lost_kind(self) -> RefusalKind {
+        lost_reply_kind(self.0.lost_reply())
+    }
+}
+
+/// Eager [`SettleMeta`] for callers that consumed the operation before calling
+/// [`settle`].
+pub(crate) struct ReadySettleMeta {
+    pub(crate) subject: RefusalSubject,
+    pub(crate) lost_kind: RefusalKind,
+}
+
+impl SettleMeta for ReadySettleMeta {
+    fn subject(&self) -> RefusalSubject {
+        self.subject.clone()
+    }
+
+    fn into_lost_kind(self) -> RefusalKind {
+        self.lost_kind
+    }
+}
+
+/// The class that a lost reply of an operation answers. Takes `repair` by value
+/// so a repeat record moves without cloning its run-id vector.
+pub(crate) fn lost_reply_kind(repair: LostReplyRepair) -> RefusalKind {
     match repair {
         LostReplyRepair::ReadOnly => RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
         LostReplyRepair::CallAgain => RefusalKind::OutcomeUnknownCallAgain,
         LostReplyRepair::ReadsTheState => RefusalKind::OutcomeUnknownReadsTheState,
         LostReplyRepair::Repeat(record) => RefusalKind::OutcomeUnknown {
             why: WhyUnknown::ReplyLost,
-            lost_call: record.clone(),
+            lost_call: record,
         },
     }
 }
@@ -114,16 +195,22 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
     mode: CallMode,
     faults: &FaultSeam,
 ) -> TryEnd<O::Answer> {
+    apply_future_under_seam::<O>(op.apply_or_build_again(on, mode), faults).await
+}
+
+/// Runs a borrowed try future `future` under the fault seam without cloning
+/// the operation.
+pub(crate) async fn apply_future_under_seam<O: CoreOperation>(
+    future: crate::operations::OperationFuture<'_, Tried<O::Answer>>,
+    faults: &FaultSeam,
+) -> TryEnd<O::Answer> {
     match faults {
-        FaultSeam::Production => match op.apply_or_build_again(on, mode).await {
+        FaultSeam::Production => match future.await {
             Ok(tried) => end_of_try::<O>(tried, faults),
             Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
-            let erased =
-                Box::pin(
-                    async move { op.apply_or_build_again(on, mode).await.map(AnyAnswer::new) },
-                );
+            let erased = Box::pin(async move { future.await.map(AnyAnswer::new) });
             match hooks.guard_crash(erased).await {
                 Ok(CrashOr::Completed(erased)) => match erased.downcast::<Tried<O::Answer>>() {
                     Ok(tried) => end_of_try::<O>(tried, faults),
@@ -138,24 +225,21 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
     }
 }
 
-/// Runs `op` once, under the fault seam, for the in-call repair: a reply that
-/// the test runtime armed as lost is lost here, so the repair judges it as it
-/// judges a real one. The commit of the call stays. A try that asks for a new
-/// build has no reply to lose: the arm stays for the try that answers.
-pub(crate) async fn apply_losing_armed_reply<O: CoreOperation>(
-    on: &Connected,
-    op: O,
-    mode: CallMode,
+/// Applies an armed test-runtime lost reply to the outcome of a try.
+/// `lost_kind` is evaluated only when a lost reply is actually armed.
+pub(crate) fn lose_armed_reply<A>(
+    try_end: TryEnd<A>,
+    call: CallName,
     faults: &FaultSeam,
-) -> TryEnd<O::Answer> {
-    let lost_kind = lost_reply_kind(&op.lost_reply());
-    match apply_under_seam(on, op, mode, faults).await {
-        TryEnd::Applied(Applied::Answered(answer)) => match faults.take_lost_reply(O::CALL) {
+    lost_kind: impl FnOnce() -> RefusalKind,
+) -> TryEnd<A> {
+    match try_end {
+        TryEnd::Applied(Applied::Answered(answer)) => match faults.take_lost_reply(call) {
             LostReplyArm::NotArmed => TryEnd::Applied(Applied::Answered(answer)),
             LostReplyArm::ArmedForNextTry | LostReplyArm::ArmedUntilGiveUp => {
                 drop(answer);
                 TryEnd::Applied(Applied::Failed(Failure::refused(
-                    lost_kind,
+                    lost_kind(),
                     LOST_REPLY_DETAIL,
                 )))
             }
@@ -187,79 +271,139 @@ fn is_size_limit_defect(kind: &RefusalKind) -> bool {
     )
 }
 
+/// Why a call has no answer of its try to give, with what its judgement needs. It names
+/// neither the answer type nor the operation, so its judgement is compiled once, not for
+/// each operation.
+enum Unanswered {
+    /// The reply is lost: `kind` is the class that a lost reply of the call answers.
+    ReplyLost {
+        subject: RefusalSubject,
+        kind: RefusalKind,
+    },
+    Failed {
+        subject: RefusalSubject,
+        failure: Failure,
+    },
+}
+
+impl Unanswered {
+    fn reply_lost(meta: impl SettleMeta) -> Self {
+        Self::ReplyLost {
+            subject: meta.subject(),
+            kind: meta.into_lost_kind(),
+        }
+    }
+}
+
+/// The refusal of a call that is no progress write. A defect is raised; a refusal outside
+/// `allowed` is the defect [`DefectCause::RefusalOutsideCallContract`].
+#[inline(never)]
+fn refusal_of_call(unanswered: Unanswered, allowed: AllowedRefusals<'_>) -> Refusal {
+    match unanswered {
+        Unanswered::ReplyLost { subject, kind } => {
+            Refusal::new(kind, subject, RefusalDetail::new(LOST_REPLY_DETAIL))
+        }
+        Unanswered::Failed { subject, failure } => refusal_of_failure(failure, subject, allowed),
+    }
+}
+
+/// Records why a progress write was not kept. Its call then answers success.
+///
+/// Errors: the refusal of a value over its registered size limit, or of an argument that the
+/// call refuses. A defect is raised.
+#[inline(never)]
+fn record_unkept_progress_write(
+    unanswered: Unanswered,
+    allowed: AllowedRefusals<'_>,
+) -> Result<(), Refusal> {
+    match unanswered {
+        Unanswered::ReplyLost { subject, kind } => {
+            record_progress_write_failure(&subject, &kind, LOST_REPLY_DETAIL);
+            Ok(())
+        }
+        Unanswered::Failed {
+            subject,
+            failure: Failure::Refused { kind, detail, .. },
+        } if !is_size_limit_defect(&kind) => {
+            record_progress_write_failure(&subject, &kind, detail.as_str());
+            Ok(())
+        }
+        Unanswered::Failed { subject, failure } => {
+            Err(refusal_of_failure(failure, subject, allowed))
+        }
+    }
+}
+
+/// Recovers the test runtime of `faults` after the crash at `point`. A production client has
+/// no crash point. A recovery that fails is the defect
+/// [`DefectCause::TestRuntimeRecoveryFailed`], raised.
+async fn recover_after_crash(point: CrashPoint, faults: &FaultSeam) {
+    if let FaultSeam::TestRuntime(hooks) = faults {
+        if hooks.recover_after_crash(point).await.is_err() {
+            dispatch_defect(DefectCause::TestRuntimeRecoveryFailed);
+        }
+    }
+}
+
 /// The judgement of an applied operation: the success, the lost reply form,
 /// or the refusal of the call. A defect is raised; a refusal outside
 /// `allowed` is the defect [`DefectCause::RefusalOutsideCallContract`].
 ///
-/// A progress write (`progress` is `Some`) answers success after a lost
-/// reply and after a failure that is a refusal other than `InvalidCall`: the
-/// failure is recorded ([`record_progress_write_failure`]).
-pub(crate) async fn settle<A>(
+/// `meta` is evaluated only when a reply is lost, a crash occurs, or the
+/// operation fails — never on an unarmed happy-path answer.
+///
+/// Every operation has a copy of this function, so it only takes the answer apart and moves
+/// it. The judgement of a call with no answer is in [`refusal_of_call`] and
+/// [`record_unkept_progress_write`].
+pub(crate) async fn settle<A, M: SettleMeta>(
     applied: Applied<A>,
     call: CallName,
-    subject: RefusalSubject,
-    lost_kind: RefusalKind,
-    allowed: &[RefusalCode],
+    meta: M,
+    allowed: AllowedRefusals<'_>,
     faults: &FaultSeam,
     progress: Option<fn() -> A>,
 ) -> Result<A, Refusal> {
-    let lost = |subject: RefusalSubject, answer: Option<A>| match (progress, answer) {
-        (Some(_), Some(answer)) => {
-            record_progress_write_failure(&subject, &lost_kind, LOST_REPLY_DETAIL);
-            Ok(answer)
-        }
-        (Some(answered), None) => {
-            record_progress_write_failure(&subject, &lost_kind, LOST_REPLY_DETAIL);
-            Ok(answered())
-        }
-        (None, _) => Err(Refusal::new(
-            lost_kind.clone(),
-            subject,
-            RefusalDetail::new(LOST_REPLY_DETAIL),
-        )),
-    };
-    match applied {
+    let (answer, unanswered) = match applied {
         Applied::Answered(answer) => match faults.take_lost_reply(call) {
-            LostReplyArm::NotArmed => Ok(answer),
+            LostReplyArm::NotArmed => return Ok(answer),
             LostReplyArm::ArmedForNextTry | LostReplyArm::ArmedUntilGiveUp => {
-                lost(subject, Some(answer))
+                (Some(answer), Unanswered::reply_lost(meta))
             }
         },
         Applied::Crashed(point) => {
-            if let FaultSeam::TestRuntime(hooks) = faults {
-                if hooks.recover_after_crash(point).await.is_err() {
-                    dispatch_defect(DefectCause::TestRuntimeRecoveryFailed);
-                }
-            }
-            lost(subject, None)
+            recover_after_crash(point, faults).await;
+            (None, Unanswered::reply_lost(meta))
         }
-        Applied::Failed(failure) => match (progress, failure) {
-            (Some(answered), Failure::Refused { kind, detail, .. })
-                if !is_size_limit_defect(&kind) =>
-            {
-                record_progress_write_failure(&subject, &kind, detail.as_str());
-                Ok(answered())
-            }
-            (_, failure) => Err(refusal_of_failure(failure, subject, allowed)),
-        },
+        Applied::Failed(failure) => {
+            let subject = meta.subject();
+            (None, Unanswered::Failed { subject, failure })
+        }
+    };
+    match progress {
+        None => Err(refusal_of_call(unanswered, allowed)),
+        Some(answered) => {
+            record_unkept_progress_write(unanswered, allowed)?;
+            Ok(answer.unwrap_or_else(answered))
+        }
     }
 }
 
 /// The refusal of a failure of a call: the failure with the subject of the
 /// call. A defect is raised; a refusal outside `allowed` is the defect
 /// [`DefectCause::RefusalOutsideCallContract`].
-pub(crate) fn refusal_of_failure(
+pub(crate) fn refusal_of_failure<'a>(
     failure: Failure,
     subject: RefusalSubject,
-    allowed: &[RefusalCode],
+    allowed: impl Into<AllowedRefusals<'a>>,
 ) -> Refusal {
+    let allowed = allowed.into();
     match failure {
         Failure::Defect(defect) => defect.raise(),
         Failure::Refused {
             kind,
             detail,
             target,
-        } => match allowed.contains(&kind.code()) {
+        } => match allowed.contains(kind.code()) {
             true => {
                 let subject = RefusalSubject {
                     call: subject.call,
@@ -279,27 +423,40 @@ pub(crate) fn refusal_of_failure(
 /// `CLIENT_CLOCK_SKEW_TOO_LARGE`, as a send does. A repeat keeps
 /// `OutcomeUnknowable`, and so does the call `repeat` itself: it runs the
 /// repeat copy of the lost call. Every other outcome is unchanged. Pure.
+///
+/// `repair` is evaluated only when `applied` is `OutcomeUnknowable` on a first
+/// copy of a non-repeat call.
 pub(crate) fn first_copy_of_a_clock_behind<A>(
     applied: Applied<A>,
     call: CallName,
     mode: CallMode,
-    repair: &LostReplyRepair,
+    repair: impl FnOnce() -> LostReplyRepair,
 ) -> Applied<A> {
-    match (mode.copy, repair, applied) {
+    match (mode.copy, applied) {
         (
             CallCopy::First,
-            LostReplyRepair::Repeat(_) | LostReplyRepair::ReadsTheState,
             Applied::Failed(Failure::Refused {
-                kind: RefusalKind::OutcomeUnknowable { .. },
+                kind: kind @ RefusalKind::OutcomeUnknowable { .. },
                 detail,
                 target,
             }),
-        ) if call != CallName::Repeat => Applied::Failed(Failure::Refused {
-            kind: RefusalKind::Deploy(DeployCode::ClientClockSkewTooLarge),
-            detail,
-            target,
-        }),
-        (_, _, applied) => applied,
+        ) if call != CallName::Repeat => match repair() {
+            LostReplyRepair::Repeat(_) | LostReplyRepair::ReadsTheState => {
+                Applied::Failed(Failure::Refused {
+                    kind: RefusalKind::Deploy(DeployCode::ClientClockSkewTooLarge),
+                    detail,
+                    target,
+                })
+            }
+            LostReplyRepair::ReadOnly | LostReplyRepair::CallAgain => {
+                Applied::Failed(Failure::Refused {
+                    kind,
+                    detail,
+                    target,
+                })
+            }
+        },
+        (_, applied) => applied,
     }
 }
 
@@ -329,17 +486,20 @@ pub(crate) async fn dispatch<O: CoreOperation>(
     };
     let repair = op.lost_reply();
     let earlier = op.earlier_call();
-    let lost_kind = lost_reply_kind(&repair);
     let applied = match apply_under_seam(on, op, mode, faults).await {
         TryEnd::BuildAgain => new_build_asked_where_none_follows(),
-        TryEnd::Applied(applied) => first_copy_of_a_clock_behind(applied, O::CALL, mode, &repair),
+        TryEnd::Applied(applied) => {
+            first_copy_of_a_clock_behind(applied, O::CALL, mode, || repair.clone())
+        }
     };
     let answered = settle(
         applied,
         O::CALL,
-        subject,
-        lost_kind,
-        O::REFUSALS,
+        ReadySettleMeta {
+            subject,
+            lost_kind: lost_reply_kind(repair),
+        },
+        AllowedRefusals::of_slice(O::REFUSALS),
         faults,
         O::PROGRESS_WRITE_ANSWER,
     )

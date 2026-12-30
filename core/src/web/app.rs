@@ -127,6 +127,7 @@ impl WebState {
         let client = Arc::clone(&self.client);
         let joined = tokio::spawn(async move {
             client
+                .calls()
                 .connected_for_wire(
                     GATE_CALL,
                     SubjectTarget::NoTarget,
