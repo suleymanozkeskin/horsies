@@ -10,6 +10,8 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::btree_map::Entry;
+
 use super::step_batch::NewBatchStep;
 use super::step_task::RegisteredStepTask;
 use super::*;
@@ -158,6 +160,39 @@ pub struct StepEntry {
     /// holds a place or has no limit.
     pub(super) limit_wait_seq: Option<i64>,
     pub priority: i16,
+}
+
+/// What a refusal writes on the step rows of a group, as one list per column. Each list has
+/// one entry per step, in the order of the group: `None` for a step that starts.
+struct RefusalColumns<'group> {
+    ranks: Vec<Option<i32>>,
+    error_code_ids: Vec<Option<i32>>,
+    envelopes: Vec<Option<&'group [u8]>>,
+}
+
+impl<'group> RefusalColumns<'group> {
+    /// `code_ids` has the id of the code of each refusal of `placed`. Pure.
+    fn of(placed: &'group [PlacedStep<'_>], code_ids: &BTreeMap<&'static str, i32>) -> Self {
+        let mut columns = Self {
+            ranks: Vec::with_capacity(placed.len()),
+            error_code_ids: Vec::with_capacity(placed.len()),
+            envelopes: Vec::with_capacity(placed.len()),
+        };
+        for step in placed {
+            let refusal = match &step.place {
+                BatchPlace::Starts(_) => None,
+                BatchPlace::Refused(refusal) => Some(refusal),
+            };
+            columns.ranks.push(refusal.map(|r| r.ended_rank));
+            columns
+                .error_code_ids
+                .push(refusal.map(|r| code_ids[r.code]));
+            columns
+                .envelopes
+                .push(refusal.map(|r| r.envelope.as_slice()));
+        }
+        columns
+    }
 }
 
 impl StepEntry {
@@ -432,23 +467,7 @@ impl DurableContext {
                 BatchPlace::Refused(_) => None,
             })
             .collect();
-        let ranks: Vec<Option<i32>> = placed
-            .iter()
-            .map(|p| match &p.place {
-                BatchPlace::Starts(_) => None,
-                BatchPlace::Refused(refusal) => Some(refusal.ended_rank),
-            })
-            .collect();
-        let (error_ids, envelopes): (Vec<Option<i32>>, Vec<Option<&[u8]>>) = placed
-            .iter()
-            .map(|p| match &p.place {
-                BatchPlace::Starts(_) => (None, None),
-                BatchPlace::Refused(refusal) => (
-                    Some(code_ids[refusal.code]),
-                    Some(refusal.envelope.as_slice()),
-                ),
-            })
-            .unzip();
+        let refusals = RefusalColumns::of(placed, code_ids);
         let sql = insert_steps_sql(&self.leaves.steps_leaf);
         let run = self.wake_up.location();
         execute_leaf_in(
@@ -484,11 +503,11 @@ impl DurableContext {
                 &step_seqs,
                 &task_run_ids,
                 &input_digests,
-                &ranks,
+                &refusals.ranks,
                 &hooks,
                 &self.wake_up.claimed_span_id("start the steps of a group"),
-                &error_ids,
-                &envelopes,
+                &refusals.error_code_ids,
+                &refusals.envelopes,
             ],
             deadline,
         )

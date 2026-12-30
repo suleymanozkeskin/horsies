@@ -185,7 +185,7 @@ mod tests {
             .map(|(table, _column)| *table)
             .collect();
         assert_eq!(TASK_TABLES_CHILDREN_FIRST[5].0, TASK_RUNS);
-        assert_eq!(WORKFLOW_TABLES_CHILDREN_FIRST[7].0, WORKFLOW_RUNS_TABLE);
+        assert_eq!(WORKFLOW_TABLES_CHILDREN_FIRST[6].0, WORKFLOW_RUNS_TABLE);
         ordered.sort_unstable();
         let mut expected: Vec<&str> = ALL_FACT_TABLES.iter().map(|spec| spec.table_name).collect();
         expected.sort_unstable();

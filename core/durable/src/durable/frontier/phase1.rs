@@ -33,6 +33,7 @@ use super::*;
 use crate::durable::child_cascade::{
     is_pause_of_the_parent, keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
 };
+use crate::durable::step_ends::ended_child_without_row;
 use crate::durable::waits::{LockedTargets, OpenWait, OpenWaitSettled, Phase1Locked};
 use perennial_core_db::db::Row;
 use perennial_core_model::catalog::{CancelCause, DeadlineCause, PauseReason};

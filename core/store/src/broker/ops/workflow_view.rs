@@ -293,12 +293,10 @@ impl ViewedRun<'_> {
         })
     }
 
-    async fn steps_in(
-        &self,
-        tx: &mut Transaction<'_>,
-        after: i32,
-    ) -> Result<Vec<StepFacts>, WorkflowReadError> {
-        let sql = format!(
+    /// The statement of the steps of the run after a step, with the error code of each
+    /// failed one: from its row, or from the end row of its task run. Pure.
+    fn steps_sql(&self) -> String {
+        format!(
             "{in_drop_order}\
              SELECT s.step_seq, s.kind, s.state, s.task_run_id, s.child_workflow_run_id, \
                     s.due_at, s.started_at, s.ended_at, s.recorded_at, \
@@ -346,7 +344,15 @@ impl ViewedRun<'_> {
             on_the_end_row = step_value_is_on_the_end_row!("s"),
             publish = DurableStepKind::PublishedValue.to_db_code(),
             child_counters = counters_now_join("r", "perennial_workflow_run_steps"),
-        );
+        )
+    }
+
+    async fn steps_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        after: i32,
+    ) -> Result<Vec<StepFacts>, WorkflowReadError> {
+        let sql = self.steps_sql();
         let rows = query_unnamed_in(
             tx,
             self.log,

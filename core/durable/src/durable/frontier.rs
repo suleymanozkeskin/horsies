@@ -6575,13 +6575,13 @@ async fn run_and_write_end(
             deadline,
         };
         match phase1_reconcile_in_tx(&mut tx, &input).await {
-            Ok(p1) => {
+            Ok(mut p1) => {
                 if let Err(err) = start_phase1_step_hooks_in(&mut tx, log, &p1, deadline).await {
                     let _ = roll_back(tx, deadline).await;
                     return Err(err);
                 }
-                let unwritten = match &p1 {
-                    Phase1Result::Ready(out) => out.unwritten_end,
+                let unwritten = match &mut p1 {
+                    Phase1Result::Ready(out) => out.unwritten_end.take(),
                     Phase1Result::LostClaim => None,
                     // A leaf of the run that is gone aborted the transaction,
                     // and phase 1 of a run that is absent leaves nothing: no
@@ -8593,7 +8593,10 @@ fn step_limit_key_digest(
     }
 }
 
-fn get_col<T>(
+/// The column `col` of a row of `statement`.
+///
+/// Errors: [`BrokerError::RowDecode`] when the column has no value of the type `T`.
+pub(super) fn get_col<T>(
     row: &tokio_postgres::Row,
     statement: &'static str,
     col: &'static str,

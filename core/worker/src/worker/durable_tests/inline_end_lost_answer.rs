@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd {
+fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd<'_> {
     DirectStepTaskEnd {
         task_run_id: call.task_run_id,
         workflow_run_id: call.workflow_run_id,
@@ -42,6 +42,7 @@ fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd {
         outcome: RunEndKind::Completed,
         ended_how: SeatEndCode::BodyEnded,
         exit_facts: None,
+        result: Some(&call.envelope),
         error_code: None,
         error_message: None,
         error_data: None,

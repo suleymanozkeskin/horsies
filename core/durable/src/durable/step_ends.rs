@@ -27,6 +27,8 @@ use perennial_core_store::workflow_engine::step_events::{
 };
 use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
+use crate::durable::frontier::get_col;
+
 /// The statement that writes the rows of a set of step ends.
 pub(super) const END_STEP_ROWS: &str = "durable_end_step_rows";
 
