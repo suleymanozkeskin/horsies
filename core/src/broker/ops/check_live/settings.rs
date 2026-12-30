@@ -72,7 +72,7 @@ pub(super) enum StatementLimit {
 impl StatementLimit {
     /// The limit on a connection with `setup`, where the server has `of_the_server`
     /// (zero: off). Pure.
-    fn of(setup: &SessionSetup, of_the_server: Duration) -> Self {
+    pub(super) fn of(setup: &SessionSetup, of_the_server: Duration) -> Self {
         match setup {
             SessionSetup::Ran(_) => Self::SetForEachSession,
             SessionSetup::SharedSession if of_the_server.is_zero() => Self::Off,

@@ -114,12 +114,6 @@ static INSERT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
-    "stmt_test_count_slow_commit",
-    "SELECT count(*) AS total FROM public.stmt_slow_commit WHERE id = $1",
-    &[ParameterType::Int4],
-);
-
 static WARN: TypedStatement =
     TypedStatement::new("stmt_test_warn", "SELECT public.stmt_warn()", &[]);
 
