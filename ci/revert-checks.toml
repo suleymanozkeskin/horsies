@@ -3026,6 +3026,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-connection-that-opens-in-the-doubt-waits-for-a-check"
+file = "core/db/src/db/pool/session_names.rs"
+find = "        self.names.checked.load(Ordering::Acquire) != self.epoch"
+replace = "        false"
+command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_connection_that_opened_in_the_doubt_counts_when_a_check_passed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-stuck-delete-of-an-applied-row-gives-its-connection-back"
 file = "core/worker/src/worker/relay.rs"
 find = "    let deleted = repeated_write_on(&mut app_conn, log, &bound, deadline)"
