@@ -80,7 +80,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
-use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
+use super::boot::{
+    BootedWorker, HandlerParts, RecoverySchedule, ServingParts, StartedBeats, SPAWNER_STOP_BOUND,
+};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of_cached, ChildRun, QueueNames};
 use super::claimed_ahead::{ClaimedAhead, NotBegunAhead, TakenAhead, WaitsOfABegin};
@@ -129,6 +131,7 @@ use crate::worker::probes::ServingFacts;
 use crate::worker::recovery::purge_turns::purge_turns;
 use crate::worker::recovery::NextSettlement;
 use crate::worker::telemetry::{QueueWaitFacts, WorkerTelemetry};
+use crate::worker::worker::lost_ends::{LostEndRule, LostEndWatch};
 use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
@@ -380,7 +383,7 @@ async fn run_services(
         )),
         Box::pin(recovery_and_purge_loops(
             &parts.coordinator,
-            parts.recovery_turn_every,
+            parts.recovery,
             &supervision
         )),
         Box::pin(supervision.run(
@@ -605,7 +608,8 @@ async fn claim_and_fill(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancel
 /// Claims wake-ups and attempts until `stop` is cancelled. After a wait
 /// that took a gap of a reconnect of the listener, it first reconciles the
 /// wake-ups that the worker claimed
-/// ([`reconcile_claimed_wake_ups_after_reconnect`]); the start of
+/// ([`reconcile_claimed_wake_ups_after_reconnect`]) and asks the recovery loop for
+/// a look for lost ends ([`WorkerCoordinator::ask_lost_end_look`]); the start of
 /// [`claim_wake_ups`] reconciles them after a wake-up claim, begin or end
 /// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Each step starts
 /// with the claimed wake-ups whose give-back failed
@@ -649,6 +653,7 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
                 let taken = wait_for_work(serving, wakes, &rest, stop).await;
                 match taken.gap {
                     ListenerGap::Reconnected => {
+                        serving.coordinator.ask_lost_end_look();
                         let reconcile_serving = serving.clone();
                         on_own_task(async move {
                             #[cfg(any(test, feature = "test-support"))]
@@ -2009,14 +2014,14 @@ async fn wait_for_work(
 /// that the serve holds.
 async fn recovery_and_purge_loops(
     coordinator: &Arc<WorkerCoordinator>,
-    recovery_every: Duration,
+    schedule: RecoverySchedule,
     supervision: &Supervision<'_>,
 ) {
     let stop = supervision.serve_stop;
     let (_recovery, _purge) = tokio::join!(
         supervision.run(
             ServiceLoop::RecoveryTurns,
-            Box::pin(recovery_loop(coordinator, recovery_every, stop)),
+            Box::pin(recovery_loop(coordinator, schedule, stop)),
         ),
         supervision.run(
             ServiceLoop::PurgeTurns,
@@ -2028,38 +2033,92 @@ async fn recovery_and_purge_loops(
     );
 }
 
-/// Runs a recovery turn every `turn_every` until `stop` is cancelled, and one at
+/// What the recovery loop does next.
+enum RecoveryWake {
+    Turn,
+    LostEndLook,
+}
+
+/// Runs a recovery turn every `turn_every` of `schedule` until `stop` is cancelled, and one at
 /// the end of the settle span of a dead worker: its begun work does not wait for
 /// the next regular turn too. A turn
 /// also ends the begun attempts that this worker lost sight of
-/// ([`end_unsettled_attempts`]). Each turn runs on a task of its own
+/// ([`end_unsettled_attempts`]). Between the turns it looks for the lost ends of
+/// this worker, when `schedule` says and when a look is asked for
+/// ([`look_for_lost_ends`]). Each turn runs on a task of its own
 /// ([`on_own_task`]): its relay step applies held commands, the deepest work
 /// of a worker.
 async fn recovery_loop(
     coordinator: &Arc<WorkerCoordinator>,
-    turn_every: Duration,
+    schedule: RecoverySchedule,
     stop: &CancellationToken,
 ) {
+    let RecoverySchedule {
+        turn_every,
+        lost_ends,
+    } = schedule;
+    let mut watch = LostEndWatch::start(lost_ends, Instant::now());
+    let mut last_turn = Instant::now();
     loop {
         let now = Instant::now();
-        let wait = match coordinator.next_settlement_after(now) {
-            NextSettlement::NoneOpen => turn_every,
-            NextSettlement::At(ends_at) => turn_every.min(ends_at.saturating_duration_since(now)),
+        let regular = (last_turn + turn_every).saturating_duration_since(now);
+        let turn_in = match coordinator.next_settlement_after(now) {
+            NextSettlement::NoneOpen => regular,
+            NextSettlement::At(ends_at) => regular.min(ends_at.saturating_duration_since(now)),
         };
-        tokio::select! {
+        let look_in = watch.next_look_at().saturating_duration_since(now);
+        let wake = tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(wait) => {}
+            () = tokio::time::sleep(turn_in) => RecoveryWake::Turn,
+            () = tokio::time::sleep(look_in) => RecoveryWake::LostEndLook,
+            () = coordinator.lost_end_look_asked() => RecoveryWake::LostEndLook,
+        };
+        match wake {
+            RecoveryWake::LostEndLook => watch = look_for_lost_ends(coordinator, watch).await,
+            RecoveryWake::Turn => {
+                let turn_coordinator = Arc::clone(coordinator);
+                let turn_stop = stop.clone();
+                let _report = on_own_task(async move {
+                    #[cfg(any(test, feature = "test-support"))]
+                    super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
+                    end_unsettled_attempts(&turn_coordinator).await;
+                    Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
+                })
+                .await;
+                last_turn = Instant::now();
+            }
         }
-        let turn_coordinator = Arc::clone(coordinator);
-        let turn_stop = stop.clone();
-        let _report = on_own_task(async move {
-            #[cfg(any(test, feature = "test-support"))]
-            super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
-            end_unsettled_attempts(&turn_coordinator).await;
-            Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
-        })
-        .await;
     }
+}
+
+/// One look for the lost ends of the worker
+/// ([`WorkerCoordinator::look_for_lost_ends`]), on a task of its own; gives
+/// `watch` back. A failed look is logged; the next one tries again.
+async fn look_for_lost_ends(
+    coordinator: &Arc<WorkerCoordinator>,
+    mut watch: LostEndWatch,
+) -> LostEndWatch {
+    let coordinator = Arc::clone(coordinator);
+    on_own_task(async move {
+        match coordinator
+            .look_for_lost_ends(&mut watch, Instant::now())
+            .await
+        {
+            Ok(0) => {}
+            Ok(ended) => tracing::warn!(
+                worker_id = coordinator.worker_id(),
+                ended,
+                "the worker ended {ended} begun attempt(s) that it did not hold any more"
+            ),
+            Err(error) => tracing::warn!(
+                worker_id = coordinator.worker_id(),
+                %error,
+                "the look for lost ends of the worker failed ({error}); the next look tries again"
+            ),
+        }
+        watch
+    })
+    .await
 }
 
 /// Ends the begun attempts that this worker lost sight of
@@ -2163,6 +2222,7 @@ async fn stop_serving(
         beat_at_death_notice,
         notices,
         handler,
+        recovery,
         ..
     } = serving;
     let children = children.stop(drain_timeout).await;
@@ -2182,7 +2242,9 @@ async fn stop_serving(
     beats.stop();
     let spawner = spawner.stop(SPAWNER_STOP_BOUND);
     let own_stop = match own_stop {
-        OwnStopPolicy::WriteWhenHoldingNothing => coordinator.write_own_stop().await,
+        OwnStopPolicy::WriteWhenHoldingNothing => {
+            write_own_stop_past_lost_ends(&coordinator, recovery.lost_ends).await
+        }
         OwnStopPolicy::LeaveToTheReaper => OwnStopWrite::NotAttempted,
     };
     drop(coordinator);
@@ -2203,6 +2265,39 @@ async fn stop_serving(
     log_unfinished_parts(&stopped);
     perennial_core_telemetry::telemetry::hierarchy::flush();
     stopped
+}
+
+/// Writes the stop of the worker. When an entry of the worker keeps the stop
+/// from its row, ends the lost ends of the worker and writes the stop once more:
+/// a begun attempt whose end a failover lost then ends here, and not a death
+/// span later. A failed end is logged; the reaper ends those attempts.
+pub(in crate::worker) async fn write_own_stop_past_lost_ends(
+    coordinator: &WorkerCoordinator,
+    lost_ends: LostEndRule,
+) -> OwnStopWrite {
+    let first = coordinator.write_own_stop().await;
+    match first {
+        OwnStopWrite::NotMatched => {}
+        OwnStopWrite::NotAttempted | OwnStopWrite::Written { .. } | OwnStopWrite::Failed(_) => {
+            return first;
+        }
+    }
+    match coordinator
+        .end_lost_ends_at_the_stop(lost_ends.booted_at)
+        .await
+    {
+        Ok(0) => first,
+        Ok(_ended) => coordinator.write_own_stop().await,
+        Err(error) => {
+            tracing::warn!(
+                worker_id = coordinator.worker_id(),
+                %error,
+                "the lost ends of the worker were not ended at its stop ({error}); the reaper \
+                 ends the attempts once the worker is declared dead"
+            );
+            first
+        }
+    }
 }
 
 /// Reconciles the wake-ups that an error of a claim pass, a begin or an end

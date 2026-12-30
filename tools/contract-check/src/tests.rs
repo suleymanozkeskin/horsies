@@ -12,11 +12,10 @@ function perennial_claim(p_queue text) -> SETOF perennial_tasks
 protocol input_envelope version 1
 ";
 
-/// The files of the embedded baseline chain of this build, with its version.
+/// The texts of the install chain of this build, each with its version.
 fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
-    perennial_core::BASELINE_SQL_FILE_TEXTS
-        .iter()
-        .map(|(name, text)| (1, *name, *text))
+    perennial_core::install_chain_sql_texts()
+        .map(|text| (text.version, text.name, text.sql))
         .collect()
 }
 

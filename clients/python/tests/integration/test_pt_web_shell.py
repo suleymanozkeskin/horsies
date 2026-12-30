@@ -90,7 +90,7 @@ async def test_the_meta_route_reports_the_mount_the_switch_the_schema_the_trace_
     assert isinstance(meta['perennial_version'], str) and meta['perennial_version'] != ''
     assert meta['base_path'] == '/'
     assert meta['actions'] == 'ENABLED' and meta['can_act'] is True and meta['actions_disabled_reason'] is None
-    assert meta['schema'] == {'state': 'MATCH', 'version': 1, 'expected_version': 1}
+    assert meta['schema'] == {'state': 'MATCH', 'version': 2, 'expected_version': 2}
     assert meta['trace_link_template'] is None
     assert meta['commands'] == [
         'task_cancel',

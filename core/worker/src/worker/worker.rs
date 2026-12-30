@@ -52,8 +52,7 @@ use crate::worker::relay::{
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use perennial_core_db::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use perennial_core_durable::durable::wake_up::{
-    reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
-    WakeUpPolicy,
+    release_unheld_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps, WakeUpPolicy,
 };
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -75,7 +74,7 @@ use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::broker::terminalization::{
-    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, LostWorkCause,
 };
 use perennial_core_store::broker::worker_state::{
     write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
@@ -404,6 +403,7 @@ fn child_exit_error_message(
         | SeatEndCode::CrashedAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
+        | SeatEndCode::NotHeldByWorker
         | SeatEndCode::LostWithSharedChildProcess
         | SeatEndCode::StuckChildKilled
         | SeatEndCode::EndNotRecorded
@@ -529,6 +529,7 @@ pub enum WorkerCoordinatorError {
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
 mod isolated_routes;
+pub(crate) mod lost_ends;
 mod refused_wake_ups;
 mod unsettled_attempts;
 mod wake_up_ends;
@@ -645,6 +646,8 @@ pub struct WorkerCoordinator {
     held_ends: HeldEnds,
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
+    /// Asks the recovery loop for a look for lost ends ([`lost_ends`]).
+    lost_end_look: tokio::sync::Notify,
     learned_skips: Mutex<LearnedSkips>,
     live_wake_ups: LiveWakeUps,
     /// The errors after committed wake-up claims, begins or end writes that
@@ -717,6 +720,7 @@ impl WorkerCoordinator {
             held_ends: config.held_ends,
             batcher,
             releaser,
+            lost_end_look: tokio::sync::Notify::new(),
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
             wake_up_reconcile: WakeUpReconcile::default(),
@@ -1482,11 +1486,22 @@ impl WorkerCoordinator {
         &self,
         held_runs: &HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
+        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)
+            .await
+    }
+
+    /// [`Self::reconcile_claimed_wake_ups`], where a begun wake-up ends for
+    /// `cause`.
+    pub async fn release_unheld_wake_ups(
+        &self,
+        held_runs: &HashSet<Uuid>,
+        cause: LostWorkCause,
+    ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         let kept = self.wake_up_reconcile.kept_runs(held_runs);
-        let reconciled =
-            reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, &kept)
-                .await
-                .map_err(WorkerCoordinatorError::from)?;
+        let (pool, log) = (&self.main_pool, self.log);
+        let reconciled = release_unheld_wake_ups(pool, log, self.worker_id, &kept, cause)
+            .await
+            .map_err(WorkerCoordinatorError::from)?;
         self.count_recorded_steps(&reconciled.released).await;
         Ok(reconciled)
     }
