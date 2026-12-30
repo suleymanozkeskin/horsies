@@ -80,6 +80,10 @@ mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 #[cfg(test)]
+mod phase1_commit_tests;
+#[cfg(test)]
+mod phase1_crash_tests;
+#[cfg(test)]
 mod phase1_round_trip_tests;
 #[cfg(test)]
 mod record_count_tests;

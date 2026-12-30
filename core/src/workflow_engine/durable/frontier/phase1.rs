@@ -13,6 +13,15 @@
 //! the next one goes on. So every state that it commits is one that an earlier wake-up
 //! with fewer items could have committed. An answer of the open wait that comes from
 //! the items that it took is final: the items that it left came later.
+//!
+//! # The commit that does not wait for the disk
+//!
+//! The first body of a segment needs the step limit of the segment in the row of the run.
+//! When phase 1 writes that limit and nothing else, its commit does not wait for the disk
+//! ([`StepLimitCommit::DoesNotWait`]). A crash of the server can then lose the limit, and the
+//! next wake-up writes it again. It cannot lose the limit of a segment that has a recorded
+//! step: the server brings back its log from the beginning up to one point, and the limit is
+//! in the log before the step.
 
 #![deny(
     clippy::too_many_lines,
@@ -283,7 +292,7 @@ pub(super) async fn phase1_reconcile_in_tx(
     write_run_counters(tx, &cx, &loaded.state).await?;
     let after = match end_with_no_body(&cx, &loaded.state, &inbox, not_storable)? {
         Some(end) => AfterPhase1::Ends(end),
-        None => match read_body_journal_in(tx, &cx, &mut loaded.state).await? {
+        None => match read_body_journal_in(tx, &cx, &mut loaded.state, &inbox).await? {
             LeafAnswer::Answered(journal) => AfterPhase1::RunsTheBody(journal),
             LeafAnswer::LeafGone => return Ok(Phase1Result::RunAbsent),
         },
@@ -639,7 +648,8 @@ async fn recover_lost_inline_steps(
 
 /// Reads the stored facts that the replay of the body needs beside the steps. An
 /// empty segment has none; the first body of a segment stores the step limit of
-/// the segment in their place. [`LeafAnswer::LeafGone`]: the leaf of the outcomes
+/// the segment in their place, and `inbox` says how phase 1 then commits
+/// ([`StepLimitCommit::of`]). [`LeafAnswer::LeafGone`]: the leaf of the outcomes
 /// is gone, or as [`causes_of_cancelled_steps_in`].
 ///
 /// Errors: a statement failed, or a cancelled step has no cause.
@@ -647,10 +657,11 @@ async fn read_body_journal_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
+    inbox: &WaitInbox,
 ) -> Result<LeafAnswer<BodyJournal>, BrokerError> {
     if state.steps.is_empty() {
         if state.run.segment_step_limit.is_none() {
-            store_segment_step_limit_in(tx, cx).await?;
+            store_segment_step_limit_in(tx, cx, StepLimitCommit::of(inbox.rows)).await?;
             state.run.segment_step_limit = Some(cx.declared_step_limit);
         }
         return Ok(LeafAnswer::Answered(BodyJournal {
@@ -686,15 +697,50 @@ async fn read_body_journal_in(
     }))
 }
 
-/// Stores the declared step limit as the one of the active segment. The caller
-/// holds the row of the run.
+/// Whether the commit of a phase 1 that stores the step limit of a segment waits until its
+/// log is on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepLimitCommit {
+    /// As the session commits: phase 1 can hold another write.
+    AsTheSession,
+    /// Phase 1 wrote the step limit and nothing else.
+    DoesNotWait,
+}
+
+impl StepLimitCommit {
+    /// The commit of a phase 1 whose inbox held `inbox_rows` items, for a segment with no
+    /// recorded step and a run whose body runs next.
+    ///
+    /// Each other write of phase 1 needs one of three things: a recorded step of the segment
+    /// (a lost attempt, a wait, a sleep, an open `stop_steps`, a counter, a hook), an item of
+    /// the inbox, or an end window that is due, after which no body runs. Pure.
+    fn of(inbox_rows: usize) -> Self {
+        match inbox_rows {
+            0 => Self::DoesNotWait,
+            _ => Self::AsTheSession,
+        }
+    }
+
+    /// Whether the statement switches the wait off for its transaction. Pure.
+    fn switches_the_wait_off(self) -> bool {
+        match self {
+            Self::AsTheSession => false,
+            Self::DoesNotWait => true,
+        }
+    }
+}
+
+/// Stores the declared step limit as the one of the active segment, and sets how `tx`
+/// commits. The caller holds the row of the run. The setting ends with `tx`.
 async fn store_segment_step_limit_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
+    commit: StepLimitCommit,
 ) -> Result<(), BrokerError> {
     let sql = format!(
         "UPDATE perennial.{} SET segment_step_limit = $3 \
-         WHERE id = $1 AND retention_class_id = $2",
+         WHERE id = $1 AND retention_class_id = $2 \
+         RETURNING CASE WHEN $4 THEN set_config('synchronous_commit', 'off', true) END",
         cx.leaves.run_leaf
     );
     execute_leaf_in(
@@ -706,11 +752,13 @@ async fn store_segment_step_limit_in(
             ParameterType::Uuid,
             ParameterType::Int2,
             ParameterType::Int2,
+            ParameterType::Bool,
         ],
         &[
             &cx.begun.workflow_run_id,
             &cx.begun.retention_class_id,
             &cx.declared_step_limit,
+            &commit.switches_the_wait_off(),
         ],
         cx.deadline,
     )

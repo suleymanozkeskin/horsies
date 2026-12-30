@@ -2237,6 +2237,24 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-step-limit-beside-an-inbox-item-waits-for-the-disk"
+file = "core/src/workflow_engine/durable/frontier/phase1.rs"
+find = "            _ => Self::AsTheSession,"
+replace = "            _ => Self::DoesNotWait,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::phase1_commit_tests::a_step_limit_beside_an_inbox_item_commits_as_the_session_does --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-step-limit-that-is-the-only-write-does-not-wait-for-the-disk"
+file = "core/src/workflow_engine/durable/frontier/phase1.rs"
+find = "            0 => Self::DoesNotWait,"
+replace = "            0 => Self::AsTheSession,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::phase1_commit_tests::a_step_limit_that_is_the_only_write_commits_without_the_wait_for_the_disk --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-send-of-one-item-through-a-transaction-pooler-owes-its-notice"
 file = "core/src/broker/send_in_one_statement.rs"
 find = "            Self::OwedInTheOutbox => true,"
