@@ -844,6 +844,16 @@ closed_label! {
 }
 
 closed_label! {
+    /// The step of a reaper pass that settles runs whose timer passed (the `step` label of
+    /// `perennial.recovery.runs.waiting_for_partition`). Each value has the text of the same
+    /// step in [`PassFailure`].
+    DeadlineStep, 2 {
+        TaskDeadlines => "task_deadlines",
+        WakeUpDeadlines => "wake_up_deadlines",
+    }
+}
+
+closed_label! {
     /// Why this worker holds no written end of a wake-up (the `cause` label of
     /// `perennial.workflow.wake_ups.unwritten`). Recovery decides each run.
     WakeUpUnwrittenCause, 4 {
@@ -1234,6 +1244,7 @@ mod tests {
         assert_positions(&RecoveryAction::ALL);
         assert_positions(&PassFailure::ALL);
         assert_positions(&ReaperAction::ALL);
+        assert_positions(&DeadlineStep::ALL);
         assert_positions(&WakeUpUnwrittenCause::ALL);
         assert_positions(&RelaySource::ALL);
         assert_positions(&RelayResult::ALL);

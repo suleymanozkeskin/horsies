@@ -12,6 +12,13 @@ and there is no migration contract between pre-1.0 versions.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
+- **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
+  runs whose timer passed and that a recovery pass could not settle, because a
+  partition of the run is missing. Its label `step` is `task_deadlines` or
+  `wake_up_deadlines`. It goes back to 0 at the first pass after the partition is
+  there. Each worker counts the same runs, so take the maximum over the workers.
+  The alert `PerennialRunsWaitForPartition` in `deploy/prometheus` fires when it
+  stays above 0 for 2 minutes.
 
 ### Fixed
 - **A commit that waits for a synchronous standby is never cancelled.** At its
