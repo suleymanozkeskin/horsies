@@ -31,8 +31,8 @@ async fn runtime_with_feed(database: &TestDatabase) -> TestRuntime {
     database
         .client()
         .batch_execute(
-            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) \
-             VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') ON CONFLICT ((true)) DO NOTHING",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids, whole_look_at) \
+             VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}', '-infinity') ON CONFLICT ((true)) DO NOTHING",
         )
         .await
         .expect("seed the feed counter");

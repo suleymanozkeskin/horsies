@@ -1223,6 +1223,7 @@ core/worker/src/worker/finalize_batch/statement.rs	HELD_LOCK_WAIT	Duration	Durat
 core/worker/src/worker/finalize_batch/statement.rs	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
 core/worker/src/worker/from_manifest/boot.rs	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/worker/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/from_manifest/feed_sequencer.rs	GROUPS_PER_HEAD_READ	u32	10_000	no
 core/worker/src/worker/from_manifest/feed_sequencer.rs	PASSES_PER_TURN	u32	32	no
 core/worker/src/worker/from_manifest/feed_sequencer.rs	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/worker/src/worker/from_manifest/seat_filler.rs	BEGINS_AT_ONCE	usize	2	no

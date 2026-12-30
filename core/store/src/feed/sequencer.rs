@@ -33,7 +33,9 @@ use perennial_core_db::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL;
-use perennial_core_model::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_BYTES};
+use perennial_core_model::core::defaults::{
+    FEED_SEQUENCE_BATCH, FEED_SEQUENCE_BYTES, FEED_WHOLE_TABLE_INTERVAL_SECS,
+};
 
 /// The most pending transactions that one sequencer call takes.
 ///
@@ -93,13 +95,17 @@ pub enum SequenceScope {
     WholeTable,
 }
 
-/// Whether a group that a pass saw can still be pending after it.
+/// Which groups that a pass saw can still be pending after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupsLeft {
     /// The pass took every group of its snapshot.
     None,
-    /// The pass reached a bound: the next one runs at once.
-    Possible,
+    /// The pass reached a bound: the next one goes on from its place.
+    AfterItsPlace,
+    /// A pass over the whole table reached a bound among transaction ids that this server has not
+    /// given yet: groups that came with the dump of another server. Only the next pass over the
+    /// whole table finds them.
+    WithIdsOfAnotherServer,
 }
 
 /// What one sequencer transaction did.
@@ -121,13 +127,13 @@ pub enum SequencerOutcome {
     CounterRowMissing,
 }
 
-/// The answer of `perennial_feed_sequence` is outside its list: -2, -1, 0 with no rows left, or the
-/// count of moved groups.
+/// The answer of `perennial_feed_sequence` is outside its list: -2, -1, 0 with no groups left, or the
+/// count of moved groups with a known code of the groups left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("perennial_feed_sequence answered {answer} with rows left: {rows_left}; its answers are -2, -1, 0 with no rows left, and the count of moved groups")]
+#[error("perennial_feed_sequence answered {answer} with groups left {groups_left}; its answers are -2, -1 and 0 with 0 groups left, and the count of moved groups with 0, 1 or 2")]
 pub struct SequencerAnswerOutsideCatalog {
     pub answer: i32,
-    pub rows_left: bool,
+    pub groups_left: i16,
 }
 
 /// The answer of `perennial_feed_sequence`, before the transaction reads the
@@ -144,22 +150,28 @@ impl SequencerAnswer {
     /// The answer of a stored value. Pure.
     pub fn from_stored(
         answer: i32,
-        rows_left: bool,
+        groups_left: i16,
     ) -> Result<SequencerAnswer, SequencerAnswerOutsideCatalog> {
-        let left = match rows_left {
-            true => GroupsLeft::Possible,
-            false => GroupsLeft::None,
+        let outside = SequencerAnswerOutsideCatalog {
+            answer,
+            groups_left,
+        };
+        let left = match groups_left {
+            0 => GroupsLeft::None,
+            1 => GroupsLeft::AfterItsPlace,
+            2 => GroupsLeft::WithIdsOfAnotherServer,
+            _ => return Err(outside),
         };
         match answer {
             -2 => Ok(SequencerAnswer::CounterRowMissing),
             -1 => Ok(SequencerAnswer::AnotherSequencerRuns),
             0 => match left {
                 GroupsLeft::None => Ok(SequencerAnswer::NothingPending),
-                GroupsLeft::Possible => Err(SequencerAnswerOutsideCatalog { answer, rows_left }),
+                GroupsLeft::AfterItsPlace | GroupsLeft::WithIdsOfAnotherServer => Err(outside),
             },
             groups => u32::try_from(groups)
                 .map(|groups| SequencerAnswer::Moved { groups, left })
-                .map_err(|_| SequencerAnswerOutsideCatalog { answer, rows_left }),
+                .map_err(|_| outside),
         }
     }
 }
@@ -195,12 +207,18 @@ static SET_SYNCHRONOUS_COMMIT: TypedStatement = TypedStatement::new(
 
 static SEQUENCE: TypedStatement = TypedStatement::new(
     "feed_sequencer_sequence",
-    "SELECT moved, rows_left FROM perennial.perennial_feed_sequence($1, $2, $3)",
+    "SELECT moved, groups_left FROM perennial.perennial_feed_sequence($1, $2, $3)",
     &[
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Bool,
     ],
+);
+
+static CLAIM_WHOLE_LOOK: TypedStatement = TypedStatement::new(
+    "feed_sequencer_claim_whole_look",
+    "SELECT perennial.perennial_feed_claim_whole_look($1) AS given",
+    &[ParameterType::Int4],
 );
 
 static RING_DOORBELL: TypedStatement = TypedStatement::new(
@@ -235,6 +253,71 @@ async fn ring_and_read_last(
         &RING_DOORBELL,
         "last",
     )?)
+}
+
+/// What a failed commit says about its transaction. Pure.
+fn commit_failure(failure: StatementFailure) -> SequencerError {
+    match FailedTransactionOutcome::of(&failure) {
+        FailedTransactionOutcome::Unknown => SequencerError::OutcomeUnknown(failure),
+        FailedTransactionOutcome::NotCommitted => SequencerError::NotCommitted(failure),
+    }
+}
+
+/// Who makes the look at the whole table that was due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeLookClaim {
+    /// This caller: it runs a pass of [`SequenceScope::WholeTable`].
+    Given,
+    /// Nobody now, or another worker: the look is not due any more, a sequencer runs, or the
+    /// counter row is missing.
+    NotGiven,
+}
+
+/// Claims the look at the whole table for this caller. The cluster gives one in
+/// [`FEED_WHOLE_TABLE_INTERVAL_SECS`], whatever the number of its workers.
+///
+/// Effects: writes the time of the claim to the counter row, in one statement that commits. It
+/// waits for no sequencer and never retries.
+///
+/// Errors: `NotCommitted` (the claim is not given), `OutcomeUnknown` (it may be given: the next one
+/// then comes after the interval).
+pub async fn claim_whole_look(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<WholeLookClaim, SequencerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Reserved, deadline)
+        .await
+        .map_err(|cause| {
+            SequencerError::NotCommitted(StatementFailure::NotSent {
+                statement: CLAIM_WHOLE_LOOK.name(),
+                cause: perennial_core_db::db::NotSentCause::Checkout(cause),
+            })
+        })?;
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(SequencerError::NotCommitted)?;
+    let every = FEED_WHOLE_TABLE_INTERVAL_SECS as i32;
+    let rows = query_in(
+        &mut transaction,
+        log,
+        &CLAIM_WHOLE_LOOK.bind().value(&every).finish(),
+        deadline,
+    )
+    .await
+    .map_err(SequencerError::NotCommitted)?;
+    let given: bool = column(
+        &one_row(rows, &CLAIM_WHOLE_LOOK)?,
+        &CLAIM_WHOLE_LOOK,
+        "given",
+    )?;
+    transaction.commit(deadline).await.map_err(commit_failure)?;
+    Ok(match given {
+        true => WholeLookClaim::Given,
+        false => WholeLookClaim::NotGiven,
+    })
 }
 
 /// Runs one sequencer transaction and commits it synchronously.
@@ -292,8 +375,8 @@ pub async fn sequence_once(
     .map_err(SequencerError::NotCommitted)?;
     let row = one_row(rows, &SEQUENCE)?;
     let answer: i32 = column(&row, &SEQUENCE, "moved")?;
-    let rows_left: bool = column(&row, &SEQUENCE, "rows_left")?;
-    let outcome = match SequencerAnswer::from_stored(answer, rows_left)? {
+    let groups_left: i16 = column(&row, &SEQUENCE, "groups_left")?;
+    let outcome = match SequencerAnswer::from_stored(answer, groups_left)? {
         SequencerAnswer::Moved { groups, left } => SequencerOutcome::Moved {
             groups,
             left,
@@ -303,12 +386,7 @@ pub async fn sequence_once(
         SequencerAnswer::AnotherSequencerRuns => SequencerOutcome::AnotherSequencerRuns,
         SequencerAnswer::CounterRowMissing => SequencerOutcome::CounterRowMissing,
     };
-    transaction.commit(deadline).await.map_err(|failure| {
-        match FailedTransactionOutcome::of(&failure) {
-            FailedTransactionOutcome::Unknown => SequencerError::OutcomeUnknown(failure),
-            FailedTransactionOutcome::NotCommitted => SequencerError::NotCommitted(failure),
-        }
-    })?;
+    transaction.commit(deadline).await.map_err(commit_failure)?;
     if let (SequencerOutcome::Moved { .. }, Some(open_pools)) = (outcome, notice_pump) {
         NoticePump::poke(open_pools);
     }

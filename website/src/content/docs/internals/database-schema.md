@@ -1660,7 +1660,7 @@ Fillfactor: 100. CHECK constraints: 1.
 
 Indexes:
 
-- `perennial_feed_pending_pages`: BRIN `(xact_id)` with `pages_per_range = 8`. The sequencer skips the pages whose rows are all moved
+- `perennial_feed_pending_pages`: BRIN `((xact_id >> 13))` with `pages_per_range = 8`. The sequencer skips the pages whose rows are all moved
 
 #### `perennial_feed_counter`
 
@@ -1674,6 +1674,7 @@ Fillfactor: 50. CHECK constraints: 1.
 | `dropped_below` | `bigint` | no |  |
 | `pending_from` | `bigint` | no |  |
 | `open_xact_ids` | `bigint[]` | no |  |
+| `whole_look_at` | `timestamp with time zone` | no | the last claim of a look at the whole pending table |
 
 Indexes:
 
@@ -1825,6 +1826,7 @@ The schema has 190 functions. A function that a client calls is part of the inst
 - `perennial_end_workflow_run`
 - `perennial_enter_workflow_ending`
 - `perennial_failed_wake_ups_in_a_row`
+- `perennial_feed_claim_whole_look`
 - `perennial_feed_drop_decision`
 - `perennial_feed_event`
 - `perennial_feed_make_leaf`
