@@ -495,10 +495,6 @@ impl SchedulerService {
         self
     }
 
-    pub const fn config(&self) -> &SchedulerConfig {
-        &self.config
-    }
-
     pub fn stop_handle(&self) -> SchedulerStop {
         self.stop.clone()
     }

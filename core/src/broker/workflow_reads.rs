@@ -893,11 +893,6 @@ impl WorkflowListPageRequest {
         self
     }
 
-    pub fn with_retention_class(mut self, retention_class_id: i16) -> Self {
-        self.retention_class_id = Some(retention_class_id);
-        self
-    }
-
     pub fn with_origin(mut self, origin: WorkflowOrigin) -> Self {
         self.origin = Some(origin);
         self

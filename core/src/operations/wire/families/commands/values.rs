@@ -23,7 +23,7 @@ use crate::broker::schedules::{ScheduleDeadline, ScheduleFireTime};
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::{EndingTaskPolicy, InvalidCallCode};
 use crate::client::{Connected, IdClock};
-use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, RUN_LIMIT_MAXIMUM};
+use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM};
 use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::commands::types::{
     CommandId, EndWindow, EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason, VersionNumber,
@@ -38,9 +38,6 @@ use crate::refusal::{
     CallField, Failure, NameKind, NamedTarget, RefusalKind, RefusalOf, RegisteredName,
     SubjectTarget,
 };
-
-/// The largest page of a list: the bound of `page_size`.
-pub const PAGE_SIZE_MAXIMUM: i64 = PAGE_MAXIMUM as i64;
 
 /// The largest run limit bound, as the wire integer holds it.
 const MAX_OPEN_MAXIMUM: i64 = RUN_LIMIT_MAXIMUM as i64;

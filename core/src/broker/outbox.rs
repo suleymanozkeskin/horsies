@@ -176,9 +176,6 @@ pub const APP_OUTBOX_TABLE: &str = "perennial_app_outbox";
 pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
     (STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN) as usize;
 
-/// `perennial_sweep_marks.record_kind` for applied `perennial_caller_commands`.
-pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
-
 pub(crate) const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;
 const DEFERRED_CALL_VERSION: u8 = 5;
@@ -238,31 +235,6 @@ static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
      FROM (SELECT 1) AS _probe \
      LEFT JOIN perennial.perennial_cluster_settings cs ON true",
     &[],
-);
-
-static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
-    "outbox_load_retention_classes",
-    "SELECT retention_class_id, family, kind \
-     FROM perennial.perennial_retention_classes \
-     WHERE retention_class_id = ANY($1::smallint[])",
-    &[ParameterType::Int2Array],
-);
-
-static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
-    "outbox_resolve_period_ranges",
-    concat!(
-        "SELECT u.item_index, p.range_id \
-     FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
-          AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN ",
-        range_of_id!("u.retention_class_id", "u.task_run_id"),
-        ""
-    ),
-    &[
-        ParameterType::Int4Array,
-        ParameterType::Int2Array,
-        ParameterType::UuidArray,
-    ],
 );
 
 /// Single-statement held caller command insert on the Perennial database:
@@ -1589,18 +1561,6 @@ pub enum CallerSendOutcome {
     },
 }
 
-impl CallerSendOutcome {
-    pub(crate) fn caller_transaction_id(&self) -> Option<CallerTransactionId> {
-        match self {
-            Self::Written { .. } => None,
-            Self::Deferred {
-                caller_transaction_xid,
-                ..
-            } => Some(CallerTransactionId::from_i64(*caller_transaction_xid)),
-        }
-    }
-}
-
 /// Outcome of [`send_batch_in_caller_tx`] before the caller commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerBatchOutcome {
@@ -1616,18 +1576,6 @@ pub enum CallerBatchOutcome {
         call: DeferredCallRecord,
         caller_transaction_xid: i64,
     },
-}
-
-impl CallerBatchOutcome {
-    pub(crate) fn caller_transaction_id(&self) -> Option<CallerTransactionId> {
-        match self {
-            Self::Written { .. } => None,
-            Self::Deferred {
-                caller_transaction_xid,
-                ..
-            } => Some(CallerTransactionId::from_i64(*caller_transaction_xid)),
-        }
-    }
 }
 
 /// Held/outbox binary payload for a task rerun command (`kind = 4`).
@@ -3112,41 +3060,6 @@ fn format_range_ids_csv(range_ids: &[i32]) -> Option<String> {
 // ---------------------------------------------------------------------------
 // Separate app-database outbox paths
 // ---------------------------------------------------------------------------
-
-/// Inserts one call into the table of `outbox` in the caller's open
-/// transaction `app_tx`, under the shared call lock, with the NOTIFY of a
-/// relay that listens (delivered at the caller's commit). Commits nothing.
-///
-/// Errors: [`OutboxError::Broker`] for a failed statement.
-async fn insert_into_app_outbox(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    command_id: Uuid,
-    kind: CallerCommandKind,
-    payload: &[u8],
-    deadline: WorkDeadline,
-) -> Result<(), OutboxError> {
-    let insert = &outbox.statements().insert;
-    let lock_ns = LOCK_NS_APP_OUTBOX_CALL;
-    let kind_code = kind.to_db_code();
-    let database = outbox.database().as_str();
-    let bound = insert
-        .bind()
-        .value(&lock_ns)
-        .value(&command_id)
-        .value(&kind_code)
-        .value(&payload);
-    let bound = match outbox.notice() {
-        OutboxNotice::NoNotice => bound,
-        OutboxNotice::NotifyAtCommit => bound.value(&APP_OUTBOX_NOTICE_CHANNEL).value(&database),
-    };
-    let rows = query_in(app_tx, log, &bound.finish(), deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let _row = one_row(rows, insert).map_err(BrokerError::from)?;
-    Ok(())
-}
 
 // ---------------------------------------------------------------------------
 // call_answer: same-DB and separate app-DB resolution
