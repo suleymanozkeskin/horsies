@@ -26,6 +26,10 @@ and there is no migration contract between pre-1.0 versions.
   each 20 seats at once, and more, up to 1 for each 10 seats, only while the
   calls queue: 1 more after each second in which no call got a connection
   within 5 ms. The most connections of a worker do not change.
+- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
+  trip.** The server, not the adapter, refuses a parameter text that does not
+  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
+  transaction is then aborted. The `sqlx` adapter does not change.
 - **`perennial-core`: the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any

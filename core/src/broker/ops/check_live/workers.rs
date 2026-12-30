@@ -14,10 +14,10 @@
 
 use uuid::Uuid;
 
-use super::{bound, count_of, CheckLiveError, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
+use super::{bound, count_of, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::ops::worker_facts::{read_worker_facts, WorkerStateOfRow};
+use crate::broker::ops::worker_facts::{WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, ExecutionMode, TaskDeclaration,
 };
@@ -165,7 +165,7 @@ pub(super) async fn registration_findings(
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &TASK_REGISTRATIONS, deadline).await?;
-    let names: Vec<String> = tasks.iter().map(|task| task.name.clone()).collect();
+    let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
     let read = TASK_REGISTRATIONS
         .bind()
@@ -221,14 +221,11 @@ pub(super) async fn registration_findings(
     Ok(findings)
 }
 
-/// What the snapshots of the live workers show: one finding for each child
-/// process that a worker killed and whose exit it did not see, and one for each
-/// app database whose relay polls, because it has no LISTEN.
-pub(super) async fn snapshot_findings(
-    pool: &CorePool,
-    log: StatementLog,
-) -> Result<Vec<LiveFinding>, CheckLiveError> {
-    let facts = read_worker_facts(pool, log).await?;
+/// What the snapshots of the live workers show, from the facts that were read: one
+/// finding for each child process that a worker killed and whose exit it did not
+/// see, and one for each app database whose relay polls, because it has no LISTEN.
+/// Pure.
+pub(super) fn snapshot_findings_of(facts: &WorkerFactsRead) -> Vec<LiveFinding> {
     let mut findings = Vec::new();
     for worker in facts.reported() {
         let serving = match worker.state {
@@ -256,7 +253,7 @@ pub(super) async fn snapshot_findings(
             }
         }));
     }
-    Ok(findings)
+    findings
 }
 
 /// One finding for each task that has waiting task runs and whose newest

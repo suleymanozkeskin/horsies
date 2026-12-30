@@ -46,7 +46,7 @@ const WRONG_ROLE_MARKER: &[u8] = b"decoded-with-another-role";
 
 /// Frames a value with its root. Destroyed roots answer `None`.
 #[derive(Default)]
-struct TreeKeyCodec {
+pub(super) struct TreeKeyCodec {
     destroyed: Mutex<HashSet<CodecRoot>>,
 }
 
@@ -170,7 +170,7 @@ fn parent_with_child_graph(h: &mut GraphTestHarness) {
 }
 
 /// A harness whose child workflow `wf.child` has the run hook task `t.hook`.
-async fn tree_harness() -> GraphTestHarness {
+pub(super) async fn tree_harness() -> GraphTestHarness {
     let config = HarnessConfig::default()
         .with_task("t.hook", None)
         .with_workflow(WorkflowSpecConfig::graph("wf.tree_parent"))
@@ -194,13 +194,13 @@ async fn tree_harness() -> GraphTestHarness {
 /// The ids of a driven tree: the root run, its child and the task run of the
 /// child's run hook. The hook task run is a task run of a workflow run that
 /// is not the root of its tree.
-struct DrivenTree {
-    root: Uuid,
-    child: Uuid,
-    hook_task: Uuid,
+pub(super) struct DrivenTree {
+    pub(super) root: Uuid,
+    pub(super) child: Uuid,
+    pub(super) hook_task: Uuid,
 }
 
-async fn drive_tree(h: &GraphTestHarness, codec: &TreeKeyCodec) -> DrivenTree {
+pub(super) async fn drive_tree(h: &GraphTestHarness, codec: &TreeKeyCodec) -> DrivenTree {
     let root = h
         .start_graph_with_codec("wf.tree_parent", 1, b"{}", Some(codec))
         .await;

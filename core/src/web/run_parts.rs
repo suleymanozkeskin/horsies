@@ -163,7 +163,7 @@ impl From<&SignalFacts> for SignalView {
 #[derive(Debug, Serialize)]
 pub(crate) struct OpenWaitView {
     pub step_seq: i32,
-    pub kind: String,
+    pub kind: &'static str,
     /// The signals that end the wait. Empty: no signal ends it.
     pub signal_names: Vec<String>,
     /// When the sleep ends or the wait gives up. `None`: it has no time.

@@ -292,6 +292,7 @@ impl WebHandler {
             sequencer_watch: Arc::default(),
             fleet: Arc::default(),
             due_history: Arc::default(),
+            connected_cache: Arc::default(),
         }
     }
 
@@ -413,7 +414,18 @@ pub async fn refusal_by_policy(need: AccessNeed, grant: AccessGrant) -> Option<R
 /// or only `can_view` while actions are disabled ([`Actions::Disabled`]:
 /// the act guard refuses without asking). Every other path is public. Pure.
 pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAccess {
-    let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    let mut segments = [""; 5];
+    let mut count = 0usize;
+    for segment in trimmed.split('/') {
+        if count >= segments.len() {
+            return RouteAccess {
+                need: AccessNeed::Public,
+            };
+        }
+        segments[count] = segment;
+        count += 1;
+    }
     let action = match actions {
         Actions::Enabled => AccessNeed::ViewAndAct,
         Actions::Disabled => AccessNeed::View,
@@ -423,7 +435,7 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
         "HEAD" => "GET",
         other => other,
     };
-    let need = match (verb, segments.as_slice()) {
+    let need = match (verb, &segments[..count]) {
         ("GET", ["api", "meta"]) => AccessNeed::ViewReportAct,
         ("GET", ["metrics"]) => AccessNeed::View,
         (
@@ -519,5 +531,39 @@ async fn response_parts(response: axum::response::Response) -> ResponseParts {
                     .expect("a refusal body is a short JSON text"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn route_access_allocates_zero_heap_blocks() {
+        let cases = [
+            (Method::GET, "/api/meta", AccessNeed::ViewReportAct),
+            (Method::GET, "/metrics", AccessNeed::View),
+            (Method::GET, "/api/workflows/wr_abc", AccessNeed::View),
+            (
+                Method::POST,
+                "/api/workflows/wr_abc/commands/cancel",
+                AccessNeed::ViewAndAct,
+            ),
+            (Method::GET, "/assets/app.js", AccessNeed::Public),
+            (Method::GET, "/a/b/c/d/e/f", AccessNeed::Public),
+        ];
+        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        for (method, path, expected) in &cases {
+            let access = route_access(Actions::Enabled, method, path);
+            assert_eq!(access.need, *expected, "{method} {path}");
+        }
+        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(
+            after - before,
+            0,
+            "route_access allocated {} heap blocks across {} routes (expected 0)",
+            after - before,
+            cases.len()
+        );
     }
 }

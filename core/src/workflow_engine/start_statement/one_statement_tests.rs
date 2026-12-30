@@ -3,8 +3,9 @@
 //! ([`super::one_statement`]).
 //!
 //! - Each case starts one run by the statement and one by the transaction, and compares
-//!   the run row, its wake-up entry, its key row, the feed events, the notices owed and
-//!   the answer. An id, a digest and an instant of the call are left out; the relations
+//!   the run row, its wake-up entry, its key row, the feed events, the doorbells that a
+//!   listener hears and the answer. The statement owes no notice in the outbox: its second
+//!   statement rings the doorbell. The transaction owes it, and a drain rings it. An id, a digest and an instant of the call are left out; the relations
 //!   between them are in the comparison.
 //! - A start that the statement does not serve sends no statement, or writes nothing, and
 //!   the transaction then gives its answer or its refusal.
@@ -20,14 +21,19 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::pools::core_pool_for_test_url;
+use crate::broker::pools::{core_pool_for_test_url, transaction_mode_core_pool_for_test_url};
 use crate::broker::registries::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm, WorkflowRunDeadline,
 };
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::SendOnce;
+use crate::db::statement_sites::{SiteWatch, WatchWork};
 use crate::db::CorePool;
+use crate::test_support::owed_notices::send_every_owed_notice;
+use crate::test_support::route_doorbells::RouteDoorbells;
+use crate::test_support::sql::TestPool;
+use crate::test_support::ReceivedNotice;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -401,12 +407,50 @@ async fn instants_of_the_row(
     (row.get(0), row.get(1))
 }
 
-/// What one start leaves: the rows of its run, its answer, the feed groups and events
-/// that it adds, and the notices that it owes.
-type Left = (String, String, (i64, i64), Vec<(String, String)>);
+/// The doorbells of the starts of a harness: a listener on every route, and the pool that
+/// sends the owed notices.
+struct Doorbells {
+    drains: TestPool,
+    heard: RouteDoorbells,
+}
 
-/// Starts `item` on `way`, which must write it, and gives what the start leaves.
-async fn left_by(started: &Started, way: Way, item: &WorkflowStartItem) -> Left {
+impl Doorbells {
+    /// Listens on every route of `h`. The notices that earlier starts owe are sent first, so
+    /// it hears only the doorbells of later starts.
+    async fn of(h: &GraphTestHarness) -> Self {
+        let drains = TestPool::connect(h.db.url())
+            .await
+            .expect("a pool for the drains");
+        send_every_owed_notice(&drains).await;
+        let heard = RouteDoorbells::listen(h.db.url()).await;
+        Self { drains, heard }
+    }
+
+    /// The doorbells that rang since the last read, after a drain of the owed notices.
+    async fn rung(&mut self) -> Vec<ReceivedNotice> {
+        send_every_owed_notice(&self.drains).await;
+        self.heard.rung().await
+    }
+
+    /// Ends the sessions, so that the database can be dropped.
+    async fn close(self) {
+        drop(self.heard);
+        self.drains.close().await;
+    }
+}
+
+/// What one start leaves: the rows of its run, its answer, the feed groups and events
+/// that it adds, and the doorbells that a listener hears from it.
+type Left = (String, String, (i64, i64), Vec<ReceivedNotice>);
+
+/// Starts `item` on `way`, which must write it, and gives what the start leaves, and the
+/// count of the notices that its commit owes in the outbox.
+async fn left_by(
+    started: &Started,
+    doorbells: &mut Doorbells,
+    way: Way,
+    item: &WorkflowStartItem,
+) -> (Left, usize) {
     let h = &started.h;
     let start = prepared(item);
     let (groups, events, owed_before) = events_and_notices(h).await;
@@ -427,34 +471,150 @@ async fn left_by(started: &Started, way: Way, item: &WorkflowStartItem) -> Left 
         "{way:?}: the answer names the due time and the deadline of its run row"
     );
     let (groups_after, events_after, owed_after) = events_and_notices(h).await;
-    (
+    let left = (
         rows_of(h, start.workflow_run_id, way).await,
         shape_of(&outcome),
         (groups_after - groups, events_after - events),
-        owed_after[owed_before.len()..].to_vec(),
-    )
+        doorbells.rung().await,
+    );
+    (left, owed_after.len() - owed_before.len())
 }
 
-/// Each case leaves the same run, wake-up entry, key row, feed event, owed notice and
-/// answer on both ways, and each start owes the doorbell of its route.
+/// Each case leaves the same run, wake-up entry, key row, feed event and answer on both
+/// ways, and a listener hears the same doorbell from each. The statement owes no notice in
+/// the outbox, and the transaction owes one.
 #[tokio::test]
 async fn each_start_leaves_the_same_rows_on_both_ways() {
     let started = started().await;
+    let mut doorbells = Doorbells::of(&started.h).await;
     let mut different = Vec::new();
     let for_the_transaction = cases(&started, Way::Transaction.tag());
     for ((name, item), (_, other)) in cases(&started, Way::Statement.tag())
         .iter()
         .zip(&for_the_transaction)
     {
-        let by_statement = left_by(&started, Way::Statement, item).await;
-        let by_transaction = left_by(&started, Way::Transaction, other).await;
+        let (by_statement, owed_by_statement) =
+            left_by(&started, &mut doorbells, Way::Statement, item).await;
+        let (by_transaction, owed_by_transaction) =
+            left_by(&started, &mut doorbells, Way::Transaction, other).await;
         assert_eq!(by_transaction.2, (1, 1), "{name}: one feed event");
-        assert_eq!(by_transaction.3.len(), 1, "{name}: one notice owed");
+        assert_eq!(by_transaction.3.len(), 1, "{name}: one doorbell");
+        assert_eq!(
+            (owed_by_statement, owed_by_transaction),
+            (0, 1),
+            "{name}: only the transaction owes a notice"
+        );
         if by_statement != by_transaction {
             different.push(format!("{name}:\n{by_statement:#?}\n{by_transaction:#?}"));
         }
     }
     assert!(different.is_empty(), "{}", different.join("\n"));
+    doorbells.close().await;
+    started.h.teardown().await;
+}
+
+/// A start that writes nothing rings no doorbell: its second statement finds no entry of the
+/// run. That holds for the first pair of a connection, which runs in sequence, and for a
+/// later pair, which goes in one round trip. The count of the pool says which form ran.
+#[tokio::test]
+async fn a_start_that_writes_nothing_rings_no_doorbell() {
+    let started = started().await;
+    let h = &started.h;
+    let mut doorbells = Doorbells::of(h).await;
+    let limited = WorkflowStartItem::new(LIMITED, Some(1), h.workflow_class_id, b"{}".to_vec());
+    let nothing = OneStatementStart::NotWritten(NotWritten::AtTheServer);
+
+    for (form, round_trips) in [("in sequence", 2), ("in one round trip", 1)] {
+        let before = h.pool.statements_sent();
+        let answer = by_statement(&h.pool, &prepared(&limited), StartLineage::Caller).await;
+
+        assert_eq!(answer, nothing, "{form}");
+        assert_eq!(h.pool.statements_sent() - before, round_trips, "{form}");
+        assert_eq!(
+            doorbells.rung().await,
+            Vec::<ReceivedNotice>::new(),
+            "{form}"
+        );
+    }
+    doorbells.close().await;
+    started.h.teardown().await;
+}
+
+/// The server refuses the statement that rings the doorbell: the start answers as before, its
+/// run is written, no doorbell rings, and nothing is owed that a drain could send. The claim
+/// poll of a worker finds such a run.
+#[tokio::test]
+async fn a_start_whose_doorbell_is_refused_still_starts_its_run() {
+    let started = started().await;
+    let h = &started.h;
+    let mut doorbells = Doorbells::of(h).await;
+    let item = WorkflowStartItem::new(GRAPH, Some(1), h.workflow_class_id, b"{}".to_vec());
+    let start = prepared(&item);
+    let watch = SiteWatch::install(
+        h.db.name(),
+        WatchWork::RefuseEach {
+            statement: "wf_ring_doorbell_of_one_run".to_owned(),
+        },
+    );
+
+    let answer = by_statement(&h.pool, &start, StartLineage::Caller).await;
+
+    assert!(watch.acted(), "the server refused the second statement");
+    drop(watch);
+    assert!(
+        matches!(answer, OneStatementStart::Started(_)),
+        "{answer:?}"
+    );
+    let (_groups, _events, owed) = events_and_notices(h).await;
+    assert_eq!(owed, Vec::<(String, String)>::new(), "nothing is owed");
+    assert_eq!(doorbells.rung().await, Vec::<ReceivedNotice>::new());
+    let waiting: i64 =
+        h.db.client()
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
+                &[&start.workflow_run_id],
+            )
+            .await
+            .expect("the entry of the run")
+            .get(0);
+    assert_eq!(waiting, 1, "the entry waits for a claim");
+    doorbells.close().await;
+    started.h.teardown().await;
+}
+
+/// On a pool for a transaction pooler a start is one statement that owes the notice of its
+/// route in the outbox. No second statement goes with it: no doorbell rings before a drain
+/// sends the owed notice.
+#[tokio::test]
+async fn a_start_on_a_pool_for_a_transaction_pooler_owes_its_notice() {
+    let started = started().await;
+    let h = &started.h;
+    let pool = transaction_mode_core_pool_for_test_url(h.db.url(), 2);
+    let item = WorkflowStartItem::new(GRAPH, Some(1), h.workflow_class_id, b"{}".to_vec());
+    let _knows_the_class = by_transaction(&pool, &prepared(&item))
+        .await
+        .expect("a start by the transaction");
+    let mut doorbells = Doorbells::of(h).await;
+    let before = pool.statements_sent();
+
+    let answer = by_statement(&pool, &prepared(&item), StartLineage::Caller).await;
+
+    assert!(
+        matches!(answer, OneStatementStart::Started(_)),
+        "{answer:?}"
+    );
+    assert_eq!(pool.statements_sent() - before, 1);
+    assert_eq!(
+        doorbells.heard.rung().await,
+        Vec::<ReceivedNotice>::new(),
+        "no doorbell rings yet"
+    );
+    let (_groups, _events, owed) = events_and_notices(h).await;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(doorbells.rung().await, owed);
+    pool.close();
+    doorbells.close().await;
     started.h.teardown().await;
 }
 

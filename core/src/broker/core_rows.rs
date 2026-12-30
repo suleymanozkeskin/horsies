@@ -7,6 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::broker::error::BrokerError;
+use crate::db::read_ahead::AheadRead;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, Followed, FromSql, NotSentCause,
     ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue, SqlScript,
@@ -198,6 +199,17 @@ pub(crate) fn query_with_follower_on<'a>(
     })
 }
 
+/// Sends `reads` ahead of their calls in `transaction`, in one round trip
+/// ([`Transaction::read_ahead`]). The calls that follow take the answers, and each logs its
+/// statement.
+pub(crate) fn read_ahead_in<'a>(
+    transaction: &'a mut Transaction<'_>,
+    reads: Vec<AheadRead<'a>>,
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, ()> {
+    Box::pin(transaction.read_ahead(reads, deadline))
+}
+
 /// Runs one statement in a transaction and reads every row, within
 /// `deadline`.
 pub(crate) fn query_in<'a>(
@@ -304,16 +316,13 @@ pub(crate) fn execute_unnamed_in<'a>(
     values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
-    let run = query_unnamed_in(
-        transaction,
-        log,
-        name,
-        sql,
-        parameter_types,
-        values,
-        deadline,
-    );
-    Box::pin(async move { run.await.map(|_rows| ()) })
+    Box::pin(async move {
+        log.log_text(name, sql);
+        transaction
+            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|_answer| ())
+    })
 }
 
 /// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
@@ -393,16 +402,13 @@ pub(crate) fn execute_leaf_in<'a>(
     values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
-    let run = query_leaf_in(
-        transaction,
-        log,
-        name,
-        sql,
-        parameter_types,
-        values,
-        deadline,
-    );
-    Box::pin(async move { run.await.map(|_rows| ()) })
+    Box::pin(async move {
+        log.log_text(name, sql);
+        transaction
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|_answer| ())
+    })
 }
 
 /// Rolls back a transaction, within `deadline`. Nothing of it commits in any

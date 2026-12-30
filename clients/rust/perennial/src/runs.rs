@@ -33,14 +33,25 @@ pub type Timestamp = chrono::DateTime<chrono::Utc>;
 macro_rules! opaque_id {
     ($($(#[$doc:meta])* $name:ident: $core:ty;)*) => {$(
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[derive(Clone, PartialEq, Eq, Hash)]
         pub struct $name {
-            text: String,
+            core: $core,
         }
         impl $name {
-            /// The id of a core text form.
+            /// The id of a core text form (zero heap allocation for fixed-size ids).
             pub(crate) fn of_text_form(core: $core) -> $name {
-                $name { text: crate::link::text_of(core.to_text()) }
+                $name { core }
+            }
+            /// Encodes the opaque canonical text form on demand.
+            fn to_canonical_text(&self) -> String {
+                crate::link::text_of(self.core.to_text())
+            }
+        }
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("text", &self.to_canonical_text())
+                    .finish()
             }
         }
         impl FromStr for $name {
@@ -55,12 +66,12 @@ macro_rules! opaque_id {
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.text)
+                f.write_str(&self.to_canonical_text())
             }
         }
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(&self.text)
+                serializer.serialize_str(&self.to_canonical_text())
             }
         }
         impl<'de> serde::Deserialize<'de> for $name {
@@ -76,16 +87,9 @@ macro_rules! opaque_id {
 macro_rules! id_that_a_call_takes {
     ($($name:ident: $core:ty;)*) => {$(
         impl $name {
-            /// The core text form of the id. An id is made only from a valid text form, so a text that does not parse
-            /// back is a defect of this client.
+            /// The core text form of the id without base64/SHA-256 re-decoding.
             pub(crate) fn to_text_form(&self) -> $core {
-                match <$core>::parse(&self.text) {
-                    Ok(core) => core,
-                    Err(error) => crate::link::defect(
-                        stringify!($name).to_owned(),
-                        format!("a valid id did not parse back: {error}"),
-                    ),
-                }
+                self.core.clone()
             }
         }
     )*};
@@ -110,11 +114,63 @@ opaque_id! {
     ChildProcessIncidentId: ChildProcessIncidentIdText;
     /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
     ChangeToken: ChangeTokenText;
-    /// The cursor of the next page of a list.
-    PageCursor: PageCursorText;
     /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it
     /// back. It marks the place to resume from, one position per event.
     FeedPosition: FeedPositionText;
+}
+
+/// The cursor of the next page of a list. Kept in its canonical text form so list pagination can pass `&str`
+/// directly to the core without re-encoding.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PageCursor {
+    text: String,
+}
+
+impl PageCursor {
+    pub(crate) fn of_text_form(core: PageCursorText) -> PageCursor {
+        PageCursor {
+            text: crate::link::text_of(core.to_text()),
+        }
+    }
+
+    pub(crate) fn to_text_form(&self) -> PageCursorText {
+        match PageCursorText::parse(&self.text) {
+            Ok(core) => core,
+            Err(error) => crate::link::defect(
+                "PageCursor".to_owned(),
+                format!("a valid id did not parse back: {error}"),
+            ),
+        }
+    }
+}
+
+impl FromStr for PageCursor {
+    type Err = InvalidCall<ParseInvalid>;
+    fn from_str(text: &str) -> Result<PageCursor, InvalidCall<ParseInvalid>> {
+        match PageCursorText::parse(text) {
+            Ok(core) => Ok(PageCursor::of_text_form(core)),
+            Err(error) => Err(crate::link::invalid_parse_text(&error)),
+        }
+    }
+}
+
+impl fmt::Display for PageCursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl serde::Serialize for PageCursor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PageCursor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        text.parse::<PageCursor>().map_err(serde::de::Error::custom)
+    }
 }
 
 id_that_a_call_takes! {
@@ -123,7 +179,6 @@ id_that_a_call_takes! {
     QuarantineId: QuarantineIdText;
     WorkerId: WorkerIdText;
     ChangeToken: ChangeTokenText;
-    PageCursor: PageCursorText;
     FeedPosition: FeedPositionText;
 }
 
