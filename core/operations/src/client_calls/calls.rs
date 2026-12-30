@@ -27,6 +27,7 @@ use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
 use crate::operations::{dispatch_caller, CallName, CallerOperation};
 use perennial_core_model::catalog::TransientCode;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
 use perennial_core_model::core::frame_bounds::StoredValueLimitBytes;
 use perennial_core_model::refusal::{
@@ -175,6 +176,7 @@ impl ClientCalls {
     /// Errors: the refusal of the connect for the subject `subject`, when the
     /// call may answer it (`allowed`), or when the bound of the call passed.
     /// A connect that `close` ended is a defect.
+    #[compiled_once]
     pub async fn connected(
         &self,
         call: CallName,
