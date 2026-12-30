@@ -178,6 +178,15 @@ class CallName(Enum):
     RESUME_QUEUE = 'RESUME_QUEUE'
     """The call `RESUME_QUEUE`."""
 
+    TASK_STATE = 'TASK_STATE'
+    """The call `TASK_STATE`."""
+
+    RUN_TASK_ALONE = 'RUN_TASK_ALONE'
+    """The call `RUN_TASK_ALONE`."""
+
+    SHARE_TASK_AGAIN = 'SHARE_TASK_AGAIN'
+    """The call `SHARE_TASK_AGAIN`."""
+
     SET_MAX_OPEN = 'SET_MAX_OPEN'
     """The call `SET_MAX_OPEN`."""
 
@@ -1450,6 +1459,9 @@ class CheckProblemCode(Enum):
 
     TASK_RUNS_WITHOUT_LIVE_WORKER = 'TASK_RUNS_WITHOUT_LIVE_WORKER'
     """The check problem `TASK_RUNS_WITHOUT_LIVE_WORKER`."""
+
+    TASK_RUNS_ALONE = 'TASK_RUNS_ALONE'
+    """The check problem `TASK_RUNS_ALONE`."""
 
     SCHEDULE_STORED_INPUT_DOES_NOT_FIT = 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT'
     """The check problem `SCHEDULE_STORED_INPUT_DOES_NOT_FIT`."""

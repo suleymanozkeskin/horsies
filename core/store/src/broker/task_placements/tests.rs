@@ -55,12 +55,10 @@ impl Shared {
         };
         client
             .batch_execute(&format!(
-                "INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
-                 SELECT max(route_id) + 1, {queue_id}, 1, 2 FROM perennial.perennial_claim_routes; \
-                 UPDATE perennial.perennial_task_names SET execution_mode = 2 WHERE name = '{TASK}'"
+                "UPDATE perennial.perennial_task_names SET execution_mode = 2 WHERE name = '{TASK}'"
             ))
             .await
-            .expect("a shared task and its route");
+            .expect("a shared task");
         let route = |route_id: i32, execution_mode: ExecutionMode| ClaimRouteInput {
             route_id,
             queue_id,
