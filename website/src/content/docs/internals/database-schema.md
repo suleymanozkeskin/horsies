@@ -8,13 +8,13 @@ tags: [internals, database, schema, PostgreSQL, partitions, retention]
 
 The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
 
-The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
+The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
 Code values are `smallint` codes. A CHECK constraint fixes each closed set. The Meaning column lists the codes.
 
 ## Schema Creation
 
-A worker installs the schema when it connects. A producer (an app handle with no worker) installs nothing: it admits the client family and the chain of the database. The install is one transaction. It applies the files of `core/baseline/` in name order, the bookkeeping row of version 1 and the client family row.
+A worker installs the schema when it connects. A producer (an app handle with no worker) installs nothing: it admits the client family and the chain of the database. The install is one transaction. It applies the files of `core/store/baseline/` in name order, the bookkeeping row of version 1 and the client family row.
 
 | File | Holds |
 |------|-------|
@@ -1882,6 +1882,6 @@ Treat database write access as task-execution privilege. A role that writes the 
 
 ## File Location
 
-- `core/baseline/`: the baseline files.
-- `core/src/broker/migrations.rs`: the install.
-- `core/src/broker/migrations/chain.rs`: the rule that compares the stored chain with the chain of a build.
+- `core/store/baseline/`: the baseline files.
+- `core/store/src/broker/migrations.rs`: the install.
+- `core/store/src/broker/migrations/chain.rs`: the rule that compares the stored chain with the chain of a build.

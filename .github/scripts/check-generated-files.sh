@@ -71,7 +71,7 @@ compare "the code sets of the specification" python3 -I spec/tools/gen_code_sets
 compare "the blocking stubs of the specification" python3 -I spec/tools/gen_blocking.py --check
 compare "the capability table" python3 -I spec/tools/gen_capability_table.py --check
 compare "the code sets in the fixtures of the core" code_sets_of_the_core
-compare "the row rules of the schema" python3 tools/row-rules/generate.py --schema core/baseline/0001_schema.sql --out core/baseline/0002_row_rules.sql --check
+compare "the row rules of the schema" python3 tools/row-rules/generate.py --schema core/store/baseline/0001_schema.sql --out core/store/baseline/0002_row_rules.sql --check
 compare "the Python surface against the model" python3 -I spec/tools/check_parity.py --language python
 compare "the Rust surface against the model" python3 -I spec/tools/check_parity.py --language rust
 compare "the generated files of the Python client" python_tests clients/python/tests/unit/test_generators_reproduce_committed_files.py

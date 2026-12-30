@@ -23,12 +23,12 @@ use super::app::WebState;
 use super::common::{ApiError, QueryValues};
 use super::recent_tasks::WINDOW_RUNS;
 use super::time_text::utc;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::limit_load::{
+use perennial_core_model::core::declarations::{PlaceReuse, PlaceReuseStart};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::limit_load::{
     read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
     SpanRun, SpanStanding,
 };
-use perennial_core_model::core::declarations::{PlaceReuse, PlaceReuseStart};
 
 /// The chart draws the time of the runs that the Tasks page counts, and reads as
 /// many older ones. Engine tuning: with more, the start of the chart holds runs

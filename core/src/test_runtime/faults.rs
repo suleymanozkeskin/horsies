@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::engine::Worker;
 use crate::client::{CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks};
-use crate::operations::{CallName, OperationFuture};
 use perennial_core_db::db::ConnectPlan;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::crash_points::{run_with_plan, CrashPlan, CrashPoint};
@@ -28,6 +27,7 @@ use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::QueueDeclaration;
 use perennial_core_model::core::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
 use perennial_core_model::core::operation_form::sealed;
+use perennial_core_operations::operations::{CallName, OperationFuture};
 
 /// The calls whose lost reply `lose_next_reply` refuses: no operation of the
 /// client runs under them.

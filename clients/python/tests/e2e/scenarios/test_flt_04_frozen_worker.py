@@ -63,7 +63,7 @@ CHILD_KILL_WAIT: Final = timedelta(seconds=5)
 REAPER_PASS_INTERVAL: Final = timedelta(seconds=30)
 """The default `check_interval` of a worker's recovery pass (`core/model/src/core/config/recovery.rs`, 30 s)."""
 DEATH_SPAN: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN
-"""`WorkerLivenessTiming::death_span` of `core/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s."""
+"""`WorkerLivenessTiming::death_span` of `core/worker/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s."""
 RECOVERY_SPAN: Final = DEATH_SPAN + BEAT_INTERVAL + CHILD_KILL_WAIT
 """From the last beat of a worker to the first retry of its attempts at the earliest: the death span, and the settle span
 in which a worker that still runs learns of its death (`WorkerLivenessTiming::settle_span`: 1 + 5 = 6 s)."""

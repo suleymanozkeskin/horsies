@@ -237,7 +237,7 @@ def derive_l6_immediate_crash_bound_s(timing: ProfileTiming) -> float:
 
     Combines ``L6_ALLOC_RAM_BUDGET_S``, ``CHILD_CRASH_DETECT_BOUND_MS``
     (``POLLED_EXIT_INTERVAL + CHANNEL_LOST_GRACE + DRAIN_DEADLINE`` in
-    ``core/src/worker/executor/supervisor/{exit_watch,channel}.rs``), and
+    ``core/worker/src/worker/executor/supervisor/{exit_watch,channel}.rs``), and
     ``L6_CRASH_WRITE_MARGIN_S``, capped strictly below ``timing.fail_closed_window_s``
     (half of ``running_stale_threshold_ms``) so stale recovery can never satisfy it.
     """

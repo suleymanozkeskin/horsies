@@ -12,20 +12,22 @@ use super::{
     AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::empty_definitions;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::operations::wire::families::sends::test_support::{
+use crate::client::operation_tests::wire_sends_test_support::{
     client_on, client_with_definitions_and_codec,
 };
-use crate::test_support::fault_proxy::TaskFaultProxy;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::fault_proxy::TaskFaultProxy;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest that one request may take while the database is cut: the
 /// pool's own bound for a unit of work, with slack for the retries inside it.

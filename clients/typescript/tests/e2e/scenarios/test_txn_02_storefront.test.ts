@@ -428,7 +428,7 @@ const ANSWER_READ_PAUSE_MS = 20;
 
 const SAFETY_PASS_EVERY_MS = 5_000;
 /** The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
- * core/src/worker/relay/wake.rs). */
+ * core/worker/src/worker/relay/wake.rs). */
 
 const PASS_MARGIN_MS = 1_000;
 /** What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
@@ -444,7 +444,7 @@ const ROUNDS = 3;
 
 const WORKER_SESSIONS = "e2e_relay_worker";
 /** The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
- * for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs). */
+ * for its passes, and one more when it listens (core/worker/src/worker/connection_fit/app_database_relays.rs). */
 
 const LISTENING: H.RelayWake = { kind: "LISTEN_ON_DATABASE_URL" };
 const POLLING: H.RelayWake = { kind: "POLL", every: POLL_EVERY };

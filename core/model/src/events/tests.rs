@@ -690,7 +690,10 @@ fn vector_event(name: &str) -> AnyEvent {
 }
 
 fn fixture_path(relative: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+    // The fixtures stand in the folder of the core, one folder above the crate.
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(relative)
 }
 
 /// The vectors file: `contract_version`, and `vectors` of `name` and

@@ -18,30 +18,11 @@ use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::refresh::{do_registry_duty, RefreshDone, WrittenRows};
-use crate::broker::registries::{
-    register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::host::{AppCode, AppCodeParts, WorkflowCode};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
-use crate::worker::connection_fit::{
-    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
-};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_db::db::{CorePool, SessionSetup};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use perennial_core_db::db::{CorePool, SessionSetup};
+use perennial_core_durable::host::{AppCode, AppCodeParts, WorkflowCode};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::config::app_databases::{
@@ -62,6 +43,29 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use perennial_core_model::model_test_support::key_horizon::TEST_KEY_HORIZON;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::registries::refresh::{
+    do_registry_duty, RefreshDone, WrittenRows,
+};
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_worker::worker::connection_fit::{
+    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
+};
 
 mod samples;
 mod schedule_sets;
@@ -109,7 +113,8 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: default_retention_classes(),
@@ -410,7 +415,8 @@ async fn check_live_removed_awaited_signal() {
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
                 },
@@ -645,7 +651,7 @@ async fn check_live_bounded_decode_and_codec_check() {
             .end_task_run_completed(task_run_id, fixture.period_14d_class)
             .await;
     }
-    let stored = crate::test_support::connect(fixture.pool.url())
+    let stored = perennial_core_store::test_support::connect(fixture.pool.url())
         .await
         .execute(
             "UPDATE perennial.perennial_task_run_ends SET result = E'\\\\x01aa'::bytea \
@@ -717,7 +723,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
         .end_task_run_completed(task_run_id, fixture.period_14d_class)
         .await;
     let chain_root = uuid::Uuid::from_u128(77);
-    let connection = crate::test_support::connect(fixture.pool.url()).await;
+    let connection = perennial_core_store::test_support::connect(fixture.pool.url()).await;
     let marked = connection
         .execute(
             "UPDATE perennial.perennial_task_runs \
@@ -785,7 +791,7 @@ async fn check_live_reports_an_outbox_of_another_installation() {
     ensure_app_outbox_schema(&connection.pool, &connection.outbox, StatementLog::Off)
         .await
         .expect("install the outbox");
-    let _owned = crate::test_support::connect(app.url())
+    let _owned = perennial_core_store::test_support::connect(app.url())
         .await
         .execute(
             "INSERT INTO public.perennial_app_outbox_owner (installation_id) \
@@ -955,7 +961,7 @@ async fn check_live_connection_budget_incl_relays() {
 #[tokio::test]
 async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":1}"#.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let _sent = send_task(
@@ -992,7 +998,7 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
 #[tokio::test]
 async fn check_live_waiting_work_on_a_route_with_no_serving_capacity() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":2}"#.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let _sent = send_task(
@@ -1160,7 +1166,7 @@ async fn unserved_routes_of(harness: &GraphTestHarness) -> Vec<(String, Executio
 async fn check_live_a_waiting_wake_up_on_a_route_that_no_live_worker_serves() {
     let harness = GraphTestHarness::default_harness().await;
     let _run = harness.start_graph("wf.main", 1, b"{}").await;
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     let (worker_id, queue_id) = (harness.ids.worker_id, harness.ids.queues["default"]);
     let shared_only = SeatsOf {
         isolated: 0,
@@ -1214,7 +1220,7 @@ async fn check_live_a_run_that_sleeps_needs_no_worker_that_serves_its_route() {
     let _run = harness.start_graph("wf.main", 1, b"{}").await;
 
     let due = unserved_routes_of(&harness).await;
-    let moved = crate::test_support::connect(harness.db.url())
+    let moved = perennial_core_store::test_support::connect(harness.db.url())
         .await
         .execute(
             "UPDATE perennial.perennial_wake_up_queue SET due_at = due_at + interval '1 day'",
@@ -1277,18 +1283,22 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 
 use super::settings::findings_of_settings;
 use super::SynchronousReplicationGap;
-use crate::broker::ops::server_settings::StatementLimit;
-use crate::broker::ops::server_settings::{read_server_settings, ServerSettings};
-use crate::broker::ops::server_settings::{
-    DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit,
-};
 use crate::check::CheckText;
-use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
-use crate::workflow_engine::graph_runtime::{GraphBuildContext, GraphBuilder, GraphChildNodeSpec};
+use perennial_core_durable::host::{
+    StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey,
+};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::broker::ops::server_settings::StatementLimit;
+use perennial_core_store::broker::ops::server_settings::{read_server_settings, ServerSettings};
+use perennial_core_store::broker::ops::server_settings::{
+    DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBuildContext, GraphBuilder, GraphChildNodeSpec,
+};
 
 fn standard_settings() -> ServerSettings {
     ServerSettings {
@@ -1346,7 +1356,7 @@ fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_find
 /// fail for them. The detail names the cause.
 #[test]
 fn value_columns_without_lz4_are_an_advice_that_names_the_cause() {
-    use crate::broker::ops::value_compression::{PglzCause, ValueCompression};
+    use perennial_core_store::broker::ops::value_compression::{PglzCause, ValueCompression};
     let shown = |cause: PglzCause| {
         let finding = super::settings::compression_finding(ValueCompression::Pglz(cause))
             .expect("a finding of pglz");
@@ -1417,8 +1427,8 @@ fn each_default_isolation_that_is_not_read_committed_has_the_finding_with_its_le
 /// blocks nothing.
 #[test]
 fn the_refused_held_calls_are_a_finding_with_the_count_of_each_code() {
-    use crate::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
     use perennial_core_model::events::{HeldCallReasonNotice, HeldCallRefusalNotice};
+    use perennial_core_store::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
     let count = |refusal, calls| RefusedCallCount { refusal, calls };
     let finding = LiveFinding::HeldCallsRefused {
         refused: RefusedHeldCalls {
@@ -1465,7 +1475,7 @@ async fn the_default_isolation_is_read_past_the_level_that_the_pool_sets_on_its_
         ),
     ] {
         let harness = GraphTestHarness::default_harness().await;
-        let client = crate::test_support::connect(harness.db.url()).await;
+        let client = perennial_core_store::test_support::connect(harness.db.url()).await;
         let name: String = client
             .query_one("SELECT current_database()", &[])
             .await
@@ -1564,7 +1574,7 @@ fn an_idle_timeout_not_below_the_wake_up_time_limit_has_its_finding() {
 #[tokio::test]
 async fn the_settings_read_from_the_server_are_the_settings_of_the_database() {
     let harness = GraphTestHarness::default_harness().await;
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     let name: String = client
         .query_one("SELECT current_database()", &[])
         .await
@@ -1593,7 +1603,7 @@ fn own_registry() -> RegistrationRequest {
 }
 
 async fn register(harness: &GraphTestHarness, request: &RegistrationRequest) {
-    let mut client = crate::test_support::connect(harness.db.url()).await;
+    let mut client = perennial_core_store::test_support::connect(harness.db.url()).await;
     register_worker(&mut client, request)
         .await
         .expect("the registration succeeds");
@@ -1726,7 +1736,7 @@ fn registry_with_a_durable_function() -> RegistrationRequest {
 /// The field of the refusal of a registration of `request`, which writes nothing;
 /// `form` for another form of a workflow.
 async fn refused_field(harness: &GraphTestHarness, request: &RegistrationRequest) -> &'static str {
-    let mut client = crate::test_support::connect(harness.db.url()).await;
+    let mut client = perennial_core_store::test_support::connect(harness.db.url()).await;
     match register_worker(&mut client, request).await {
         Err(RegistrationError::VersionDefinitionConflict { field, .. }) => field,
         Err(RegistrationError::WorkflowFormConflict { .. }) => "form",
@@ -1918,7 +1928,7 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
     register(&harness, &stored).await;
     let code_owned = run(&harness, &stored, &config, None, &[]).await;
     assert!(conflicts_of(&code_owned).is_empty(), "{code_owned:?}");
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     client
         .batch_execute(
             "SET session_replication_role = replica; \
@@ -1974,7 +1984,7 @@ async fn hook_target_rows_at_the_maximum_make_the_end_hook_target_maximum_findin
     register(&harness, &stored).await;
     let below = run(&harness, &stored, &config, None, &[]).await;
     assert!(conflicts_of(&below).is_empty(), "{below:?}");
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     client
         .execute(
             "INSERT INTO perennial.perennial_hook_targets \
@@ -2066,7 +2076,7 @@ async fn a_live_worker_with_other_cluster_settings_is_workers_disagree_on_cluste
 #[tokio::test]
 async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let config = config_of(fx.pool.url());
     let request = declared(&[], &[]);
     let inputs = LiveCheckInputs {
@@ -2113,7 +2123,7 @@ async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
 #[tokio::test]
 async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_without_listen() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let config = config_of(fx.pool.url());
     let request = declared(&[], &[]);
     let inputs = LiveCheckInputs {
@@ -2206,7 +2216,7 @@ async fn send_run_of(fx: &TaskSendFixture, task_name: &str) -> uuid::Uuid {
 async fn waiting_task_runs_of_a_task_that_a_dead_worker_registered_are_task_runs_without_live_worker(
 ) {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let _task_run_id = send_plain_task(&fx).await;
     let config = config_of(fx.pool.url());
     let request = declared(&[], &[]);
@@ -2245,7 +2255,7 @@ async fn waiting_task_runs_of_a_task_that_a_dead_worker_registered_are_task_runs
 async fn waiting_task_runs_of_a_task_that_a_stopped_worker_registered_are_task_runs_without_live_worker(
 ) {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let _task_run_id = send_plain_task(&fx).await;
     let config = config_of(fx.pool.url());
     let request = declared(&[], &[]);
@@ -2286,7 +2296,7 @@ async fn waiting_task_runs_of_a_task_that_a_stopped_worker_registered_are_task_r
 async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding_after_its_refresh()
 {
     let fx = TaskSendFixture::new().await;
-    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let mut client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let _task_run_id = send_plain_task(&fx).await;
     let request = declared(&["plain_task"], &[]);
     let last = register_worker(&mut client, &request)
@@ -2334,7 +2344,7 @@ async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding
 #[tokio::test]
 async fn a_waiting_run_on_a_route_that_no_live_worker_claims_is_a_finding() {
     let fx = TaskSendFixture::new().await;
-    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let mut client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let run = send_run_of(&fx, "shared_task").await;
     client
         .execute(
@@ -2451,7 +2461,7 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
     let task_run_id = send_plain_task(&fx).await;
     fx.end_task_run_completed(task_run_id, fx.period_14d_class)
         .await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .execute(
             "UPDATE perennial.perennial_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
@@ -2480,18 +2490,16 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
 
 /// The body of `dur.step`: one queued step `t.a`, then the end.
 fn one_step_body(
-    ctx: &mut crate::durable::DurableContext,
-) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
+    ctx: &mut perennial_core_durable::durable::DurableContext,
+) -> perennial_core_durable::durable_test_support::graph_harness::DurableBodyFuture<'_> {
     Box::pin(async move {
         let _ = ctx
-            .run_task(crate::durable::DurableTaskRequest::new(
+            .run_task(perennial_core_durable::durable::DurableTaskRequest::new(
                 "t.a",
                 b"{\"a\":1}".to_vec(),
             ))
             .await?;
-        Ok(crate::durable::DurableBodyResult::Completed(
-            b"null".to_vec(),
-        ))
+        Ok(perennial_core_durable::durable::DurableBodyResult::Completed(b"null".to_vec()))
     })
 }
 
@@ -2508,8 +2516,8 @@ async fn durable_step_harness() -> GraphTestHarness {
 /// Starts a run of `dur.step` and ends its step: the outcome of the step is
 /// stored, and the run is open.
 async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
-    use crate::durable::DurableTurnOutcome;
-    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
+    use perennial_core_durable::durable::DurableTurnOutcome;
+    use perennial_core_durable::durable_test_support::graph_harness::TaskHandlerOutcome;
     let output = || TaskHandlerOutcome::ok_json(&serde_json::json!({"a": 1}));
     h.on_task("t.a", move |_| output());
     let _run = h.start_graph("dur.step", 1, b"{}").await;
@@ -2524,7 +2532,7 @@ async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
 
 /// Runs the next wake-up of a run of `dur.step`, which ends it.
 async fn end_the_durable_run(h: &GraphTestHarness) {
-    use crate::durable::DurableTurnOutcome;
+    use perennial_core_durable::durable::DurableTurnOutcome;
     let last = h.durable_turn_of("dur.step", one_step_body).await;
     assert!(matches!(last.outcome, DurableTurnOutcome::Completed { .. }));
 }
@@ -2639,7 +2647,7 @@ async fn the_type_check_of_stored_task_outcomes_judges_at_most_the_sample() {
         fx.end_task_run_completed(task_run_id, fx.period_14d_class)
             .await;
     }
-    let stored = crate::test_support::connect(fx.pool.url())
+    let stored = perennial_core_store::test_support::connect(fx.pool.url())
         .await
         .execute(
             "UPDATE perennial.perennial_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
@@ -2742,7 +2750,7 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
         !schedule_input_finding_found(&harness, &stored, &rejecting).await,
         "a schedule of code is written again by the registration: it is not read"
     );
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     client
         .batch_execute(
             "SET session_replication_role = replica; \
@@ -2839,7 +2847,7 @@ async fn a_separate_database_with_an_old_outbox_table_is_app_database_outbox_sch
     let config = config_of(harness.db.url());
     let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
     let connection = separate_connection("orders", app.url(), polling());
-    let client = crate::test_support::connect(app.url()).await;
+    let client = perennial_core_store::test_support::connect(app.url()).await;
     client
         .batch_execute(
             "CREATE TABLE public.perennial_app_outbox (command_id uuid PRIMARY KEY, \
@@ -3059,7 +3067,7 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
 /// `installation reset --current` needs.
 #[tokio::test]
 async fn the_live_check_answer_carries_the_recorded_installation_id() {
-    use crate::broker::installation::{read_installation_on, RecordedInstallation};
+    use perennial_core_store::broker::installation::{read_installation_on, RecordedInstallation};
 
     let harness = GraphTestHarness::default_harness().await;
     let config = config_of(harness.db.url());
@@ -3107,12 +3115,12 @@ fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook
 /// time: a client whose pool has one connection gets its findings.
 #[tokio::test]
 async fn the_registration_findings_need_one_connection_of_the_pool() {
-    use crate::workflow_engine::port_tests::support::GraphTestHarness as Harness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness as Harness;
     use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 
     let h = Harness::default_harness().await;
     // A checkout of the pool of one waits 2 s at most.
-    let one = crate::broker::pools::core_pool_of_one_for_test_url(h.db.url(), 2);
+    let one = perennial_core_store::broker::pools::core_pool_of_one_for_test_url(h.db.url(), 2);
     let cluster = ClusterSettingsDeclaration {
         stored_value_limit: 8_388_608,
         cluster_cap: None,
@@ -3139,7 +3147,8 @@ async fn the_registration_findings_need_one_connection_of_the_pool() {
 async fn the_whole_live_check_needs_one_connection_of_the_pool() {
     let harness = GraphTestHarness::default_harness().await;
     // A checkout of the pool of one waits 2 s at most.
-    let one = crate::broker::pools::core_pool_of_one_for_test_url(harness.db.url(), 2);
+    let one =
+        perennial_core_store::broker::pools::core_pool_of_one_for_test_url(harness.db.url(), 2);
     let config = config_of(harness.db.url());
     let declared = declared(&ALL_TASKS, &ALL_WORKFLOWS);
     let inputs = LiveCheckInputs {
@@ -3209,7 +3218,7 @@ async fn check_live_deduplicates_worker_facts_and_run_limits_and_batches_hook_ta
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     };
 
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let answer = {
         let _installed = capture.set_default();
         check_live(&harness.pool, StatementLog::Info, &inputs)

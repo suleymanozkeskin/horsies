@@ -84,7 +84,7 @@ interface BodyRun {
 
 /**
  * The most from the kill of a child to the end of its attempts. The worker sees the exit at once, then reads the channel
- * of the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of core/src/worker/executor/supervisor/channel.rs); the
+ * of the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of core/worker/src/worker/executor/supervisor/channel.rs); the
  * helper holds that channel open. 3 s more cover the write of the end on a loaded host.
  */
 const DEAD_CHILD_END_BOUND_MS = 8_000;

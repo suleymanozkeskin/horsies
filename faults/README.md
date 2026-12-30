@@ -219,7 +219,7 @@ Select with `FAULT_PROFILE`:
       `/proc/<parent_pid>/status`).
   - **Calibrated `default-bounds` `L21` and `L7` (`GREEN`; recorded owner-gone span):**
     the reaper judges each owner by its recorded `regain_bound + OWNER_GONE_MARGIN`
-    (`core/src/worker/recovery/owner_gone.rs`), matching `timing.owner_gone_span_s` (`40s` on
+    (`core/worker/src/worker/recovery/owner_gone.rs`), matching `timing.owner_gone_span_s` (`40s` on
     `fast`, `110s` on `default-bounds`). `L21` is `GREEN` on both profiles: on `fast`
     (`RB=25s`, `owner_gone_span=40s < running_stale=50s`), worker exits `79` at `20.88s` and
     both tasks recover as `OWNER_GONE` at `+20.85s/+20.87s` after exit (`40.70s/40.72s` after

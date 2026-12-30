@@ -26,30 +26,32 @@ use super::support::{
     caller_signal, checkout_statement, declared, durable_run_waiting_on, pid_in, signals_fixture,
     until_hour, APPROVAL, DURABLE, GO, GRAPH,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::terminalization::{
-    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::waits::{WaitFirstAnswer, WaitMember};
+use perennial_core_durable::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
+use perennial_core_durable::durable::{
+    DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::waits::{WaitFirstAnswer, WaitMember};
-use crate::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
-use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,
     SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
 };
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
-use perennial_core_db::db::IsolationLevel;
-use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
-use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// A graph whose one node waits one second for the signal [`APPROVAL`]: the
 /// loop of rounds moves the test clock one second a round, and the start of
@@ -332,7 +334,7 @@ fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> EndTaskRunIte
         }),
         seat_end: Some(SeatEndCode::BodyEnded),
         exit_facts: None,
-        key: crate::broker::terminalization::RunKey::NoKey,
+        key: perennial_core_store::broker::terminalization::RunKey::NoKey,
         codec_root: Some(running.ctx.tree_root),
         kind: EndTaskRunKind::Completed {
             result: Some(perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1")),
@@ -685,7 +687,8 @@ async fn fast_graph_fixture() -> GraphTestHarness {
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(1)),
                     publish_as: None,
                 },

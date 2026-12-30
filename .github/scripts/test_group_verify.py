@@ -2558,8 +2558,8 @@ def test_a_baseline_function_is_live_before_the_first_migration(tmp_path: Path) 
             '2_b.sql': LATER_HELPER_SQL,
         },
     )
-    (root / 'core' / 'baseline').mkdir()
-    (root / 'core' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
+    (root / 'core' / 'store' / 'baseline').mkdir(parents=True)
+    (root / 'core' / 'store' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
     failures = group_verify.match_failures(
         root, [migration_check('core/migrations/1_a.sql', 'SELECT a + 1')]
     )

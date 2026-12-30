@@ -23,12 +23,12 @@ use crate::check::{
     DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
     DefinitionSite,
 };
-use crate::operations::wire::test_support::answered;
-use crate::test_support::TestDatabase;
+use crate::client::operation_tests::wire_support::answered;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 use perennial_core_model::core::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::test_support::TestDatabase;
 
 const SCHEDULE_NAME: &str = "every.minute";
 const SCHEDULE_INPUT: &[u8] = b"\"scheduled\"";
@@ -386,7 +386,7 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
     assert_eq!(
         stored_digest,
         Some(
-            crate::history::enqueue::DeclaredRunLimitBinding::input_field(
+            perennial_core_store::history::enqueue::DeclaredRunLimitBinding::input_field(
                 KEYED_LIMIT,
                 "tenant",
                 br#""acme""#,

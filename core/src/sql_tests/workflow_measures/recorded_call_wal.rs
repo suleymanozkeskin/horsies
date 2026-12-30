@@ -21,23 +21,25 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_postgres::Client;
 
 use super::support::{install_window_reads, wal_parts, wal_position};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::durable::recorded_calls::{
+use perennial_core_durable::durable::recorded_calls::{
     RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedStart,
 };
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::history::enqueue::TaskSendItem;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
-use crate::workflow_engine::start::WorkflowStartItem;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalSendRequest,
+};
+use perennial_core_store::workflow_engine::start::WorkflowStartItem;
 
 /// The durable function that records the calls.
 const CALLER: &str = "dur.wal.caller";
@@ -83,7 +85,7 @@ fn keyed_start(h: &GraphTestHarness, input: &[u8]) -> WorkflowStartItem {
 fn signal_to(target: WorkflowRunLocation) -> SignalSendRequest {
     SignalSendRequest {
         target,
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             STARTED.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

@@ -1,6 +1,6 @@
 //! Source scan: a statement that names two or more leaves of a run takes them in the order
 //! in which the drop of an id range takes them (`ALL_FACT_TABLES` in
-//! `core/src/history/names.rs`).
+//! `core/store/src/history/names.rs`).
 //!
 //! In another order the read and the drop can each hold the leaf that the other waits for
 //! (`40P01`). PostgreSQL locks the tables of a statement in this order when it reads the

@@ -11,7 +11,6 @@
 )]
 
 use super::found::Found;
-use crate::broker::registries::{HOOKS_PER_SUBJECT_MAXIMUM, MAX_PERMIT_STRIPES};
 use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
 use perennial_core_model::check_words::declared::{
     DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget,
@@ -25,6 +24,7 @@ use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::core::schedule_times::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
+use perennial_core_store::broker::registries::{HOOKS_PER_SUBJECT_MAXIMUM, MAX_PERMIT_STRIPES};
 
 /// The code of a length that cannot be stored: zero is
 /// `DURATION_NOT_ABOVE_ZERO`, a part of a microsecond is

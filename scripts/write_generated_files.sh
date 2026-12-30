@@ -46,7 +46,7 @@ part "the blocking stubs of the specification" python3 -I spec/tools/gen_blockin
 part "the capability table" python3 -I spec/tools/gen_capability_table.py
 part "the code sets in the fixtures of the core" scripts/sync_model_code_sets.sh
 part "the reason catalogs of the TypeScript generator" scripts/sync_model_reason_catalogs.sh
-part "the row rules" python3 tools/row-rules/generate.py --schema core/baseline/0001_schema.sql --out core/baseline/0002_row_rules.sql
+part "the row rules" python3 tools/row-rules/generate.py --schema core/store/baseline/0001_schema.sql --out core/store/baseline/0002_row_rules.sql
 for script in gen_code_sets gen_mirror gen_blocking; do
   part "the Rust client: $script" in_folder clients/rust python3 -I "scripts/$script.py"
 done

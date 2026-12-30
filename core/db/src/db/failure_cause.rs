@@ -1,7 +1,7 @@
 //! The cause of a failed statement or connection, in the few classes that a reader decides on.
 //!
 //! Each error type of the database layer has a `failure_cause` method with one exhaustive match, so a new variant has to
-//! name its cause. The errors of the store have theirs in `perennial_core::failure_cause`.
+//! name its cause. The errors of the store have theirs in `perennial_core_store::failure_cause`.
 
 use tokio_postgres::error::{DbError, SqlState};
 

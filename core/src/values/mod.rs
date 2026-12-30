@@ -11,10 +11,6 @@
     clippy::unused_result_ok
 )]
 
-pub use crate::history::identity::keys::{
-    creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
-    whole_limit_key_digest,
-};
 pub use perennial_core_model::core::codec::type_plan::{
     CheckFailure, CheckFailureCode, CheckMode, CheckOk, CompiledTypePlan, HazardPathSeg, IntRange,
     JsonParseHazard, JsonParseHazardKind, LiteralToken, NodeId, OpaqueIdKind, RecordFieldDesc,
@@ -34,4 +30,8 @@ pub use perennial_core_model::core::value_codec::{
     ValueCodec, ValueCodecError, ValueErased, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM,
     MATCH_KEY_PLAIN_MAXIMUM, MATCH_KEY_STORED_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM,
     RECORDED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
+};
+pub use perennial_core_store::history::identity::keys::{
+    creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
+    whole_limit_key_digest,
 };

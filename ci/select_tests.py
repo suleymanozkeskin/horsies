@@ -464,20 +464,51 @@ def _changed_test_group(entry: ChangedTests, path: str, quarantine: tuple[Quaran
 
 
 def _contains(outer: Group, inner: Group) -> bool:
-    """Whether the cargo command of `outer` runs every test of `inner`: the commands differ only in their one filter,
-    and cargo runs each test whose path holds the filter. Pure."""
-    if outer.runner != "cargo" or inner.runner != "cargo" or outer.name == inner.name:
+    """Whether `outer` runs every test of `inner` and more. Two groups that run the same tests do not contain each other,
+    so neither is left out. Pure."""
+    return outer.name != inner.name and _runs_every_test_of(outer, inner) and not _runs_every_test_of(inner, outer)
+
+
+def _runs_every_test_of(outer: Group, inner: Group) -> bool:
+    """Whether the cargo command of `outer` names each crate and each feature of `inner`, is equal in the other words, and
+    has for each filter of `inner` one that matches it: a part of it, or with `--exact` the same name. Pure."""
+    if outer.runner != "cargo" or inner.runner != "cargo":
         return False
-    if len(outer.targets) != 1 or len(inner.targets) != 1:
+    if not _targets_are_filters(outer) or not _targets_are_filters(inner):
         return False
-    (outer_filter,), (inner_filter,) = outer.targets, inner.targets
-    if outer_filter not in inner_filter or outer_filter == inner_filter:
+    outer_crates, outer_features, outer_rest = _parts_of_a_cargo_command(outer)
+    inner_crates, inner_features, inner_rest = _parts_of_a_cargo_command(inner)
+    if outer_rest != inner_rest or not inner_crates <= outer_crates or not inner_features <= outer_features:
         return False
-    outer_words, inner_words = shlex.split(outer.command), shlex.split(inner.command)
-    if outer_words.count(outer_filter) != 1 or inner_words.count(inner_filter) != 1:
-        return False
-    outer_words[outer_words.index(outer_filter)] = inner_filter
-    return outer_words == inner_words
+    if "--exact" in outer_rest:
+        return set(inner.targets) <= set(outer.targets)
+    return all(any(wide in narrow for wide in outer.targets) for narrow in inner.targets)
+
+
+def _targets_are_filters(group: Group) -> bool:
+    """Whether the group has targets and each one is a word of its command. Pure."""
+    return bool(group.targets) and set(group.targets) <= set(shlex.split(group.command))
+
+
+def _parts_of_a_cargo_command(group: Group) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
+    """The crates, the features and the other words of the command of `group`, without its filters. Pure."""
+    crates: set[str] = set()
+    features: set[str] = set()
+    rest: list[str] = []
+    words = iter(shlex.split(group.command))
+    for word in words:
+        match word:
+            case "-p":
+                crates.add(next(words, ""))
+            case "--features":
+                features.update(next(words, "").split(","))
+            case "--skip":
+                rest.extend((word, next(words, "")))
+            case "--":
+                continue
+            case _ if word not in group.targets:
+                rest.append(word)
+    return frozenset(crates), frozenset(features), tuple(rest)
 
 
 def without_contained_groups(groups: tuple[Group, ...]) -> tuple[Group, ...]:

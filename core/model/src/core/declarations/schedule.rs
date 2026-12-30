@@ -29,7 +29,7 @@ pub enum ScheduleTargetSpec {
 /// Code-owned schedule declaration (`owner = 1`).
 ///
 /// Holds only the v9 inputs that a client declares. During registration
-/// ([`register_worker`](perennial_core::broker::registries::register_worker)), the core
+/// ([`register_worker`](perennial_core_store::broker::registries::register_worker)), the core
 /// resolves the retention class id, encodes `input` with the app codec, computes
 /// the canonical pattern text, `request_digest` and `config_hash`, and computes
 /// `next_fire_at` from the database clock (`perennial.perennial_now()`).

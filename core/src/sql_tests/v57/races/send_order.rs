@@ -15,12 +15,14 @@
 
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::task_support::{end_row, plain_item, sent, take_entry};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
-use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
-use crate::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The key of both sends.
 const KEY: &str = "one-order";
@@ -47,7 +49,7 @@ async fn holder_of_the_new_pair(fx: &TaskSendFixture, route: i32) -> Holder {
 async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end_of_the_keys_run_does_not_wait(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let mut first = plain_item(&fx, "keyed");
     first.once = Some(SendOnce::new(KEY, KEEP_SECONDS).expect("a key"));
     let (first_run, _unlimited) = sent(&fx, &first).await;
@@ -92,9 +94,10 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
         matches!(
             answer,
             Err(SendTaskError::KeyConflict {
-                existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::Ended(
-                    perennial_core_model::catalog::RunEndKind::Completed
-                ),
+                existing_end_kind:
+                    perennial_core_store::broker::enqueue_task::ReplayedRunEnd::Ended(
+                        perennial_core_model::catalog::RunEndKind::Completed
+                    ),
                 ..
             })
         ),

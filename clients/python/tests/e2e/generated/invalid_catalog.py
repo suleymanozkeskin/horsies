@@ -2,7 +2,7 @@
 
 The lists of refusals are READ FROM THE CODE, never typed here:
 
-- `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
+- `GraphValidationProblem` and its `code()` text: `core/store/src/workflow_engine/graph_runtime.rs`.
 - `CheckProblemCode` (all codes): the Python enum `perennial.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/model/src/check_words/origin.rs`.
 
@@ -22,7 +22,7 @@ from tests.e2e.generated.invalid import GRAPH_MUTATIONS, Passes, Refuses, StartQ
 from tests.e2e.generated.invalid_definitions import DEFINITION_MUTATIONS, AcceptedAgainstSpec
 
 REPOSITORY: Final = pathlib.Path(__file__).resolve().parents[5]
-GRAPH_RUNTIME: Final = REPOSITORY / 'core/src/workflow_engine/graph_runtime.rs'
+GRAPH_RUNTIME: Final = REPOSITORY / 'core/store/src/workflow_engine/graph_runtime.rs'
 CHECK_ORIGIN: Final = REPOSITORY / 'core/model/src/check_words/origin.rs'
 
 VARIANT_LINE: Final = re.compile(r'^    ([A-Z][A-Za-z]+)(?: \{|,)', re.MULTILINE)
