@@ -774,6 +774,58 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     );
 }
 
+/// The gauge is 1 for each task that the last pass found on test or alone, under its
+/// placement, and goes back to 0 when the task has another placement or shares a process. A
+/// pass that did not read the placements changes nothing.
+#[test]
+fn a_task_that_shares_no_process_is_a_gauge_that_goes_back_to_zero() {
+    use crate::worker::recovery::StepOutcome;
+    use perennial_core_store::broker::task_placements::{NotSharedPlacement, TaskNotShared};
+    let watched = declaring_telemetry();
+    let found = |placements: &[NotSharedPlacement]| ReaperPassReport {
+        tasks_not_shared: StepOutcome::Done(
+            placements
+                .iter()
+                .map(|&placement| TaskNotShared {
+                    task_name: "app.tasks.send_email".to_owned(),
+                    placement,
+                })
+                .collect(),
+        ),
+        ..ReaperPassReport::default()
+    };
+    let series = || {
+        let mut series = watched.series(MetricId::TasksNotShared);
+        series.sort_by(|(left, _), (right, _)| left.cmp(right));
+        series
+    };
+    let on_test = |value| {
+        (
+            texts(&["app.tasks.send_email", "on_test"]),
+            SampleValue::Gauge(value),
+        )
+    };
+    let alone = |value| {
+        (
+            texts(&["app.tasks.send_email", "runs_alone"]),
+            SampleValue::Gauge(value),
+        )
+    };
+
+    watched
+        .telemetry
+        .reaper_pass(&found(&[NotSharedPlacement::OnTest]));
+    assert_eq!(series(), [on_test(1.0)]);
+    watched
+        .telemetry
+        .reaper_pass(&found(&[NotSharedPlacement::RunsAlone]));
+    assert_eq!(series(), [on_test(0.0), alone(1.0)]);
+    watched.telemetry.reaper_pass(&ReaperPassReport::default());
+    assert_eq!(series(), [on_test(0.0), alone(1.0)]);
+    watched.telemetry.reaper_pass(&found(&[]));
+    assert_eq!(series(), [on_test(0.0), alone(0.0)]);
+}
+
 /// The gauge holds what the last whole pass of each deadline step left waiting: a pass that
 /// did not reach the steps changes nothing, and a pass that left no run sets 0.
 #[test]

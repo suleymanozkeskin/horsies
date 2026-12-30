@@ -600,6 +600,41 @@ async fn register_two(shared: &Shared, names: [&str; 2], suspected_tasks: Suspec
         .expect("a registration");
 }
 
+/// A registration with `KEEP_SHARED` forgets what the engine suspects and found. A task that
+/// an operator set alone stays alone, and a later incident suspects nobody.
+#[tokio::test]
+async fn a_registration_that_keeps_tasks_shared_forgets_all_but_the_placement_of_an_operator() {
+    let shared = Shared::new().await;
+    register_two(&shared, ["first", "second"], SuspectedTasks::TestAlone).await;
+    let set = shared.fx.mint_id_at_db_now().await;
+    let _alone = shared.command(OperatorPlacement::RunAlone, set).await;
+    shared
+        .execute(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 3, incident_streak = 6, runs_without_crash = 5, found_by = 1, \
+                 found_in_task_run_id = '00000000-0000-0000-0000-000000000007', \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = 'first'",
+        )
+        .await;
+    register_two(&shared, ["first", "second"], SuspectedTasks::KeepShared).await;
+    let found = read_task_placement(&shared.fx.core, LOG, "first").await;
+    assert_eq!(found.expect("a placement"), TaskPlacement::SharesProcess);
+    assert!(matches!(
+        shared.placement().await,
+        TaskPlacement::RunsAlone { .. }
+    ));
+
+    shared
+        .execute(
+            "SELECT perennial.perennial_suspect_tasks(array_agg(task_name_id)) \
+             FROM perennial.perennial_task_names WHERE name IN ('first', 'second')",
+        )
+        .await;
+    let later = read_task_placement(&shared.fx.core, LOG, "first").await;
+    assert_eq!(later.expect("a placement"), TaskPlacement::SharesProcess);
+}
+
 /// Each writer of the task names locks the rows in the order of their ids. So a writer that
 /// waits for the first row holds no later one, and two writers cannot wait for each other.
 #[tokio::test]
