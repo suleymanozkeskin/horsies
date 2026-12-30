@@ -152,7 +152,6 @@ use Keeping
 use KeptUntil
 use KeyTextKind
 use KeyTextRefusal
-use LeaseEndLog
 use MAX_RESULT_VALUE_BYTES
 use MAX_RUN_WORK
 use MatchKeyRule
