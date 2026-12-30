@@ -8,6 +8,8 @@ use std::pin::Pin;
 
 use crate::broker::error::BrokerError;
 use perennial_core_db::db::read_ahead::AheadRead;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_db::db::ReadOnlyProof;
 use perennial_core_db::db::{
     BoundStatement, CheckoutClass, CommitOfRun, CorePool, DiscardReason, Followed, FromSql,
     NotSentCause, ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue,
@@ -382,7 +384,7 @@ pub fn read_unnamed_on<'a>(
     Box::pin(async move {
         log.log_text(name, sql);
         #[cfg(any(test, feature = "test-support"))]
-        connection.set_read_only_proof("on").await;
+        connection.set_read_only_proof(ReadOnlyProof::On).await;
         let answer = connection
             .query_unnamed(
                 name,
@@ -394,7 +396,7 @@ pub fn read_unnamed_on<'a>(
             )
             .await;
         #[cfg(any(test, feature = "test-support"))]
-        connection.set_read_only_proof("off").await;
+        connection.set_read_only_proof(ReadOnlyProof::Off).await;
         answer.map(|answer| answer.rows)
     })
 }
@@ -447,7 +449,7 @@ pub fn read_leaf_on<'a>(
     Box::pin(async move {
         log.log_text(name, sql);
         #[cfg(any(test, feature = "test-support"))]
-        connection.set_read_only_proof("on").await;
+        connection.set_read_only_proof(ReadOnlyProof::On).await;
         let answer = connection
             .query_leaf(
                 name,
@@ -459,7 +461,7 @@ pub fn read_leaf_on<'a>(
             )
             .await;
         #[cfg(any(test, feature = "test-support"))]
-        connection.set_read_only_proof("off").await;
+        connection.set_read_only_proof(ReadOnlyProof::Off).await;
         answer.map(|answer| answer.rows)
     })
 }

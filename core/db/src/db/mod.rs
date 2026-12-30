@@ -125,7 +125,7 @@ pub use perennial_core_model::core::config::idle_close::IdleClose;
 #[cfg(any(test, feature = "test-support"))]
 pub use pool::sent_statements;
 #[cfg(any(test, feature = "test-support"))]
-pub use pool::PING_SQL;
+pub use pool::{ReadOnlyProof, PING_SQL};
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
 pub use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
