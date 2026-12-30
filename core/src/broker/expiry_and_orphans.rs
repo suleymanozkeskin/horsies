@@ -27,6 +27,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, WorkflowRunState};
 pub use crate::core::config::bounded::PassBatchSize;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::width::usize_of_u32;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
@@ -347,7 +348,7 @@ async fn end_passed_deadlines(
         report.add(batch);
         if !reads_on(
             scanned.task_run_ids.len(),
-            batch_size.get() as usize,
+            usize_of_u32(batch_size.get()),
             batch.not_ended_partition_missing,
         ) {
             return Ok(report);
