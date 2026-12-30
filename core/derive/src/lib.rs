@@ -1,13 +1,15 @@
 //! The derives that `perennial-core` uses for its own facts: the static data of
 //! its closed code enums (`CodeCatalog`), the schema of its manifest types
 //! (`ManifestSchema`), and the wire codec and schema of its event
-//! types (`EventSchema`). The task and workflow macros of the Rust client
+//! types (`EventSchema`); and the form of an async function whose body is compiled
+//! in one crate (`compiled_once`). The task and workflow macros of the Rust client
 //! are in `perennial-derive`.
 
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput};
+use syn::{parse_macro_input, DeriveInput, ImplItemFn};
 
 mod code_catalog;
+mod compiled_once;
 mod event_schema;
 mod manifest_schema;
 
@@ -103,6 +105,36 @@ pub fn derive_manifest_schema(item: TokenStream) -> TokenStream {
 pub fn derive_event_schema(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     match event_schema::derive_event_schema(input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// An async function whose body is compiled in the crate that has it, and in no crate that awaits it.
+///
+/// rustc compiles the body of an `async fn` again in each crate that awaits it, with the bodies of
+/// all that it awaits. This attribute gives the function the form that
+/// `perennial_core_model::compiled_once` describes: it allocates nothing, and each poll goes through a
+/// pointer. A caller awaits the function as before.
+///
+/// ```ignore
+/// #[compiled_once]
+/// pub async fn read_run(tx: &mut Transaction<'_>, run: Uuid) -> Result<Run, BrokerError> { .. }
+/// ```
+///
+/// Put it on a function that another crate awaits and whose body is large. It refuses a generic
+/// function, because the crate that calls such a function compiles it. The same holds for a method
+/// of a generic `impl` block, which the attribute cannot see.
+///
+/// The future is `Send`, and the function does not compile when it is not: a crate above takes that
+/// as stated and does not look into the body.
+///
+/// In an `impl` block with a lifetime, the attribute names it: `#[compiled_once('conn)]` in
+/// `impl<'conn> Transaction<'conn>`.
+#[proc_macro_attribute]
+pub fn compiled_once(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as ImplItemFn);
+    match compiled_once::compiled_once(attribute.into(), input) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }
