@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { openAddonFile, platformPackageName } from "../../perennial/src/native/addon-file.ts";
+import { openAddonFile, platformPackageFailure, platformPackageName } from "../../perennial/src/native/addon-file.ts";
 import {
   DEV_ADDON_PATH_VARIABLE,
   devAddonPath,
@@ -18,7 +18,7 @@ import {
 } from "../../perennial/src/native/dev-addon.ts";
 import { BUILD_TEXT } from "../../perennial/src/native/build_text.ts";
 import type { AddonLoad } from "../../perennial/src/native/load.ts";
-import { linuxLibc, loadedFrom, nativePlatform } from "../../perennial/src/native/load.ts";
+import { linuxLibc, loadedFrom, nativePlatform, withHostAdvice } from "../../perennial/src/native/load.ts";
 import { openPlatformPackage } from "../../perennial/src/native/platform-open/node.ts";
 
 const LOAD_MODULE_URL = pathToFileURL(new URL("../../perennial/src/native/load.ts", import.meta.url).pathname).href;
@@ -109,8 +109,33 @@ describe("the open of an addon file", () => {
   it("fails for a platform package that is not installed, with a cause that names the package", () => {
     const opened = openPlatformPackage("linux-arm64-musl");
 
-    assert.equal(opened.kind, "openFailed");
-    assert.match(opened.kind === "openFailed" ? opened.cause : "", /perennial-engine-linux-arm64-musl/);
+    assert.ok(opened.kind === "notInstalled", opened.kind);
+    assert.match(opened.cause, /perennial-engine-linux-arm64-musl/);
+  });
+
+  it("is notInstalled for a package that the runtime does not find or that a compiled program does not hold, and openFailed for every other error", () => {
+    const name = "perennial-engine-linux-x64-musl";
+    const notFound = Object.assign(new Error(`Cannot find module '${name}'`), { code: "MODULE_NOT_FOUND" });
+    const notOpened = Object.assign(new Error("initial-exec TLS resolves to dynamic definition"), { code: "ERR_DLOPEN_FAILED" });
+
+    assert.equal(platformPackageFailure(name, notFound).kind, "notInstalled");
+    assert.equal(platformPackageFailure(name, new Error(`Cannot require module ${name}`)).kind, "notInstalled");
+    assert.deepEqual(platformPackageFailure(name, notOpened), { kind: "openFailed", cause: notOpened.message });
+  });
+
+  it("names the glibc images for a musl package that is not installed, and gives every other cause as it is", () => {
+    const missing = { kind: "notInstalled", cause: "Cannot find module 'x'" } as const;
+    const broken = { kind: "openFailed", cause: "the file is cut" } as const;
+
+    for (const platform of ["linux-x64-musl", "linux-arm64-musl"] as const) {
+      const advised = withHostAdvice(platform, missing);
+
+      assert.ok(advised.kind === "openFailed");
+      assert.match(advised.cause, /musl \(for example Alpine Linux\).*node:26-trixie-slim or oven\/bun:debian\. Cannot find module 'x'$/u);
+      assert.deepEqual(withHostAdvice(platform, broken), broken);
+    }
+
+    assert.deepEqual(withHostAdvice("linux-x64-gnu", missing), { kind: "openFailed", cause: missing.cause });
   });
 });
 

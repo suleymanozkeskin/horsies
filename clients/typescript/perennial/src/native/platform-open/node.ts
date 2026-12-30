@@ -3,21 +3,22 @@
 
 import { createRequire } from "node:module";
 
-import { describeThrown, openAddonFile, platformPackageName } from "../addon-file.ts";
-import type { AddonOpen, NativePlatform } from "../addon-file.ts";
+import { openAddonFile, platformPackageFailure, platformPackageName } from "../addon-file.ts";
+import type { NativePlatform, PlatformPackageOpen } from "../addon-file.ts";
 
 /**
  * Resolve the main file of the platform package of `platform` against this module's location, and
- * open it with `process.dlopen`. A package that does not resolve, or a file that does not open, is
- * `openFailed` with its cause.
+ * open it with `process.dlopen`. A package that does not resolve is `notInstalled`, and a file that does not open is
+ * `openFailed`, each with its cause.
  */
-export function openPlatformPackage(platform: NativePlatform): AddonOpen {
+export function openPlatformPackage(platform: NativePlatform): PlatformPackageOpen {
+  const packageName = platformPackageName(platform);
   let path: string;
 
   try {
-    path = createRequire(import.meta.url).resolve(platformPackageName(platform));
+    path = createRequire(import.meta.url).resolve(packageName);
   } catch (cause) {
-    return { kind: "openFailed", cause: describeThrown(cause) };
+    return platformPackageFailure(packageName, cause);
   }
 
   return openAddonFile(path);
