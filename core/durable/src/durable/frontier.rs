@@ -19,6 +19,7 @@
 use crate::durable::context_database::{ContextDatabase, LeafRead, PoolUse, RunWrite};
 use crate::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 pub(super) use pending_end::PendingStepEnd;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::own_frame::in_own_frame;
 use perennial_core_store::workflow_engine::leaf_answer::{
     end_of_failed_unit, FailedUnit, LeafAnswer,
@@ -6227,6 +6228,7 @@ pub async fn run_hosted_wake_up(
 /// one rule of the engine (`settle_body_end`).
 ///
 /// Errors: [`StoppedEngine`], before the work that the code left ended.
+#[compiled_once]
 pub async fn drive_hosted_wake_up(
     pool: Arc<CorePool>,
     log: StatementLog,
