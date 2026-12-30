@@ -110,18 +110,6 @@ async def l55_retry_on_process_loss(attempt: perennial.AsyncAttempt, payload: di
 
 
 @perennial.task(
-    'l55_inline',
-    execution=perennial.Execution.SHARED,
-    timeout=timedelta(seconds=50),
-    retry=perennial.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=perennial.PROCESS_LOSS_CODES),
-)
-async def l55_inline(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
-    """The gated body of the inline step. Its timeout is below the wake-up time limit of the worker (60 s)."""
-    _ = attempt
-    return await _l55_body(payload)
-
-
-@perennial.task(
     'l55_retry_on_lost_end',
     execution=perennial.Execution.SHARED,
     timeout=timedelta(minutes=10),
@@ -336,12 +324,12 @@ def fault_l55_one_step(g: perennial.GraphBuilder, value: L55StepInput) -> perenn
     version=1,
     execution=perennial.Execution.SHARED,
     deadline=None,
-    other_targets=(l55_inline,),
+    other_targets=(l55_retry_on_process_loss,),
 )
 async def fault_l55_inline_step(ctx: perennial.AsyncWorkflowContext, value: L55StepInput) -> perennial.WorkflowResult[str]:
     """Run one inline step, and return its label, or the code of its failure."""
     payload = {'run_id': value.run_id, 'label': value.label, 'gate': value.gate}
-    match await ctx.run_inline_step(l55_inline, payload):
+    match await ctx.run_inline_step(l55_retry_on_process_loss, payload):
         case perennial.Completed(value=label):
             return perennial.Ok(label)
         case perennial.NotCompleted(perennial.BuiltInFailure(code=code)):
@@ -386,7 +374,7 @@ def build_definitions() -> perennial.Definitions:
     base = tier1_instance.definitions
     return perennial.Definitions(
         tasks=(  # pyright: ignore[reportPrivateUsage]
-            *base._tasks, l46_marker, l55_retry_on_process_loss, l55_inline, l55_retry_on_lost_end, l55_capped, l8_retryable_echo, l8_hold_echo,
+            *base._tasks, l46_marker, l55_retry_on_process_loss, l55_retry_on_lost_end, l55_capped, l8_retryable_echo, l8_hold_echo,
         ),
         workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond, fault_waits_for_release, fault_l55_one_step, fault_l55_inline_step),  # pyright: ignore[reportPrivateUsage]
         schedules=perennial.ScheduleSet('fault-l19', build_l19_schedules()),
