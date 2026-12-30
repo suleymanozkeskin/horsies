@@ -75,7 +75,6 @@ class TheMap(unittest.TestCase):
             'core/contract/contract.snapshot': 'the contract snapshot',
             'core/webui-dist/index.html': 'the build of the web UI',
             'core/tests/fixtures/wire_answers/outcomes.jsonl': 'the outcomes of the wire answers',
-            'website/src/content/docs/tasks/errors.md': 'the errors page of the Python client',
         }.items():
             with self.subTest(path):
                 self.assertIn(part, self.started_by(path))
@@ -144,6 +143,21 @@ class ARun(unittest.TestCase):
         self.assertTrue(self.answer().startswith('skip '))
         self.assertEqual((self.tree / 'core/codes.rs').stat().st_mtime_ns, self.time, 'cargo compares the time of the file')
 
+    def test_a_file_that_a_part_changed_keeps_its_new_time(self) -> None:
+        (self.tree / 'core/codes.rs').write_text('2')
+        os.utime(self.tree / 'core/codes.rs', ns=(self.time + 5, self.time + 5))
+        self.call('ran', str(self.state))
+        self.assertEqual((self.tree / 'core/codes.rs').stat().st_mtime_ns, self.time + 5)
+        self.call('end', str(self.state))
+
+    def test_the_end_refuses_an_unchanged_file_with_a_new_time(self) -> None:
+        os.utime(self.tree / 'core/codes.rs', ns=(self.time + 5, self.time + 5))
+        done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'end', str(self.state)], cwd=self.tree, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('core/codes.rs', done.stderr)
+        self.call('ran', str(self.state))
+        self.call('end', str(self.state))
+
     def test_a_file_that_a_part_removed_or_made_starts_a_later_part(self) -> None:
         (self.tree / 'core/codes.rs').unlink()
         self.call('ran', str(self.state))
@@ -153,6 +167,36 @@ class ARun(unittest.TestCase):
         done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'asks', str(self.state), 'no such part'], cwd=self.tree, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertIn("'no such part' has no row", done.stderr)
+
+
+class ThePageOfTheErrors(unittest.TestCase):
+    """website/scripts/errors_reference_alone.py: the stand-in for the native module is closed after the import of the client."""
+
+    PROGRAM = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('alone', sys.argv[1])
+alone = importlib.util.module_from_spec(spec); spec.loader.exec_module(alone)
+native = alone.NativeModule('perennial._core')
+known = native.Known
+alone.StandIn.closed = True
+exec(sys.argv[2])
+"""
+
+    def test_a_page_that_reads_the_native_module_stops_and_names_what_it_read(self) -> None:
+        program = ROOT / 'website/scripts/errors_reference_alone.py'
+        for reads, named in (
+            ('native.check_definitions', 'read check_definitions of'),
+            ('known.CODE', 'read Known.CODE of'),
+            ('known()', 'read Known() of'),
+            ('str(known)', 'the text of Known'),
+            ('f"{known}"', 'the text of Known'),
+            ('list(known)', 'the text of Known'),
+        ):
+            with self.subTest(reads):
+                done = subprocess.run([sys.executable, '-c', self.PROGRAM, str(program), reads], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn('StandInRead', done.stderr)
+                self.assertIn(named, done.stderr)
 
 
 class TheScript(unittest.TestCase):

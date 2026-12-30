@@ -35,6 +35,8 @@ parts = [
     "the texts of the Python client",
     "the inventory of the numeric constants",
     "the build texts of the clients",
+    "the blocking workflows of the generated tests",
+    "the errors page of the Python client",
     "the errors page of the TypeScript client",
     "the page changelog",
     "the page metric-reference",
@@ -52,6 +54,4 @@ parts = [
 "the snapshot of the metric catalog" = ["@core"]
 "the contract snapshot" = ["@core", "tools/contract-check/**"]
 "the build of the web UI" = ["webui/**", "core/webui-dist/**"]
-"the outcomes of the wire answers" = ["@core", "clients/python/**", "spec/model/**"]
-"the blocking workflows of the generated tests" = ["clients/python/tests/e2e/generated/**"]
-"the errors page of the Python client" = ["clients/python/perennial/**", "spec/model/**", "website/scripts/errors_reference.py", "website/src/content/docs/tasks/errors.md"]
+"the outcomes of the wire answers" = ["@core", "clients/python/bridge/**", "clients/python/perennial/**/*.py", "clients/python/tests/*.py", "clients/python/pyproject.toml", "clients/python/uv.lock", "spec/model/**"]

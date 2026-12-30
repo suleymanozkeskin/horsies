@@ -5,13 +5,15 @@ The script calls it, in this order, with a folder of its own for the state:
     generated_files_map.py begin <state> [<file with one changed path in each line>]
     generated_files_map.py asks <state> <part>     prints `run <cause>` or `skip <cause>`
     generated_files_map.py ran <state>             after a part: the files that it changed count for the next ones
+    generated_files_map.py end <state>             after the last part: each file that no part changed has its old time
 
 After a part, a file that it wrote with the content that was there gets its old time back. Cargo compares times: else it
 compiles the core again for each such file that a crate includes.
 
 It reads the repository in the working folder. It writes into `<state>`, and changes no content of the repository. Needs no
 git and no package.
-Exit status: 0, or 1 with the cause for a part with no row, a row with a wrong form, or a wrong call.
+Exit status: 0, or 1 with the cause for a part with no row, a row with a wrong form, a wrong call, or a file that has a new
+time and its old content at the end.
 """
 
 from __future__ import annotations
@@ -119,6 +121,7 @@ def digest(path: str) -> str:
 def begin(state: Path, changed: list[str]) -> None:
     known = {path: [*facts, digest(path)] for path, facts in files().items()}
     (state / 'state.json').write_text(json.dumps({'changed': changed, 'files': known}))
+    (state / 'times.json').write_text(json.dumps({path: facts[0] for path, facts in known.items()}))
 
 
 def ran(state: Path) -> None:
@@ -141,6 +144,15 @@ def ran(state: Path) -> None:
     (state / 'state.json').write_text(json.dumps(facts))
 
 
+def end(state: Path) -> None:
+    """Raises MapError when a file that no part changed has another time than at the begin."""
+    changed = set(json.loads((state / 'state.json').read_text())['changed'])
+    times: dict[str, int] = json.loads((state / 'times.json').read_text())
+    moved = [path for path, (time, _size) in files().items() if path not in changed and times.get(path) != time]
+    if moved:
+        raise MapError(f'{len(moved)} files have a new time and their old content, so cargo compiles for them: {" ".join(sorted(moved)[:5])}')
+
+
 def asks(state: Path, part: str) -> str:
     rows = rows_of(MAP.read_text())
     if part not in rows:
@@ -159,6 +171,8 @@ def main(arguments: list[str]) -> int:
                 print(asks(Path(state), part))
             case ['ran', state]:
                 ran(Path(state))
+            case ['end', state]:
+                end(Path(state))
             case _:
                 print(__doc__, file=sys.stderr)
                 return 1

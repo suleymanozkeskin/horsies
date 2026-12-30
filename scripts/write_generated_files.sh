@@ -152,7 +152,7 @@ part --after web_packages "the build of the web UI" in_folder webui bun run buil
 # The build texts are digests of the clients. The native module holds one, so it is built after them.
 part "the build texts of the clients" python3 -I scripts/gen_build_text.py
 # The Python package of this checkout, with a native module on the compiled core from above. The module has the test features of
-# the core: it only serves the programs below, and nobody tests or ships it.
+# the core: it only serves the program below, and nobody tests or ships it.
 prepare_python_package() {
   prepared core
   timed "(the packages of the Python client)" in_folder clients/python uv sync --frozen --no-install-project
@@ -162,13 +162,14 @@ prepare_python_package() {
 }
 in_the_python_client() { (cd clients/python && PYTHONPATH="$PWD" "$PYTHON" "$@"); }
 part --after python_package "the outcomes of the wire answers" in_the_python_client -m tests.wire_answer_outcomes
-part --after python_package "the blocking workflows of the generated tests" in_the_python_client -m tests.e2e.generated.make_blocking
+part "the blocking workflows of the generated tests" python3 -I clients/python/tests/e2e/generated/make_blocking.py
 
-part --after python_package "the errors page of the Python client" in_the_python_client "$PWD/website/scripts/errors_reference.py" --write
+part "the errors page of the Python client" uv run -q --no-project --python 3.13 --with pydantic python website/scripts/errors_reference_alone.py --write
 part "the errors page of the TypeScript client" python3 -I website/scripts/errors_reference_typescript.py --write
 for page in changelog metric-reference outbox-ddl; do
   part "the page $page" in_folder website bun "scripts/$page.mjs"
 done
 # The page index reads the title and the summary of every page, the generated pages above too.
 part "the page index llms.txt" in_folder website bun scripts/llms-txt.mjs
+[ "$list" = yes ] || python3 -I scripts/generated_files_map.py end "$state"
 [ "$list" = yes ] || echo "every program ran${changed:+ that the change needs}"
