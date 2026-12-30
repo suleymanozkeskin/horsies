@@ -171,7 +171,7 @@ BEGIN
 END $$;
 
 -- Every rule of the schema with the name of its constraint and its text: a CHECK of a table, and a rule that lives
--- in the row rule function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
+-- in the refusing function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
 -- case that reads the text of a rule finds it in each form of the schema.
 CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) LANGUAGE sql STABLE AS $$
     SELECT c.conname::text, pg_get_constraintdef(c.oid)
@@ -183,7 +183,7 @@ CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) 
     CROSS JOIN LATERAL regexp_matches(p.prosrc,
         'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
         'g') m
-    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_row_rules$'
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_refuse_row$'
 $$;
 
 -- A workflow run with the given state columns; every other column fixed (a durable function, class 3).
