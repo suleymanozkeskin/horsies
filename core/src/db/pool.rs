@@ -102,8 +102,8 @@ use super::statement::{
     query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_together, query_rows_unnamed,
     query_rows_with_follower, run_command, AttemptError, BoundStatement, CommitOfRun,
     CountedFirstRows, CountedRows, FirstAnswer, FollowerAttempt, LargestRow, LeafRun,
-    ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, TogetherRead, CANCEL_GRACE,
-    CANCEL_REQUEST_BOUND,
+    ParameterBytes, ParameterType, SchemaChangeText, SqlScript, Stage, StatementProtocol,
+    TogetherRead, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
@@ -2565,11 +2565,10 @@ impl PooledConnection {
     /// Errors: the three outcomes of a statement.
     pub(crate) async fn run_schema_change_in_transaction(
         &mut self,
-        change: &SqlScript,
+        change: &SchemaChangeText,
         _lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
-        let sql = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{}", change.sql());
-        self.run_unbounded(change.name(), &sql).await
+        self.run_unbounded(change.name(), change.sql()).await
     }
 
     /// Runs `sql` with no deadline. A drop of the run before its reply sends

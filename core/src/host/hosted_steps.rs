@@ -41,7 +41,7 @@ use crate::host::running_body::run_work::{
     RunCancelSignal, RunHandleRefused,
 };
 use crate::host::step_statements::{
-    run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
+    outcome_of_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallOrigin;
@@ -830,11 +830,11 @@ impl<'a, 'tx> StepConnection<'a, 'tx> {
                 output = &mut host_body => return output,
                 request = self.requests.recv() => match request {
                     Some(StepRequest::Statement { statement, reply }) => {
-                        let outcome = run_step_statement(&mut self.tx, &statement).await;
+                        let outcome = outcome_of_step_statement(&mut self.tx, &statement).await;
                         drop(reply.send(outcome));
                     }
                     Some(StepRequest::CallerWire { call, family, reply }) => {
-                        let wire_reply = self.tx.run_caller_wire(call, family).await;
+                        let wire_reply = self.tx.reply_of_caller_call(call, family).await;
                         drop(reply.send(StepCallerOutcome::Reply(wire_reply)));
                     }
                     None => return host_body.await,

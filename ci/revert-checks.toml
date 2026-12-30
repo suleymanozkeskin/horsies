@@ -674,7 +674,7 @@ timeout_minutes = 45
 id = "row-rules-file-is-in-the-install"
 file = "core/src/broker/migrations.rs"
 find = '''
-    "0002_row_rules.sql",
+    ROW_RULES_FILE,
 '''
 replace = '''
 '''

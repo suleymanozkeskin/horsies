@@ -127,7 +127,14 @@ core/src/broker/history_reads/step_values.rs	OUTCOME_KIND_FAILED	i16	2	no
 core/src/broker/history_reads/step_values.rs	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
+core/src/broker/migrations.rs	CATALOG_ROW_LIMIT	i64	64	yes
+core/src/broker/migrations.rs	CHECKSUM_BYTES	usize	48	yes
+core/src/broker/migrations.rs	INSTALL_LOCK_POLL	Duration	Duration::from_millis(25)	yes
+core/src/broker/migrations.rs	INSTALL_LOCK_WAIT	Duration	Duration::from_secs(300)	yes
+core/src/broker/migrations.rs	INSTALL_MAX_ATTEMPTS	u32	5	yes
 core/src/broker/migrations.rs	LIVE_WORKERS_NAMED_MAXIMUM	i64	32	no
+core/src/broker/migrations.rs	LOCK_WAIT_FLOOR	Duration	Duration::from_millis(1)	yes
+core/src/broker/migrations.rs	LOCK_WAIT_SERVER_MAXIMUM	Duration	Duration::from_millis(i32::MAX as u64)	yes
 core/src/broker/migrations.rs	MINIMUM_SERVER_VERSION_NUM	i32	160_000	no
 core/src/broker/ops/check_live/samples.rs	OWNERS_PER_LINE	usize	20	no
 core/src/broker/ops/check_live/samples.rs	SCAN_PAGE_ROWS	NonZeroU32	match NonZeroU32::new(50_000) {	no
