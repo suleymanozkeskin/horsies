@@ -129,8 +129,7 @@ pub(crate) struct LaterMigration {
 pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[LaterMigration {
     version: 2,
     // A build of version 1 reads neither the seat end `NOT_HELD_BY_WORKER` nor the
-    // error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, and it counts a step with a live
-    // inline attempt in the stored open steps of its run (`run_counters`).
+    // error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
     min_compatible_version: 2,
     description: "work that its worker does not hold",
     sql: include_str!("../../migrations/0002_not_held_by_worker.sql"),

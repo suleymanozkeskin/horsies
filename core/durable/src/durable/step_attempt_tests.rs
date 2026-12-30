@@ -660,7 +660,7 @@ async fn a_run_cancelled_during_an_inline_body_that_fails_ends() {
 
 /// Gives `work.inline` a stored policy that retries an attempt that a wake-up
 /// left at a database failure, and gives that policy.
-pub(super) async fn retry_attempts_left_by_a_database_failure(fx: &DurableFixture) -> StepRetry {
+async fn retry_attempts_left_by_a_database_failure(fx: &DurableFixture) -> StepRetry {
     let left = LEFT_BY_A_DATABASE_FAILURE.as_str();
     let options = String::from_utf8(flaky_retry_options(1, 60))
         .expect("the options are text")

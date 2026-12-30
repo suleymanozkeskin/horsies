@@ -367,17 +367,6 @@ impl DurableFixture {
         let (db, ids) = PREPARED_DURABLE_DATABASE
             .copy(set_up_durable_database)
             .await;
-        Self::of(db, ids).await
-    }
-
-    /// The fixture on `db`, which has a schema and no definition yet.
-    pub(super) async fn on(db: TestDatabase) -> Self {
-        let ids = set_up_durable_database(db.url().to_owned()).await;
-        Self::of(db, ids).await
-    }
-
-    /// The fixture on `db`, which has the definitions of [`durable_registration`].
-    async fn of(db: TestDatabase, ids: RegisteredIds) -> Self {
         db.client()
             .batch_execute(WORKERS_START_NOW_SQL)
             .await

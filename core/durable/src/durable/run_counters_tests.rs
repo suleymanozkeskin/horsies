@@ -23,14 +23,14 @@ use crate::durable_test_support::step_attempts::{flaky_inline_failure, long_wake
 use perennial_core_store::broker::run_counters::counters_now_join;
 
 /// The open steps of a run and the rank of its next ended step.
-pub(super) type Counters = (i32, i32);
+type Counters = (i32, i32);
 
 /// The counters of `run` as its row stores them and as a reader computes them.
 ///
 /// # Panics
 ///
 /// When the computed counters are not those of a count over all steps of the run.
-pub(super) async fn stored_and_now(client: &Client, run: Uuid) -> (Counters, Counters) {
+async fn stored_and_now(client: &Client, run: Uuid) -> (Counters, Counters) {
     let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
     let row = client
         .query_one(
