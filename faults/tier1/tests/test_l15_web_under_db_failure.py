@@ -88,11 +88,13 @@ from faults.tier1.tests.conftest import (
     _ensure_postgres_unpaused,
 )
 
-# Product constants mirrored from core/db/src/db/statement.rs and core/src/monitoring/fleet/
-# (pinned against core/src/ in unit tests).
+# core/db/src/db/statement.rs CANCEL_REQUEST_BOUND and CANCEL_GRACE, pinned in the unit tests.
 CANCEL_REQUEST_BOUND_S: Final = 5.0
 CANCEL_GRACE_S: Final = 5.0
+# No source: a read of core/src/cluster_gauges/fleet.rs has the time of one unit of caller work now, CALLER_WORK_BOUND of
+# core/store/src/broker/pools.rs.
 FLEET_QUERY_TIMEOUT_S: Final = 2.0
+# core/src/cluster_gauges/fleet.rs FLEET_READ_INTERVAL, pinned in the unit tests.
 FLEET_COLLECT_INTERVAL_S: Final = 15.0
 FLEET_QUERY_COUNT: Final = len(FLEET_QUERY_NAMES)
 

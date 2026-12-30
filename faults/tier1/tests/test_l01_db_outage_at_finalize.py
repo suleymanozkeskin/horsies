@@ -144,7 +144,7 @@ from faults.tier1.tests.conftest import (
 # prove the prior defect is fixed, while <= OLD_RETRY_SPAN_S (2s) are controls.
 OLD_RETRY_SPAN_S: Final = 3.5
 # Core child finalizing marker bounds imported from faults/tier1/app/config.py
-# (pinned against core/store/src/broker/child_writes.rs in test_rubric_and_invariants.py).
+# (FINALIZING_MARKER_BOUND of core/db/src/db/deadline.rs, pinned in test_rubric_and_invariants.py).
 # Under silent blackhole / frozen server, the child waits inside mark_finalizing for up to
 # FINALIZING_MARKER_END_S before handing the result frame to the parent; adding
 # POST_MARKER_OUTAGE_S (10s) guarantees the parent holds and retries the end past OLD_RETRY_SPAN_S.
@@ -376,9 +376,9 @@ L1_MODES_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
 
 
 def _db_flush_upper_bound_s(env: FaultEnv, *, fault_mode: L1FaultMode) -> float:
-    """Derive max acceptable post-restore DB flush latency from core/profile constants.
+    """Derive max acceptable post-restore DB flush latency from the constants of the core and of the profile.
 
-    Core ``END_SEND_LONGEST_WAIT`` equals ``LIVENESS_PROBE_INTERVAL`` (5s); add one
+    ``END_RESEND_LONGEST_WAIT`` of the core is 5 s, as ``LIVENESS_PROBE_INTERVAL_MS`` here; add one
     single-host ``connect_timeout`` plus ``DB_FLUSH_MARGIN_S`` for TCP retransmit/SQL.
     Under silent blackhole or paused server, an end-write statement already in flight at
     restore can hold until ``runner_heartbeat_s`` + ``CANCELLED_WRITE_END_S`` before retry.
