@@ -1,0 +1,189 @@
+name: Worker On musl
+
+# Real workers of the TypeScript and the Python client on Alpine Linux: the live suites that run on glibc in tests-full.yml, with
+# the musl builds of the addon and of the wheel. The suites start workers with child processes, kill children and workers, and
+# read that the work is recovered. It is the proof that a musl package may be published.
+#
+# typescript-packages.yml calls it, when a person starts that workflow with the input worker_on_musl. The addons are the release
+# builds of the same run.
+on:
+  workflow_call:
+    inputs:
+      build_matrix:
+        description: The output build_matrix of the job platforms of typescript-packages.yml
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  # The versions of release.yml, typescript-packages.yml and tests-full.yml; test_musl_rows.py compares them.
+  BUILD_MATURIN_VERSION: v1.16.0
+  TYPESCRIPT_BUN_VERSION: "1.4.4"
+  UV_VERSION: "0.11.14"
+  PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+
+jobs:
+  rows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.rows.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the musl rows of the platform list
+        id: rows
+        shell: bash
+        env:
+          BUILD_MATRIX: ${{ inputs.build_matrix }}
+        run: python3 -I .github/scripts/musl_rows.py "$BUILD_MATRIX" | tee -a "$GITHUB_OUTPUT"
+
+  typescript:
+    name: typescript (${{ matrix.name }})
+    needs: rows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      # Each CPU reports its result, also when the other one fails.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.rows.outputs.matrix) }}
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      # JavaScript packages only: the suite loads the native addon from the file below.
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the musl addon of this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: typescript-addon-${{ matrix.platform }}
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the live suite in Alpine
+        env:
+          NODE_IMAGE: ${{ matrix.node_image }}
+          BUN_IMAGE: ${{ matrix.bun_image }}
+          ADDON: clients/typescript/bridge/perennial.${{ matrix.platform }}.node
+        run: .github/scripts/worker-on-musl.sh typescript
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-on-musl-typescript-logs-${{ matrix.name }}
+          path: target/scenario-logs
+          retention-days: 7
+
+  # The wheel of the row, built as release.yml builds the published ones.
+  wheel:
+    name: wheel (${{ matrix.name }})
+    needs: rows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.rows.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: build
+          target: ${{ matrix.rust_target }}
+          manylinux: ${{ matrix.wheel_policy }}
+          args: --release --locked --out ${{ github.workspace }}/dist
+          working-directory: clients/python
+          maturin-version: ${{ env.BUILD_MATURIN_VERSION }}
+          rust-toolchain: ${{ matrix.rust_toolchain }}
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-on-musl-wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  python:
+    name: python (${{ matrix.name }})
+    needs: [rows, wheel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.rows.outputs.matrix) }}
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the musl wheel of this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: worker-on-musl-wheel-${{ matrix.name }}
+          path: dist
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the end-to-end suite in Alpine
+        env:
+          IMPORT_IMAGE: ${{ matrix.python_image }}
+        run: .github/scripts/worker-on-musl.sh python
