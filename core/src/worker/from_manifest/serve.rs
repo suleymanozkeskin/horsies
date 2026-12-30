@@ -249,14 +249,15 @@ pub(super) async fn serve_until_stopped(
             OwnStopPolicy::LeaveToTheReaper
         }
     };
-    let stopped = stop_serving(
+    // On the heap: a worker stops once, and its stop is a large future.
+    let stopped = Box::pin(stop_serving(
         booted,
         settle_tasks,
         services,
         &wake_ups,
         ahead.as_ref(),
         own_stop,
-    )
+    ))
     .await;
     // A settle task can panic while the worker stops.
     let death = deaths.first();
@@ -2233,14 +2234,14 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         held_command_relay: HeldCommandRelayEnd::NotRun,
         linger_wakes: LingerWakeEnd::NotRun,
     };
-    stop_serving(
+    Box::pin(stop_serving(
         booted,
         SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
         services,
         &WakeUpService::NotServed,
         &ClaimedAhead::default(),
         OwnStopPolicy::WriteWhenHoldingNothing,
-    )
+    ))
     .await
 }
 
