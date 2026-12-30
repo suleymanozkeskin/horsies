@@ -120,13 +120,21 @@ static LOCK_DEADLINE_CANDIDATES: TypedStatement = TypedStatement::new(
 
 static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
     "expiry_scan_expired_wake_up_deadlines",
-    "SELECT workflow_run_id, retention_class_id \
+    "SELECT workflow_run_id, retention_class_id, deadline \
      FROM perennial.perennial_wake_up_queue \
      WHERE deadline IS NOT NULL \
        AND deadline <= perennial.perennial_now() \
+       AND (deadline, workflow_run_id) > ( \
+             coalesce($2, '-infinity'::timestamptz), \
+             coalesce($3, '00000000-0000-0000-0000-000000000000'::uuid) \
+       ) \
      ORDER BY deadline, workflow_run_id \
      LIMIT $1",
-    &[ParameterType::Int4],
+    &[
+        ParameterType::Int4,
+        ParameterType::Timestamptz,
+        ParameterType::Uuid,
+    ],
 );
 
 static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
@@ -148,8 +156,11 @@ pub struct WakeUpDeadlinePassReport {
     pub expired_waiting_for_limit_place: usize,
     /// State-6 limit-waiting workflow runs ended cancelled by end window (`state = 9`, cause `22`).
     pub cancelled_by_end_window_waiting_for_limit_place: usize,
-    /// Scanned candidates that were promoted, ended, or had missing leaves before locking.
+    /// Scanned candidates that were promoted or ended before locking.
     pub skipped: usize,
+    /// Runs that did not end, because the partition of their run row is missing. They
+    /// wait, and a pass ends them after the partition is there.
+    pub not_ended_partition_missing: usize,
     /// Runs whose timer passed while their due wake-up waited on a paused queue.
     pub paused_queue: PausedQueueTimerReport,
 }
@@ -514,78 +525,156 @@ pub async fn run_wake_up_deadline_pass(
     Ok(report)
 }
 
+/// Ends the runs that wait for a limit place and whose timer passed, the earliest deadlines
+/// first. A run that cannot be settled holds back no other run: after a full batch with such
+/// a run, the pass reads the next batch behind it.
 async fn run_limit_waiter_deadline_pass(
     pool: &CorePool,
     log: StatementLog,
     batch_size: i32,
 ) -> Result<WakeUpDeadlinePassReport, BrokerError> {
-    if batch_size <= 0 {
+    let Ok(batch_rows @ 1..) = usize::try_from(batch_size) else {
         return Ok(WakeUpDeadlinePassReport::default());
-    }
+    };
+    let mut conn = checkout_reserved(
+        pool,
+        &SCAN_EXPIRED_WAKE_UP_DEADLINES,
+        pool.caller_work_deadline(),
+    )
+    .await?;
+    let mut pass = WaiterPass::default();
+    let mut start = ScanStart::Oldest;
+    let ended = loop {
+        let deadline = pool.caller_work_deadline();
+        let scanned = match scan_expired_waiters(&mut conn, log, start, batch_size, deadline).await
+        {
+            Ok(scanned) => scanned,
+            Err(failure) => break Err(failure),
+        };
+        match pass.settle(&mut conn, log, &scanned, deadline).await {
+            Ok(staying) if reads_on(scanned.runs.len(), batch_rows, staying) => {
+                start = scanned.behind;
+            }
+            Ok(_) => break Ok(()),
+            Err(failure) => break Err(failure),
+        }
+    };
+    pass.missing.log(WAITER_PASS);
+    ended?;
+    pass.failed.finish(pass.report)
+}
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_WAKE_UP_DEADLINES, deadline).await?;
-    let scan_stmt = SCAN_EXPIRED_WAKE_UP_DEADLINES
+/// The name of the deadline pass of waiting workflow runs in the log.
+const WAITER_PASS: &str = "deadline pass of waiting runs";
+
+/// The rows of one scan of [`SCAN_EXPIRED_WAKE_UP_DEADLINES`].
+struct ScannedWaiters {
+    runs: Vec<WorkflowRunLocation>,
+    /// Behind the last row; the start of the scan when it gave no row.
+    behind: ScanStart,
+}
+
+/// Reads at most `batch_size` waiting runs whose timer passed, from `start` on.
+async fn scan_expired_waiters(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    start: ScanStart,
+    batch_size: i32,
+    deadline: WorkDeadline,
+) -> Result<ScannedWaiters, BrokerError> {
+    let (at, run) = start.bound();
+    let scan = SCAN_EXPIRED_WAKE_UP_DEADLINES
         .bind()
         .value(&batch_size)
+        .value(&at)
+        .value(&run)
         .finish();
-    let scanned = query_on(&mut conn, log, &scan_stmt, deadline).await?;
-    if scanned.is_empty() {
-        return Ok(WakeUpDeadlinePassReport::default());
+    let rows = query_on(conn, log, &scan, deadline).await?;
+    let mut scanned = ScannedWaiters {
+        runs: Vec::with_capacity(rows.len()),
+        behind: start,
+    };
+    for row in &rows {
+        let run: Uuid = column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "workflow_run_id")?;
+        let at: DateTime<Utc> = column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "deadline")?;
+        scanned.runs.push(WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "retention_class_id")?,
+        });
+        scanned.behind = ScanStart::Behind { at, run };
     }
+    Ok(scanned)
+}
 
-    let mut candidates = Vec::with_capacity(scanned.len());
-    for row in &scanned {
-        let workflow_run_id: Uuid =
-            column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "workflow_run_id")?;
-        let retention_class_id: i16 =
-            column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "retention_class_id")?;
-        candidates.push((workflow_run_id, retention_class_id));
-    }
+/// What the batches of one deadline pass of waiting runs did.
+#[derive(Debug, Default)]
+struct WaiterPass {
+    report: WakeUpDeadlinePassReport,
+    failed: FailedRows,
+    missing: MissingPartitions,
+}
 
-    let mut report = WakeUpDeadlinePassReport::default();
-    let mut failed = FailedRows::default();
-    for (workflow_run_id, retention_class_id) in candidates {
-        let location = WorkflowRunLocation {
-            workflow_run_id,
-            retention_class_id,
-        };
-        let mut tx = conn
-            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
-            .await?;
-        match settle_expired_waiter_in(&mut tx, log, location, deadline).await {
-            Ok(WaiterSettlement::NothingToEnd) => {
-                roll_back(tx, deadline).await?;
-                report.skipped += 1;
-            }
-            Ok(WaiterSettlement::EndedBefore) => {
-                tx.commit(deadline).await?;
-                report.skipped += 1;
-            }
-            Ok(WaiterSettlement::CancelledByEndWindow) => {
-                tx.commit(deadline).await?;
-                report.cancelled_by_end_window_waiting_for_limit_place += 1;
-            }
-            Ok(WaiterSettlement::Expired) => {
-                tx.commit(deadline).await?;
-                report.expired_waiting_for_limit_place += 1;
-            }
-            Err(failure) => {
-                // The failure is the answer; a refused rollback discards the connection.
-                let _rolled_back = roll_back(tx, deadline).await;
-                failed.record("deadline pass of waiting runs", workflow_run_id, failure)?;
+impl WaiterPass {
+    /// Settles each run of `scanned` in a transaction of its own. Gives how many of them
+    /// stay as they are: their partition is missing, or their end failed.
+    ///
+    /// Errors: a failure that ends the pass ([`FailedRows::record`]).
+    async fn settle(
+        &mut self,
+        conn: &mut PooledConnection,
+        log: StatementLog,
+        scanned: &ScannedWaiters,
+        deadline: WorkDeadline,
+    ) -> Result<usize, BrokerError> {
+        let mut staying = 0;
+        for &location in &scanned.runs {
+            let run = location.workflow_run_id;
+            let mut tx = conn
+                .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+                .await?;
+            match settle_expired_waiter_in(&mut tx, log, location, deadline).await {
+                Ok(WaiterSettlement::NothingToEnd) => {
+                    roll_back(tx, deadline).await?;
+                    self.report.skipped += 1;
+                }
+                Ok(WaiterSettlement::PartitionMissing { leaf_name }) => {
+                    roll_back(tx, deadline).await?;
+                    self.report.not_ended_partition_missing += 1;
+                    self.missing
+                        .count(leaf_name, run, PartitionOutlook::NotRead);
+                    staying += 1;
+                }
+                Ok(WaiterSettlement::EndedBefore) => {
+                    tx.commit(deadline).await?;
+                    self.report.skipped += 1;
+                }
+                Ok(WaiterSettlement::CancelledByEndWindow) => {
+                    tx.commit(deadline).await?;
+                    self.report.cancelled_by_end_window_waiting_for_limit_place += 1;
+                }
+                Ok(WaiterSettlement::Expired) => {
+                    tx.commit(deadline).await?;
+                    self.report.expired_waiting_for_limit_place += 1;
+                }
+                Err(failure) => {
+                    // The failure is the answer; a refused rollback discards the connection.
+                    let _rolled_back = roll_back(tx, deadline).await;
+                    self.failed.record(WAITER_PASS, run, failure)?;
+                    staying += 1;
+                }
             }
         }
+        Ok(staying)
     }
-    failed.finish(report)
 }
 
 /// What the settle of one expired waiter found or wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum WaiterSettlement {
-    /// The run or its leaf is gone, it ended, or it waits no more: nothing was
-    /// written.
+    /// The run is gone, it ended, or it waits no more: nothing was written.
     NothingToEnd,
+    /// The partition of the run row is missing: nothing was written.
+    PartitionMissing { leaf_name: String },
     /// The end function found the run ended.
     EndedBefore,
     /// The run ended cancelled: its end window came first.
@@ -604,6 +693,17 @@ struct WaitingRun {
     parent: Option<Uuid>,
 }
 
+/// What the lock of the row of one waiting run found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LockedWaitingRun {
+    /// The row is locked, and the run did not end.
+    Waiting(WaitingRun),
+    /// The run or its class is gone, or the run ended.
+    NoneWaits,
+    /// The partition of the row is missing. The transaction is aborted.
+    PartitionMissing { leaf_name: String },
+}
+
 const LOCK_WAITING_RUN: &str = "expiry_lock_workflow_run_leaf";
 
 /// Reads `column` of the row that [`LOCK_WAITING_RUN`] locked.
@@ -619,17 +719,16 @@ fn waiting_run_column<'row, T: tokio_postgres::types::FromSql<'row>>(
 }
 
 /// Locks the row of the run at `location` `FOR UPDATE` and reads its facts.
-/// `None`: the run, its class or its leaf is gone, or the run ended.
 async fn lock_waiting_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<WaitingRun>, BrokerError> {
+) -> Result<LockedWaitingRun, BrokerError> {
     let (run, class) = (location.workflow_run_id, location.retention_class_id);
     let classes = load_retention_classes_in(tx, log, &[class], deadline).await?;
     let Some(&meta) = classes.get(&class) else {
-        return Ok(None);
+        return Ok(LockedWaitingRun::NoneWaits);
     };
     let leaf = retention_leaf_name("perennial_workflow_runs", run, class, meta)?;
     let leaf_sql = format!(
@@ -652,19 +751,21 @@ async fn lock_waiting_run_in(
     .await;
     let rows = match locked {
         Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => return Ok(None),
+        Err(failure) if is_undefined_table(&failure) => {
+            return Ok(LockedWaitingRun::PartitionMissing { leaf_name: leaf });
+        }
         Err(failure) => return Err(BrokerError::Statement(failure)),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(None);
+        return Ok(LockedWaitingRun::NoneWaits);
     };
     let state: i16 = waiting_run_column(&row, "state")?;
     if state >= WorkflowRunState::Completed.to_db_code() {
-        return Ok(None);
+        return Ok(LockedWaitingRun::NoneWaits);
     }
     let limit_id: Option<i32> = waiting_run_column(&row, "run_limit_id")?;
     let limit_key: Option<Uuid> = waiting_run_column(&row, "limit_key_digest")?;
-    Ok(Some(WaitingRun {
+    Ok(LockedWaitingRun::Waiting(WaitingRun {
         deadline: waiting_run_column(&row, "deadline")?,
         end_window_ends_at: waiting_run_column(&row, "end_window_ends_at")?,
         limit: limit_id.zip(limit_key),
@@ -688,8 +789,12 @@ async fn settle_expired_waiter_in(
     deadline: WorkDeadline,
 ) -> Result<WaiterSettlement, BrokerError> {
     let workflow_run_id = location.workflow_run_id;
-    let Some(run) = lock_waiting_run_in(tx, log, location, deadline).await? else {
-        return Ok(WaiterSettlement::NothingToEnd);
+    let run = match lock_waiting_run_in(tx, log, location, deadline).await? {
+        LockedWaitingRun::Waiting(run) => run,
+        LockedWaitingRun::NoneWaits => return Ok(WaiterSettlement::NothingToEnd),
+        LockedWaitingRun::PartitionMissing { leaf_name } => {
+            return Ok(WaiterSettlement::PartitionMissing { leaf_name });
+        }
     };
     let mut run_locks = vec![(workflow_run_id, RunLockMode::Exclusive)];
     run_locks.extend(run.parent.map(|parent| (parent, RunLockMode::Shared)));
