@@ -17,13 +17,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
 
-use crate::migration_sql_file_texts;
 use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     PERENNIAL_SCHEMA,
 };
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_store::broker::migrations::install_search_path;
+use perennial_core_store::broker::migrations::migration_sql_file_texts;
 use perennial_core_store::broker::owed_notices::DRAIN_ROW_LIMIT;
 use perennial_core_store::test_support::TestDatabase;
 

@@ -11,6 +11,7 @@ members = [
     "core/telemetry",
     "core/model",
     "core/check-rules",
+    "core/sql-tests",
     "clients/rust/perennial",
     "clients/rust/macros",
     "core/tests/outside-client",

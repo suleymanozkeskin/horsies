@@ -10,7 +10,6 @@ use super::{
     turn_with_a_body_before_the_lock, DATABASE_STEP, GO, HELD, HOUR, PEER, PROGRESS, RETRIED_CODE,
     SIGNAL_CONSUMED, STATE_CHANGE, STEP_CHANGE,
 };
-use crate::client::IdClock;
 use perennial_core_durable::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
 };
@@ -27,6 +26,7 @@ use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness,
 };
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::fault_seam::IdClock;
 use perennial_core_model::core::task::send_types::SendOnce;
 use perennial_core_store::broker::task_run_cancel::CancelScope;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;

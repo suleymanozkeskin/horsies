@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MIB = 1024 * 1024
 SCHEMA = 'core/store/baseline/0001_schema.sql'
-DDL_CHECK = 'core/src/sql_tests/cases/v57/ddl_check_v57.sql'
+DDL_CHECK = 'core/sql-tests/src/sql_tests/cases/v57/ddl_check_v57.sql'
 CLIENT_BOUND = r'stored_value_limit_bytes` 1 KiB to '
 
 # (file, the words before the number, the form of the number, how often)
@@ -41,7 +41,7 @@ PLACES: tuple[tuple[str, str, str, int], ...] = (
     (DDL_CHECK, r"_static_input_length'\)\n +AND c\.definition LIKE '%<= ", 'value', 1),
     (DDL_CHECK, r"'perennial_caller_commands_payload_length'\)\n +AND c\.definition LIKE '%<= ", 'wrapper', 1),
     (DDL_CHECK, r"_stored_value_limit_range'\n +AND c\.definition LIKE '%", 'value', 1),
-    ('core/src/sql_tests/cases/v57/v57_setup.sql', r'VALUES \(now\(\), ', 'value', 1),
+    ('core/sql-tests/src/sql_tests/cases/v57/v57_setup.sql', r'VALUES \(now\(\), ', 'value', 1),
     ('core/store/src/workflow_engine/engine_clock.rs', r'stored_value_limit_bytes\("read", maximum\),\n +Ok\(', 'rust', 1),
     ('core/durable/src/durable/semantics_tests.rs', r'message\.contains\("is above ', 'value', 1),
     ('core/model/src/core/defaults.rs', r'encoded size of a single stored user value \(', 'mib', 1),
@@ -66,7 +66,7 @@ PLACES: tuple[tuple[str, str, str, int], ...] = (
     ('website/src/content/docs/internals/database-schema.md', r'published value\): schema ceiling \| [0-9,]+ bytes \(', 'mib', 1),
     ('website/src/content/docs/internals/database-schema.md', r'by default \(1 KiB to ', 'mib', 1),
     ('core/model/src/core/config/payload.rs', r'\n/// (?=[0-9]+ MiB\)\.)', 'mib', 1),
-    ('core/src/sql_tests/cases/v57/row_rules_proof.sql', r'(?i:a value over a length bound of )', 'mib', 2),
+    ('core/sql-tests/src/sql_tests/cases/v57/row_rules_proof.sql', r'(?i:a value over a length bound of )', 'mib', 2),
     ('clients/rust/perennial/src/client.rs', r'\n/// (?=[0-9]+ MiB; the record lengths)', 'mib', 1),
     ('spec/rust/perennial/src/client.rs', r'\n/// (?=[0-9]+ MiB; the record lengths)', 'mib', 1),
     ('clients/python/tests/integration/test_body_end_texts.py', r'\(above the maximum of ', 'mib', 1),

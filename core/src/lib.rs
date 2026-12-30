@@ -110,8 +110,7 @@ pub mod refusal {
     pub use perennial_core_model::refusal::*;
 }
 pub use perennial_core_model::scheduler_manifest;
-#[cfg(test)]
-mod sql_tests;
+
 #[cfg(test)]
 mod stored_form_vectors;
 /// The module of `perennial_core_telemetry`, with the public paths whose code stands higher.

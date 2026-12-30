@@ -64,7 +64,7 @@ file = "core/store/baseline/0003_bookkeeping_helpers.sql"
 find = '''    PERFORM set_config('synchronous_commit', 'off', true);
 '''
 replace = ''
-command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::the_drain_commits_with_synchronous_commit_off_and_writes_no_wal --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::notices_after_the_commit::the_drain_commits_with_synchronous_commit_off_and_writes_no_wal --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedasync_" }
@@ -74,7 +74,7 @@ id = "owed-notices-drain-skips-locked-rows"
 file = "core/store/baseline/0003_bookkeeping_helpers.sql"
 find = 'SELECT h.id FROM perennial_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE SKIP LOCKED'
 replace = 'SELECT h.id FROM perennial_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE'
-command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::two_drains_at_once_take_disjoint_rows --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::notices_after_the_commit::two_drains_at_once_take_disjoint_rows --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_owedskip_" }
@@ -84,7 +84,7 @@ id = "owed-notices-drain-refuses-a-written-transaction"
 file = "core/store/baseline/0003_bookkeeping_helpers.sql"
 find = '    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN'
 replace = '    IF FALSE THEN'
-command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::a_drain_in_a_written_transaction_or_with_no_positive_limit_is_refused --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::notices_after_the_commit::a_drain_in_a_written_transaction_or_with_no_positive_limit_is_refused --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedguard_" }
@@ -94,7 +94,7 @@ id = "owed-notices-refuse-the-empty-payload"
 file = "core/store/baseline/0003_bookkeeping_helpers.sql"
 find = "    IF p_payload IS NULL OR p_payload = '' THEN"
 replace = '    IF p_payload IS NULL THEN'
-command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::owe_refuses_what_pg_notify_refuses_and_the_empty_payload --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::notices_after_the_commit::owe_refuses_what_pg_notify_refuses_and_the_empty_payload --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
@@ -1124,7 +1124,7 @@ id = "one-direct-item-ends-in-the-early-branch-of-the-end-function"
 file = "core/store/baseline/0004_task_functions.sql"
 find = "    IF v_n = 1"
 replace = "    IF false AND v_n = 1"
-command = 'cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1133,7 +1133,7 @@ id = "the-early-branch-of-a-direct-end-looks-for-a-waiter"
 file = "core/store/baseline/0004_task_functions.sql"
 find = "            FROM (SELECT v_tid AS task_run_id, v_direct_ended_at AS ended_at) AS u"
 replace = "            FROM (SELECT NULL::uuid AS task_run_id, v_direct_ended_at AS ended_at) AS u"
-command = 'cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1142,7 +1142,7 @@ id = "the-early-branch-of-a-direct-end-ends-no-earlier-than-its-begin"
 file = "core/store/baseline/0004_task_functions.sql"
 find = "            v_direct_ended_at := greatest(v_now, v_direct_begun_at);"
 replace = "            v_direct_ended_at := v_now;"
-command = 'cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1156,7 +1156,7 @@ find = '''        FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhi
 '''
 replace = '''        FirstCopy::Unsettled(_) => Err(ended.into()),
 '''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_sends'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1165,7 +1165,7 @@ id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/store/src/broker/send_in_one_statement/one_item.rs"
 find = "WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \\"
 replace = "WHEN $27::integer > 0 \\"
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1174,7 +1174,7 @@ id = "a-send-by-a-transaction-holds-the-lock-of-its-call"
 file = "core/store/src/broker/enqueue_task.rs"
 find = "CallLock::Asked(first.task_run_id)"
 replace = "{ let _id = first.task_run_id; CallLock::NotAsked }"
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_send_by_a_transaction_holds_the_call_lock_until_it_ends --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_sends::a_send_by_a_transaction_holds_the_call_lock_until_it_ends --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1183,7 +1183,7 @@ id = "a-repeat-waits-for-the-lock-of-its-call-in-its-first-statement"
 file = "core/store/src/broker/enqueue_task.rs"
 find = "              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \\"
 replace = "              ELSE pg_try_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) \\"
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::two_repeats_of_one_call_give_one_run_and_no_false_refusal --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_sends::two_repeats_of_one_call_give_one_run_and_no_false_refusal --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1760,7 +1760,7 @@ replace = '''        RepeatWrite::OptionsOfDefinitionDiffer => {
             send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await
         }
 '''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1773,7 +1773,7 @@ find = '''        true => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
 '''
 replace = '''        true => Err(refusal.into()),
 '''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1782,7 +1782,7 @@ id = "the-start-in-one-statement-tries-the-call-lock"
 file = "core/store/src/workflow_engine/start_statement/one_statement.rs"
 find = '''             WHEN pg_try_advisory_xact_lock($25::integer, hashtext($1::uuid::text)) \'''
 replace = '''             WHEN true \'''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::the_statement_of_a_start_writes_nothing_while_another_copy_holds_the_call_lock --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_starts::the_statement_of_a_start_writes_nothing_while_another_copy_holds_the_call_lock --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1791,7 +1791,7 @@ id = "the-start-in-one-statement-takes-the-root-start-lock"
 file = "core/store/src/workflow_engine/start_statement/one_statement.rs"
 find = '''                 WHEN pg_advisory_xact_lock($21::integer, perennial.perennial_workflow_run_lock_key($1::uuid)) IS NOT NULL \'''
 replace = '''                 WHEN true \'''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refused_repeat_of_a_start_waits_for_the_first_copy_that_runs --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_starts::a_refused_repeat_of_a_start_waits_for_the_first_copy_that_runs --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1800,7 +1800,7 @@ id = "the-start-in-one-statement-writes-nothing-for-an-id-too-old"
 file = "core/store/src/workflow_engine/start_statement/one_statement.rs"
 find = '''             AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \'''
 replace = '''             AND true \'''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1841,7 +1841,7 @@ find = '''        FirstCopy::Unsettled(first) => Err(RepeatStartError::RefusedWh
 '''
 replace = '''        FirstCopy::Unsettled(_first) => Err(ended.into()),
 '''
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1850,7 +1850,7 @@ id = "a-refusal-of-a-start-that-took-the-transaction-is-final-at-once"
 file = "core/store/src/broker/repeat.rs"
 find = "        [item] if version_for_the_statement(item, lineage).is_ok() => {"
 replace = "        [item] => {"
-command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_that_took_the_transaction_is_final_at_once --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_that_took_the_transaction_is_final_at_once --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3157,10 +3157,10 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-wal-window-of-a-test-holds-its-wal"
-file = "core/src/sql_tests/workflow_measures/support.rs"
+file = "core/sql-tests/src/sql_tests/workflow_measures/support.rs"
 find = "    hold_the_wal(observer).await;"
 replace = "    let _not_held = hold_the_wal;"
-command = 'cargo test -p perennial-core --lib -- sql_tests::workflow_measures::graph_build_rows::the_wal_of_a_window_outlives_the_checkpoints_of_other_tests --exact'
+command = 'cargo test -p perennial-core-sql-tests --lib -- sql_tests::workflow_measures::graph_build_rows::the_wal_of_a_window_outlives_the_checkpoints_of_other_tests --exact'
 expect = "fail"
 timeout_minutes = 45
 

@@ -21,8 +21,8 @@ mod feed;
 mod purge;
 mod races;
 
-const SCHEMA_SQL: &str = include_str!("../../store/baseline/0001_schema.sql");
-const ROW_RULES_SQL: &str = include_str!("../../store/baseline/0002_row_rules.sql");
+const SCHEMA_SQL: &str = include_str!("../../../store/baseline/0001_schema.sql");
+const ROW_RULES_SQL: &str = include_str!("../../../store/baseline/0002_row_rules.sql");
 
 // Setup fixtures and shared helper libraries.
 const V57_SETUP_SQL: &str = include_str!("cases/v57/v57_setup.sql");

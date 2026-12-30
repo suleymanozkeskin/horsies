@@ -1,0 +1,29 @@
+[package]
+name = "perennial-core-sql-tests"
+version.workspace = true
+edition = "2021"
+description = "The database tests of the core of Perennial that need several of its layers"
+license = "MIT"
+publish = false
+
+[lib]
+name = "perennial_core_sql_tests"
+
+[lints]
+workspace = true
+
+# Every line of this crate is test code, so it has no other dependencies. They turn on the feature `test-support` of the crates of the
+# core; a dev-dependency does not do that for a build of a wheel, an addon or a published crate.
+[dev-dependencies]
+perennial-core-db = { path = "../db", features = ["test-support"] }
+perennial-core-durable = { path = "../durable", features = ["test-support"] }
+perennial-core-model = { path = "../model", features = ["test-support"] }
+perennial-core-store = { path = "../store", features = ["test-support"] }
+perennial-core-worker = { path = "../worker", features = ["test-support"] }
+chrono = { version = "0.4", features = ["serde"] }
+futures = { version = "0.3" }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value", "unbounded_depth"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+tokio-postgres = { version = "=0.7.18", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
