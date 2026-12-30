@@ -12,8 +12,8 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
 use crate::client::{CallerTransaction, Cluster};
