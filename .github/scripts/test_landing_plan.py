@@ -44,12 +44,13 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/quarantine.toml', 'README.md'], set[str]()),
         (['faults/manifest.toml'], {'fault_harness'}),
+        (['.github/workflows/fault-suite.yml'], {'fault_harness', 'fault_workflow'}),
         (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
         (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'fault_workflow'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'fault_workflow'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -141,6 +142,16 @@ def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fa
         ('README.md', 'false'),
     ]:
         assert outputs_of(landing_plan.checks_of([path]), none)['run_fault_harness'] == runs, path
+
+
+def test_a_change_of_the_fault_workflow_runs_the_harness_tests_and_the_tests_of_group_verify_and_nothing_more() -> None:
+    checks = landing_plan.checks_of(['.github/workflows/fault-suite.yml'])
+    group_verify = '.github/scripts/test_group_verify.py'
+    outputs = outputs_of(checks, landing_plan.named_tests(['none'], REPOSITORY))
+    started = {name: value for name, value in outputs.items() if value not in ('', 'false')}
+    assert started == {'run_fault_harness': 'true', 'ci_script_tests': group_verify}
+    named = landing_plan.named_tests([group_verify, 'ci/test_select_tests.py'], REPOSITORY)
+    assert outputs_of(checks, named)['ci_script_tests'] == f'{group_verify} ci/test_select_tests.py'
 
 
 def test_the_job_of_the_fault_harness_runs_both_folders_when_the_plan_says_so() -> None:

@@ -64,8 +64,11 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/'),
     # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
-    'fault_harness': ('core/', 'faults/'),
+    'fault_harness': ('core/', 'faults/', '.github/workflows/fault-suite.yml'),
+    # The tests of the CI scripts that a changed workflow needs (SCRIPT_TESTS_OF_FAULT_WORKFLOW).
+    'fault_workflow': ('.github/workflows/fault-suite.yml',),
 }
+SCRIPT_TESTS_OF_FAULT_WORKFLOW: Final[tuple[str, ...]] = ('.github/scripts/test_group_verify.py',)
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
     'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/',
@@ -211,6 +214,11 @@ def rust_client_programs() -> frozenset[str]:
     return frozenset(program['name'] for program in manifest['test'])
 
 
+def ci_script_tests_of(checks: dict[str, str], tests: NamedTests) -> tuple[str, ...]:
+    """The named tests of the CI scripts, and those of a changed fault workflow, each once."""
+    return tuple(dict.fromkeys((*tests.ci_scripts, *(SCRIPT_TESTS_OF_FAULT_WORKFLOW if 'fault_workflow' in checks else ()))))
+
+
 def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict[str, str]:
     """The lines for $GITHUB_OUTPUT. The names hold no space, so a space stands between two of them."""
     programs = rust_client_programs()
@@ -228,7 +236,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
         'rust_client_programs': ' '.join(f'--test {file}' for file in tests.rust_client_files if file in programs),
         'python_tests': ' '.join(tests.python),
         'typescript_tests': ' '.join(tests.typescript),
-        'ci_script_tests': ' '.join(tests.ci_scripts),
+        'ci_script_tests': ' '.join(ci_script_tests_of(checks, tests)),
     }
 
 
