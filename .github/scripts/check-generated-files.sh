@@ -75,12 +75,13 @@ compare "the row rules of the schema" python3 tools/row-rules/generate.py --sche
 compare "the Python surface against the model" python3 -I spec/tools/check_parity.py --language python
 compare "the Rust surface against the model" python3 -I spec/tools/check_parity.py --language rust
 compare "the generated files of the Python client" python_tests clients/python/tests/unit/test_generators_reproduce_committed_files.py
+compare "the public names of the Python client" python3 -I clients/python/tools/gen_init.py --check spec/python/perennial clients/python/perennial
 compare "the bounds of the Python client" python_tests clients/python/tests/unit/test_bounds_registry.py
 compare "the texts of the Python client" python3 -I clients/python/tools/doc_texts.py --check
 compare "the build texts of the clients" python3 -I scripts/gen_build_text.py --check
 compare "the inventory of the numeric constants" same_as_written crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 compare "the errors page of the Python client" errors_page
-for page in metric-reference outbox-ddl changelog; do
+for page in metric-reference outbox-ddl changelog llms-txt; do
   compare "the page $page" node "website/scripts/$page.mjs" --check
 done
 
