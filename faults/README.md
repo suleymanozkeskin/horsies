@@ -310,7 +310,7 @@ Artifacts written to `faults/tier1/out/`:
 
 The multi-node Tier 2 suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
 `L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L26`, `L19-claim-loss`, `L19-db-forward`,
-`L19-schedule-slot`, `L27-task-end`, `L27-standby-lost`,
+`L19-schedule-slot`, `L27-task-end`, `L27-standby-lost`, `B21`, `B21-control`,
 `L28-peered`, `L28-unpeered`, `L49-bytes-fill`, `L49-count-fill`, `L49-above-budget`,
 `L49-past-span`) requires a Linux Docker host with access to the Docker socket and
 runs on GitHub Actions via the unified `fault-plan` / `fault` matrix job in
