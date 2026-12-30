@@ -29,6 +29,8 @@ use super::value_compression::ValueCompression;
 use super::worker_facts::WorkerFactsRead;
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::migrations::stored_chain::store_versions_up_to;
+use crate::broker::migrations::{NewestAboveBuild, StoredVersions};
 use crate::broker::worker_state_read_tests::{insert_snapshot, Snapshot};
 use crate::feed::health::{FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact};
 use crate::feed::position::FeedPosition;
@@ -65,14 +67,17 @@ fn reader(behind: u64, age_secs: u64, max_lag_secs: u64) -> FeedReaderFacts {
 
 #[test]
 fn the_schema_check_passes_on_exactly_this_builds_chain() {
-    let facts = |stored: Vec<i64>, admission: SchemaAdmission| SchemaFacts {
-        stored_versions: stored,
+    let facts = |above_build: NewestAboveBuild, admission: SchemaAdmission| SchemaFacts {
+        stored_versions: StoredVersions {
+            lowest: vec![1],
+            above_build,
+        },
         expected_version: 1,
         admission,
     };
     assert_eq!(
         decide_schema(
-            &facts(vec![1], SchemaAdmission::Current),
+            &facts(NewestAboveBuild::NoVersion, SchemaAdmission::Current),
             ValueCompression::Lz4
         )
         .status,
@@ -80,7 +85,7 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
     );
     assert_eq!(
         decide_schema(
-            &facts(vec![], SchemaAdmission::NotAdmitted),
+            &facts(NewestAboveBuild::NoVersion, SchemaAdmission::NotAdmitted),
             ValueCompression::Lz4
         )
         .status,
@@ -88,7 +93,7 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
     );
     assert_eq!(
         decide_schema(
-            &facts(vec![1, 2], SchemaAdmission::NotAdmitted),
+            &facts(NewestAboveBuild::Version(2), SchemaAdmission::NotAdmitted),
             ValueCompression::Lz4
         )
         .status,
@@ -96,7 +101,10 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
     );
     assert_eq!(
         decide_schema(
-            &facts(vec![1, 2], SchemaAdmission::CompatibleNewer),
+            &facts(
+                NewestAboveBuild::Version(2),
+                SchemaAdmission::CompatibleNewer
+            ),
             ValueCompression::Lz4
         )
         .status,
@@ -110,7 +118,7 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
 #[test]
 fn the_health_check_admits_the_stored_chain_by_the_one_rule_of_the_chain() {
     use super::health::admission_of;
-    use crate::broker::migrations::chain::StoredMigration;
+    use crate::broker::migrations::stored_chain::{stored_chain_in_test, StoredMigration};
     use crate::broker::migrations::{shipped_chain, BASELINE_MIGRATION_VERSION};
 
     let baseline = || StoredMigration {
@@ -123,16 +131,19 @@ fn the_health_check_admits_the_stored_chain_by_the_one_rule_of_the_chain() {
         checksum: vec![9],
         min_compatible_version: minimum,
     };
-    assert_eq!(admission_of(&[baseline()]), SchemaAdmission::Current);
+    let shipped = shipped_chain();
+    let admission =
+        |rows: &[StoredMigration]| admission_of(&stored_chain_in_test(rows, &shipped), &shipped);
+    assert_eq!(admission(&[baseline()]), SchemaAdmission::Current);
     assert_eq!(
-        admission_of(&[baseline(), newer(BASELINE_MIGRATION_VERSION)]),
+        admission(&[baseline(), newer(BASELINE_MIGRATION_VERSION)]),
         SchemaAdmission::CompatibleNewer
     );
     assert_eq!(
-        admission_of(&[baseline(), newer(BASELINE_MIGRATION_VERSION + 1)]),
+        admission(&[baseline(), newer(BASELINE_MIGRATION_VERSION + 1)]),
         SchemaAdmission::NotAdmitted
     );
-    assert_eq!(admission_of(&[]), SchemaAdmission::NotAdmitted);
+    assert_eq!(admission(&[]), SchemaAdmission::NotAdmitted);
 }
 
 #[test]
@@ -317,6 +328,27 @@ fn due_work_on_a_route_with_no_live_worker_or_no_seat_in_service_fails_the_route
     }
 }
 
+/// The report sees the minimum of the newest row of a chain with many rows.
+#[tokio::test]
+async fn the_report_admits_seventy_versions_until_the_last_one_refuses_the_build() {
+    let fixture = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let watch = FeedSequencerWatch::new();
+    for (newest, minimum, status) in [
+        (69, 1, HealthStatus::Passing),
+        (70, 70, HealthStatus::Failing),
+    ] {
+        store_versions_up_to(&client, newest, minimum).await;
+        let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
+            .await
+            .expect("read the health");
+        let check = check_named(&report, HealthCheckName::Schema);
+        assert_eq!(check.status, status, "{}", check.detail);
+        let names_the_newest = format!("the lowest versions 1 and the newest version {newest}");
+        assert!(check.detail.contains(&names_the_newest), "{}", check.detail);
+    }
+}
+
 /// A task that waits on a queue that no live worker serves fails the report.
 #[tokio::test]
 async fn a_task_that_waits_with_no_live_worker_fails_the_health_report() {
@@ -334,7 +366,10 @@ async fn a_task_that_waits_with_no_live_worker_fails_the_health_report() {
 fn the_report_holds_every_check_once_in_the_order_of_the_names() {
     let report = build_health_report(HealthFacts {
         schema: SchemaFacts {
-            stored_versions: vec![1],
+            stored_versions: StoredVersions {
+                lowest: vec![1],
+                above_build: NewestAboveBuild::NoVersion,
+            },
             expected_version: 1,
             admission: SchemaAdmission::Current,
         },

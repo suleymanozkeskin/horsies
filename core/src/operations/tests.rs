@@ -31,7 +31,7 @@ use crate::history::rerun::{CallerCommit, CallerResult, CallerStatement, CallerT
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::crash_points::CrashPoint;
 use perennial_core_model::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
+    CrashOr, FaultSeam, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::sql_state::SqlStateOf;
@@ -196,10 +196,10 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for Hooks {}
 impl TestFaultHooks for Hooks {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
-            let answer = apply.await?;
+            apply.await?;
             let _count = self.applies.fetch_add(1, Ordering::SeqCst);
             match self
                 .crash_next
@@ -208,7 +208,7 @@ impl TestFaultHooks for Hooks {
                 .take()
             {
                 Some(point) => Ok(CrashOr::Crashed(point)),
-                None => Ok(CrashOr::Completed(answer)),
+                None => Ok(CrashOr::Completed(())),
             }
         })
     }

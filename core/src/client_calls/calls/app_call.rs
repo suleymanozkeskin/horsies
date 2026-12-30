@@ -29,9 +29,10 @@ use crate::broker::connected::Connected;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::connect_stage::{connected_stage_for, ConnectWait, NotConnected};
 use crate::client_calls::give_up::{CallGiveUp, GiveUpAfter};
+use crate::operations::call_in_place::{AnswerOf, AppCall, CallFacts, CallOf, OnNeverInstalled};
 use crate::operations::dispatch::{new_build_asked_where_none_follows, Dispatched};
 use crate::operations::operation::EarlierCall;
-use crate::operations::repair::{dispatch_within_bound_or_build_again, BeforeFirstTry, CallBound};
+use crate::operations::repair::{dispatch_call, BeforeFirstTry, CallBound};
 use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::{CallCopy, CallMode, CallOrigin, CoreOperation};
 use perennial_core_model::refusal::{Refusal, RefusalSubject, SubjectTarget};
@@ -49,9 +50,8 @@ pub(crate) struct CallTerms {
     pub(crate) copy: CallCopy,
 }
 
-/// The future of the operation of a call.
-pub(crate) type OperationOfCall<'a, O> =
-    Pin<Box<dyn Future<Output = Result<O, Refusal>> + Send + 'a>>;
+/// The future of one build of the operation of a call.
+pub(crate) type BuildOfCall<'a> = Pin<Box<dyn Future<Output = Result<(), Refusal>> + Send + 'a>>;
 
 /// Where a call of the app takes its operation from.
 pub(crate) trait OperationSource: Send {
@@ -65,19 +65,21 @@ pub(crate) trait OperationSource: Send {
     /// ([`CoreOperation::earlier_call`]).
     fn earlier_call(&self) -> EarlierCall;
 
-    /// The operation for the client `connected` of `core`. It writes nothing.
+    /// Builds the operation for the client `connected` of `core` and puts it into
+    /// `operation`, so the future does not name its type. It writes nothing.
     /// The options of the registry that the call leaves out come from
     /// `defaults`. A call whose connect or build got a transient refusal asks
     /// again, and so does a call whose operation asked for a new build
     /// ([`Dispatched::BuildAgain`]): that build reads the registry.
     ///
-    /// Errors: the refusal of the build.
-    fn operation_on<'a>(
+    /// Errors: the refusal of the build; `operation` is as it was.
+    fn build_into<'a>(
         &'a mut self,
         core: &'a ClientCalls,
         connected: &'a Connected,
         defaults: DefaultsFrom,
-    ) -> OperationOfCall<'a, Self::Operation>;
+        operation: &'a mut Option<Self::Operation>,
+    ) -> BuildOfCall<'a>;
 }
 
 /// The source of a call whose operation is built already. Moves the operation
@@ -88,6 +90,11 @@ impl<O: CoreOperation> BuiltOperation<O> {
     pub(crate) fn new(op: O) -> Self {
         Self(Some(op))
     }
+
+    /// The source of a call that has its operation already.
+    pub(crate) const fn given() -> Self {
+        Self(None)
+    }
 }
 
 impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
@@ -96,35 +103,34 @@ impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
     fn target(&self) -> SubjectTarget {
         self.0
             .as_ref()
-            .expect("BuiltOperation::target called before operation_on")
+            .expect("BuiltOperation::target called before build_into")
             .target()
     }
 
     fn earlier_call(&self) -> EarlierCall {
         self.0
             .as_ref()
-            .expect("BuiltOperation::earlier_call called before operation_on")
+            .expect("BuiltOperation::earlier_call called before build_into")
             .earlier_call()
     }
 
     /// The maker of the operation gave every option, so `_defaults` names
     /// nothing that this source reads.
-    fn operation_on<'a>(
+    fn build_into<'a>(
         &'a mut self,
         _core: &'a ClientCalls,
         _connected: &'a Connected,
         _defaults: DefaultsFrom,
-    ) -> OperationOfCall<'a, O> {
+        operation: &'a mut Option<O>,
+    ) -> BuildOfCall<'a> {
         let op = self
             .0
             .take()
-            .expect("BuiltOperation::operation_on called at most once");
-        Box::pin(std::future::ready(Ok(op)))
+            .expect("BuiltOperation::build_into called at most once");
+        *operation = Some(op);
+        Box::pin(std::future::ready(Ok(())))
     }
 }
-
-/// The answer of the operation that the source `S` gives.
-type AnswerOf<S> = <<S as OperationSource>::Operation as CoreOperation>::Answer;
 
 impl ClientCalls {
     /// Runs one call of the app with the operation of `source`, as `terms`
@@ -137,7 +143,7 @@ impl ClientCalls {
     /// 3. the lazy connect and the operation of `source`: a transient refusal
     ///    of either runs both again;
     /// 4. the operation, with its retry and its repair
-    ///    ([`dispatch_within_bound_or_build_again`]). An operation that was made
+    ///    ([`dispatch_call`]). An operation that was made
     ///    with remembered options of the registry asks for a new build when the
     ///    registry gives other options and no copy of it is written or can be:
     ///    then the steps 3 and 4 run once more, and that build reads the
@@ -153,9 +159,10 @@ impl ClientCalls {
         source: S,
         terms: CallTerms,
     ) -> Result<AnswerOf<S>, Refusal> {
-        let result = self.run_steps_of_call(source, terms).await;
-        self.faults
-            .end_of_call(<S::Operation as CoreOperation>::CALL);
+        let mut call = CallOf::new(source);
+        let ended = self.run_steps_of_call(&mut call, terms).await;
+        self.faults.end_of_call(call.facts().call);
+        let result = ended.map(|()| call.into_answer());
         #[cfg(test)]
         crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<S::Operation, _>(
             &result,
@@ -163,48 +170,38 @@ impl ClientCalls {
         result
     }
 
-    /// The steps of [`ClientCalls::run_call`].
-    async fn run_steps_of_call<S: OperationSource>(
+    /// The steps of [`ClientCalls::run_call`]. They name no type of an operation, so they are
+    /// compiled once. A call that ended well has its answer ([`CallOf::into_answer`]).
+    async fn run_steps_of_call(
         &self,
-        source: S,
+        call: &mut dyn AppCall,
         terms: CallTerms,
-    ) -> Result<AnswerOf<S>, Refusal> {
+    ) -> Result<(), Refusal> {
         let within = CallBound {
             bound: self.bound_of_call(terms.wait, terms.give_up),
             started: tokio::time::Instant::now(),
             counts: &self.repairs,
         };
-        let call = <S::Operation as CoreOperation>::CALL;
-        let subject = self.guarded_subject(call, source.target(), terms.form)?;
-        if let Some(answer) = self
-            .answer_on_never_installed::<S::Operation>(terms.wait)
-            .await
-        {
-            return Ok(answer);
+        let facts = call.facts();
+        let subject = self.guarded_subject(facts.call, call.target_of_request(), terms.form)?;
+        if self.needs_no_schema(facts, terms.wait).await {
+            call.answer_as_never_installed();
+            return Ok(());
         }
         let mode = CallMode {
             origin: CallOrigin::App,
             copy: terms.copy,
         };
-        let mut source = source;
         // The first build may take the options that the call leaves out from the memory
         // of the pool. When the registry gives other options, that operation writes
         // nothing and asks for a new build. The second build reads the registry, so its
         // operation never asks, and its tries are the tries of the call.
         for defaults in [DefaultsFrom::TheMemoryOfThePool, DefaultsFrom::TheRegistry] {
-            let (connected, operation) = self
-                .ready_for_first_try((&mut source, defaults), &subject, terms.wait, &within)
+            let connected = self
+                .ready_for_first_try((&mut *call, defaults), &subject, terms.wait, &within)
                 .await?;
-            let _until_the_answer = connected.register_write_call(operation.is_write());
-            let dispatched = dispatch_within_bound_or_build_again(
-                &connected,
-                operation,
-                mode,
-                &self.faults,
-                &within,
-            )
-            .await;
-            match dispatched {
+            let _until_the_answer = connected.register_write_call(call.is_write());
+            match dispatch_call(&connected, call, mode, &self.faults, &within).await {
                 Dispatched::Ended(answered) => return answered,
                 Dispatched::BuildAgain => {}
             }
@@ -223,20 +220,20 @@ impl ClientCalls {
         }
     }
 
-    /// The answer of a call that needs no schema, when the database was never
-    /// installed: `Some` only for an operation that states one
-    /// ([`CoreOperation::ANSWER_ON_NEVER_INSTALLED`]) and a connect that met
+    /// Whether the call of `facts` answers without a schema, because the database was never
+    /// installed: only a call that states such an answer
+    /// ([`OnNeverInstalled::Answers`]) does, and only after a connect that met
     /// no schema `perennial`. Every other state of the connect is for the call
     /// itself to meet, the schema check of a connected client too: a wait for
     /// a connection here would come before the one of the call. The check
     /// connects as the call does and keeps no state.
-    async fn answer_on_never_installed<O: CoreOperation>(
-        &self,
-        wait: ConnectWait,
-    ) -> Option<O::Answer> {
-        let answer = O::ANSWER_ON_NEVER_INSTALLED?;
-        match connected_stage_for(&self.shared, O::CALL, wait).await {
-            Err(NotConnected::NeverInstalled(_)) => Some(answer()),
+    async fn needs_no_schema(&self, facts: &CallFacts, wait: ConnectWait) -> bool {
+        match facts.on_never_installed {
+            OnNeverInstalled::Refuses => return false,
+            OnNeverInstalled::Answers => {}
+        }
+        match connected_stage_for(&self.shared, facts.call, wait).await {
+            Err(NotConnected::NeverInstalled(_)) => true,
             Ok(_)
             | Err(
                 NotConnected::AttemptFailed(_)
@@ -245,56 +242,51 @@ impl ClientCalls {
                 | NotConnected::Defect(_)
                 | NotConnected::AttemptLost
                 | NotConnected::SchemaCheck(_),
-            ) => None,
+            ) => false,
         }
     }
 
-    /// The connected client and the operation of `source`, for the call at
-    /// `subject`, built with the left-out options from `defaults`. A transient
+    /// The connected client for the call at `subject`, after the build of `call` with the
+    /// left-out options from `defaults`. A transient
     /// refusal of the connect or of the build runs both again, inside `within`.
     ///
     /// Errors: the answer of a call that got no first try, as
     /// [`BeforeFirstTry::pause_after`] gives it.
-    async fn ready_for_first_try<S: OperationSource>(
+    async fn ready_for_first_try(
         &self,
-        (source, defaults): (&mut S, DefaultsFrom),
+        (call, defaults): (&mut dyn AppCall, DefaultsFrom),
         subject: &RefusalSubject,
         wait: ConnectWait,
         within: &CallBound<'_>,
-    ) -> Result<(Arc<Connected>, S::Operation), Refusal> {
-        let earlier = source.earlier_call();
+    ) -> Result<Arc<Connected>, Refusal> {
+        let earlier = call.earlier_call_of_request();
         let mut steps = BeforeFirstTry::new(subject, &earlier, within);
         loop {
             match self
-                .connected_with_operation((&mut *source, defaults), subject, wait)
+                .connected_and_built((&mut *call, defaults), subject, wait)
                 .await
             {
-                Ok(ready) => return Ok(ready),
+                Ok(connected) => return Ok(connected),
                 Err(refusal) => steps.pause_after(refusal).await?,
             }
         }
     }
 
     /// One run of the steps before the first try: the connect of the client,
-    /// then the operation of `source` on it, built with the left-out options
-    /// from `defaults`.
+    /// then the build of `call` on it, with the left-out options from `defaults`.
     ///
     /// Errors: the refusal of the connect or of the build.
-    async fn connected_with_operation<S: OperationSource>(
+    async fn connected_and_built(
         &self,
-        (source, defaults): (&mut S, DefaultsFrom),
+        (call, defaults): (&mut dyn AppCall, DefaultsFrom),
         subject: &RefusalSubject,
         wait: ConnectWait,
-    ) -> Result<(Arc<Connected>, S::Operation), Refusal> {
+    ) -> Result<Arc<Connected>, Refusal> {
+        let facts = call.facts();
         let connected = self
-            .connected(
-                <S::Operation as CoreOperation>::CALL,
-                subject,
-                <S::Operation as CoreOperation>::REFUSALS,
-                wait,
-            )
+            .connected(facts.call, subject, facts.refusals, wait)
             .await?;
-        let operation = source.operation_on(self, &connected, defaults).await?;
-        Ok((connected, operation))
+        call.build(self, &connected, defaults).await?;
+        Ok(connected)
     }
 }
