@@ -1638,27 +1638,27 @@ def decode_task_state_reply(answered: bool, meta: bytes, values: bytes) -> TaskS
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('TaskStateReadOutcome', not_read(decode_refusal(meta), CallName.TASK_STATE, lambda r: r))
-    ans = wo.decode_read_task_state_answer(meta, values)
+    ans = wo.decode_read_task_placement_answer(meta, values)
     match ans.state:
-        case wo.ReadTaskStateAnsStateSharesProcess():
+        case wo.ReadTaskPlacementAnsStateSharesProcess():
             return Found(SharesProcess())
-        case wo.ReadTaskStateAnsStateOnTest(runs_left=runs_left, since=since):
+        case wo.ReadTaskPlacementAnsStateOnTest(runs_left=runs_left, since=since):
             return Found(OnTest(runs_left=runs_left, since=since))
-        case wo.ReadTaskStateAnsStateRunsAlone(cause=cause, since=since, runs_without_crash=runs):
+        case wo.ReadTaskPlacementAnsStateRunsAlone(cause=cause, since=since, runs_without_crash=runs):
             return Found(RunsAlone(cause=_runs_alone_cause(cause), since=since, runs_without_crash=runs))
         case _:
             assert_never(ans.state)
 
 
-def _runs_alone_cause(cause: wo.ReadTaskStateAnsStateRunsAloneCause) -> RunsAloneCause:
+def _runs_alone_cause(cause: wo.ReadTaskPlacementAnsStateRunsAloneCause) -> RunsAloneCause:
     match cause:
-        case wo.ReadTaskStateAnsStateRunsAloneCauseCrashedAlone(task_run=run):
+        case wo.ReadTaskPlacementAnsStateRunsAloneCauseCrashedAlone(task_run=run):
             return CrashedAlone(TaskRunId._from_uuid(run))
-        case wo.ReadTaskStateAnsStateRunsAloneCauseBlockedEventLoop(task_run=run):
+        case wo.ReadTaskPlacementAnsStateRunsAloneCauseBlockedEventLoop(task_run=run):
             return BlockedEventLoop(TaskRunId._from_uuid(run))
-        case wo.ReadTaskStateAnsStateRunsAloneCauseStuck(task_run=run):
+        case wo.ReadTaskPlacementAnsStateRunsAloneCauseStuck(task_run=run):
             return Stuck(TaskRunId._from_uuid(run))
-        case wo.ReadTaskStateAnsStateRunsAloneCauseSetByOperator(reason=reason):
+        case wo.ReadTaskPlacementAnsStateRunsAloneCauseSetByOperator(reason=reason):
             return SetByOperator(reason)
         case _:
             assert_never(cause)

@@ -1112,7 +1112,7 @@ APP_BODIES[(_Q, 'resume')] = _plain('encode_resume_queue', 'ResumeQueueReq', 'de
 
 _T = 'AsyncTasks'
 APP_BODIES[(_T, 'state')] = '''\
-meta, values = wo.encode_read_task_state(wo.ReadTaskStateReq(name=name))
+meta, values = wo.encode_read_task_placement(wo.ReadTaskPlacementReq(name=name))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_task_state_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_T, 'run_alone')] = _plain('encode_run_task_alone', 'RunTaskAloneReq', 'decode_run_task_alone_answer')

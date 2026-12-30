@@ -28,7 +28,7 @@ use perennial_core_model::wire::scalars::{Decimal, Text};
 use perennial_core_model::{wire_answer_rw, wire_union_rw};
 
 impl WireOperation for ReadTaskState {
-    const NAME: &'static str = "read_task_state";
+    const NAME: &'static str = "read_task_placement";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NameArgs;
     const KIND: WireCallKind = WireCallKind::Read;

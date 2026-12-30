@@ -230,7 +230,7 @@ pub const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     ("pause_queue", &["queues.pause"]),
     ("resume_queue", &["queues.resume"]),
     ("read_queue_state", &["queues.state"]),
-    ("read_task_state", &["tasks.state"]),
+    ("read_task_placement", &["tasks.state"]),
     ("run_task_alone", &["tasks.run_alone"]),
     ("share_task_again", &["tasks.share_again"]),
     ("set_max_open", &["limits.set_max_open"]),

@@ -48,7 +48,7 @@ import {
   decodeReadQueueStateAnswer,
   decodeReadRegisteredWorkflowAnswer,
   decodeReadScheduleStateAnswer,
-  decodeReadTaskStateAnswer,
+  decodeReadTaskPlacementAnswer,
   decodeRegisterFeedReaderAnswer,
   decodeRemoveScheduleAnswer,
   decodeReplayTestAnswer,
@@ -77,7 +77,7 @@ import {
   encodeReadQueueState,
   encodeReadRegisteredWorkflow,
   encodeReadScheduleState,
-  encodeReadTaskState,
+  encodeReadTaskPlacement,
   encodeRegisterFeedReader,
   encodeRemoveSchedule,
   encodeReplayTest,
@@ -97,8 +97,8 @@ import type {
   ListRunsReqFilter,
   ListRunsReqFilterOpenTaskRunsTarget,
   ListRunsReqFilterOpenWorkflowRunsTarget,
-  ReadTaskStateAnsState,
-  ReadTaskStateAnsStateRunsAloneCause,
+  ReadTaskPlacementAnsState,
+  ReadTaskPlacementAnsStateRunsAloneCause,
   RegisterFeedReaderReqStart,
   RepeatAnsRepaired,
 } from "../_catalog/wire_ops.ts";
@@ -1488,7 +1488,7 @@ function refusedTaskCommand(call: "RUN_TASK_ALONE" | "SHARE_TASK_AGAIN", name: s
   return notUtf8 === undefined ? undefined : makeInvalidCall("TEXT_NOT_UTF8", call, notUtf8.message, notUtf8.field);
 }
 
-function runsAloneCauseOf(cause: ReadTaskStateAnsStateRunsAloneCause): RunsAloneCause {
+function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRunsAloneCause): RunsAloneCause {
   switch (cause.code) {
     case "CRASHED_ALONE":
     case "BLOCKED_EVENT_LOOP":
@@ -1499,7 +1499,7 @@ function runsAloneCauseOf(cause: ReadTaskStateAnsStateRunsAloneCause): RunsAlone
   }
 }
 
-function taskStateOf(state: ReadTaskStateAnsState): TaskState {
+function taskStateOf(state: ReadTaskPlacementAnsState): TaskState {
   switch (state.code) {
     case "SHARES_PROCESS":
       return { kind: "SHARES_PROCESS" };
@@ -1526,7 +1526,7 @@ export function createTasks(client: NativeCoreClient, ledger: LedgerSlot): Tasks
         return failedOutcome(refused, "NOT_READ", undefined, ledger, "tasks.state");
       }
 
-      const call = encodeReadTaskState({ name });
+      const call = encodeReadTaskPlacement({ name });
       const reply = await unwrapAsync("tasks.state", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -1534,7 +1534,7 @@ export function createTasks(client: NativeCoreClient, ledger: LedgerSlot): Tasks
         return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", undefined, ledger, "tasks.state");
       }
 
-      return foundOutcome(taskStateOf(decodeReadTaskStateAnswer(reply.meta, reply.values).state), ledger);
+      return foundOutcome(taskStateOf(decodeReadTaskPlacementAnswer(reply.meta, reply.values).state), ledger);
     },
 
     async runAlone(name, options) {

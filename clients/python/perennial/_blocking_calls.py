@@ -2452,7 +2452,7 @@ class Tasks:
         refused_name = text_refusal(CallName.TASK_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
-        meta, values = wo.encode_read_task_state(wo.ReadTaskStateReq(name=name))
+        meta, values = wo.encode_read_task_placement(wo.ReadTaskPlacementReq(name=name))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_task_state_reply(answered, ans_meta, ans_values)
 
