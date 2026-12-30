@@ -40,6 +40,7 @@ use perennial_core_db::db::{
     StatementFailure, SubscribeError, Transience, UrlError, WakeEvent, WakeSubscription,
     WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::socket::SocketSettings;
 
 /// The channel of task completions; the payload is the task id.
@@ -600,6 +601,7 @@ fn register(key: ListenerKey, plan: ConnectPlan) -> Arc<StartedListener> {
 }
 
 /// Runs [`read_plan`] on the blocking pool. A panic in it is resumed here.
+#[compiled_once]
 async fn load_plan(key: ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
     match tokio::task::spawn_blocking(move || read_plan(&key)).await {
         Ok(loaded) => loaded,
@@ -674,6 +676,7 @@ async fn notify_unnamed(
 /// separate app database whose relay listens.
 ///
 /// Errors: [`ListenProbeFailure`].
+#[compiled_once]
 pub async fn probe_session_listen_capability(
     main_pool: &CorePool,
     listener: &ProcessListener,

@@ -17,6 +17,7 @@ use crate::broker::error::BrokerError;
 use crate::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
 use crate::workflow_engine::hooks::model::HookTargetId;
 use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::{
     EndHookDeadline, TaskKind, WorkflowForm, WorkflowRunDeadline,
 };
@@ -192,6 +193,7 @@ impl HookTargets {
 ///
 /// Errors: a failed statement; a missing or broken target row
 /// ([`BrokerError::ReadContract`]).
+#[compiled_once]
 pub async fn read_hook_targets_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
