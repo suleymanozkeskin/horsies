@@ -20,7 +20,6 @@ import perennial
 
 import perennial.sets
 
-NEWEST_BASELINE_VERSION = 1
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 LOCATOR = 'tests.e2e.integration_behaviour_apps:ig_one_child_app'
 
