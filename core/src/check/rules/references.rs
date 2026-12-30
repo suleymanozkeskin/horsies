@@ -1,6 +1,6 @@
 //! The static rules about what the definitions name: a name that is listed,
 //! a body for each definition, the reserved signal, run limit scopes, the
-//! cycles of run limit waits and of end hooks, and the execution modes.
+//! cycles of run limit waits, and the execution modes.
 
 #![deny(
     clippy::too_many_lines,
@@ -11,7 +11,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
 use super::names::name_is_in_bounds;
@@ -492,81 +492,6 @@ impl<'a> NodeHookRules<'a> {
         hook_listed(found, owner, hook, &self.listed, location.clone());
         let keyed = hook_target_is_keyed(self.defs, &self.scopes, hook);
         keyed_target_problem(found, owner, hook, keyed, location);
-    }
-}
-
-/// The nodes that lie on a cycle of `edges`, or between cycles; none when the
-/// graph has no cycle. The pruning rounds are bounded by the node count. Pure.
-fn cyclic_nodes<N: Ord + Clone>(
-    nodes: &BTreeSet<N>,
-    edges: &BTreeMap<N, BTreeSet<N>>,
-) -> BTreeSet<N> {
-    let mut left: BTreeSet<N> = nodes.clone();
-    for _round in 0..=nodes.len() {
-        let before = left.len();
-        let with_in: BTreeSet<N> = left
-            .iter()
-            .flat_map(|node| edges.get(node).into_iter().flatten())
-            .filter(|target| left.contains(*target))
-            .cloned()
-            .collect();
-        let with_out: BTreeSet<N> = left
-            .iter()
-            .filter(|node| {
-                edges
-                    .get(*node)
-                    .is_some_and(|targets| targets.iter().any(|target| left.contains(target)))
-            })
-            .cloned()
-            .collect();
-        left = left
-            .intersection(&with_in)
-            .cloned()
-            .collect::<BTreeSet<N>>()
-            .intersection(&with_out)
-            .cloned()
-            .collect();
-        if left.len() == before {
-            break;
-        }
-    }
-    left
-}
-
-/// `END_HOOK_CYCLE`: a workflow version whose run hooks lead back to it.
-pub(crate) fn end_hook_cycle_problems(defs: &DeclaredDefinitions, found: &mut Found) {
-    let nodes: BTreeSet<(String, DeclaredNumber)> = defs
-        .workflow_versions
-        .iter()
-        .map(|version| (version.workflow_name.clone(), version.version.clone()))
-        .collect();
-    let mut edges: BTreeMap<(String, DeclaredNumber), BTreeSet<(String, DeclaredNumber)>> =
-        BTreeMap::new();
-    for version in &defs.workflow_versions {
-        let from = (version.workflow_name.clone(), version.version.clone());
-        for hook in &version.run_hooks {
-            if let DeclaredHookTarget::WorkflowVersion {
-                workflow_name,
-                version,
-            } = hook
-            {
-                edges
-                    .entry(from.clone())
-                    .or_default()
-                    .insert((workflow_name.clone(), version.clone()));
-            }
-        }
-    }
-    for (name, version) in cyclic_nodes(&nodes, &edges) {
-        let site = defs
-            .workflow_version(&name, &version)
-            .map_or(&defs.site, |candidate| &candidate.site);
-        found.add(
-            CheckProblemCode::EndHookCycle,
-            &format!("workflow {name} version {version}"),
-            "its run hooks lead back to it",
-            site.location(),
-        );
     }
 }
 

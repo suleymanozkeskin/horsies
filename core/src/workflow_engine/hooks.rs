@@ -22,7 +22,6 @@
 //!   step's task run end.
 //! - [`input_text::end_hook_input_text`]: the input text that a host receives
 //!   for a hook run, built from that end.
-//! - [`cycle::find_end_hook_cycle`]: a cycle of hook edges among definitions.
 //! - [`target_ids::resolve_end_hook_targets`]: the ids of the targets that a
 //!   step declares, with the rows of new targets written on first use.
 
@@ -37,7 +36,6 @@
 
 #[cfg(test)]
 mod broken_row_tests;
-pub mod cycle;
 pub mod end_cause;
 #[cfg(test)]
 mod end_cause_tests;
@@ -78,7 +76,6 @@ pub(crate) mod targets;
 #[cfg(test)]
 mod tests;
 
-pub use cycle::{find_end_hook_cycle, EndHookCycle, HookGraphEdge, HookGraphEdgeKind};
 pub use end_cause::{FailCommandIssuer, ResolvedEndCause, ResolvedStepEndCause};
 pub use input_text::{
     end_hook_input_text, EndHookInputTextError, EndHookInputValue, END_HOOK_INPUT_TEXT_VERSION,

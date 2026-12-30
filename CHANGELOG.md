@@ -25,6 +25,12 @@ and there is no migration contract between pre-1.0 versions.
   server open, such a connection closes when the URL leads to the new server.
 
 ### Changed
+- **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
+  reports a cycle that goes through an end hook of a graph node or through a
+  child node of a graph, and its detail names the workflows of the cycle in
+  their order. Definitions with such a cycle passed the check before and are
+  refused now. A target that a durable function may start does not count: the
+  body decides whether it starts it.
 - **Rust: a log filter that names a module of the core names its crate.** The
   core is divided into several crates, and the target of a log event begins with
   the name of its crate. `perennial_core=debug` still covers every event of the

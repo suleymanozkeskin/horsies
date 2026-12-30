@@ -36,8 +36,9 @@ use crate::workflow_engine::graph_blueprint_data::{
     GraphBlueprintDataRefused, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
 };
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuilder, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
+    GraphBlueprint, GraphBuildContext, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    GraphValidationProblem,
 };
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::child_start::ChildStartHook;
@@ -1830,6 +1831,155 @@ rule_case!(
         }];
     }
 );
+
+fn workflow_hook(workflow_name: &str) -> HookTargetSpec {
+    HookTargetSpec::WorkflowVersion {
+        workflow_name: workflow_name.to_owned(),
+        version: 1,
+    }
+}
+
+/// The subject and the detail of each `END_HOOK_CYCLE` of `fixture`.
+fn end_hook_cycles(fixture: Fixture) -> Vec<(String, String)> {
+    match fixture.checked() {
+        Ok(_) => Vec::new(),
+        Err(invalid) => invalid
+            .problems
+            .problems()
+            .iter()
+            .filter(|problem| problem.code == CheckProblemCode::EndHookCycle)
+            .map(|problem| (problem.subject.to_string(), problem.detail.to_string()))
+            .collect(),
+    }
+}
+
+/// Gives the graph `wf.g` one node that starts `wf.d` with `spec`.
+fn start_the_durable_child(fixture: &mut Fixture, spec: GraphChildNodeSpec) {
+    fixture.defs.workflow_versions[0]
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.d".to_owned()));
+    set_blueprint(
+        fixture,
+        bp(
+            vec![GraphNodeSpec::child(1, "child", spec, vec![])],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+}
+
+#[test]
+fn run_hooks_that_lead_back_name_the_way_for_each_version() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d")];
+    fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
+    let (graph, durable) = ("workflow wf.g version 1", "workflow wf.d version 1");
+    assert_eq!(
+        end_hook_cycles(fixture),
+        vec![
+            (
+                graph.to_owned(),
+                format!("its end hooks lead back to it: {graph} -> {durable} -> {graph}"),
+            ),
+            (
+                durable.to_owned(),
+                format!("its end hooks lead back to it: {durable} -> {graph} -> {durable}"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_hook_of_a_task_node_that_leads_back_is_end_hook_cycle() {
+    let mut fixture = Fixture::clean();
+    let mut spec = GraphTaskNodeSpec::new("t.a");
+    spec.end_hooks = vec![workflow_hook("wf.g")];
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![GraphNodeSpec::task(1, "a", spec, vec![])],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+    assert_eq!(
+        end_hook_cycles(fixture),
+        vec![(
+            "workflow wf.g version 1".to_owned(),
+            "its end hooks lead back to it: workflow wf.g version 1 -> workflow wf.g version 1"
+                .to_owned(),
+        )]
+    );
+}
+
+#[test]
+fn a_hook_of_a_child_node_that_leads_back_is_end_hook_cycle() {
+    let mut fixture = Fixture::clean();
+    let mut spec = GraphChildNodeSpec::new("wf.d");
+    spec.end_hooks = vec![workflow_hook("wf.g")];
+    start_the_durable_child(&mut fixture, spec);
+    assert_eq!(
+        end_hook_cycles(fixture),
+        vec![(
+            "workflow wf.g version 1".to_owned(),
+            "its end hooks lead back to it: workflow wf.g version 1 -> workflow wf.g version 1"
+                .to_owned(),
+        )]
+    );
+}
+
+#[test]
+fn a_run_hook_of_a_child_that_starts_its_parent_is_end_hook_cycle() {
+    for version in [None, Some(1)] {
+        let mut fixture = Fixture::clean();
+        let mut spec = GraphChildNodeSpec::new("wf.d");
+        spec.version = version;
+        start_the_durable_child(&mut fixture, spec);
+        fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
+        assert_eq!(
+            end_hook_cycles(fixture),
+            vec![(
+                "workflow wf.d version 1".to_owned(),
+                "its end hooks lead back to it: workflow wf.d version 1 -> \
+                 workflow wf.g version 1 -> workflow wf.d version 1"
+                    .to_owned(),
+            )],
+            "the child node names the version {version:?}",
+        );
+    }
+}
+
+#[test]
+fn a_child_node_with_no_version_makes_no_edge_to_an_older_version() {
+    let mut fixture = Fixture::clean();
+    start_the_durable_child(&mut fixture, GraphChildNodeSpec::new("wf.d"));
+    let mut newer = fixture.defs.workflow_versions[1].clone();
+    newer.version = 2;
+    fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
+    fixture.defs.workflow_versions.push(newer);
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
+
+#[test]
+fn a_hook_that_does_not_lead_back_is_not_reported() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d"), hook("t.b")];
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
+
+#[test]
+fn a_cycle_of_child_nodes_only_is_not_end_hook_cycle() {
+    let fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
+
+#[test]
+fn a_target_that_a_durable_function_may_start_makes_no_end_hook_cycle() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d")];
+    fixture.defs.workflow_versions[1]
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.g".to_owned()));
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
 
 rule_case!(
     a_hook_on_a_task_keyed_by_a_field_is_run_limit_key_on_end_hook_target,

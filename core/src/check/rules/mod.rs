@@ -15,6 +15,7 @@
 )]
 
 mod config;
+mod end_hook_cycle;
 mod found;
 mod graphs;
 mod modes;
@@ -93,7 +94,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Definiti
     references::listed_problems(defs, &mut found);
     references::signal_problems(defs, &mut found);
     references::run_limit_scope_problems(defs, &mut found);
-    references::end_hook_cycle_problems(defs, &mut found);
+    end_hook_cycle::end_hook_cycle_problems(defs, input.blueprints, &mut found);
     wait_cycle::run_limit_wait_cycle_problems(defs, &mut found);
     references::execution_mode_problems(defs, input.code, input.family, &mut found);
     references::implementation_problems(defs, input.code, &mut found);
