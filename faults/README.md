@@ -326,8 +326,8 @@ ends, the memory bounds of each worker parent, no end given up at its span end i
 `L49-above-budget` returns one near-maximum result more than `HELD_ENDS_BYTE_BOUND` has room for:
 the end past the bound is refused, and the worker stops with exit `5`. `L49-past-span` keeps the 4
 workers cut past `self_stop_after`; in 0.9.0 the end-write span equals it, so every worker stops
-with exit `5` within the bounds of `derive_l49_past_span_self_stop_window` (`fast`: 23 s to 27.75 s
-after the cut; `default-bounds`: 119 s to 152.75 s), and no held end is acknowledged in the outage.
+with exit `5` within the bounds of `derive_l49_past_span_self_stop_window` (`fast`: 23 s to 27.6 s
+after the cut; `default-bounds`: 119 s to 152.6 s), and no held end is acknowledged in the outage.
 In both rows recovery ends each cut attempt once with `ATTEMPT_LOST_WITH_WORKER`. Not exercised by `L49`: `RECONNECT_RAMP` (16
 seats cannot reach the surge threshold of 64 waiting rows; the core test
 `worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no
