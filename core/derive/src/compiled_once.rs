@@ -339,6 +339,11 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
+    /// `text` with no space: `> >` and `>>` are the same code, and a token stream prints either.
+    fn code_of(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
     #[test]
     fn a_function_names_each_lifetime_that_its_future_holds() {
         let tokens = expand("pub async fn read(tx: &mut Tx<'_>, id: u32) -> Row { row(tx, id) }")
@@ -352,7 +357,7 @@ mod tests {
                 ::perennial_core_model::compiled_once::CompiledOnce::new(read_in_place(tx, id))
             }
         };
-        assert_eq!(tokens, wanted.to_string());
+        assert_eq!(code_of(&tokens), code_of(&wanted.to_string()));
     }
 
     #[test]
@@ -370,7 +375,7 @@ mod tests {
             }
             async fn first_in_place(&self, mut at: usize) -> &str { at += 1; self.word(at) }
         };
-        assert_eq!(tokens, wanted.to_string());
+        assert_eq!(code_of(&tokens), code_of(&wanted.to_string()));
     }
 
     #[test]
@@ -386,7 +391,7 @@ mod tests {
                 ::perennial_core_model::compiled_once::CompiledOnce::new(of_in_place(id, argument1))
             }
         };
-        assert_eq!(tokens, wanted.to_string());
+        assert_eq!(code_of(&tokens), code_of(&wanted.to_string()));
     }
 
     #[test]
