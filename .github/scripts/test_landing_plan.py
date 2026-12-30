@@ -44,13 +44,14 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/quarantine.toml', 'README.md'], set[str]()),
         (['faults/manifest.toml'], {'fault_harness'}),
-        (['.github/workflows/fault-suite.yml'], {'fault_harness', 'fault_workflow'}),
+        (['.github/workflows/fault-suite.yml'], {'fault_harness'}),
+        (['.github/scripts/landing_plan.py', '.github/scripts/test_landing_plan.py'], set[str]()),
         (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
         (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'fault_workflow'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'fault_workflow'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -144,14 +145,44 @@ def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fa
         assert outputs_of(landing_plan.checks_of([path]), none)['run_fault_harness'] == runs, path
 
 
-def test_a_change_of_the_fault_workflow_runs_the_harness_tests_and_the_tests_of_group_verify_and_nothing_more() -> None:
-    checks = landing_plan.checks_of(['.github/workflows/fault-suite.yml'])
-    group_verify = '.github/scripts/test_group_verify.py'
-    outputs = outputs_of(checks, landing_plan.named_tests(['none'], REPOSITORY))
-    started = {name: value for name, value in outputs.items() if value not in ('', 'false')}
-    assert started == {'run_fault_harness': 'true', 'ci_script_tests': group_verify}
-    named = landing_plan.named_tests([group_verify, 'ci/test_select_tests.py'], REPOSITORY)
-    assert outputs_of(checks, named)['ci_script_tests'] == f'{group_verify} ci/test_select_tests.py'
+def started_by(paths: list[str], *names: str) -> dict[str, str]:
+    """The outputs of a plan that start something."""
+    tests = landing_plan.with_the_guards_of(paths, landing_plan.named_tests(names or ['none'], REPOSITORY))
+    return {name: value for name, value in outputs_of(landing_plan.checks_of(paths), tests).items() if value not in ('', 'false')}
+
+
+SCRIPTS = '.github/scripts'
+
+
+@pytest.mark.parametrize(
+    ('paths', 'started'),
+    [
+        (
+            ['.github/workflows/fault-suite.yml'],
+            {
+                'run_fault_harness': 'true',
+                'ci_script_tests': f'{SCRIPTS}/test_group_verify.py {SCRIPTS}/test_images.py {SCRIPTS}/test_copy_images.py '
+                f'{SCRIPTS}/test_steps_fail_through_a_pipe.py',
+            },
+        ),
+        (
+            [f'{SCRIPTS}/landing_plan.py', f'{SCRIPTS}/test_landing_plan.py'],
+            {'ci_script_tests': f'{SCRIPTS}/test_landing_plan.py {SCRIPTS}/test_run_scopes.py'},
+        ),
+    ],
+)
+def test_a_change_of_a_guarded_file_runs_its_guards_and_nothing_more(paths: list[str], started: dict[str, str]) -> None:
+    assert started_by(paths) == started
+
+
+def test_a_guard_that_is_named_too_runs_once() -> None:
+    started = started_by([f'{SCRIPTS}/landing_plan.py'], 'ci/test_select_tests.py', f'{SCRIPTS}/test_run_scopes.py')
+    assert started['ci_script_tests'] == f'ci/test_select_tests.py {SCRIPTS}/test_run_scopes.py {SCRIPTS}/test_landing_plan.py'
+
+
+def test_each_guarded_file_and_each_of_its_guards_exists() -> None:
+    for path, guards in landing_plan.SCRIPT_TESTS_OF_PATH.items():
+        assert [name for name in (path, *guards) if not (REPOSITORY / name).is_file()] == []
 
 
 def test_the_job_of_the_fault_harness_runs_both_folders_when_the_plan_says_so() -> None:
