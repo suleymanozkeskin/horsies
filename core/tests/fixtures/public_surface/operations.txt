@@ -40,4 +40,8 @@ use WakeUpFence
 use call_name
 use dispatch
 use dispatch_caller
+use list
+use ops::check_live
+use ops::replay_test
 use site
+use wire::context

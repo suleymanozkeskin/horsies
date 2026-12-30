@@ -5199,8 +5199,11 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     grace_rs = (repo_root / 'core/worker/src/worker/from_manifest/stop_grace.rs').read_text(encoding='utf-8')
     default_worker = replace(cfg.DEFAULT_BOUNDS_TIMING, running_stale_threshold_ms=240_000)
     assert f'Duration::from_secs({default_worker.worker_stop_bound_s:g})' in grace_rs
-    assert cfg.FAST_TIMING.worker_stop_bound_s == 114.0
-    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 587.0
+    pool_rs = (repo_root / 'core/worker/src/worker/executor/slots/pool.rs').read_text(encoding='utf-8')
+    assert 'POOL_STOP_AFTER_DRAIN_DEADLINE: Duration = AFTER_DRAIN_KILL_WAIT.saturating_mul(2);' in pool_rs
+    assert 'AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;' in pool_rs
+    assert cfg.FAST_TIMING.worker_stop_bound_s == 119.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 592.0
 
 
 def _sample_l20_base() -> Any:
