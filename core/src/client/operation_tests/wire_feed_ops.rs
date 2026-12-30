@@ -44,7 +44,7 @@ use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::connect_inputs::ConnectInputs;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::PoolProfile;
-use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch};
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequenceScope};
 use perennial_core_store::test_support::sql;
 
 /// The live check codes that the settings of the test server decide, not
@@ -74,6 +74,7 @@ async fn sequence(fixture: &WireFixture) {
         &fixture.fx.core,
         StatementLog::Off,
         SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
         None,
     )
     .await

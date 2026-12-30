@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 197 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 198 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -259,7 +259,88 @@ CHECK constraints: 3.
 
 Indexes:
 
-- `perennial_queues_name_key`: unique `(name)`
+- `perennial_active_wake_up_span_id`
+- `perennial_arm_wake_up`
+- `perennial_begin_wake_up`
+- `perennial_clock_timestamp`
+- `perennial_commit_waits_for_replication`
+- `perennial_count_failed_begin`
+- `perennial_count_refused_wake_up`
+- `perennial_crash_limit_detail`
+- `perennial_crash_limit_event_data`
+- `perennial_database_failure_delay`
+- `perennial_end_task_run`
+- `perennial_end_task_run_batch`
+- `perennial_end_workflow_run`
+- `perennial_enter_workflow_ending`
+- `perennial_failed_wake_ups_in_a_row`
+- `perennial_feed_drop_decision`
+- `perennial_feed_event`
+- `perennial_feed_make_leaf`
+- `perennial_feed_sequence`
+- `perennial_feed_task_placement`
+- `perennial_feed_waiting`
+- `perennial_feed_workflow_event_data`
+- `perennial_give_back_sent_alone`
+- `perennial_give_back_unbegun_wake_up`
+- `perennial_hold_claim_of_attempt`
+- `perennial_hold_claim_of_inline_step`
+- `perennial_hold_leaf`
+- `perennial_id_range_admit`
+- `perennial_id_range_admit_one`
+- `perennial_insert_version_move_refused_at_ending`
+- `perennial_keep_wake_up_for_fresh_confirmation`
+- `perennial_lease_expiry_pass`
+- `perennial_limit_wait_cycle`
+- `perennial_mint_span_id`
+- `perennial_mint_trace_id`
+- `perennial_next_wake_up_route`
+- `perennial_next_wake_up_runs_no_code`
+- `perennial_now`
+- `perennial_owe_notice`
+- `perennial_owe_permit_notice`
+- `perennial_owe_run_change`
+- `perennial_owed_permit_returns_of`
+- `perennial_park_waiting_step_tasks`
+- `perennial_place_task`
+- `perennial_quarantine_workflow_run`
+- `perennial_release_attempt`
+- `perennial_release_attempt_to_isolated_route`
+- `perennial_release_begun_attempt`
+- `perennial_release_unreached_attempt`
+- `perennial_release_unreached_wake_up`
+- `perennial_release_wake_up`
+- `perennial_renew_attempt_leases`
+- `perennial_reset_installation`
+- `perennial_return_attempt_permits`
+- `perennial_return_owed_permits`
+- `perennial_return_permits`
+- `perennial_return_permits_now`
+- `perennial_return_permits_of_entries`
+- `perennial_return_wake_up_permits`
+- `perennial_run_limit_arrive_attempt_locked`
+- `perennial_run_limit_arrive_locked`
+- `perennial_run_limit_arrive_wake_up_locked`
+- `perennial_run_limit_grow_key`
+- `perennial_run_limit_lock_key`
+- `perennial_run_limit_move_place_locked`
+- `perennial_run_limit_next_place`
+- `perennial_run_limit_remove_waiter_locked`
+- `perennial_run_limit_shrink_free`
+- `perennial_send_attempts_alone`
+- `perennial_send_owed_notices`
+- `perennial_settle_sent_alone`
+- `perennial_span_carrier`
+- `perennial_span_id_from_text`
+- `perennial_step_span_id`
+- `perennial_steps_recorded_since`
+- `perennial_suspect_tasks`
+- `perennial_task_fact_leaf_name`
+- `perennial_uuid_time`
+- `perennial_wait_for_held_lock`
+- `perennial_wake_up_claim_expiry_pass`
+- `perennial_workflow_fact_leaf_name`
+- `perennial_workflow_run_lock_key`
 
 #### `perennial_task_names`
 
@@ -1669,9 +1750,13 @@ Fillfactor: 100. CHECK constraints: 1.
 | `event_count` | `smallint` | no | 1 to FEED_GROUP_EVENTS_MAXIMUM |
 | `events` | `bytea` | no | packed events in the writing statement's order (58..2,106 bytes each) |
 
+Indexes:
+
+- `perennial_feed_pending_pages`: BRIN `(xact_id)` with `pages_per_range = 8`. The sequencer skips the pages whose rows are all moved
+
 #### `perennial_feed_counter`
 
-One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone.
+One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone. `pending_from` is the transaction id from which the next sequencer transaction looks for pending groups. `open_xact_ids` are the lower ids whose transactions were still open at the last one: it looks at their groups too.
 
 Fillfactor: 50. CHECK constraints: 1.
 
@@ -1679,6 +1764,8 @@ Fillfactor: 50. CHECK constraints: 1.
 |---|---|---|---|
 | `next_position` | `bigint` | no |  |
 | `dropped_below` | `bigint` | no |  |
+| `pending_from` | `bigint` | no |  |
+| `open_xact_ids` | `bigint[]` | no |  |
 
 Indexes:
 
@@ -1835,6 +1922,7 @@ The schema has 197 functions. A function that a client calls is part of the inst
 - `perennial_feed_make_leaf`
 - `perennial_feed_sequence`
 - `perennial_feed_task_placement`
+- `perennial_feed_waiting`
 - `perennial_feed_workflow_event_data`
 - `perennial_give_back_sent_alone`
 - `perennial_give_back_unbegun_wake_up`

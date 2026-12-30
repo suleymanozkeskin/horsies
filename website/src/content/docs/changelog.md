@@ -86,6 +86,15 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **The event feed keeps up with a long backlog and a high write rate.** The
+  sequencer takes up to 100,000 writing transactions at once, before 1,000, and
+  does not read the groups that it has moved. With 2 million groups waiting and
+  5,000 new ones per second, the backlog is gone in under 20 seconds. Before, it
+  grew.
+- **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
+  slow.** It fails when an event group has waited for 10 seconds or longer. Before,
+  it failed only when the same group stayed the oldest for that time, so a
+  sequencer that moved groups more slowly than they were written passed.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:

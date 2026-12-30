@@ -10,7 +10,7 @@ use super::health::{
     ReaderLagFact, SequencerStall,
 };
 use super::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
-use super::sequencer::{sequence_once, SequenceBatch};
+use super::sequencer::{sequence_once, SequenceBatch, SequenceScope};
 use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
 use perennial_core_model::events::feed_codes::FeedEventKind;
@@ -19,6 +19,8 @@ fn snapshot(oldest: Option<i64>) -> PendingSnapshot {
     PendingSnapshot {
         groups: PendingGroups::Exactly(u64::from(oldest.is_some())),
         oldest_pending_xact_id: oldest,
+        next_xact_id: 1_000,
+        open_xact_ids: Vec::new(),
     }
 }
 
@@ -76,9 +78,15 @@ async fn the_lag_facts_count_the_pending_groups_the_current_position_and_each_re
         .expect("pending");
     assert_eq!(pending.groups, PendingGroups::Exactly(3));
     assert!(pending.oldest_pending_xact_id.is_some());
-    let _moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the sequencer");
+    let _moved = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the sequencer");
     let name = FeedReaderName::parse("lagging").expect("a name");
     let lag = FeedMaxLag::new(Duration::from_secs(60)).expect("a lag");
     let _registered = register_reader(&fx.core, StatementLog::Off, &name, FeedStart::Oldest, lag)
