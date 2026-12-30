@@ -62,7 +62,6 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
-use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
 use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
@@ -70,43 +69,47 @@ use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::broker::registries::SegmentStepLimit;
-use crate::catalog::SeatEndCode;
-use crate::caught_future::{caught, Panicked};
-use crate::client::{AttemptAppFacts, FaultSeam};
-use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
-use crate::core::PostgresConfig;
-use crate::db::{CorePool, FeedTap, Growth, KeptOpen, LoopWork, TapFeedOutcome};
-use crate::host::DurableBody;
-use crate::host::{AppCode, HostedCode};
-use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
-    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase,
-    WakeUpStuckFrame,
+use crate::client_calls::attempt::AttemptAppFacts;
+use crate::durable::database_step_app_database;
+use crate::durable::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
 };
-use crate::worker::executor::wake_up_host::{
+use crate::durable::graph_steps::{
+    run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
+};
+use crate::durable::wake_up::{LostReplyResolution, WakeUpPolicy};
+use crate::durable::{
+    drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
+    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
+};
+use crate::host::running_body::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
     WakeUpBodyPlace, WakeUpCommitError, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
     WakeUpControlSignal, WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker,
     WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
-use crate::workflow_engine::durable::database_step_app_database;
-use crate::workflow_engine::durable::{
-    drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
-    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
-};
-use crate::workflow_engine::engine_failure::{
-    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
+use crate::host::running_body::wake_up_report::{WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
+use crate::host::DurableBody;
+use crate::host::{AppCode, HostedCode};
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
+use crate::worker::executor::protocol::{
+    ChildFrame, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame, WakeUpCodeMissingFrame,
+    WakeUpEndNotWrittenFrame, WakeUpFrame,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
     GraphBuilderRegistry,
 };
 use crate::workflow_engine::hooks::HookTargetCache;
-use crate::workflow_engine::steps::{
-    run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
-};
-use crate::workflow_engine::wake_up::{BegunWakeUp, LostReplyResolution, WakeUpPolicy};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{CorePool, FeedTap, Growth, KeptOpen, LoopWork, TapFeedOutcome};
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::declarations::SegmentStepLimit;
+use perennial_core_model::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::PostgresConfig;
 
 /// The most control signals of the parent that wait for the host of one
 /// wake-up: a cancel and the linger frames of one wake-up. A signal past
@@ -145,7 +148,7 @@ pub(super) struct ChildWakeUpCore {
     step_pool: StepPool,
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
-    registry_cache: Arc<crate::workflow_engine::durable::registry_cache::DurableRegistryCache>,
+    registry_cache: Arc<crate::durable::registry_cache::DurableRegistryCache>,
     /// The facts of the client that serves the worker, for the calls that the
     /// steps of the wake-ups make.
     app_facts: AttemptAppFacts,
@@ -289,9 +292,7 @@ pub(super) fn open_wake_up_database(
         step_pool,
         log: StatementLog::from_echo(config.echo),
         hook_targets: Arc::new(HookTargetCache::new()),
-        registry_cache: Arc::new(
-            crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
-        ),
+        registry_cache: Arc::new(crate::durable::registry_cache::DurableRegistryCache::new()),
         app_facts,
         notice_tap,
         committed,
@@ -818,7 +819,7 @@ struct WakeUpTurn {
     /// The step limit of one segment of a durable function, from the
     /// wake-up frame's checked declaration.
     max_steps_per_segment: Option<SegmentStepLimit>,
-    codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    codec: Arc<dyn perennial_core_model::core::value_codec::ValueCodec>,
     /// The crash limit of the worker, from the wake-up frame.
     crash_limit: i16,
     /// The cancel grace of the wake-up policy: the time that the work which the
@@ -1198,12 +1199,13 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::broker::registries::WorkflowForm;
-    use crate::catalog::WorkflowRunState;
-    use crate::worker::executor::child_host::{current_run, HostWork};
-    use crate::worker::executor::protocol::{ChildAfterFrame, RssReading, WakeUpCancelCause};
-    use crate::workflow_engine::durable::WorkflowRunOrigin;
+    use crate::host::running_body::run_work::{current_run, HostWork};
+    use crate::host::running_body::wake_up_report::{ChildAfterFrame, WakeUpCancelCause};
     use crate::workflow_engine::graph_runtime::GraphEndRule;
+    use crate::workflow_engine::run_origin::WorkflowRunOrigin;
+    use perennial_core_model::catalog::WorkflowRunState;
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_model::core::reported_work::RssReading;
 
     /// A graph builder that leaves host code, and builds a graph or fails.
     struct LeavesCode {
@@ -1293,7 +1295,9 @@ mod tests {
             workflow_name: "app.flows.order".to_owned(),
             workflow_version: 1,
             form: WorkflowForm::DurableFunction,
-            max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
+            max_steps_per_segment: Some(
+                perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+            ),
             run_state: WorkflowRunState::Active,
             wake_up_placement: 1,
             wake_up_crash_count: 0,
@@ -1309,7 +1313,7 @@ mod tests {
             wake_up_linger_micros: 2_000_000,
             cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             run_trace_id: Uuid::from_u128(0x33),
             run_span_id: 11,
             wake_up_span_id: 12,
@@ -1356,7 +1360,7 @@ mod tests {
     #[test]
     fn a_hosted_wake_up_carries_the_body_hosting_of_its_child() {
         let frame = frame();
-        let seat_threads = crate::worker::executor::wake_up_host::SeatThreads::start(
+        let seat_threads = crate::host::running_body::wake_up_host::SeatThreads::start(
             std::num::NonZeroUsize::MIN,
             "hosting-test",
         )

@@ -14,12 +14,12 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::lifecycle::AttemptFence;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 struct MockWriter {
     batch_sizes: Arc<Mutex<Vec<usize>>>,
@@ -1087,20 +1087,24 @@ fn end_batch_write_error_retryability_follows_its_cause() {
         transience: Transience::Transient,
         detail: "deadlock".to_owned(),
         sqlstate: Some("40P01".to_owned()),
-        cause: FailureCause::Server(crate::failure_cause::ServerErrorFacts::of_code(
-            "40P01",
-            "deadlock".to_owned(),
-        )),
+        cause: FailureCause::Server(
+            perennial_core_db::db::failure_cause::ServerErrorFacts::of_code(
+                "40P01",
+                "deadlock".to_owned(),
+            )
+        ),
     }
     .is_retryable());
     assert!(!EndBatchWriteError::Refused {
         transience: Transience::Permanent,
         detail: "check violation".to_owned(),
         sqlstate: Some("23514".to_owned()),
-        cause: FailureCause::Server(crate::failure_cause::ServerErrorFacts::of_code(
-            "23514",
-            "check violation".to_owned(),
-        )),
+        cause: FailureCause::Server(
+            perennial_core_db::db::failure_cause::ServerErrorFacts::of_code(
+                "23514",
+                "check violation".to_owned(),
+            )
+        ),
     }
     .is_retryable());
     assert!(EndBatchWriteError::OutcomeUnknown {
@@ -1134,10 +1138,12 @@ fn refused_with(code: &str, transience: Transience) -> EndBatchWriteError {
         transience,
         detail: "refused".to_owned(),
         sqlstate: Some(code.to_owned()),
-        cause: FailureCause::Server(crate::failure_cause::ServerErrorFacts::of_code(
-            code,
-            "refused".to_owned(),
-        )),
+        cause: FailureCause::Server(
+            perennial_core_db::db::failure_cause::ServerErrorFacts::of_code(
+                code,
+                "refused".to_owned(),
+            ),
+        ),
     }
 }
 

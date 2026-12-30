@@ -18,7 +18,7 @@ use super::{decode_col, resolve_leaf_on, OutputChunkKind, OUTPUT_CHECKOUT_TAG};
 use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{checkout_batch, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, ParameterType};
+use perennial_core_db::db::{CorePool, ParameterType};
 
 const LIST_CUT_OUTPUTS: &str = "output_chunks_list_cut_attempts";
 

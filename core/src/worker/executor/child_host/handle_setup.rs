@@ -9,13 +9,13 @@ use super::host::{
     kept_open_of, pool_of, OwnWritesPool, CHILD_POOL_CHECKOUT_WAIT_SECONDS, CHILD_POOL_MAX_AGE,
 };
 use crate::broker::PoolProfile;
-use crate::core::config::app_databases::AppDatabases;
-use crate::db::Growth;
-use crate::manifest::{
+use crate::worker::executor::protocol::{InitFrame, ServerSessions};
+use perennial_core_db::db::Growth;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::manifest::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
     SendManifest, SessionDatabase, WholeMicroseconds,
 };
-use crate::worker::executor::protocol::{InitFrame, ServerSessions};
 
 /// What the core handle of a worker's child connects with when database access
 /// is configured in its init frame.
@@ -98,13 +98,13 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
-    use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
-    use crate::db::KeptOpen;
     use crate::worker::executor::protocol::{
         ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-        DatabaseUrl as InitUrl, IsolatedChild, MemoryLimit, PoolMaxSize, PoolMinSize,
-        SharedThreadChild, ThreadSeats,
+        DatabaseUrl as InitUrl, IsolatedChild, PoolMaxSize, PoolMinSize, SharedThreadChild,
     };
+    use perennial_core_db::db::KeptOpen;
+    use perennial_core_model::core::child_start::{MemoryLimit, ThreadSeats};
+    use perennial_core_model::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 
     fn init(child_kind: ChildKind, database: Option<ChildDatabaseInit>) -> InitFrame {
         InitFrame {
@@ -117,11 +117,12 @@ mod tests {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts:
+                perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
             child_kind,
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-            ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         }
     }
 
@@ -184,7 +185,7 @@ mod tests {
         let connection = ChildConnection {
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
-            pool_idle_close: crate::manifest::PoolIdleClose::Never,
+            pool_idle_close: perennial_core_model::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::PgBouncerTransactionMode {
                 session_database_url: InitUrl::new(
                     "postgresql://user:secret@direct/app".to_owned(),

@@ -17,21 +17,21 @@
 
 use std::sync::Arc;
 
-use crate::broker::client_family::ClientFamily;
 use crate::check::blueprint::BuiltBlueprint;
-use crate::check::client_problem::ClientCheckProblem;
-use crate::check::declared::DeclaredDefinitions;
-use crate::check::inputs::{DurableBodyScan, RecordUnionDeclaration};
-pub use crate::check::problem::{
+use crate::client::{ClientConfig, ClientConfigData, ConfigSites};
+use crate::client_calls::checked_settings::CheckedSettings;
+use crate::host::AppCode;
+use perennial_core_model::check_words::client_problem::ClientCheckProblem;
+use perennial_core_model::check_words::declared::DeclaredDefinitions;
+use perennial_core_model::check_words::inputs::{DurableBodyScan, RecordUnionDeclaration};
+pub use perennial_core_model::check_words::problem::{
     CheckPassed, CheckProblem, CheckSeverity, CheckText, DefinitionSite, InvalidConfig,
     LiveCheckProblems, NoSourceCause, NoSourceLocation, OmittedProblems, ProblemList,
     ProblemListRefused, ProblemLocation, SourceLocation, SourceLocationRefused,
     CHECK_PROBLEM_LIST_MAXIMUM, CHECK_REMEDY_MAXIMUM_BYTES, CHECK_TEXT_MAXIMUM_BYTES,
 };
-use crate::client::checked_settings::CheckedSettings;
-use crate::client::{ClientConfig, ClientConfigData, ConfigSites};
-use crate::host::AppCode;
-use crate::worker::from_manifest::AppDefinitions;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::AppDefinitions;
 
 /// What a client gives to `create`.
 pub struct ClientInputs {

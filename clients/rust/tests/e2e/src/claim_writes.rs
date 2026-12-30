@@ -9,10 +9,10 @@
 //!   function.
 //! - [`release_attempt`]: the release of a claim that reached no child process (`core/src/broker/claims.rs`). Its claim
 //!   fence is in the function. A worker sends it for each claim that it holds at its stop, and for a claim that it held
-//!   for more than 180 s (`MAX_CLAIM_RENEW_AGE_MICROS` of `core/src/core/defaults.rs`).
-//! - [`end_wake_up`]: the end of a wake-up (`core/src/workflow_engine/wake_up.rs`). Its claim fence is in the function.
+//!   for more than 180 s (`MAX_CLAIM_RENEW_AGE_MICROS` of `core/model/src/core/defaults.rs`).
+//! - [`end_wake_up`]: the end of a wake-up (`core/src/durable/wake_up.rs`). Its claim fence is in the function.
 //! - [`end_inline_attempt`]: the end of an inline step attempt. The worker checks the claim of its wake-up first, in the
-//!   same transaction (`core/src/workflow_engine/durable/inline_step.rs`; `claim_fence_tests.rs` beside it observes that
+//!   same transaction (`core/src/durable/inline_step.rs`; `claim_fence_tests.rs` beside it observes that
 //!   check). Here the second guard answers: recovery recorded an end of this attempt already.
 //!
 //! The begin of an attempt is not here: it is a statement of the core, not an SQL function, so only a worker can send it.

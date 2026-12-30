@@ -14,10 +14,10 @@
 use std::sync::Arc;
 
 use super::support::{raised_defect, started_attempt, StartedAttempt, XorCodec};
-use crate::catalog::InvalidCallCode;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::{AttemptApp, ClientCore, SendsAndStarts};
+use crate::client::ClientCore;
+use crate::client_calls::attempt::AttemptApp;
+use crate::client_calls::config::CheckedWorker;
 use crate::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
 use crate::operations::reads::{
     ExpectedDefinition, PublicTaskRunLifecycle, PublishedRead, ReadTaskPublished, ReadTaskState,
@@ -25,7 +25,9 @@ use crate::operations::reads::{
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::WireReply;
-use crate::refusal::{ContractDefect, DefectCause, RefusalKind, RegisteredName};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::refusal::{ContractDefect, DefectCause, RefusalKind, RegisteredName};
 
 fn codec() -> Arc<XorCodec> {
     Arc::new(XorCodec {

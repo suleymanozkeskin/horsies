@@ -16,12 +16,10 @@ use std::time::Duration;
 
 use super::support::{connect_plain, run, send_task_run};
 use super::workflow_world::{completes, durable_turn, run_id, world};
+use crate::broker::public_state::{PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep};
 use crate::operations::commands::ListLimitRuns;
 use crate::operations::ops::public_runs::{PublicLimitRunsPage, PublicRunPage};
 use crate::operations::ops::ListRuns;
-use crate::operations::reads::public_state::{
-    PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
-};
 use crate::operations::reads::{
     ExpectedDefinition, ExpectedForm, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep,
     ReadSteps, ReadTaskState, ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange,
@@ -176,7 +174,7 @@ fn every_read_and_wait_that_holds_a_stored_record_answers_its_public_type() {
     answers::<ReadStep, PublicWorkflowStep>();
     answers::<ListRuns, PublicRunPage>();
     answers::<ListLimitRuns, PublicLimitRunsPage>();
-    answers::<ReadTaskState, crate::operations::reads::public_state::PublicTaskRunState>();
+    answers::<ReadTaskState, crate::broker::public_state::PublicTaskRunState>();
     answers::<ReadWorkflowState, PublicWorkflowRunState>();
 }
 

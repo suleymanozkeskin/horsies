@@ -39,11 +39,15 @@ use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
 };
 use super::{
-    log_boot_step, AppDefinitions, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
+    log_boot_step, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
     WorkerStartRefused,
 };
+use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::claims::ClaimRouteInput;
 use crate::broker::connect::{ConnectingProcess, ProcessConnection};
+use crate::broker::connect_inputs::ConnectInputs;
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{AppDatabaseInstallationCheck, AppDatabaseInstallationOutcome};
 use crate::broker::partition_maintenance::ensure_partition_coverage_at_boot;
@@ -51,25 +55,16 @@ use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
-    register_worker_with_codec, ExecutionMode, RegisteredIds, RegistrationRequest,
-    StartedConfiguration, TaskKind, WorkerIdentity,
+    register_worker_with_codec, RegisteredIds, RegistrationRequest, StartedConfiguration,
+    WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::broker::worker_state::HandlerChildSnapshotState;
 use crate::broker::PoolProfile;
-use crate::catalog::engine_written_error_codes;
-use crate::check::WakeUpTimeLimit;
-use crate::client::connect_stage::value_codec_of;
-use crate::client::{
-    AttemptApp, ConnectInputs, Connected, ConnectedScope, FaultSeam, SendsAndStarts,
-};
-use crate::core::config::app_databases::AppDatabases;
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::config::recovery::RecoveryConfig;
-use crate::core::config::worker_profile::SelectedProfile;
-use crate::core::history::commands::CoverageOptions;
-use crate::core::PostgresConfig;
-use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
-use crate::process_exit::ProcessExit;
+use crate::client_calls::attempt::AttemptApp;
+use crate::client_calls::connect_stage::value_codec_of;
+use crate::durable::wake_up::WakeUpPolicy;
+use crate::history::commands::CoverageOptions;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
 use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
@@ -88,18 +83,17 @@ use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, NoticeForwarding,
     PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
-use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     ChildrenStart, OutcomeWriter, SeatLeaseBound, WaitWithoutChild,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{
-    ChildCommand, PreloadMode, PreloadStart, Spawner, SpawnerHandle, SpawnerStopReport,
+    PreloadMode, PreloadStart, Spawner, SpawnerHandle, SpawnerStopReport,
 };
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::idle_timeout_at_start::log_idle_timeout_at_start;
-use crate::worker::liveness::{recovery_turn_interval, LivenessState, WorkerLivenessTiming};
+use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{
     log_connection_fit_at_boot, log_isolated_retries_at_boot, log_memory_fit_at_boot,
@@ -112,14 +106,28 @@ use crate::worker::runner_beats::{
     WorkerBeatRuntimeConfig,
 };
 use crate::worker::scheduler::service::SchedulerConfig;
-use crate::worker::served_app::ServedApp;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
-use crate::worker::worker_state::HandlerChildSnapshotState;
-use crate::worker_manifest::{
+use perennial_core_db::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
+use perennial_core_model::catalog::engine_written_error_codes;
+use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::config::recovery::RecoveryConfig;
+use perennial_core_model::core::config::worker_profile::SelectedProfile;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::TaskKind;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_liveness::{recovery_turn_interval, WorkerLivenessTiming};
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
     EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
-use crate::workflow_engine::wake_up::WakeUpPolicy;
 
 /// The process name of a worker in `perennial_workers`.
 pub(super) const WORKER_PROCESS_NAME: &str = "perennial-worker";
@@ -414,7 +422,7 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
 async fn register(
     session_work: &CorePool,
     request: &RegistrationRequest,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationRefused> {
     let bound = session_work.caller_work_bound();
     let mut connection = session_work
@@ -624,7 +632,7 @@ impl StartedBeats {
 fn held_ends_of(
     plan: &BootPlan,
     beats: &StartedBeats,
-    telemetry: crate::telemetry::worker::WorkerTelemetry,
+    telemetry: crate::worker::telemetry::WorkerTelemetry,
 ) -> HeldEnds {
     HeldEnds::new(
         HeldEndsCapacity::of_claim_budget(claim_budget(
@@ -765,10 +773,12 @@ pub(super) async fn boot_worker(
     stop: &CancellationToken,
     endpoint: &WorkerEndpoint,
 ) -> Result<Booted, WorkerStartRefused> {
-    if let crate::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
+    if let perennial_core_model::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
         &start.manifest.worker_ended_spans
     {
-        crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+        perennial_core_telemetry::telemetry::hierarchy::install_otlp_sink(
+            endpoint.as_str().to_owned(),
+        );
     }
     let plan = plan_of(&start.manifest, &start.definitions, &start.served_app)?;
     log_boot_step(BootStep::MemoryFit);
@@ -862,8 +872,8 @@ async fn boot_connected(
     let _idle_timeout = log_idle_timeout_at_start(pools.main(), log, wake_up_time_limit).await;
     log_boot_step(BootStep::Registration);
     let codec = match &start.codec {
-        crate::worker::from_manifest::AppCodec::PlainValues => None,
-        crate::worker::from_manifest::AppCodec::Codec(codec) => Some(codec.as_ref()),
+        perennial_core_model::core::declarations::AppCodec::PlainValues => None,
+        perennial_core_model::core::declarations::AppCodec::Codec(codec) => Some(codec.as_ref()),
     };
     let ids = register(
         pools.pools().session_work(),
@@ -918,7 +928,7 @@ async fn cover_and_report_first_state(
     .map_err(WorkerStartRefused::PartitionCoverage)?;
     if covered.units_wait_timed_out > 0 || covered.units_held_by_another_worker > 0 {
         tracing::warn!(
-            target: crate::WORKER_BOOT,
+            target: crate::worker::from_manifest::WORKER_BOOT,
             units_wait_timed_out = covered.units_wait_timed_out,
             units_held_by_another_worker = covered.units_held_by_another_worker,
             "worker boot: partition coverage deferred units held past the boot work deadline"
@@ -926,7 +936,7 @@ async fn cover_and_report_first_state(
     }
     for failure in &covered.failures {
         tracing::warn!(
-            target: crate::WORKER_BOOT,
+            target: crate::worker::from_manifest::WORKER_BOOT,
             unit = ?failure.unit,
             error = %failure.error,
             "worker boot: the partition coverage of {:?} failed, and the next coverage pass tries \

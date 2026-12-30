@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
 use crate::client::ClientCore;
-use crate::own_frame::EntryFuture;
+use perennial_core_model::own_frame::EntryFuture;
 
 use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
@@ -562,12 +562,14 @@ mod allocation_tests {
             (Method::GET, "/assets/app.js", AccessNeed::Public),
             (Method::GET, "/a/b/c/d/e/f", AccessNeed::Public),
         ];
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         for (method, path, expected) in &cases {
             let access = route_access(Actions::Enabled, method, path);
             assert_eq!(access.need, *expected, "{method} {path}");
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

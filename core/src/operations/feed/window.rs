@@ -12,18 +12,19 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::connected::Connected;
 use crate::broker::pools::OpenPools;
-use crate::broker::repeat::FeedPositionText;
-use crate::client::Connected;
-use crate::events::from_feed::notice_of;
-use crate::events::FeedNotice;
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::feed::decode::{decode_event, needs_of, read_facts, NameCache};
+use crate::feed::notices::notice_of;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::PositionedEvent;
 use crate::operations::commands::support::read_site;
 use crate::operations::CallName;
-use crate::refusal::convert::database::defect;
-use crate::refusal::{CoreComponent, DefectCause, Failure, RefusalOf, StoredWhat};
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::events::FeedNotice;
+use perennial_core_model::refusal::{CoreComponent, DefectCause, Failure, StoredWhat};
 
 /// One event of a window with its own position.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +75,7 @@ pub(super) async fn decode_window(
         .await
         .map_err(|error| match error {
             crate::feed::decode::FactsReadError::Statement(failure) => {
-                crate::refusal::convert::database::database_failure(&failure, &site)
+                crate::client_calls::refusal_of::database::database_failure(&failure, &site)
             }
             crate::feed::decode::FactsReadError::Unreadable(row) => row.failure(&site),
             crate::feed::decode::FactsReadError::IncidentSuspects(_) => undecodable(),

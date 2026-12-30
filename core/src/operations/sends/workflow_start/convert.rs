@@ -20,17 +20,18 @@ use uuid::Uuid;
 use crate::broker::outbox::OutboxError;
 use crate::broker::repeat::RepeatStartError;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::core::history::rerun::{WorkflowRerunError, WorkflowRerunRefusal};
+use crate::client_calls::refusal_of::database::{database_failure, defect};
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::history::rerun::{WorkflowRerunError, WorkflowRerunRefusal};
 use crate::operations::sends::task_send::convert::why_unknown;
 use crate::operations::{CallName, CallSite, LostReplyRepair};
-use crate::refusal::convert::database::{database_failure, defect};
-use crate::refusal::{
-    BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile, WorkflowRunId,
-};
 use crate::workflow_engine::start::WorkflowStartValidationError;
 use crate::workflow_engine::start_statement::StartWorkflowError;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
+    BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
+    NonEmptyRunIds, RefusalKind, RegisteredName, RunId, RunsToReconcile, WorkflowRunId,
+};
 
 /// The refusal `code` of the argument `field`.
 fn invalid(code: InvalidCallCode, field: CallField, detail: &str) -> Failure {
@@ -88,7 +89,7 @@ fn limit_name(name: String) -> Result<RegisteredName, Failure> {
     RegisteredName::new(name).map_err(|_| {
         defect(
             DefectCause::StoredValueCorrupt {
-                what: crate::refusal::StoredWhat::RowShape,
+                what: perennial_core_model::refusal::StoredWhat::RowShape,
             },
             CoreComponent::Conversion,
         )

@@ -16,11 +16,11 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::CodeScheduleDeclaration;
-use crate::core::config::IntervalSchedule;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::state::read_due_schedules;
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 
 /// The schedule that a registration removes.
 const NAME: &str = "removed";

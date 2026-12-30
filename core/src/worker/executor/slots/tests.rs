@@ -10,17 +10,20 @@ use uuid::Uuid;
 use super::pool::Answer;
 use super::scripted::{drop_bytes, exit_at_stop, take_init, ScriptCount, Shown};
 use super::*;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildAfterFrame,
-    ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame,
-    IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
-    ReadyFrame, ReportedResult, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
+    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildFrame, ChildKind,
+    ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame, IsolatedChild, IsolatedWork,
+    NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult,
+    ResultFrame, RunEnd, RunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
+    TaskTimeoutMicros,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
-use crate::worker::retry::{read_stored_options, StoredOptions};
+use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::core::task::retry::{read_stored_options, StoredOptions};
 
 const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000aa";
 
@@ -31,10 +34,12 @@ fn options(text: &str) -> StoredOptions {
 fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+            Uuid::parse_str(TASK).unwrap(),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -49,8 +54,8 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
             max_retries: 2,
         },
         options: options(stored),
-        trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
+        trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -126,7 +131,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run {
                 cancel_grace_micros: CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .unwrap(),
             },
@@ -139,7 +144,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run {
                 cancel_grace_micros: CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .unwrap(),
             },
@@ -244,7 +249,7 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run {
                 cancel_grace_micros: CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .unwrap(),
             },
@@ -285,7 +290,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run {
                 cancel_grace_micros: CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .unwrap(),
             },
@@ -589,7 +594,8 @@ fn init_frame() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -598,8 +604,8 @@ fn init_frame() -> InitFrame {
             },
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -613,7 +619,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
         run: RunFrame {
             task_id: claimed.task_id,
             task_name: claimed.task_name.clone(),
-            queue_name: crate::events::QueueName::cut(&claimed.queue_name),
+            queue_name: perennial_core_model::events::QueueName::cut(&claimed.queue_name),
             attempt: claimed.retry.attempt(),
             max_retries: claimed.retry.max_retries_allowed(),
             worker_id: 1,
@@ -622,17 +628,17 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             retention_class_id: claimed.retention_class_id,
             tree_root: claimed.tree_root.uuid(),
             operation_chain_root: claimed.tree_root.uuid(),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: claimed.origin,
             workflow: claimed.workflow,
             work: IsolatedWork::Run {
                 cancel_grace_micros: CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .unwrap(),
             },
             input: TaskInputText::new("{}".to_owned()),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })
@@ -693,7 +699,7 @@ async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> Attemp
         TaskInputText::new("{}".to_owned()),
         IsolatedWork::Run {
             cancel_grace_micros: CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .unwrap(),
         },
@@ -719,7 +725,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
         end: RunEnd::Result(ReportedResult::of_envelope_text(
             r#"{"__h_task_result__":true,"ok":3,"err":null}"#,
         )),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: RssReading::Unreadable,
@@ -739,7 +745,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
             result: ReportedResult::of_envelope_text(
                 r#"{"__h_task_result__":true,"ok":3,"err":null}"#
             ),
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             },
         }
@@ -751,7 +757,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
 #[test]
 fn a_reported_end_keeps_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
-    let start = crate::events::AttemptStart::Reported { started_at };
+    let start = perennial_core_model::events::AttemptStart::Reported { started_at };
     let envelope =
         ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#);
     let detail = FailureDetail::cut("the OS refused a seat thread");
@@ -766,7 +772,7 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
         ),
         (
             RunEnd::WorkerFailure(detail.clone()),
-            crate::events::AttemptStart::NotReported,
+            perennial_core_model::events::AttemptStart::NotReported,
             ReportedEnd::SeatDefect(detail),
         ),
     ];
@@ -780,7 +786,7 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
 #[test]
 fn a_returned_body_ends_with_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
-    let start = crate::events::AttemptStart::Reported { started_at };
+    let start = perennial_core_model::events::AttemptStart::Reported { started_at };
     let envelope =
         ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#);
     let detail = FailureDetail::cut("the task loop failed");
@@ -860,7 +866,7 @@ async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
         TaskInputText::new("{}".to_owned()),
         IsolatedWork::Run {
             cancel_grace_micros: CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .unwrap(),
         },

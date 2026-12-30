@@ -17,9 +17,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::broker::registries::WorkflowForm;
 use crate::client::ClientCore;
-use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
@@ -37,6 +36,7 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// The hooks of a lost reply.
 pub(super) fn hooks() -> Arc<LostReplyHooks> {

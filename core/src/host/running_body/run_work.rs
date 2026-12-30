@@ -84,13 +84,13 @@ use super::end_path::{
 };
 use super::host_seat::HostSeatReport;
 use super::latch_watcher::LatchWatcher;
-use super::reported_work::{
+use perennial_core_model::core::reported_work::{
     BlockedWhere, LeftoverName, LoopHoldsTasks, StuckWork, MAX_LEFTOVER_TASK_NAMES,
 };
-use crate::core::task::fencing::{
+use perennial_core_model::core::task::fencing::{
     AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
-use crate::own_frame::EntryFuture;
+use perennial_core_model::own_frame::EntryFuture;
 
 /// The most pieces of work one run holds alive at once.
 pub const MAX_RUN_WORK: usize = 10_000;
@@ -2259,7 +2259,7 @@ impl HostWork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::{AttemptNumber, MaxRetries};
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
     /// The token of a run of attempt 1 of a new task.
     fn test_token() -> TaskAttempt {
@@ -3194,7 +3194,7 @@ mod tests {
 #[cfg(test)]
 mod inline_attempt_tests {
     use super::*;
-    use crate::events::{AttemptNumber, MaxRetries};
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
     fn attempt_scope() -> InlineAttemptScope {
         let task_id = uuid::Uuid::new_v4();
@@ -3326,9 +3326,9 @@ mod inline_attempt_tests {
 #[cfg(test)]
 pub(crate) mod test_run {
     use super::*;
-    use crate::core::task::fencing::{AttemptPlace, TestRunPlace};
-    use crate::core::task::AttemptLineage;
-    use crate::events::{AttemptNumber, MaxRetries};
+    use perennial_core_model::core::task::fencing::{AttemptPlace, TestRunPlace};
+    use perennial_core_model::core::task::AttemptLineage;
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
     /// The cancel state that a test run starts with. A test run is in a run, so
     /// it has no `NotInARun` state.
@@ -3443,7 +3443,7 @@ mod stop_request_tests {
 
     use super::test_run::{with_test_run_scope, TestRunCancel, TestRunFacts};
     use super::*;
-    use crate::events::{AttemptNumber, MaxRetries};
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
     fn test_facts() -> TestRunFacts {
         TestRunFacts::new(
@@ -3612,9 +3612,9 @@ mod stop_request_tests {
 mod lineage_tests {
     use super::test_run::{with_test_run_scope, TestRunFacts};
     use super::*;
-    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
-    use crate::events::{AttemptNumber, MaxRetries};
-    use crate::refusal::{RunId, TaskRunId};
+    use perennial_core_model::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
+    use perennial_core_model::refusal::{RunId, TaskRunId};
 
     fn attempt_number() -> AttemptNumber {
         AttemptNumber::try_from(1).expect("an attempt number")

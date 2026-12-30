@@ -29,36 +29,42 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, first_row, query_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
-use crate::catalog::{DeployCode, WorkflowOrigin};
-pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
-use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, STORED_VALUE_MAXIMUM};
-use crate::core::history::enqueue::TaskSendDeadline;
-use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
-use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_model::catalog::{DeployCode, WorkflowOrigin};
+use perennial_core_model::core::declarations::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
+
+use crate::history::enqueue::TaskSendDeadline;
+use crate::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::workflow_engine::args_merge::{
     encode_static_input, static_json_object_keys, ArgsMergeError, NodeInputBinding,
     StepInputEncoding,
 };
-pub use crate::workflow_engine::durable::origin::WorkflowRunOrigin;
-use crate::workflow_engine::durable::CallCandidates;
+use crate::workflow_engine::call_candidates::CallCandidates;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_step_definitions::nodes_outside_their_candidates;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{
     check_end_hook_declaration, EndHookDeclarationRefusal,
 };
+use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::join_tree::{
     validate_end_join_tree, validate_node_join_tree, StepGuarantee, StepGuarantees,
 };
-pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
-use crate::workflow_engine::signals::{MatchKeyRefused, MatchKeyRule, WaitMatchKey};
+use crate::workflow_engine::run_origin::WorkflowRunOrigin;
+use crate::workflow_engine::signals::WaitMatchKey;
 use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::value_refusal::ValueRefusal;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::core::defaults::{
+    GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, STORED_VALUE_MAXIMUM,
+};
+use perennial_core_model::core::keys::{MatchKeyRefused, MatchKeyRule};
+use perennial_core_model::core::workflow::definition::{
+    MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY,
+};
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -1492,7 +1498,7 @@ pub async fn check_graph_inputs(
     let mut all_problems = Vec::new();
     for (idx, plain) in check_inputs.iter().enumerate() {
         let mut stored = Vec::with_capacity(1 + plain.len());
-        stored.push(crate::core::value_codec::CODEC_HEADER_PLAIN);
+        stored.push(perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN);
         stored.extend_from_slice(plain);
         let ctx = GraphBuildContext {
             workflow_run_id: Uuid::nil(),
@@ -1948,7 +1954,7 @@ pub async fn load_graph_shape_in(
 }
 
 fn decode_graph_shape_row(
-    row: Option<crate::db::Row>,
+    row: Option<perennial_core_db::db::Row>,
 ) -> Result<Option<DecodedGraphShape>, BrokerError> {
     let Some(row) = row else {
         return Ok(None);
@@ -1974,7 +1980,7 @@ fn decode_graph_shape_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::history::identity::uuid7::mint_workflow_id;
     use crate::workflow_engine::args_merge::encode_plain_json_bytes;
     use crate::workflow_engine::value_refusal::CodecFailure;
 
@@ -2180,7 +2186,7 @@ mod tests {
                 "bad_sig",
                 GraphSignalWaitNodeSpec {
                     signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(10)),
                     publish_as: None,
@@ -2368,8 +2374,12 @@ mod tests {
     /// The codec of [`encode_static_inputs`] in its test: it raises for `no`.
     struct TaggingCodec;
 
-    impl crate::core::value_codec::ValueCodec for TaggingCodec {
-        fn encode(&self, data: &[u8], context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
+    impl perennial_core_model::core::value_codec::ValueCodec for TaggingCodec {
+        fn encode(
+            &self,
+            data: &[u8],
+            context: &perennial_core_model::core::value_codec::CodecContext,
+        ) -> Vec<u8> {
             assert!(data != b"\"no\"", "the codec refuses the value");
             let mut framed = format!("{}:", context.role.as_str()).into_bytes();
             framed.extend_from_slice(data);
@@ -2379,7 +2389,7 @@ mod tests {
         fn decode(
             &self,
             _data: &[u8],
-            _context: &crate::core::value_codec::CodecContext,
+            _context: &perennial_core_model::core::value_codec::CodecContext,
         ) -> Option<Vec<u8>> {
             None
         }
@@ -2405,7 +2415,9 @@ mod tests {
         };
         let encoding = StepInputEncoding {
             codec: Some(&TaggingCodec),
-            tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(7)),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
+                Uuid::from_u128(7),
+            ),
         };
         let encoded = encode_static_inputs(blueprint("2"), encoding).expect("both encode");
         let stored: Vec<Option<&[u8]>> = encoded

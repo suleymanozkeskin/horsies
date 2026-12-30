@@ -3,7 +3,7 @@
 
 use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
 use crate::broker::core_rows::StatementLog;
-use crate::core::task::AttemptOrigin;
+use perennial_core_model::core::task::AttemptOrigin;
 
 use super::codec_root::{drive_tree, tree_harness, DrivenTree, TreeKeyCodec};
 use super::support::GraphTestHarness;

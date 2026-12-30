@@ -17,23 +17,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
-};
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
-use crate::catalog::{RunEndKind, WorkflowOrigin, WorkflowRunStateCode};
-use crate::core::config::IntervalSchedule;
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::reads::DecodedValue;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_model::catalog::{RunEndKind, WorkflowOrigin, WorkflowRunStateCode};
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
 };
 
 const PLAIN_INPUT: &[u8] = br#"{"n":5}"#;
@@ -140,8 +140,8 @@ fn past_fire_time(next_fire_at: DateTime<Utc>) -> DateTime<Utc> {
 
 /// The origin, the root origin and the plain input that a graph build saw.
 type BuildSeen = (
-    crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
-    crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+    crate::workflow_engine::run_origin::WorkflowRunOrigin,
+    crate::workflow_engine::run_origin::WorkflowRunOrigin,
     Option<Vec<u8>>,
 );
 
@@ -367,7 +367,7 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
     assert!(matches!(built, Some((id, _)) if id == run));
     let fire_time =
         chrono::DateTime::from_timestamp_millis(next_fire_at.timestamp_millis()).expect("time");
-    let expected_origin = crate::workflow_engine::graph_runtime::WorkflowRunOrigin::ScheduledFire {
+    let expected_origin = crate::workflow_engine::run_origin::WorkflowRunOrigin::ScheduledFire {
         schedule: "hourly.graph".to_owned(),
         fire_time,
     };

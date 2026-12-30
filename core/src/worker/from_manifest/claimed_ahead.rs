@@ -28,10 +28,11 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use crate::telemetry::labels::ClaimReleaseReason;
+use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
 use crate::worker::claim_pass::ClaimedAheadAttempt;
-use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
-use crate::worker::executor::slots::{ExecutionMode, FreeCapacity};
+use crate::worker::executor::slots::FreeCapacity;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// One claim-ahead attempt with the instant the worker began holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,9 +233,9 @@ pub(super) mod tests {
 
     use super::*;
     use crate::broker::claims::{ClaimedAttempt, ReplacedAttempt};
-    use crate::broker::registries::ExecutionMode;
     use crate::worker::claim_pass::ReadAttempt;
     use crate::worker::held_claims::HeldClaims;
+    use perennial_core_model::core::task::execution::ExecutionMode;
 
     /// An attempt of a plain send, claimed ahead.
     pub(in crate::worker::from_manifest) fn attempt(mode: ExecutionMode) -> ClaimedAheadAttempt {
@@ -274,8 +275,8 @@ pub(super) mod tests {
                 trace_id: None,
                 trace_carrier: None,
                 rerun_root_task_run_id: None,
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
-                tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::nil()),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
+                tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::nil()),
                 key: crate::broker::terminalization::RunKey::NotRead,
                 step_seq: None,
                 replaced_attempt: ReplacedAttempt::FirstAttempt,

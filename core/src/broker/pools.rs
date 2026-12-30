@@ -46,18 +46,20 @@ use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
 };
 use crate::broker::process_listener::ProcessListener;
-use crate::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
-use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
-use crate::core::history::rerun::caller::CallerTransactionId;
-use crate::core::PostgresConfig;
-use crate::db::{
+use crate::history::rerun::caller::CallerTransactionId;
+use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, EnvironmentError, Growth, IdleClose, IdlePing, KeptOpen,
-    LoopWork, OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError,
-    Reserve, SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
-    WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
+    ConnectionEnvironment, CorePool, EnvironmentError, Growth, IdlePing, KeptOpen, LoopWork,
+    OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
+    StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER, WORST_END_AFTER_DEADLINE,
 };
-use crate::manifest::{PoolIdleClose, PoolRecycle};
+use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+use perennial_core_model::core::config::idle_close::IdleClose;
+use perennial_core_model::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
+use perennial_core_model::core::config::socket::SocketSettings;
+use perennial_core_model::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::manifest::{PoolIdleClose, PoolRecycle};
 
 /// The longest [`CoreHandle::close`] waits for the writes in flight
 /// (Python's `CLOSE_HANDOFF_TIMEOUT`).
@@ -311,7 +313,7 @@ impl BrokerPools {
     /// The session URL with its password masked (the main URL when both are
     /// the same), from the connection plan of the session work pool.
     #[cfg(test)]
-    pub(crate) fn session_masked_url(&self) -> &crate::db::MaskedUrl {
+    pub(crate) fn session_masked_url(&self) -> &perennial_core_db::db::MaskedUrl {
         self.session_work().connect_plan().masked_url()
     }
 
@@ -932,7 +934,8 @@ pub(crate) fn core_pool_of_one_for_test_url(url: &str, checkout_wait_seconds: u3
     let mut config = PostgresConfig::from_database_url(url);
     config.pool_size = 1;
     config.max_overflow = 0;
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
+    config.pool_timeout =
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
     let plan = pool_plan(
         &config,
         PoolRole::Main,
@@ -1025,7 +1028,8 @@ pub(crate) fn session_core_pool_for_test_url_with_timeout(
     pool_timeout_seconds: u32,
 ) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
+    config.pool_timeout =
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
     session_core_pool_for_test_config(config, size)
 }
 
@@ -1063,7 +1067,8 @@ pub(crate) fn worker_main_pool_for_test_url(
     pool_timeout_seconds: u32,
 ) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
+    config.pool_timeout =
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
     let pools = BrokerPools::open_with_loops(
         &config,
         PoolProfile::Worker,
@@ -1103,7 +1108,7 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         url,
         plan,
         &ConnectionEnvironment::isolated(),
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
         PoolDeadlines::of_plan(&plan),
     )
@@ -1115,18 +1120,18 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
-    use crate::core::config::socket::{
+    use perennial_core_db::db::{CheckoutClass, CheckoutFailure};
+    use perennial_core_model::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
         TcpUserTimeoutMicros,
     };
-    use crate::db::{CheckoutClass, CheckoutFailure};
 
     fn config() -> PostgresConfig {
         let mut config =
             PostgresConfig::from_database_url("postgresql://perennial:secret@db.example:5432/app");
         config.pool_size = 5;
         config.max_overflow = 3;
-        config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(7);
+        config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(7);
         config.pool_recycle = PoolRecycle::after_seconds(1800);
         config.pool_pre_ping = true;
         config
@@ -1224,7 +1229,7 @@ mod tests {
         assert_eq!(shape.role, PoolRole::Main);
         assert_eq!(shape.reserve, Reserve::NoReserve);
         let mut separate = config();
-        separate.session_database = crate::core::config::SessionDatabase::Separate {
+        separate.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
@@ -1391,7 +1396,7 @@ mod tests {
             runtime_protocol(&config),
             StatementProtocol::PreparedPerConnection
         );
-        config.session_database = crate::core::config::SessionDatabase::Separate {
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://user@session.example/db".to_owned(),
         };
         assert_eq!(runtime_protocol(&config), StatementProtocol::UnnamedOnly);
@@ -1420,7 +1425,7 @@ mod tests {
         assert_eq!(pools.session_work().role(), PoolRole::WorkerProfile);
 
         let mut separate = config();
-        separate.session_database = crate::core::config::SessionDatabase::Separate {
+        separate.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
@@ -1439,7 +1444,8 @@ mod tests {
     fn a_short_wait_for_a_connection_cuts_no_unit_of_work() {
         for (declared, unit) in [(1, CALLER_WORK_BOUND), (90, Duration::from_secs(90))] {
             let mut config = config();
-            config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(declared);
+            config.pool_timeout =
+                perennial_core_model::manifest::WholeMicroseconds::from_secs(declared);
             let pools = BrokerPools::open_with_environment(
                 &config,
                 PoolProfile::Producer,
@@ -1462,7 +1468,7 @@ mod tests {
     fn a_worker_session_pool_carries_the_worker_loops() {
         let interval = Duration::from_secs(2);
         let mut config = config();
-        config.session_database = crate::core::config::SessionDatabase::Separate {
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let loops = LoopWork::WorkerParent {
@@ -1495,7 +1501,7 @@ mod tests {
     #[test]
     fn a_distinct_session_url_gets_its_own_pool() {
         let mut config = config();
-        config.session_database = crate::core::config::SessionDatabase::Separate {
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
@@ -1518,7 +1524,7 @@ mod tests {
     #[test]
     fn a_url_the_statement_layer_refuses_names_its_pool() {
         let mut config = config();
-        config.session_database = crate::core::config::SessionDatabase::Separate {
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://perennial@direct.example/app?keepalives=0".to_owned(),
         };
         let refused = BrokerPools::open_with_environment(
@@ -1542,7 +1548,7 @@ mod tests {
         tcp_user_timeout: TcpUserTimeoutConfig,
     ) -> PostgresConfig {
         let mut config = config();
-        config.session_database = crate::core::config::SessionDatabase::Separate {
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         config.tcp_keepalives = tcp_keepalives.into();
@@ -1740,10 +1746,10 @@ mod kept_session_tests {
     use std::num::NonZeroU32;
 
     use super::*;
-    use crate::db::{
+    use crate::test_support::TestDatabase;
+    use perennial_core_db::db::{
         CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, TypedStatement,
     };
-    use crate::test_support::TestDatabase;
 
     /// The value and `pg_settings.source` of each kept setting on the connection.
     static KEPT_SESSION_SETTINGS: TypedStatement = TypedStatement::new(
@@ -1803,7 +1809,7 @@ mod kept_session_tests {
                 enable_bitmapscan_source: "session".to_owned(),
                 isolation: "read committed".to_owned(),
                 isolation_source: "session".to_owned(),
-                search_path: crate::db::PERENNIAL_SEARCH_PATH.to_owned(),
+                search_path: perennial_core_db::db::PERENNIAL_SEARCH_PATH.to_owned(),
                 search_path_source: "session".to_owned(),
             }
         }
@@ -1813,7 +1819,7 @@ mod kept_session_tests {
         let rows = connection
             .query(
                 &KEPT_SESSION_SETTINGS.bind().finish(),
-                crate::test_support::test_deadline(),
+                perennial_core_db::db_test_support::errors::test_deadline(),
             )
             .await
             .expect("read the kept session settings");
@@ -1884,7 +1890,7 @@ mod kept_session_tests {
             .await
             .expect("check out the only connection");
 
-        let deadline = crate::test_support::test_deadline();
+        let deadline = perennial_core_db::db_test_support::errors::test_deadline();
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await
@@ -1915,7 +1921,7 @@ mod kept_session_tests {
         let url = database.url().to_owned();
         let separator = if url.contains('?') { '&' } else { '?' };
         let mut config = one_connection_config(&url);
-        config.session_database = crate::core::config::SessionDatabase::Separate {
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
             url: format!("{url}{separator}application_name=perennial_session"),
         };
         let pools = open_test_pools(&config);
@@ -1986,3 +1992,7 @@ mod kept_session_tests {
         assert_eq!(status.idle, 2, "{status:?}");
     }
 }
+#[cfg(test)]
+mod dropped_run_tests;
+#[cfg(test)]
+mod eviction_tally_tests;

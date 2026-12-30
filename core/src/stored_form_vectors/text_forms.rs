@@ -8,15 +8,15 @@ use crate::broker::outbox::{
     DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     HeldCallOrigin, Keying, RunDefinition, TaskRerunCommandPayload,
 };
-use crate::broker::repeat::{
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_task_id;
+use crate::history::reads::TaskListCursor;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::id_texts::{
     decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
     TextFormKind,
 };
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::history::reads::TaskListCursor;
-use crate::core::task::SendOnce;
+use perennial_core_model::core::task::SendOnce;
 
 #[test]
 fn all_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() {
@@ -187,7 +187,7 @@ fn a_feed_position_with_a_bad_payload_is_refused() {
 /// version 4: a text of version 3 does not say it and is refused.
 #[test]
 fn the_lost_call_text_envelope_is_of_version_four() {
-    use crate::broker::repeat::OUTCOME_UNKNOWN_FORMAT_VERSION;
+    use perennial_core_model::core::id_texts::OUTCOME_UNKNOWN_FORMAT_VERSION;
     assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 4);
     assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 4);
 }

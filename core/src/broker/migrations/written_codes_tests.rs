@@ -16,7 +16,7 @@
 //! shows in review as a changed number of a pinned release.
 
 use super::*;
-use crate::catalog::{
+use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage,
     PauseReason, QuarantineReason, RunEndKind, SeatEndCode, WakeUpQueueState, WorkflowEventKind,
     WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,

@@ -6,14 +6,14 @@ use serde_json::json;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 
 #[tokio::test]
 async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
@@ -438,7 +438,7 @@ async fn an_ending_parent_whose_started_child_step_names_no_child_fails_loud() {
         matches!(
             &turn,
             Err(crate::broker::error::BrokerError::RowDecode(
-                crate::broker::core_rows::RowDecodeError::Shape {
+                perennial_core_db::db::row_decode::RowDecodeError::Shape {
                     statement: "graph_steps_load_all_steps",
                     ..
                 }

@@ -13,8 +13,8 @@
 )]
 
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-use crate::refusal::RefusalCode;
 use crate::refusal_set;
+use perennial_core_model::refusal::RefusalCode;
 
 /// `TransactionCallError`.
 pub(crate) const SEND_IN_CALLER_REFUSALS: &[RefusalCode] = refusal_set![

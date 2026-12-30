@@ -26,6 +26,8 @@ enum WorkerEndedSpans
 enum WorkerLogLevel
 fn parse_worker_manifest
 fn parse_worker_profiles
+mod sections
+mod settings
 struct ChildCommandManifest
 struct ChildLaunchManifest
 struct ChildStartHookMicros
@@ -47,13 +49,17 @@ struct WorkerDatabaseManifest
 struct WorkerManifest
 struct WorkerManifestVersion
 struct WorkerProfileManifest
+use BeatAndSelfStopAfter
 use BeatIntervalMicros
 use CheckIntervalMicros
 use ClaimLeaseMicros
+use ClaimSection
 use ClusterWindowDays
 use ConfigField
 use ConfigSections
 use CustomQueueField
+use DatabaseStepModes
+use DatabaseStepUse
 use FieldSegment
 use LivenessMarginMicros
 use MAX_PAYLOAD_BYTES
@@ -77,4 +83,10 @@ use WakeUpCrashLimitChoice
 use WakeUpLingerMicros
 use WakeUpTimeLimitMicros
 use WakeUpTimeSliceMicros
+use WorkerManifestParts
+use WorkerSections
+use WorkerSettingCause
+use WorkerSettingField
+use WorkerSettingRefused
 use config_sections
+use scheduler_refusals

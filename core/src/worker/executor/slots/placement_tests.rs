@@ -10,15 +10,17 @@ use std::time::Duration;
 
 use super::scripted::{
     idle_child, isolated_config, isolated_init, process_ended, read_frame, send, serving, shell,
-    start_isolated, take_init, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    start_isolated, take_init, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 use crate::worker::executor::placement::{
     allowed_cpus, parse_cpu_list, plan_own_core, ChildCpus, CpuIds, CpuPlacement, WorkerThreads,
     MAX_CPU_ID,
 };
-use crate::worker::executor::protocol::{ChildFrame, ProcessId, ReadyFrame, RssReading};
+use crate::worker::executor::protocol::{ChildFrame, ProcessId, ReadyFrame};
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner, CHILD_BOOT_ATTEMPTS};
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 const START_WAIT: Duration = Duration::from_secs(30);
 

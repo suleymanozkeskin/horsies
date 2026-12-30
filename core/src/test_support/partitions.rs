@@ -11,11 +11,11 @@ use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::RetentionFamily;
-use crate::core::history::ddl::runtime_names::feed_leaf_name;
-use crate::core::history::partitions::catalog::{list_retention_classes, RetentionClassKind};
-use crate::core::history::partitions::manager::{ensure_feed_leaves, ensure_range_covered};
-use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use crate::history::ddl::runtime_names::feed_leaf_name;
+use crate::history::partitions::catalog::{list_retention_classes, RetentionClassKind};
+use crate::history::partitions::manager::{ensure_feed_leaves, ensure_range_covered};
+use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// Proof returned by [`covered_task_range`] that all 6 task fact tables have
 /// an attached leaf covering `[lower_id, upper_id)` for `retention_class_id`.

@@ -38,6 +38,8 @@ mod batch_statement_tests;
 #[cfg(test)]
 mod encode_count_tests;
 #[cfg(test)]
+mod end_row_tests;
+#[cfg(test)]
 mod large_value_tests;
 #[cfg(test)]
 mod step_end_read_tests;
@@ -46,30 +48,32 @@ use self::batch_statement::{
     answer_of_rows, broken_answer, BatchAnswer, BatchArguments, EndColumns, CALL_END_TASK_RUN_BATCH,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    column, query_in, query_leaf_in, query_on, read_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, query_in, query_leaf_in, query_on, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode};
-pub use crate::core::cut_text::truncate_utf8_to_bytes;
-use crate::core::defaults::{
-    DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM,
-};
-use crate::core::lifecycle::{
-    AttemptEndDecodeError, AttemptEndOutcome, AttemptFence, ExitFacts, ExitFactsError,
-    MAX_SUSPECT_COUNT,
-};
-use crate::core::value_codec::{
-    encode_plain_stored, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, PlainStoredValue,
-    ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
-};
-use crate::db::{
+use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
     PooledConnection, SizedValue, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode,
+};
+use perennial_core_model::core::cut_text::truncate_utf8_to_bytes;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::defaults::{
+    DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM,
+};
+use perennial_core_model::core::lifecycle::{
+    AttemptEndDecodeError, AttemptEndOutcome, AttemptFence, ExitFacts, ExitFactsError,
+    MAX_SUSPECT_COUNT,
+};
+use perennial_core_model::core::value_codec::{
+    encode_plain_stored, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, PlainStoredValue,
+    ValueCodec, ValueCodecError, STORED_WRAPPER_MAXIMUM,
+};
 
 static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_direct_step_task_batch",
@@ -230,7 +234,7 @@ pub struct EndTaskRunItem {
     pub exit_facts: Option<ExitFacts>,
     pub key: RunKey,
     /// The codec root of the task run's tree
-    /// ([`crate::core::value_codec::value_tree_root`]) that the producer knows.
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]) that the producer knows.
     /// `None` is for an item that writes no stored value, or for a task run
     /// that is its own root.
     pub codec_root: Option<CodecRoot>,
@@ -1820,16 +1824,16 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::catalog::ChildProcessExitKind;
-    use crate::core::history::enqueue::{
+    use crate::history::enqueue::{
         prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
     };
-    use crate::core::history::identity::uuid7::mint_task_id;
-    use crate::core::task::{DeadlineScope, SendOnce};
-    use crate::core::value_codec::decode_stored_bytes;
-    use crate::db::IsolationLevel;
+    use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_db::db::IsolationLevel;
+    use perennial_core_model::catalog::ChildProcessExitKind;
+    use perennial_core_model::core::task::{DeadlineScope, SendOnce};
+    use perennial_core_model::core::value_codec::decode_stored_bytes;
 
     /// Rounds of a free race between two ends of one attempt.
     const RACE_ROUNDS: u32 = 10;
@@ -2342,8 +2346,8 @@ mod tests {
     /// family that the registration leaves out fails here.
     #[tokio::test]
     async fn a_failed_end_with_each_engine_written_code_ends_the_attempt() {
-        use crate::catalog::CodeEnum;
-        use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode};
+        use perennial_core_model::catalog::CodeEnum;
+        use perennial_core_model::core::task::error::{ContractCode, OperationalCode, OutcomeCode};
         let fx = TaskSendFixture::new().await;
         let codes: Vec<&'static str> = BuiltInCode::ALL
             .iter()
@@ -3297,7 +3301,7 @@ mod tests {
             begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
             ClaimRouteInput, SkippedTaskNameIds,
         };
-        use crate::broker::registries::ExecutionMode;
+        use perennial_core_model::core::task::execution::ExecutionMode;
 
         let fx = TaskSendFixture::new().await;
         let capped_qid = fx.ids.queues["capped"];
@@ -3333,7 +3337,7 @@ mod tests {
                     queue_priority: 30,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(60),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
                 runs_held_by_worker: Vec::new(),
@@ -3610,7 +3614,7 @@ mod tests {
     fn a_failed_end_write_keeps_the_class_of_its_cause() {
         let lost = StatementFailure::NotSent {
             statement: "end",
-            cause: crate::db::NotSentCause::ConnectionClosed,
+            cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
         };
         assert!(BrokerError::from(TerminalizationError::from(lost)).is_retryable());
 

@@ -41,12 +41,12 @@ use crate::broker::workflow_reads::{
     WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunDetail,
     WorkflowRunLocation, WorkflowStepKind,
 };
-use crate::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
-use crate::core::value_codec::ValueCodec;
-use crate::db::{
+use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
+use perennial_core_model::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 static HISTORY_CHECKOUT: TypedStatement =
     TypedStatement::new("workflow_history_checkout", "SELECT 1", &[]);
@@ -261,8 +261,11 @@ impl Keyset {
 }
 
 fn shape(statement: &'static str, reason: String) -> WorkflowReadError {
-    BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Shape { statement, reason })
-        .into()
+    BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Shape {
+        statement,
+        reason,
+    })
+    .into()
 }
 
 fn col<'a, T: tokio_postgres::types::FromSql<'a>>(
@@ -271,7 +274,7 @@ fn col<'a, T: tokio_postgres::types::FromSql<'a>>(
     name: &'static str,
 ) -> Result<T, WorkflowReadError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement,
             column: name,
             cause,
@@ -403,7 +406,7 @@ async fn read_sources_in(
 /// Runs `sql` with the run, the class, the limit and the keyset values using
 /// fixed stack parameter arrays (no heap `Vec` or `Box<dyn SizedValue>`).
 async fn run_keyset_query(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     label: &'static str,
     sql: &str,
@@ -415,7 +418,7 @@ async fn run_keyset_query(
     let types = keyset.parameter_types();
     match keyset {
         Keyset::Start => {
-            let values: [&dyn crate::db::SizedValue; 3] = [
+            let values: [&dyn perennial_core_db::db::SizedValue; 3] = [
                 &location.workflow_run_id,
                 &location.retention_class_id,
                 &limit,
@@ -423,7 +426,7 @@ async fn run_keyset_query(
             query_unnamed_in(tx, log, label, sql, types, &values, deadline).await
         }
         Keyset::AfterTime(at) | Keyset::FromTime(at) => {
-            let values: [&dyn crate::db::SizedValue; 4] = [
+            let values: [&dyn perennial_core_db::db::SizedValue; 4] = [
                 &location.workflow_run_id,
                 &location.retention_class_id,
                 &limit,
@@ -432,7 +435,7 @@ async fn run_keyset_query(
             query_unnamed_in(tx, log, label, sql, types, &values, deadline).await
         }
         Keyset::AfterRow(at, id) => {
-            let values: [&dyn crate::db::SizedValue; 5] = [
+            let values: [&dyn perennial_core_db::db::SizedValue; 5] = [
                 &location.workflow_run_id,
                 &location.retention_class_id,
                 &limit,
@@ -446,7 +449,7 @@ async fn run_keyset_query(
 }
 
 async fn read_events(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
     location: WorkflowRunLocation,
@@ -486,7 +489,7 @@ async fn read_events(
 }
 
 async fn read_signals(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
     location: WorkflowRunLocation,
@@ -522,7 +525,7 @@ async fn read_signals(
 }
 
 async fn read_wake_ups(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
     location: WorkflowRunLocation,
@@ -595,7 +598,7 @@ fn replaced_version(
 /// version move replaced. The data of a move starts with the id of that
 /// version (four bytes, most significant first).
 async fn read_state_events(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
     location: WorkflowRunLocation,
@@ -648,7 +651,7 @@ async fn read_state_events(
 #[cfg(test)]
 mod keyset_perf_tests {
     use super::*;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn workflow_history_keyset_clause_and_types_make_zero_heap_allocs() {

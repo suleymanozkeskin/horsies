@@ -19,22 +19,24 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::tests::{client_from, worker_document_on};
+use crate::broker::registries::register_worker;
 use crate::broker::registries::tests::empty_request;
-use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    SegmentStepLimit, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration,
-};
-use crate::catalog::DeployCode;
 use crate::client::client_core::tests::{empty_definitions, small_config};
-use crate::core::config::PostgresConfig;
-use crate::refusal::{Refusal, RefusalCode, RefusalKind};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{idle_child_recording_pid, TestDir};
-use crate::worker::from_manifest::AppDefinitions;
-use crate::worker_manifest::tests::parsed;
+use crate::worker::executor::slots::scripted::idle_child_recording_pid;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::config::PostgresConfig;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
+    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskDeclaration,
+    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind};
 
 /// The most time a refused start takes: it ends before any child starts.
 const REFUSED_START_BOUND: Duration = Duration::from_secs(60);
@@ -72,13 +74,13 @@ fn assert_deploy(refused: &Refusal, code: DeployCode) {
 /// URL: it keeps no session state for the worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code() {
-    let main = TestDatabase::create().await;
+    let main = crate::test_support::installed_database().await;
     let session = TestDatabase::create_empty().await;
     let mut config =
         PostgresConfig::from_pgbouncer_urls(main.url().to_owned(), session.url().to_owned());
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(5);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(5);
 
     let session_url = session.url().to_owned();
     let refused = serve_refused_on(config, empty_definitions(), |document| {
@@ -95,7 +97,7 @@ async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code(
 /// is refused at the worker boot with `APP_DATABASE_IS_ENGINE_DATABASE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_app_database_that_is_the_perennial_database_is_refused_at_boot_with_its_own_code() {
-    let main = TestDatabase::create().await;
+    let main = crate::test_support::installed_database().await;
     let app_url = main.url().to_owned();
     let refused = serve_refused_on(small_config(main.url()), empty_definitions(), |document| {
         document["app_databases"] = json!({
@@ -116,7 +118,7 @@ async fn an_app_database_that_is_the_perennial_database_is_refused_at_boot_with_
 #[cfg(not(target_os = "linux"))]
 #[tokio::test]
 async fn a_profile_that_asks_for_own_core_placement_off_linux_is_refused_with_its_own_code() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let refused = serve_refused_on(
         small_config(database.url()),
         empty_definitions(),
@@ -140,7 +142,9 @@ fn queued_task(name: &str, queue_name: &str) -> TaskDeclaration {
             queue_name: queue_name.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
+            retention: Some(
+                perennial_core_model::core::declarations::RetentionKind::Period { days: 14 },
+            ),
         },
         options: options(),
         published_value_names: Vec::new(),
@@ -176,7 +180,9 @@ fn version(name: &str, body: WorkflowVersionBody) -> WorkflowVersionDeclaration 
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: Vec::new(),
-        retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
+        retention: Some(
+            perennial_core_model::core::declarations::RetentionKind::Period { days: 14 },
+        ),
     }
 }
 
@@ -190,7 +196,7 @@ fn durable_body() -> WorkflowVersionBody {
 
 #[tokio::test]
 async fn a_task_on_a_queue_that_no_worker_registered_is_refused_with_queue_not_registered() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let declared = queued_task("t", "elsewhere");
     let refused = serve_refused(&database, with_tasks(vec![declared])).await;
     assert_deploy(&refused, DeployCode::QueueNotRegistered);
@@ -226,7 +232,7 @@ async fn store_run_limit_that_waits(database: &TestDatabase) {
 
 #[tokio::test]
 async fn a_run_limit_registered_with_another_definition_is_refused_with_its_own_code() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     store_run_limit_that_waits(&database).await;
     let definitions = AppDefinitions {
         run_limits: vec![run_limit(
@@ -245,7 +251,7 @@ async fn a_run_limit_registered_with_another_definition_is_refused_with_its_own_
 /// Each build has no cycle of its own.
 #[tokio::test]
 async fn a_run_limit_cycle_with_the_versions_of_another_build_is_refused_with_its_own_code() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let waits_for = |name: &str, target: &str| WorkflowVersionDeclaration {
         step_definitions: vec![WaitTarget::Workflow(target.to_owned())],
         ..version(name, durable_body())
@@ -296,7 +302,7 @@ async fn a_run_limit_cycle_with_the_versions_of_another_build_is_refused_with_it
 /// declare as a durable function.
 #[tokio::test]
 async fn a_workflow_registered_in_the_other_form_is_refused_with_its_own_code() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(

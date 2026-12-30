@@ -12,12 +12,12 @@ use super::harness::{describe, BaselineDatabase, Session};
 use crate::broker::outbox::{
     app_outbox_insert_statement, held_caller_command_statement, AppOutbox, CallerCommandKind,
 };
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{
+use crate::history::identity::uuid7::mint_task_id;
+use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::{
     LOCK_NS_APP_OUTBOX_CALL, LOCK_NS_ID_RANGE, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::test_support::TestDatabase;
 
 const SEED_PERIOD_RANGE_SQL: &str = r#"
 INSERT INTO perennial.perennial_retention_classes (retention_class_id, family, kind, period_days, leaf_days)

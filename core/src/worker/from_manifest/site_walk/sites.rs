@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::run::RunReport;
 use super::HOLD;
-use crate::db::statement_sites::{SeenSite, SiteAct, SiteEffect, SitePlan, WatchWork};
+use perennial_core_db::db::statement_sites::{SeenSite, SiteAct, SiteEffect, SitePlan, WatchWork};
 
 /// The most sites of one pair of statements that a walk visits. Engine
 /// tuning: the later ones repeat the same step of another piece of the work.
@@ -90,7 +90,7 @@ pub(super) fn orders_of(baseline: &RunReport) -> Vec<Order> {
 }
 
 fn orders_at<'a>(side: Side, sites: impl Iterator<Item = &'a SeenSite>) -> Vec<Order> {
-    let mut known: HashMap<&crate::db::statement_sites::SiteName, ()> = HashMap::new();
+    let mut known: HashMap<&perennial_core_db::db::statement_sites::SiteName, ()> = HashMap::new();
     let mut orders = Vec::new();
     for seen in sites {
         if seen.name.nth > SITES_PER_PAIR || known.insert(&seen.name, ()).is_some() {

@@ -1,11 +1,13 @@
 const PRODUCER_MAX_BLOCKING_THREADS
 const PRODUCER_THREAD_NAME
 const PRODUCER_WORKER_THREADS
+const RUNTIME_THREAD_STACK_BYTES
 enum OsErrorCode
 enum ProcessRuntimeRefusal
 enum ProcessRuntimeStatus
 enum ShapeOutcome
 enum ThreadStart
+fn build_runtime
 fn process_runtime
 fn process_runtime_status
 fn shape_process_runtime

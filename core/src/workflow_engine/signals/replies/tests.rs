@@ -3,14 +3,15 @@
 use tokio::time::timeout;
 
 use super::*;
-use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
+use crate::durable::{DurableBodyError, DurableBodyResult, DurableContext};
 use crate::test_support::connect;
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
-use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableContext};
 use crate::workflow_engine::signals::tests::{at, fixture, request, turn, until_hour};
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
+use perennial_core_db::db::ConnectPurpose;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// A slice that never ends within a test.
 const LONG_SLICE: Duration = Duration::from_secs(3_600);

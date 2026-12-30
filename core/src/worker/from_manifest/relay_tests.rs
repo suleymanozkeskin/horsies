@@ -29,16 +29,18 @@ use super::test_child::LEAF_FLOW;
 use super::tests::{ended_run, registered_class};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open, steps_of, STEP_SUCCEEDED};
-use super::AppDefinitions;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
 };
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowForm};
-use crate::catalog::{RunEndKind, WorkflowRunState};
-use crate::client::config::CheckedWorker;
-use crate::client::{ClientCore, SendsAndStarts};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::client::ClientCore;
+use crate::client_calls::config::CheckedWorker;
+use crate::history::reads::detail::DecodedValue;
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{TaskOptionsSpec, WaitTarget, WorkflowForm};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The name of the value that the relay tasks publish.
 const VALUE_NAME: &str = "progress";
@@ -263,7 +265,7 @@ async fn a_child_of_protocol_thirteen_that_gets_an_init_frame_of_protocol_twelve
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
-    let pid_directory = crate::worker::executor::slots::scripted::TestDir::new();
+    let pid_directory = perennial_core_model::model_test_support::test_dir::TestDir::new();
     let command = super::test_child::core_test_child_command(pid_directory.path());
     let spawner = Spawner::start().expect("the spawner starts");
     let spawned = spawner

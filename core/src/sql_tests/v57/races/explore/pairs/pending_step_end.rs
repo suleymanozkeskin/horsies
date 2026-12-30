@@ -37,15 +37,12 @@ use super::{error_summary, walk_plan};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::WaitTarget;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::db::step_gate::SessionIndex;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome, LingerWindow,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
@@ -56,7 +53,10 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::declarations::WaitTarget;
 
 const SESSIONS: &[&str] = &["turn", "other"];
 const TURN_SESSION: SessionIndex = SessionIndex(0);
@@ -143,9 +143,7 @@ pub(super) async fn command(
 async fn signal(url: &str, begun: &BegunWakeUp) -> Outcome {
     let request = SignalSendRequest {
         target: location(begun),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-            FLOW.to_owned(),
-        ),
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(FLOW.to_owned()),
         signal_name: SIGNAL.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

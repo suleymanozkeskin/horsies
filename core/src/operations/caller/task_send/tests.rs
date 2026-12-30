@@ -17,6 +17,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::call_names::{decode_outbox_task_send, OutboxRetention};
@@ -25,30 +27,32 @@ use crate::broker::outbox::{
     CallerBatchOutcome, CallerCommandKind, CallerSendOutcome, HeldCallOrigin,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::catalog::{DeployCode, TransientCode};
-use crate::client::{Connected, ConnectedScope, FaultSeam};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendDue,
     TaskSendItem,
 };
-use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::history::rerun::{
-    CallerRerunOutcome, CallerResult, CallerStatement, CallerTransaction, SqlStateCode, SqlStateOf,
-    TaskRerunRequest,
+use crate::history::rerun::caller::OwnTransaction;
+use crate::history::rerun::{
+    CallerRerunOutcome, CallerResult, CallerStatement, CallerTransaction, TaskRerunRequest,
 };
-use crate::core::value_codec::NoValueCodec;
-use crate::core::SendOnce;
-use crate::db::IsolationLevel;
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::dispatch_caller;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
-use crate::refusal::{CallerStatementCause, Refusal, RefusalKind};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::{
+    RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::core::SendOnce;
+use perennial_core_model::refusal::{CallerStatementCause, Refusal, RefusalKind};
 
 fn perennial() -> CallerDatabase {
     CallerDatabase::Engine
@@ -759,9 +763,9 @@ fn every_caller_refusal_set_holds_the_transient_codes_of_the_prelude_and_the_sta
         refusals::SEND_BATCH_IN_CALLER_REFUSALS,
         refusals::RERUN_TASK_IN_CALLER_REFUSALS,
     ] {
-        assert!(set.contains(&crate::refusal::RefusalCode::DatabaseUnreachable));
-        assert!(set.contains(&crate::refusal::RefusalCode::CallerTransactionFailed));
-        assert!(set.contains(&crate::refusal::RefusalCode::SendsAndStartsTurnedOff));
+        assert!(set.contains(&perennial_core_model::refusal::RefusalCode::DatabaseUnreachable));
+        assert!(set.contains(&perennial_core_model::refusal::RefusalCode::CallerTransactionFailed));
+        assert!(set.contains(&perennial_core_model::refusal::RefusalCode::SendsAndStartsTurnedOff));
     }
 }
 
@@ -771,9 +775,12 @@ fn every_caller_refusal_set_holds_the_transient_codes_of_the_prelude_and_the_sta
 #[test]
 fn each_cause_of_a_refused_outbox_call_answers_its_own_code_or_defect() {
     use crate::broker::outbox::{DeferredCallStorage, OutboxError};
-    use crate::catalog::InvalidCallCode;
+    use crate::client_calls::refusal_of::RefusalOf;
     use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::{CallField, ContractDefect, DefectCause, Failure, RefusalOf, StoredWhat};
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::refusal::{
+        CallField, ContractDefect, DefectCause, Failure, StoredWhat,
+    };
 
     let site = CallSite {
         call: CallName::Send,

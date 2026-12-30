@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use super::db_tests::get;
 use super::read_count_tests::CountedWeb;
 use super::StatusCode;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::durable::DurableContext;
+use crate::durable::DurableContext;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,

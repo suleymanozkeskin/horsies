@@ -19,9 +19,10 @@ use chrono::{DateTime, Utc};
 
 use super::values::{new_command_id, RunningSteps};
 use crate::broker::task_run_cancel::CancelScope;
-use crate::client::AttemptHandle;
+use crate::broker::wire_forms::commands_types::VersionNumber;
+use crate::client_calls::attempt::AttemptHandle;
 use crate::operations::commands::types::CommandEffect;
-use crate::operations::commands::types::{EndWindow, OperatorReason, VersionNumber};
+use crate::operations::commands::types::{EndWindow, OperatorReason};
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, EndRequestRecorded, FailWorkflowRun, MoveWorkflowToVersion,
     NoWait, PauseWorkflowRun, RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
@@ -33,9 +34,11 @@ use crate::operations::wire::operation::{
     WireOperation,
 };
 use crate::operations::{CoreOperation, NoWaitOperation};
-use crate::refusal::{CallField, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
-use crate::workflow_engine::quarantine::QuarantineId;
-use crate::{wire_answer_rw, wire_request};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::refusal::{
+    CallField, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
+};
+use perennial_core_model::{wire_answer_rw, wire_request};
 
 /// Each run command has its `attempt.app` form.
 const _: fn() = || {

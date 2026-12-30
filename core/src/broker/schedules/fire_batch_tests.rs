@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::core::config::IntervalSchedule;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::IntervalSchedule;
 
 /// The time of one fire transaction in the test: the pool timeout.
 const TRANSACTION_SECONDS: u32 = 4;

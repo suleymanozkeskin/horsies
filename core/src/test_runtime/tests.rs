@@ -19,19 +19,13 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::registries::{
-    ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode, HookTargetSpec,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
-    WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-};
 use crate::broker::task_run_cancel::CancelScope;
-use crate::catalog::WorkflowRunState;
 use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::durable::database_step::DatabaseStepConfig;
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
+};
 use crate::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
     DurableBody, DurableContextHandle, InlineStepCall,
@@ -42,18 +36,26 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
-};
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule,
-    GraphJoinMember, GraphJoinTree, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
 };
+use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, EndHookDeadline, HookTargetSpec, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use std::collections::BTreeMap;
 
 pub(super) const ECHO: &str = "t.echo";
@@ -166,7 +168,7 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
             true => vec![SignalDeclaration {
                 name: APPROVAL.to_owned(),
                 buffer_limit: 4,
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             }],
             false => Vec::new(),
         },
@@ -262,7 +264,7 @@ fn app() -> AppDefinitions {
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -270,7 +272,8 @@ fn app() -> AppDefinitions {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -599,7 +602,8 @@ fn register(code: &mut WorkflowCode, name: &str, body: Arc<dyn DurableBody>) {
 fn register_version(code: &mut WorkflowCode, name: &str, version: i16, body: Arc<dyn DurableBody>) {
     let key = WorkflowCodeKey {
         name: RegisteredName::new(name.to_owned()).expect("a name"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(version).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(version)
+            .expect("a version"),
     };
     code.register_durable(key, body)
         .expect("the durable function registers");
@@ -641,13 +645,15 @@ pub(super) fn code_with_hooks(
     register(&mut code, REPLAY_FLOW_TWO, replay_flow(second));
     let graph = WorkflowCodeKey {
         name: RegisteredName::new(GRAPH_FLOW.to_owned()).expect("a name"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("a version"),
     };
     code.register_graph(&graph, Arc::new(single_node_graph))
         .expect("the graph registers");
     let nested = WorkflowCodeKey {
         name: RegisteredName::new(NESTED_GRAPH_FLOW.to_owned()).expect("a name"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("a version"),
     };
     code.register_graph(&nested, Arc::new(nested_join_graph))
         .expect("the nested graph registers");
@@ -717,11 +723,11 @@ fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBu
 
 /// The place that the body of each run saw, by the id of the task run. The
 /// echo tasks write it; a test reads the entry of its own run.
-static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, crate::core::task::AttemptPlace)>> =
+static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, perennial_core_model::core::task::AttemptPlace)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn note_place() {
-    let attempt = crate::worker::executor::child_host::run_task_attempt()
+    let attempt = crate::host::running_body::run_work::run_task_attempt()
         .expect("the body runs in the scope of its test run");
     SEEN_PLACES
         .lock()
@@ -730,7 +736,7 @@ fn note_place() {
 }
 
 /// The place that the body of the task run `run` saw.
-fn place_seen_by(run: Uuid) -> Option<crate::core::task::AttemptPlace> {
+fn place_seen_by(run: Uuid) -> Option<perennial_core_model::core::task::AttemptPlace> {
     SEEN_PLACES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -768,8 +774,8 @@ struct FailTask;
 impl AsyncTaskFn for FailTask {
     fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async {
-            RawTaskResult::Err(crate::core::task::TaskError::built_in(
-                crate::core::OperationalCode::UnhandledException,
+            RawTaskResult::Err(perennial_core_model::core::task::TaskError::built_in(
+                perennial_core_model::core::OperationalCode::UnhandledException,
                 "the task always fails",
             ))
         })
@@ -828,7 +834,7 @@ fn registry_with(texts: HookTexts) -> TaskRegistry {
 
 /// The body of the database step of the fixture: it answers its input.
 fn echo_step<'a, 'tx>(
-    _tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+    _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
     input: Vec<u8>,
 ) -> crate::host::DatabaseStepFuture<'a> {
     Box::pin(async move { Ok(input) })
@@ -1106,7 +1112,7 @@ async fn a_second_runtime_on_one_database_is_refused_as_in_use() {
 /// A schema with no marker is production; it is refused and left as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_production_schema_is_refused_and_left_unchanged() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let relations =
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                      WHERE n.nspname = 'perennial'";
@@ -1421,7 +1427,7 @@ impl StepStandInProbe {
 impl DatabaseStepBody for StepStandInProbe {
     fn run<'a, 'tx>(
         &self,
-        _tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
     ) -> crate::host::DatabaseStepFuture<'a> {
         let _before = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1439,7 +1445,7 @@ struct CallerSendStepStandIn {
 impl DatabaseStepBody for CallerSendStepStandIn {
     fn run<'a, 'tx>(
         &self,
-        mut tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        mut tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
     ) -> crate::host::DatabaseStepFuture<'a> {
         let args = json!({"database": {"kind": "engine"}, "call": send_args(ECHO, b"2", None)});
@@ -1538,8 +1544,8 @@ async fn a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stac
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let run = start_flow(&runtime, NESTED_GRAPH_FLOW).await;
-    let steps = crate::test_support::stack::block_on_with_stack(
-        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+    let steps = perennial_core_db::db_test_support::stack::block_on_with_stack(
+        perennial_core_db::db_test_support::stack::HALF_RUNTIME_STACK_BYTES,
         idle(&runtime),
     );
     assert!(steps > 0, "the graph took steps");
@@ -1763,8 +1769,8 @@ async fn the_attempt_of_a_test_run_carries_the_retention_class_of_its_run() {
     let async_run = send_named(&runtime, ECHO, b"1").await;
     let blocking_run = send_named(&runtime, BLOCKING, b"2").await;
     idle(&runtime).await;
-    let expected = Some(crate::core::task::AttemptPlace::TestRun(
-        crate::core::task::TestRunPlace::OfRuntimeRun {
+    let expected = Some(perennial_core_model::core::task::AttemptPlace::TestRun(
+        perennial_core_model::core::task::TestRunPlace::OfRuntimeRun {
             retention_class_id: class,
         },
     ));

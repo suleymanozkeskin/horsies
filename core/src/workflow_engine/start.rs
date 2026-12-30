@@ -1,7 +1,7 @@
 //! Root workflow start and start-batch preparation, validation, pre-codec
 //! digest derivation, and `ValueCodec` framing.
 //!
-//! Mirrors `core/src/core/history/enqueue.rs`:
+//! Mirrors `core/src/history/enqueue.rs`:
 //! - All digests (`request_digest`, `key_digest`) are computed strictly on plain
 //!   canonical bytes BEFORE [`ValueCodec`] encoding.
 //! - User payloads never pass through `serde_json::Value`.
@@ -15,25 +15,26 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::defaults::{
+use crate::history::enqueue::{DeclaredRunLimitBinding, OptionSource};
+use crate::history::identity::keys::workflow_key_digest;
+use crate::history::identity::uuid7::{
+    is_client_uuid7, mint_workflow_id, uuid7_birth_at, Uuid7Error,
+};
+use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::core::history::enqueue::{DeclaredRunLimitBinding, OptionSource, PreparedOnceKey};
-use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
-use crate::core::history::identity::keys::workflow_key_digest;
-use crate::core::history::identity::uuid7::{
-    is_client_uuid7, mint_workflow_id, uuid7_birth_at, Uuid7Error,
-};
-use crate::core::task::SendOnce;
-use crate::core::value_codec::{
+use perennial_core_model::core::keys::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
+use perennial_core_model::core::keys::PreparedOnceKey;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
-use crate::core::workflow::definition::{
+use perennial_core_model::core::workflow::definition::{
     MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
 };
-use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 
 /// When a workflow run's first wake-up becomes due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -542,9 +543,9 @@ pub fn prepare_workflow_start_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::value_codec::decode_stored_bytes;
-    use crate::operations::CallName;
-    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use perennial_core_model::core::call_name::CallName;
+    use perennial_core_model::core::value_codec::decode_stored_bytes;
 
     struct XorCodec(u8);
     impl ValueCodec for XorCodec {

@@ -28,7 +28,7 @@ from tests.e2e.test_task_processes_live import _end, _until
 from tests.integration.test_pt_web_shell import asgi_get
 
 ENDPOINT_MAX_CONNECTIONS = 16
-"""The number of connections that the metrics endpoint serves at once (`core/src/telemetry/endpoint.rs`)."""
+"""The number of connections that the metrics endpoint serves at once (`core/telemetry/src/telemetry/endpoint.rs`)."""
 
 ENDPOINT_REQUEST_TIMEOUT_S = 5.0
 """The time after which a connection that sent no request head is closed (same file)."""

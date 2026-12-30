@@ -20,14 +20,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::route_tests::{coordinator, stop};
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::worker::from_manifest::reconcile_claimed_wake_ups_at_the_stop;
 use crate::worker::locked_runs::{WakeUpClaim, FIRST_DELAY};
 use crate::worker::worker::{WorkerCoordinator, WorkerWakeUpClaimTurn};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 const FLOW: &str = "dur.kept";
 

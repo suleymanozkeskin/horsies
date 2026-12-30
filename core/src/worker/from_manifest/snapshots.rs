@@ -31,22 +31,22 @@ use tokio_util::sync::CancellationToken;
 use super::child_exits::Dispatched;
 use super::claimed_ahead::ClaimedAhead;
 use crate::broker::core_rows::StatementLog;
-use crate::core::config::worker_profile::is_valid_profile_name;
-use crate::core::config::worker_profile::WorkerProfile;
-use crate::core::history::purge::read_pinned_ranges;
-use crate::db::{CorePool, OversizedEvictions};
-use crate::telemetry::worker::{PinnedReading, WorkerTelemetry};
+use crate::broker::worker_state::{
+    collect_resource_metrics, write_worker_state_snapshot, AppDatabaseWithoutListen, ChildrenRss,
+    ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
+    WorkerStateSnapshot,
+};
+use crate::history::purge::read_pinned_ranges;
 use crate::worker::children::{BoardFacts, ChildrenView};
 use crate::worker::claim_skips::MissingBodySnapshot;
 use crate::worker::executor::handler_child::{HandlerChildState, HandlerChildView};
 use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
+use crate::worker::telemetry::{PinnedReading, WorkerTelemetry};
 use crate::worker::worker::WorkerCoordinator;
-use crate::worker::worker_state::{
-    collect_resource_metrics, write_worker_state_snapshot, AppDatabaseWithoutListen, ChildrenRss,
-    ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
-    WorkerStateSnapshot,
-};
+use perennial_core_db::db::{CorePool, OversizedEvictions};
+use perennial_core_model::core::config::worker_profile::is_valid_profile_name;
+use perennial_core_model::core::config::worker_profile::WorkerProfile;
 
 /// What the snapshot loop of a worker holds.
 pub(super) struct SnapshotLoop {
@@ -397,7 +397,7 @@ impl SnapshotLoop {
         self.telemetry
             .slots_read(board.seats_in_service(), board.slots_down);
         self.telemetry
-            .held_rows_read(crate::telemetry::worker::SeatsInUse::Counted(held.attempts));
+            .held_rows_read(crate::worker::telemetry::SeatsInUse::Counted(held.attempts));
         self.telemetry
             .parent_rss_read(match resources.memory_bytes {
                 // A negative byte count is no reading.
@@ -427,8 +427,8 @@ impl SnapshotLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::ExecutionMode;
-    use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState};
+    use crate::broker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState};
+    use perennial_core_model::core::task::ExecutionMode;
 
     fn facts() -> StaticFacts {
         StaticFacts::of_process("default", vec![1, 2], Utc::now())

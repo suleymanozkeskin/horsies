@@ -17,22 +17,22 @@
 //!   once they reach at least 32 heap pages (256 KiB).
 
 use crate::broker::core_rows::StatementLog;
-use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
-use crate::core::history::errors::HistoryError;
-use crate::core::history::maintenance::coverage;
+use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
+use crate::history::errors::HistoryError;
+use crate::history::maintenance::coverage;
 #[cfg(test)]
-use crate::core::history::maintenance::pruning;
+use crate::history::maintenance::pruning;
 #[cfg(test)]
-use crate::core::history::outcomes::{
+use crate::history::outcomes::{
     AnalyzePassReport, ClosePassReport, DropPassReport, FeedLeafDropOutcome, PartitionRangeRow,
     RangeAbsenceReason,
 };
-use crate::core::history::outcomes::{CoveragePassReport, MaintenancePassReport};
+use crate::history::outcomes::{CoveragePassReport, MaintenancePassReport};
 #[cfg(test)]
-use crate::core::history::partitions::catalog;
-use crate::db::CorePool;
+use crate::history::partitions::catalog;
+use perennial_core_db::db::CorePool;
 #[cfg(test)]
-use crate::db::{Transaction, WorkDeadline};
+use perennial_core_db::db::{Transaction, WorkDeadline};
 
 #[cfg(test)]
 use uuid::Uuid;

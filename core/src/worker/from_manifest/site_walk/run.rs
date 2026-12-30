@@ -13,22 +13,23 @@ use super::sites::Order;
 use super::warm_up::end_of_warm_up;
 use super::{END_BOUND, WORKER_PLACES};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::statement_sites::{
-    a_child_acted, outside_the_worker, plan_for_children, sites_of_children, SeenSite, SiteWatch,
-    WatchWork,
-};
-use crate::db::CorePool;
 use crate::test_support::classes_database::database_with_classes;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
 use crate::worker::from_manifest::serve_tests::{assert_stopped_clean, RunningWorker};
 use crate::worker::from_manifest::test_child::{core_test_child_command, ECHO_TASK, PAUSE_TASK};
-use crate::worker::from_manifest::tests::{parsed, registered_class, POLL};
+use crate::worker::from_manifest::tests::{registered_class, POLL};
 use crate::worker::from_manifest::wake_up_seat_tests::manifest_document_of;
 use crate::worker::from_manifest::wake_up_tests::{
     assert_nothing_left, start_when_open, workflow_class,
 };
+use perennial_core_db::db::statement_sites::{
+    a_child_acted, outside_the_worker, plan_for_children, sites_of_children, SeenSite, SiteWatch,
+    WatchWork,
+};
+use perennial_core_db::db::CorePool;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// How long the worker is idle before the work, to learn the statements of
 /// its loops.

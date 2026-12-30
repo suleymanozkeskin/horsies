@@ -37,12 +37,12 @@ use std::task::Poll;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::broker::doorbells::{route_doorbell_channel, HELD_WAKE_UP_PAYLOAD};
 use crate::broker::process_listener::{
     default_payload_capacity, ChannelSubscriptionRefused, ProcessListener,
 };
-use crate::db::{PayloadEvent, PayloadSubscription};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpSignalRouting};
-use crate::worker::doorbells::{route_doorbell_channel, HELD_WAKE_UP_PAYLOAD};
+use perennial_core_db::db::{PayloadEvent, PayloadSubscription};
 
 /// The payload subscriptions of the wake-up routes that a worker serves.
 pub(crate) struct LingerWakeNotices {
@@ -191,7 +191,7 @@ async fn next_event(subscriptions: &[PayloadSubscription]) -> PayloadEvent {
 mod tests {
     use super::*;
     use crate::worker::cancel_router::{CancelBell, WakeUpFenceKey, WakeUpSignal};
-    use crate::worker::executor::slots::ExecutionMode;
+    use perennial_core_model::core::task::execution::ExecutionMode;
 
     /// A payload that names a held run wakes its wake-up; one that names
     /// another run, or no run, is counted and changes nothing.
@@ -279,9 +279,10 @@ mod tests {
     /// directly with 0 `Vec` / 0 `Box::pin` allocations per wake.
     #[tokio::test(flavor = "current_thread")]
     async fn next_event_polls_subscriptions_with_zero_heap_allocs() {
-        use crate::db::{ConnectPurpose, PayloadFilter, WakeEvent, DEFAULT_SOCKET_SETTINGS};
-        use crate::test_support::allocator::alloc_count_of_this_thread;
         use crate::test_support::TestDatabase;
+        use perennial_core_db::db::{ConnectPurpose, PayloadFilter, WakeEvent};
+        use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
         use std::time::Duration;
 
         let database = TestDatabase::create_empty().await;

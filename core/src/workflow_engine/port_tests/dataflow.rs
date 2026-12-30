@@ -8,11 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
-use crate::catalog::{QuarantineReason, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
-use crate::core::value_codec::{
-    CodecContext, CodecRole, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM,
-};
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -22,6 +18,10 @@ use crate::workflow_engine::port_tests::support::{
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::value_codec::{
+    CodecContext, CodecRole, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM,
+};
 
 #[tokio::test]
 async fn outcome_inspector_receives_node_skipped_without_skipping() {

@@ -4,15 +4,15 @@
 use super::test_cancels::cancel_of;
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::broker::terminalization::{end_task_run, EndTaskRunRetry};
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::lifecycle::AttemptFence;
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::cancel_router::CANCEL_CHANNEL;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const STOP: CancelScope = CancelScope::StopIfRunning;
 const NOT_RUNNING: CancelScope = CancelScope::OnlyIfNotRunning;
@@ -328,9 +328,9 @@ async fn a_task_runs_cancel_of_itself_is_refused_and_a_cancel_older_than_the_swe
 async fn attempts_of(
     fx: &TaskSendFixture,
     task_run_id: Uuid,
-) -> Vec<(i16, crate::core::history::reads::TaskAttemptEntryStatus)> {
+) -> Vec<(i16, crate::history::reads::TaskAttemptEntryStatus)> {
     use crate::broker::history_reads::read_task_run_attempts;
-    use crate::core::history::reads::TaskReadOutcome;
+    use crate::history::reads::TaskReadOutcome;
 
     let TaskReadOutcome::Found(read) =
         read_task_run_attempts(&fx.core, StatementLog::Off, task_run_id, None, None, None)
@@ -360,7 +360,7 @@ async fn fail_the_first_attempt_with_a_retry(fx: &TaskSendFixture, task_run_id: 
     let end = EndTaskRunItem::worker_failed(
         fence,
         fx.period_14d_class,
-        crate::catalog::SeatEndCode::BodyEnded,
+        perennial_core_model::catalog::SeatEndCode::BodyEnded,
         None,
         "RETRY_ME",
         Some("transient".to_owned()),
@@ -398,7 +398,7 @@ async fn fail_the_first_attempt_with_a_retry(fx: &TaskSendFixture, task_run_id: 
 /// attempt 1 as superseded, and no attempt 2, which no worker began.
 #[tokio::test]
 async fn a_cancel_of_a_waiting_retry_keeps_the_failed_attempt_and_ends_the_next_one_cancelled() {
-    use crate::core::history::reads::TaskAttemptEntryStatus;
+    use crate::history::reads::TaskAttemptEntryStatus;
 
     let fx = fixture().await;
     let run_id = send_plain_with_attempts(&fx, "cancel-after-retry", 3).await;
@@ -435,7 +435,7 @@ async fn a_cancel_of_a_waiting_retry_keeps_the_failed_attempt_and_ends_the_next_
 /// 2 is the cancelled end.
 #[tokio::test]
 async fn a_cancel_of_a_running_retry_requests_its_stop_and_keeps_the_failed_attempt() {
-    use crate::core::history::reads::TaskAttemptEntryStatus;
+    use crate::history::reads::TaskAttemptEntryStatus;
 
     let fx = fixture().await;
     let run_id = send_plain_with_attempts(&fx, "stop-after-retry", 3).await;
@@ -577,7 +577,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
     use crate::broker::claims::{
         claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
     };
-    use crate::core::task::ExecutionMode;
+    use perennial_core_model::core::task::ExecutionMode;
 
     let fx = fixture().await;
     let default_qid = fx.ids.queues["default"];
@@ -601,7 +601,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: std::time::Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -707,8 +707,7 @@ async fn drop_ends_leaf_of(fx: &TaskSendFixture, task_run_id: Uuid) -> (i32, Str
     .fetch_one(&fx.pool)
     .await
     .expect("range row exists");
-    let lower_date =
-        crate::core::history::periods::uuid_utc_date(lower_id).expect("range lower date");
+    let lower_date = crate::history::periods::uuid_utc_date(lower_id).expect("range lower date");
     let leaf = period_leaf_name("perennial_task_run_ends", fx.period_14d_class, lower_date)
         .expect("end leaf name");
     sql::raw_sql(&format!("DROP TABLE perennial.{}", leaf.as_str()))

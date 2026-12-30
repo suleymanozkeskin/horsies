@@ -17,20 +17,21 @@ use super::found::{repeated, Found};
 use super::names::name_is_in_bounds;
 use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
-use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::{
-    ExecutionMode, RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm,
-    REGISTRY_NAME_MAX_BYTES, RESERVED_END_REQUEST_SIGNAL,
-};
-use crate::check::declared::{
+use crate::broker::registries::REGISTRY_NAME_MAX_BYTES;
+use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
+use crate::host::{AppCode, WorkflowCodeKey};
+use perennial_core_model::check_words::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
     DeclaredVersionBody, DeclaredWorkflowVersion,
 };
-use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
-use crate::core::task::fn_trait::RegisteredTask;
-use crate::core::workflow::WorkflowVersionNumber;
-use crate::host::{AppCode, WorkflowCodeKey};
-use crate::refusal::{RegisteredName, TextHasNul};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::RegisteredTask;
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::refusal::{RegisteredName, TextHasNul};
 
 /// The names that the definitions list.
 struct Listed<'a> {

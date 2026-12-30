@@ -16,17 +16,14 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::values::{
-    build_refused, named, new_command_id, refused_as, tag_of, tagged_object, NameArgs,
-    NamedCommandArgs, TAG,
+    build_refused, named, new_command_id, tag_of, tagged_object, NameArgs, NamedCommandArgs, TAG,
 };
 use crate::broker::ops::limits::{
     LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsRequest,
     LimitRunsRequestError, LimitStanding,
 };
-use crate::broker::registries::RunLimitWhenFull;
-use crate::broker::repeat::FeedPositionText;
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::{PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
+use crate::broker::wire_forms::commands_values::refused_as;
+use crate::broker::wire_forms::shared::{count_of_text, cursor_text};
 use crate::operations::commands::support::page_field;
 use crate::operations::commands::types::{CommandEffect, MaxOpen, OperatorReason};
 use crate::operations::commands::{
@@ -40,15 +37,20 @@ use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
-use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
-use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
-use crate::operations::wire::shared::{count_of_text, count_text, cursor_text, INT8_MAXIMUM};
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{
+use crate::operations::wire::shared::count_text;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::declarations::RunLimitWhenFull;
+use perennial_core_model::core::defaults::{PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::refusal::{
     CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId, SubjectTarget,
 };
-use crate::{wire_answer_rw, wire_choice, wire_request, wire_union_rw};
+use perennial_core_model::wire::forms::shared::INT8_MAXIMUM;
+use perennial_core_model::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{Decimal, Items, Text, UserJson};
+use perennial_core_model::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_answer_rw, wire_request, wire_union_rw};
 
 impl WireOperation for ReadQueueState {
     const NAME: &'static str = "read_queue_state";
@@ -164,7 +166,7 @@ wire_answer_rw!(MaxOpenChanged {
 fn holders_above_of(count: Decimal<0, INT8_MAXIMUM>) -> u32 {
     match u32::try_from(count.0) {
         Ok(holders) => holders,
-        Err(_) => crate::operations::wire::families::sends::answers::raise_unreadable(),
+        Err(_) => perennial_core_model::wire::forms::sends_answers::raise_unreadable(),
     }
 }
 
@@ -185,21 +187,11 @@ impl WireOperation for ReadLimitState {
     }
 }
 
-wire_choice!(RunLimitWhenFull {
-    RunLimitWhenFull::Wait => "WAIT",
-    RunLimitWhenFull::Refuse => "REFUSE",
-});
-
 wire_answer_rw!(RunLimitState {
     max_open: MaxOpen = |answer| answer.max_open,
     initial_max_open: MaxOpen = |answer| answer.initial_max_open,
     when_full: RunLimitWhenFull = |answer| answer.when_full,
 } reads RunLimitState { max_open, initial_max_open, when_full });
-
-wire_choice!(LimitRole {
-    LimitRole::HoldsPlace => "HOLDS_PLACE",
-    LimitRole::WaitsForPlace => "WAITS_FOR_PLACE",
-});
 
 /// Which keys of a run limit a list reads (v9 `key`): every key, the value
 /// of the input field that keys the limit (a user value in a slot: a JSON
@@ -487,15 +479,6 @@ impl WireOperation for ListLimitRuns {
         }))
     }
 }
-
-wire_union_rw!(LimitStanding, "kind", {
-    LimitStanding::HoldsPlace { place } => "holds_place" {
-        place: Decimal<1, INT8_MAXIMUM> = Decimal(*place),
-    } => LimitStanding::HoldsPlace { place: place.0 },
-    LimitStanding::WaitsForPlace { arrival_seq } => "waits_for_place" {
-        arrival_seq: Decimal<1, INT8_MAXIMUM> = Decimal(*arrival_seq),
-    } => LimitStanding::WaitsForPlace { arrival_seq: arrival_seq.0 },
-});
 
 wire_answer_rw!(PublicLimitedRun {
     summary: PublicRunSummary = |run| run.summary.clone(),

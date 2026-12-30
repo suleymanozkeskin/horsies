@@ -24,18 +24,8 @@ use super::*;
 use crate::broker::terminalization::{
     EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome,
 };
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::config::ByteSize;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{PlainStoredValue, CODEC_HEADER_PLAIN, VALUE_CODEC_HEADER_LENGTH};
-use crate::db::{Transience, WorkDeadline};
-use crate::events::AttemptStart;
-use crate::test_support::allocator::{
-    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
-};
-use crate::worker::end_write_span::{
-    wait_after, write_held_end, HeldEndWrite, END_RESEND_FIRST_WAIT,
-};
+use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
+use crate::worker::end_write_span::{wait_after, write_held_end, HeldEndWrite};
 use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{
     EndBatch, EndBatchWriteError, EndBatchWriter, FinalizeBatcher,
@@ -43,6 +33,17 @@ use crate::worker::finalize_batch::{
 use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
 use crate::worker::liveness::LivenessState;
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
+use perennial_core_db::db::{Transience, WorkDeadline};
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::{
+    PlainStoredValue, CODEC_HEADER_PLAIN, VALUE_CODEC_HEADER_LENGTH,
+};
+use perennial_core_model::events::AttemptStart;
+use perennial_core_model::model_test_support::allocator::{
+    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+};
 
 /// The bytes of the value text of the measured result: 4 MiB. One more
 /// copy of it is 64 times [`END_OVERHEAD_BOUND_BYTES`].
@@ -132,13 +133,13 @@ impl EndBatchWriter for ScriptedSends {
                 return Err(EndBatchWriteError::NotSent {
                     transience: Transience::Transient,
                     detail: "the database is down".to_owned(),
-                    cause: crate::failure_cause::FailureCause::Connection,
+                    cause: perennial_core_db::db::failure_cause::FailureCause::Connection,
                 })
             }
             Some(2) => {
                 return Err(EndBatchWriteError::OutcomeUnknown {
                     detail: "the reply was lost".to_owned(),
-                    cause: crate::failure_cause::FailureCause::Connection,
+                    cause: perennial_core_db::db::failure_cause::FailureCause::Connection,
                 })
             }
             Some(_) => EndTaskRunItemOutcome::AlreadyApplied {

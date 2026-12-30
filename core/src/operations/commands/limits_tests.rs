@@ -18,13 +18,13 @@ use super::test_kit::{
 };
 use super::types::{CommandEffect, CommandId, MaxOpen, OperatorReason};
 use crate::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRunsRequest};
-use crate::broker::registries::RunLimitWhenFull;
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::operations::{CallName, CoreOperation};
-use crate::refusal::{
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::declarations::RunLimitWhenFull;
+use perennial_core_model::refusal::{
     CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn limit(name: &str) -> RegisteredName {
     RegisteredName::new(name.to_owned()).expect("a limit name")
@@ -216,7 +216,7 @@ fn a_negative_count_of_holders_is_a_defect_and_never_zero_holders() {
     assert_eq!(holders_over_of(9).ok(), Some(9));
     assert!(matches!(
         holders_over_of(-1),
-        Err(crate::refusal::Failure::Defect(_))
+        Err(perennial_core_model::refusal::Failure::Defect(_))
     ));
 }
 
@@ -226,6 +226,6 @@ fn a_count_of_holders_above_32_bits_is_a_defect_and_never_a_clamp() {
     assert_eq!(holders_above_of(u64::from(u32::MAX)).ok(), Some(u32::MAX));
     assert!(matches!(
         holders_above_of(u64::from(u32::MAX) + 1),
-        Err(crate::refusal::Failure::Defect(_))
+        Err(perennial_core_model::refusal::Failure::Defect(_))
     ));
 }

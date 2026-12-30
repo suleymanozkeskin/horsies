@@ -15,27 +15,30 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::client::connected::ConnectedScope;
-use crate::client::{Connected, FaultSeam};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::{dispatch, CallMode, CoreOperation};
-use crate::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
+use perennial_core_model::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
 
 /// A client scope on the migrated database at `url` with the codec `codec`.
 pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connected {
-    let mut config = crate::core::PostgresConfig::from_database_url(url);
+    let mut config = perennial_core_model::core::PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    let inputs =
-        crate::client::ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
-            .expect("the settings of the test database parse");
+    let inputs = crate::broker::connect_inputs::ConnectInputs::parse_config(
+        config,
+        crate::broker::PoolProfile::Producer,
+    )
+    .expect("the settings of the test database parse");
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
         .await
         .expect("an app connects to the migrated test database");
