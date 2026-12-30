@@ -3199,3 +3199,39 @@ replace = '''        (None, _) => Ok(plain_null_stored()),
 command = 'cargo test -p perennial-core-durable --lib -- a_succeeded_task_step_without_its_value_is_an_unreadable_record_and_not_null'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-later-write-of-an-ended-graph-step-keeps-its-value"
+file = "core/durable/src/durable/graph_steps/step_flush.rs"
+find = "envelope = coalesce(c.envelope, s.envelope)"
+replace = "envelope = c.envelope"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::set_writes_tests::a_later_write_of_an_ended_step_keeps_its_value --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-completed-child-with-no-row-is-named"
+file = "core/durable/src/durable/step_ends.rs"
+find = "    if let Some(child_run_id) = without_row {"
+replace = "    if let Some(child_run_id) = without_row.filter(|_| false) {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_set_tests::a_completed_child_with_no_row_is_a_defect_that_names_the_child --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-end-of-a-step-needs-its-started-row"
+file = "core/durable/src/durable/step_ends.rs"
+find = "    if usize::try_from(ended).ok() == Some(step_seqs.len()) {"
+replace = "    if ended >= 0 {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_set_tests::an_end_of_a_step_with_no_started_row_is_a_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "both-branches-of-the-end-function-store-the-same-value-of-a-step"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "(c.origin = 4 AND c.final_outcome NOT IN (2, 4)) THEN NULL"
+replace = "(c.origin = 4 AND c.final_outcome = 3) THEN NULL"
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
