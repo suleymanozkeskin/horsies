@@ -44,11 +44,11 @@ DECLARE
     v_task_tables text[] := ARRAY['perennial_task_runs', 'perennial_task_run_ends', 'perennial_task_run_superseded_attempts',
         'perennial_task_run_output', 'perennial_task_run_published_values', 'perennial_attempt_drain_releases'];
     v_flow_tables text[] := ARRAY['perennial_workflow_runs', 'perennial_workflow_run_steps',
-        'perennial_workflow_run_step_outcomes', 'perennial_workflow_run_signals', 'perennial_workflow_run_published_values',
+        'perennial_workflow_run_signals', 'perennial_workflow_run_published_values',
         'perennial_workflow_run_wake_ups', 'perennial_workflow_run_events', 'perennial_workflow_run_signal_replies'];
     v_id_column jsonb := '{"perennial_task_runs": "id", "perennial_task_run_ends": "task_run_id",
         "perennial_task_run_superseded_attempts": "task_run_id", "perennial_workflow_runs": "id",
-        "perennial_workflow_run_steps": "workflow_run_id", "perennial_workflow_run_step_outcomes": "workflow_run_id",
+        "perennial_workflow_run_steps": "workflow_run_id",
         "perennial_workflow_run_signals": "workflow_run_id", "perennial_workflow_run_published_values": "workflow_run_id",
         "perennial_workflow_run_wake_ups": "workflow_run_id", "perennial_workflow_run_events": "workflow_run_id",
         "perennial_task_run_output": "task_run_id", "perennial_workflow_run_signal_replies": "workflow_run_id",

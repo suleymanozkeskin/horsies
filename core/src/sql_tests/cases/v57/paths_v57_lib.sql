@@ -561,16 +561,13 @@ END $f$;
 -- . Recorded calls to other runs (written ended in the frontier, with their effect); a started root run
 ------------------------------------------------------------------------------------------------------------------------
 
--- The frontier record of a call to another run (kinds 18 to 21): the step written ended with its outcome row and a
+-- The frontier record of a call to another run (kinds 18 to 21): the step written ended with its value and a
 -- rank; the run's next_ended_rank + 1 (open_steps does not change: the step never opened).
 CREATE FUNCTION a_reach_step(p_run uuid, p_seq int, p_kind smallint, p_state smallint, p_task_run uuid,
                              p_target uuid, p_error int DEFAULT NULL) RETURNS void LANGUAGE sql AS $$
-INSERT INTO perennial_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, span_id, wake_up_span_id)
-SELECT p_run, p_task_run, NULL, md5(p_seq::text)::uuid, p_target, NULL, perennial_now(), perennial_now(), NULL, NULL, NULL, p_seq, w.next_ended_rank, NULL, 1, NULL, NULL, NULL, NULL, p_kind, p_state, 3, NULL, NULL, NULL, NULL, perennial_mint_span_id(), perennial_mint_span_id()
+INSERT INTO perennial_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, span_id, wake_up_span_id, outcome_error_code_id, envelope)
+SELECT p_run, p_task_run, NULL, md5(p_seq::text)::uuid, p_target, NULL, perennial_now(), perennial_now(), NULL, NULL, NULL, p_seq, w.next_ended_rank, NULL, 1, NULL, NULL, NULL, NULL, p_kind, p_state, 3, NULL, NULL, NULL, NULL, perennial_mint_span_id(), perennial_mint_span_id(), p_error, '\x0a'::bytea
 FROM perennial_workflow_runs w WHERE w.id = p_run AND w.retention_class_id = 3;
-INSERT INTO perennial_workflow_run_step_outcomes (workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id,
-    outcome_kind, retention_class_id, envelope)
-VALUES (p_run, perennial_now(), NULL, p_seq, p_error, CASE WHEN p_state = 4 THEN 1 ELSE 2 END, 3, '\x0a');
 UPDATE perennial_workflow_runs SET next_ended_rank = next_ended_rank + 1 WHERE id = p_run AND retention_class_id = 3;
 $$;
 
@@ -593,7 +590,7 @@ INSERT INTO perennial_wake_up_queue (workflow_run_id, due_at, claimed_at, parked
 $$;
 
 -- ctx.signal (kind 20): the signal row and the target's inbox item; a target that ended: the recorded refusal (the
--- step failed with its outcome row), the target still named.
+-- step failed with its error), the target still named.
 CREATE FUNCTION a_record_signal(p_run uuid, p_seq int, p_target uuid, p_name int) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE v_state smallint; v_seq bigint;
 BEGIN

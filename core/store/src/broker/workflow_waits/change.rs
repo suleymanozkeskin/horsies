@@ -48,8 +48,8 @@ use crate::broker::published_values::{
 use crate::broker::wait_limit::WaitLimit;
 use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::broker::workflow_reads::{
-    locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
-    WorkflowRunLocation,
+    absence_without_leaf, locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError,
+    WorkflowReadOutcome, WorkflowRunLocation,
 };
 use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
@@ -535,6 +535,14 @@ async fn read_published_once(
             skipped: watch.seen.skipped_before(found.publish_count),
             value: found.value,
         })),
+        RunPublishedValue::WorkEndGone { task_run_id } => {
+            let work = (task_run_id, watch.run.retention_class_id);
+            let reason = absence_without_leaf(watch.pool, watch.log, work).await?;
+            Ok(Read::Answer(ChangeWaitOutcome::Absent {
+                workflow_run_id: id,
+                reason: reason.into(),
+            }))
+        }
         RunPublishedValue::ValueNameNotDeclared => Err(ChangeWaitError::ValueNameNotDeclared {
             workflow_run_id: id,
             value_name: value_name.to_owned(),

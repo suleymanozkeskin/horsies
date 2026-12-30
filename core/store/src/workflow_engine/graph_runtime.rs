@@ -454,7 +454,7 @@ pub enum GraphNodeKind {
     ChildWorkflow(GraphChildNodeSpec),
     Sleep(GraphSleepNodeSpec),
     SignalWait(GraphSignalWaitNodeSpec),
-    /// Task-free join node (`step.kind = 17`): no work, no input, no outcome row.
+    /// Task-free join node (`step.kind = 17`): no work, no input, no value.
     Join,
 }
 

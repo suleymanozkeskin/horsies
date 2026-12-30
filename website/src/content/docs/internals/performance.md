@@ -93,7 +93,7 @@ A leaf partition of a fact table gets one of four profiles when the partition ma
 
 | Profile | Tables | Parameters |
 |---------|--------|------------|
-| Append only | The task fact tables, `perennial_workflow_run_step_outcomes`, `perennial_workflow_run_signal_replies`, `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`, `perennial_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
+| Append only | The task fact tables, `perennial_workflow_run_signal_replies`, `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`, `perennial_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
 | Workflow runs | `perennial_workflow_runs` | `fillfactor = 70`, `autovacuum_vacuum_insert_scale_factor = 0` |
 | Workflow run steps | `perennial_workflow_run_steps` | `fillfactor = 63`, `autovacuum_vacuum_insert_scale_factor = 0` |
 | Workflow run signals | `perennial_workflow_run_signals` | `fillfactor = 90`, `autovacuum_vacuum_insert_scale_factor = 0` |

@@ -22,6 +22,7 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::run_counters::counters_now_join;
 use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::step_values::step_values;
 use perennial_core_store::workflow_engine::stored_run::DurableStepState;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -158,7 +159,7 @@ struct RunThatWaitsForARetry {
     open_steps: i32,
     failed_steps: i32,
     next_ended_rank: i32,
-    step_outcomes: i64,
+    step_values: i64,
 }
 
 /// Reads `run`, which has one step.
@@ -167,7 +168,8 @@ async fn run_that_waits_for_a_retry(fx: &DurableFixture, run: Uuid) -> RunThatWa
         .db
         .client()
         .query_one(
-            "SELECT s.state, \
+            concat!(
+                "SELECT s.state, \
                  num_nonnulls(s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
                      s.inline_attempt_claim_generation), \
                  (SELECT count(*) FROM perennial.perennial_task_runs t \
@@ -175,11 +177,13 @@ async fn run_that_waits_for_a_retry(fx: &DurableFixture, run: Uuid) -> RunThatWa
                     ON a.task_run_id = t.id AND a.retention_class_id = t.retention_class_id \
                   WHERE t.workflow_run_id = r.id), \
                  r.open_steps, r.failed_steps, r.next_ended_rank, \
-                 (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes o \
-                  WHERE o.workflow_run_id = r.id) \
+                 (SELECT count(*) FROM ",
+                step_values!(),
+                " o WHERE o.workflow_run_id = r.id) \
              FROM perennial.perennial_workflow_runs r \
              JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
-             WHERE r.id = $1",
+             WHERE r.id = $1"
+            ),
             &[&run],
         )
         .await
@@ -191,7 +195,7 @@ async fn run_that_waits_for_a_retry(fx: &DurableFixture, run: Uuid) -> RunThatWa
         open_steps: row.get(3),
         failed_steps: row.get(4),
         next_ended_rank: row.get(5),
-        step_outcomes: row.get(6),
+        step_values: row.get(6),
     }
 }
 
@@ -239,7 +243,7 @@ async fn an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_an
                 open_steps: 1,
                 failed_steps: 0,
                 next_ended_rank: 1,
-                step_outcomes: 0,
+                step_values: 0,
             },
             "{fault:?}"
         );

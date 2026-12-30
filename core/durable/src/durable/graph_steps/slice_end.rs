@@ -27,8 +27,10 @@ use super::{
 };
 use perennial_core_db::db::Transaction;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::query_in;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::HeldStepValue;
 use perennial_core_store::broker::workflow_reads::WorkflowStepState;
 use perennial_core_store::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_end_join_not_met_envelope, EndJoinNotMetDetail,
@@ -157,7 +159,7 @@ pub(super) enum UnmetEndRule {
 /// Fails the active run, whose end rule can hold no more: it ends at once when no
 /// step is open, and else enters its ending. Its running attempts finish: nobody
 /// asked for their stop. A step that has not begun is cancelled.
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, and nothing is written.
+/// [`LeafAnswer::LeafGone`]: a leaf of the step values is gone, and nothing is written.
 ///
 /// Errors: a statement failed.
 pub(super) async fn fail_by_end_rule_in(
@@ -193,7 +195,7 @@ pub(super) async fn fail_by_end_rule_in(
 /// The decision of a slice whose run is active or paused and has started every node
 /// that it can. A paused run starts no node and does not end. Its open waits go on, so
 /// its next wake-up is due with the first of them. [`LeafAnswer::LeafGone`]: the end of
-/// the run needs the leaf of the outcomes or of the signals, which is gone.
+/// the run needs a leaf of the step values or of the signals, which is gone.
 ///
 /// Errors: a statement failed.
 pub(super) async fn decide_open_run_in(
@@ -256,7 +258,7 @@ async fn end_of_ended_graph_in(
 
 /// The output of a completed run: the stored value of its output node, `None` when
 /// the graph names none. The payload of a signal is stored for another codec role
-/// and is encoded as an output. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is
+/// and is encoded as an output. [`LeafAnswer::LeafGone`]: a leaf of the step values is
 /// gone, or the output is the payload of a signal, and the leaf of the signals is gone.
 ///
 /// Errors: a statement failed (outer); a payload that does not read, or does not
@@ -274,19 +276,26 @@ async fn output_of_run_in(
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let Some(outcome) = state.outcomes.of_step(output_node) else {
-        return Ok(LeafAnswer::Answered(Ok(None)));
-    };
-    match outcome.signal_seq {
-        Some(signal_seq) => signal_output_in(tx, &ctx.start, output_node, signal_seq).await,
-        None => Ok(LeafAnswer::Answered(Ok(outcome.envelope.clone()))),
+    match state.outcomes.of_step(output_node) {
+        Some(HeldStepValue::Succeeded(output)) => {
+            Ok(LeafAnswer::Answered(Ok(Some(output.to_vec()))))
+        }
+        Some(HeldStepValue::TookSignal { signal_seq }) => {
+            signal_output_in(tx, &ctx.start, output_node, *signal_seq).await
+        }
+        // The end rule needs the output node to complete, and the node gives a value.
+        Some(HeldStepValue::Failed(_)) | None => {
+            let run = ctx.start.begun.workflow_run_id;
+            let step = format!("the output step {output_node} of the completed workflow run {run}");
+            Err(ContractBreach::fact_missing(step, "result").into())
+        }
     }
 }
 
 /// The end of a run in its ending whose steps have all ended: the end that the
 /// ending stored. A run that failed by its end rule gets its reason from the final
 /// states, and a run that a command failed keeps the error that the command stored.
-/// [`LeafAnswer::LeafGone`]: that reason needs the leaf of the outcomes, which is gone.
+/// [`LeafAnswer::LeafGone`]: that reason needs a leaf of the step values, which is gone.
 ///
 /// Errors: a statement failed, or the run row holds no ending.
 pub(super) async fn end_of_drained_run_in(
@@ -325,7 +334,7 @@ pub(super) async fn end_of_drained_run_in(
 /// - the code and the message of the failed step that made the rule fail
 ///   ([`step_that_failed_the_end_rule`]).
 ///
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes, which holds that code, is gone.
+/// [`LeafAnswer::LeafGone`]: a leaf of the step values, which holds that code, is gone.
 ///
 /// Errors: the statement that reads the outcome of that step failed.
 async fn end_rule_failure_in(
@@ -340,13 +349,10 @@ async fn end_rule_failure_in(
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let error = failed_step
-        .and_then(|step_seq| state.outcomes.of_step(step_seq))
-        .and_then(|outcome| outcome.envelope.as_deref())
-        .and_then(|envelope| decode_step_error_envelope(envelope).ok());
+    let error = failed_step.and_then(|step_seq| state.outcomes.of_step(step_seq));
     let (code, message) = match error {
-        Some(error) => (Some(error.code), error.message),
-        None => (None, None),
+        Some(HeldStepValue::Failed(error)) => (Some(error.code.clone()), error.message.clone()),
+        Some(HeldStepValue::Succeeded(_) | HeldStepValue::TookSignal { .. }) | None => (None, None),
     };
     let not_completed = end_join_not_completed(shape, &state.steps.rows);
     let detail = EndJoinNotMetDetail::bounded(not_completed, code, message);

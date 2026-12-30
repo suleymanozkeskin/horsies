@@ -176,10 +176,11 @@ L49_SERVICES = tuple(f'worker-l49-{i}' for i in range(1, L49_WORKER_COUNT + 1))
 def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     batch_rs = (REPO_ROOT / 'core/worker/src/worker/finalize_batch.rs').read_text(encoding='utf-8')
     assert f'pub const END_BATCH_MAX_ROWS: usize = END_BATCH_MAXIMUM;' in batch_rs
+    assert 'pub const END_BATCH_MAX_BYTES: ByteSize = PAYLOAD_LIMIT;' in batch_rs
+    defaults_rs = (REPO_ROOT / 'core/model/src/core/defaults.rs').read_text(encoding='utf-8')
     assert (
-        f'pub const END_BATCH_MAX_BYTES: ByteSize = '
-        f'ByteSize::from_mebibytes({cfg.FUSED_BATCH_MAX_BYTES // MIB});'
-    ) in batch_rs
+        f'pub const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes({cfg.FUSED_BATCH_MAX_BYTES // MIB});'
+    ) in defaults_rs
     # A surge flusher starts only when END_BATCH_MAX_ROWS rows wait.
     assert 'if state.queue.len() >= END_BATCH_MAX_ROWS' in batch_rs
     assert 'const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;' in batch_rs

@@ -108,10 +108,9 @@ const LOG: StatementLog = StatementLog::Info;
 /// The target of the statement events.
 const STATEMENT_TARGET: &str = "perennial.sql";
 /// The tables whose writes the census notes.
-const NOTED_TABLES: [&str; 11] = [
+const NOTED_TABLES: [&str; 10] = [
     "perennial_workflow_runs",
     "perennial_workflow_run_steps",
-    "perennial_workflow_run_step_outcomes",
     "perennial_workflow_run_inbox",
     "perennial_workflow_run_signals",
     "perennial_wake_up_queue",

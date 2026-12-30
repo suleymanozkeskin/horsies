@@ -432,8 +432,8 @@ async fn a_recorded_command_records_a_refusal_and_an_absent_target_as_a_failed_s
     let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let codes: Vec<String> = client
         .query(
-            "SELECT c.code FROM perennial.perennial_workflow_run_step_outcomes o \
-             JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
+            "SELECT c.code FROM perennial.perennial_workflow_run_steps o \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = o.outcome_error_code_id \
              WHERE o.workflow_run_id = $1 ORDER BY o.step_seq",
             &[&boss],
         )
@@ -678,7 +678,7 @@ async fn a_recorded_value_that_does_not_decode_quarantines_the_run_as_unreadable
     let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let broken = client
         .execute(
-            "UPDATE perennial.perennial_workflow_run_step_outcomes SET envelope = '\\xff'::bytea \
+            "UPDATE perennial.perennial_workflow_run_steps SET envelope = '\\xff'::bytea \
              WHERE workflow_run_id = $1",
             &[&run],
         )

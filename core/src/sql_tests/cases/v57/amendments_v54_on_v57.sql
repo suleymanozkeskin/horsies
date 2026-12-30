@@ -123,10 +123,10 @@ SELECT a_id(10, '0000000002a1') AS c1, a_id(11, '0000000002a2') AS c2, a_id(12, 
        a_id(13, '0000000002a4') AS c4 \gset
 SELECT a_run(:'c1', 1::smallint, 0, 5, 2::smallint);
 SELECT a_record_send(:'c1', 1, :'c2');
-SELECT a_check('C1 ctx.send: the frontier writes a send step (kind 18) ended, naming its task run, with its outcome row; the task run has origin 7, names its sender run and step, has no owner and its own class; its entry has origin 7',
+SELECT a_check('C1 ctx.send: the frontier writes a send step (kind 18) ended, naming its task run, with its value; the task run has origin 7, names its sender run and step, has no owner and its own class; its entry has origin 7',
     (SELECT kind = 18 AND state = 4 AND task_run_id = :'c2' AND ended_rank = 1 FROM perennial_workflow_run_steps
      WHERE workflow_run_id = :'c1' AND step_seq = 1)
-    AND EXISTS (SELECT 1 FROM perennial_workflow_run_step_outcomes WHERE workflow_run_id = :'c1' AND step_seq = 1)
+    AND EXISTS (SELECT 1 FROM perennial_workflow_run_steps WHERE workflow_run_id = :'c1' AND step_seq = 1 AND envelope IS NOT NULL)
     AND (SELECT origin = 7 AND workflow_run_id IS NULL AND sent_by_workflow_run_id = :'c1' AND sent_by_step_seq = 1
                 AND retention_class_id = 1 FROM perennial_task_runs WHERE id = :'c2')
     AND (SELECT origin = 7 AND workflow_run_id IS NULL FROM perennial_attempt_queue WHERE task_run_id = :'c2')
@@ -140,11 +140,11 @@ SELECT a_check('C2 ctx.start: a start step (kind 19) ended, naming the started r
                 AND started_by_step_seq = 2 FROM perennial_workflow_runs WHERE id = :'c3' AND retention_class_id = 3)
     AND EXISTS (SELECT 1 FROM perennial_wake_up_queue WHERE workflow_run_id = :'c3'));
 SELECT a_reach_step(:'c1', 3, 19::smallint, 5::smallint, NULL, NULL, 21);
-SELECT a_check('C3 a start that the target refuses (its version is not registered): the step is written failed with no run and its outcome row (WORKFLOW_VERSION_NOT_REGISTERED); a replay reads the same refusal',
+SELECT a_check('C3 a start that the target refuses (its version is not registered): the step is written failed with no run and its error (WORKFLOW_VERSION_NOT_REGISTERED); a replay reads the same refusal',
     (SELECT kind = 19 AND state = 5 AND target_workflow_run_id IS NULL FROM perennial_workflow_run_steps
      WHERE workflow_run_id = :'c1' AND step_seq = 3)
-    AND (SELECT o.outcome_kind = 2 AND c.code = 'WORKFLOW_VERSION_NOT_REGISTERED'
-         FROM perennial_workflow_run_step_outcomes o JOIN perennial_error_codes c ON c.error_code_id = o.error_code_id
+    AND (SELECT o.envelope IS NOT NULL AND c.code = 'WORKFLOW_VERSION_NOT_REGISTERED'
+         FROM perennial_workflow_run_steps o JOIN perennial_error_codes c ON c.error_code_id = o.outcome_error_code_id
          WHERE o.workflow_run_id = :'c1' AND o.step_seq = 3));
 SELECT a_record_signal(:'c1', 4, :'c3', 1) AS res \gset
 SELECT a_check('C4 ctx.signal: a signal step (kind 16; kind 20) ended, naming its target; the signal row and the target''s inbox item',
@@ -348,11 +348,11 @@ SELECT a_check('N1 a join node over two nodes: after the first ends it stays pen
     :'j1' = 'join pending'
     AND (SELECT open_steps = 2 FROM perennial_workflow_runs WHERE id = :'g1' AND retention_class_id = 3));
 SELECT a_join_dependency_end(:'g1', 2, 3, true) AS j2 \gset
-SELECT a_check('N2 the second node ends: the join resolves in the same slice, succeeded (state 4) with its rank and no task run, no outcome row; open_steps reaches 0 only now',
+SELECT a_check('N2 the second node ends: the join resolves in the same slice, succeeded (state 4) with its rank and no task run, no value; open_steps reaches 0 only now',
     :'j2' = 'join succeeded'
     AND (SELECT state = 4 AND ended_rank IS NOT NULL AND task_run_id IS NULL FROM perennial_workflow_run_steps
          WHERE workflow_run_id = :'g1' AND step_seq = 3)
-    AND NOT EXISTS (SELECT 1 FROM perennial_workflow_run_step_outcomes WHERE workflow_run_id = :'g1' AND step_seq = 3)
+    AND NOT EXISTS (SELECT 1 FROM perennial_workflow_run_steps WHERE workflow_run_id = :'g1' AND step_seq = 3 AND envelope IS NOT NULL)
     AND (SELECT open_steps = 0 FROM perennial_workflow_runs WHERE id = :'g1' AND retention_class_id = 3));
 SELECT a_run(:'g2', 1::smallint, 2, 5, 2::smallint, 1::smallint);
 SELECT a_graph_node(:'g2', 1, 1::smallint, 3::smallint, 0::smallint);

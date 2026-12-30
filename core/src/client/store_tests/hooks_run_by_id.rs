@@ -93,8 +93,7 @@ async fn a_durable_function_reads_the_state_of_a_step_run_and_of_a_hook_run_by_t
     h.teardown().await;
 }
 
-/// The end row of a step run holds no result: the outcome row of the step
-/// does.
+/// The end row of a step run holds the result of the step.
 #[tokio::test]
 async fn a_durable_wait_for_the_end_of_a_step_run_by_its_id_answers_the_result_of_the_step() {
     let h = harness().await;

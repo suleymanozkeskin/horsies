@@ -277,8 +277,7 @@ async fn a_step_task_run_with_no_step_number_ends_its_step_and_the_hook_of_the_s
             "SELECT s.state, ec.code, r.state \
              FROM perennial.perennial_workflow_run_steps s \
              JOIN perennial.perennial_workflow_runs r ON r.id = s.workflow_run_id \
-             JOIN perennial.perennial_workflow_run_step_outcomes o \
-               ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
+             JOIN perennial.perennial_task_run_ends o ON o.task_run_id = s.task_run_id \
              JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
              WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
             &[&owner],

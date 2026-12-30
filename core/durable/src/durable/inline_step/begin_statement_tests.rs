@@ -18,6 +18,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::test_support::step_values::step_values;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -109,10 +110,11 @@ async fn record_of(client: &Client, run: Uuid) -> (i64, i64, i64, i32) {
                      WHERE workflow_run_id = r.id), \
                     (SELECT count(*) FROM perennial.perennial_task_runs \
                      WHERE workflow_run_id = r.id), \
-                    (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
-                     WHERE workflow_run_id = r.id), \
+                    (SELECT count(*) FROM {step_values} v \
+                     WHERE v.workflow_run_id = r.id), \
                     counters_now.open_steps \
-             FROM perennial.perennial_workflow_runs r {counters_now} WHERE r.id = $1"
+             FROM perennial.perennial_workflow_runs r {counters_now} WHERE r.id = $1",
+                step_values = step_values!(),
             ),
             &[&run],
         )

@@ -141,7 +141,7 @@ impl ReplyMembers {
                 ReplyMemberRead::NoReply(read) => stored.no_reply.push((position, read)),
             }
         }
-        let source = (self.receiver, leaves.outcomes.as_str());
+        let source = (self.receiver, leaves.steps.as_str());
         insert_reply_answers_in_tx(tx, log, wait, source, &answers, deadline).await?;
         Ok(stored)
     }

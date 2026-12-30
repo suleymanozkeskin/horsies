@@ -280,7 +280,7 @@ impl DurableContext {
         too_large: StepInputTooLarge,
         hooks: &DeclaredEndHooks,
         (stop, deadline): (StopCheck, WorkDeadline),
-    ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), DurableBodyError> {
+    ) -> Result<(RecordedStepRow, RecordedStepValue), DurableBodyError> {
         // As at a normal start: the registry is read before the lock of the run, and
         // its refusal waits for the fence.
         let listed = match self

@@ -70,7 +70,7 @@ async fn reads_of_the_next_wake_up(h: &GraphTestHarness) -> ValueReads {
         sent.count()
     };
     ValueReads {
-        outcomes: runs_of("graph_steps_load_outcomes"),
+        outcomes: runs_of("graph_steps_load_step_values"),
         static_inputs: runs_of("graph_steps_read_static_inputs"),
     }
 }

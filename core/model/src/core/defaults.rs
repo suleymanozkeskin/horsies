@@ -53,6 +53,20 @@ const _: () = {
     assert!(two_values + other_columns <= line_maximum);
 };
 
+/// A step row fits one line of `pg_dump` too, by the same rule: it holds the static input
+/// of the step, and its result or error with its wrapper.
+const _: () = {
+    let line_maximum: u64 = (1 << 30) - 1;
+    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN);
+    // The lists of a wait have one entry for each member. The largest entry is the one of
+    // another run: its id (a UUID), its fact (a small number) and its value name (a number
+    // of at most 10 digits), each with its comma.
+    let wait_lists = WAIT_MEMBER_MAXIMUM as u64 * (37 + 6 + 11);
+    // Fewer than 100 columns of ids, times and numbers, as in a run row.
+    let short_columns = 100 * 37;
+    assert!(two_values + wait_lists + short_columns <= line_maximum);
+};
+
 /// The most bytes that one statement may send as parameters, and one row of
 /// a result may carry, on a connection that goes back to its pool. A payload of
 /// exactly the limit keeps the connection.
