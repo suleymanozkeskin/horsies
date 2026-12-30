@@ -2106,6 +2106,31 @@ async fn a_live_worker_with_other_cluster_settings_is_workers_disagree_on_cluste
 }
 
 #[tokio::test]
+async fn the_largest_storable_value_and_its_number_of_bytes_are_two_settings_of_the_cluster() {
+    use perennial_core_model::core::declarations::StoredValueLimitDeclaration;
+    use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut largest = own_registry();
+    largest.cluster_settings.stored_value_limit = StoredValueLimitDeclaration::LargestStorable;
+    register(&harness, &largest).await;
+    let mut in_bytes = largest.clone();
+    in_bytes.cluster_settings.stored_value_limit =
+        StoredValueLimitDeclaration::AtMostBytes(STORED_VALUE_MAXIMUM as i64);
+    let fields_that_differ = |found: Vec<LiveFinding>| {
+        found.into_iter().find_map(|finding| match finding {
+            LiveFinding::WorkersDisagreeOnClusterSettings { fields, .. } => Some(fields),
+            _ => None,
+        })
+    };
+    let same = run(&harness, &largest, &config, None, &[]).await;
+    assert_eq!(fields_that_differ(same), None);
+    let other = run(&harness, &in_bytes, &config, None, &[]).await;
+    assert_eq!(fields_that_differ(other), Some(vec!["stored_value_limit"]));
+    harness.teardown().await;
+}
+
+#[tokio::test]
 async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
     let fx = TaskSendFixture::new().await;
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
