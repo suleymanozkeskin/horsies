@@ -36,9 +36,9 @@ use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
-    ClaimPassResult, ClaimReleaseReason, EventDropCause, ListenerEvent, MemoryProcess, PassFailure,
-    ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause,
-    RunFamily, SignalOutcome, WakeUpUnwrittenCause,
+    ClaimPassResult, ClaimReleaseReason, DeadlineStep, EventDropCause, ListenerEvent,
+    MemoryProcess, PassFailure, ReaperAction, RefusedBeginState, RelayResult, RelaySource,
+    ReplaceReason, ResendCause, RunFamily, SignalOutcome, WakeUpUnwrittenCause,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
@@ -199,6 +199,7 @@ struct PointMetrics {
     listener_events: Counter<(ListenerEvent,)>,
     recovery_rows: Counter<(ReaperAction,)>,
     recovery_failures: Counter<(PassFailure,)>,
+    runs_waiting_for_partition: Gauge<(DeadlineStep,)>,
     wake_ups: Counter<(WorkflowLabel, SeatEndCode)>,
     wake_ups_unwritten: Counter<(WakeUpUnwrittenCause,)>,
     wake_up_begins_refused: Counter<(RefusedBeginState,)>,
@@ -254,6 +255,8 @@ impl PointMetrics {
             listener_events: registry.counter(MetricId::ListenerEvents)?,
             recovery_rows: registry.counter(MetricId::RecoveryRows)?,
             recovery_failures: registry.counter(MetricId::RecoveryPassFailures)?,
+            runs_waiting_for_partition: registry
+                .gauge(MetricId::RecoveryRunsWaitingForPartition)?,
             wake_ups: registry.counter(MetricId::WorkflowWakeUps)?,
             wake_ups_unwritten: registry.counter(MetricId::WorkflowWakeUpsUnwritten)?,
             wake_up_begins_refused: registry.counter(MetricId::WorkflowWakeUpBeginsRefused)?,

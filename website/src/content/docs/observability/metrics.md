@@ -115,7 +115,7 @@ The [Metric Reference](/perennial/observability/metric-reference/) lists every m
 |-------|---------|
 | Task attempts | `perennial.task.attempts`, `perennial.task.attempts.end_not_known`, `perennial.task.run.duration`, `perennial.task.queue.duration`, `perennial.task.slot_wait.duration`, `perennial.task.record.duration`, `perennial.task.retries`, `perennial.task.claims.released` |
 | End path | `perennial.end_path.retries`, `perennial.end_path.held_bytes`, `perennial.end_path.held_ends`, `perennial.end_path.held_ends.refused`, `perennial.end_path.span_ended` |
-| Recovery | `perennial.recovery.rows`, `perennial.recovery.pass.failures` |
+| Recovery | `perennial.recovery.rows`, `perennial.recovery.pass.failures`, `perennial.recovery.runs.waiting_for_partition` |
 | Workflows | `perennial.workflow.wake_ups`, `perennial.workflow.wake_ups.unwritten`, `perennial.workflow.wake_up.duration`, `perennial.workflow.steps.recorded`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started`, `perennial.workflow.signals` |
 | Schedules and relay | `perennial.schedule.fires.refused`, `perennial.relay.commands`, `perennial.held_calls.refused` |
 | Children and seats | `perennial.worker.children.started`, `perennial.worker.children.replaced`, `perennial.worker.child.boot.duration`, `perennial.worker.seats`, `perennial.worker.seats.in_use`, `perennial.worker.slots.down` |

@@ -764,6 +764,49 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     );
 }
 
+/// The gauge holds what the last whole pass of each deadline step left waiting: a pass that
+/// did not reach the steps changes nothing, and a pass that left no run sets 0.
+#[test]
+fn the_runs_that_wait_for_a_partition_are_a_gauge_that_goes_back_to_zero() {
+    use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
+    use crate::broker::paused_queue_timers::PausedQueueTimerReport;
+    use crate::worker::recovery::StepOutcome;
+    let watched = WatchedTelemetry::new();
+    let waiting = |tasks, limit_waiters, paused_runs| ReaperPassReport {
+        deadline_pass: StepOutcome::Done(DeadlinePassReport {
+            not_ended_partition_missing: tasks,
+            ..DeadlinePassReport::default()
+        }),
+        wake_up_deadline_pass: StepOutcome::Done(WakeUpDeadlinePassReport {
+            not_ended_partition_missing: limit_waiters,
+            paused_queue: PausedQueueTimerReport {
+                not_entered_partition_missing: paused_runs,
+                ..PausedQueueTimerReport::default()
+            },
+            ..WakeUpDeadlinePassReport::default()
+        }),
+        ..ReaperPassReport::default()
+    };
+    let series = || {
+        let mut series = watched.series(MetricId::RecoveryRunsWaitingForPartition);
+        series.sort_by(|(left, _), (right, _)| left.cmp(right));
+        series
+    };
+    let expected = |tasks, wake_ups| {
+        vec![
+            (texts(&["task_deadlines"]), SampleValue::Gauge(tasks)),
+            (texts(&["wake_up_deadlines"]), SampleValue::Gauge(wake_ups)),
+        ]
+    };
+
+    watched.telemetry.reaper_pass(&waiting(4, 2, 3));
+    assert_eq!(series(), expected(4.0, 5.0));
+    watched.telemetry.reaper_pass(&ReaperPassReport::default());
+    assert_eq!(series(), expected(4.0, 5.0));
+    watched.telemetry.reaper_pass(&waiting(0, 0, 0));
+    assert_eq!(series(), expected(0.0, 0.0));
+}
+
 fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> ReaperPassReport {
     use crate::broker::contract_breach::ContractBreach;
     use crate::broker::BrokerError;
