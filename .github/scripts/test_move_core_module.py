@@ -270,12 +270,7 @@ def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
         path.relative_to(REPOSITORY).as_posix() for crate in tomllib.loads((REPOSITORY / tool.CRATE_LIST).read_text(encoding='utf-8'))['crate']
         for path in (REPOSITORY / crate['folder'] / 'src').rglob('*.rs')
     } - world.sources.keys()
-    # No `mod` line names these three.
-    assert unread <= {
-        'core/src/worker/cli/banner.rs',
-        'core/src/worker/cli/mod.rs',
-        'core/src/worker/recovery/early_coverage/tests.rs',
-    }
+    assert not unread, 'no `mod` line names these files, so no compiler reads them'
 
 
 def test_each_program_writes_a_source_path_of_the_core_in_one_text() -> None:
