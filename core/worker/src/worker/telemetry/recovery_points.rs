@@ -239,10 +239,10 @@ impl TelemetryOn {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for series in before.iter().filter(|series| !now.contains(series)) {
-            let _recorded = self.metrics.tasks_not_shared.set(series.clone(), 0.0);
+            let _recorded = self.metrics.tasks_not_shared.set(*series, 0.0);
         }
         for series in &now {
-            let _recorded = self.metrics.tasks_not_shared.set(series.clone(), 1.0);
+            let _recorded = self.metrics.tasks_not_shared.set(*series, 1.0);
         }
         *before = now;
     }

@@ -2296,9 +2296,11 @@ async fn a_shared_task_that_runs_alone_is_a_finding_with_its_cause() {
     let alone_in = |findings: Vec<LiveFinding>| -> Vec<(String, AloneBecause)> {
         findings
             .into_iter()
-            .filter_map(|finding| match finding {
-                LiveFinding::TaskRunsAlone { task, because, .. } => Some((task, because)),
-                _other => None,
+            .filter_map(|finding| {
+                let LiveFinding::TaskRunsAlone { task, because, .. } = finding else {
+                    return None;
+                };
+                Some((task, because))
             })
             .collect()
     };

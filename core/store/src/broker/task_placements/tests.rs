@@ -39,6 +39,60 @@ struct Shared {
     alone: ClaimRouteInput,
 }
 
+/// How an attempt of a test ends.
+#[derive(Clone, Copy)]
+enum End {
+    Body,
+    CrashAlone,
+    TimeLimit,
+    /// The recovery of another worker writes the end.
+    WorkerLost,
+}
+
+/// The values that `perennial_end_task_run` takes for an [`End`].
+struct EndFacts {
+    ended_by: i16,
+    outcome: i16,
+    seat_end: SeatEndCode,
+    exit_kind: Option<i16>,
+    exit_value: Option<i32>,
+    error_code: Option<&'static str>,
+}
+
+impl End {
+    fn facts(self) -> EndFacts {
+        let failed = |ended_by, seat_end, error_code| EndFacts {
+            ended_by,
+            outcome: 2,
+            seat_end,
+            exit_kind: None,
+            exit_value: None,
+            error_code: Some(error_code),
+        };
+        match self {
+            Self::Body => EndFacts {
+                ended_by: 1,
+                outcome: 1,
+                seat_end: SeatEndCode::BodyEnded,
+                exit_kind: None,
+                exit_value: None,
+                error_code: None,
+            },
+            Self::CrashAlone => EndFacts {
+                exit_kind: Some(1),
+                exit_value: Some(9),
+                ..failed(
+                    1,
+                    SeatEndCode::CrashedAloneInFreshChildProcess,
+                    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+                )
+            },
+            Self::TimeLimit => failed(1, SeatEndCode::TimeLimitAloneInOwnCode, "TASK_TIMEOUT"),
+            Self::WorkerLost => failed(2, SeatEndCode::WorkerLost, "ATTEMPT_LOST_WITH_WORKER"),
+        }
+    }
+}
+
 impl Shared {
     async fn new() -> Self {
         let fx = TaskSendFixture::new().await;
@@ -175,19 +229,15 @@ impl Shared {
         self.claim(self.alone, 1).await.remove(0)
     }
 
-    /// Begins `claimed` and ends it with `seat_end`, by `ended_by` (1 a worker, 2 the
-    /// recovery of another worker).
-    async fn end(&self, claimed: &ClaimedAttempt, seat_end: SeatEndCode, ended_by: i16) {
-        let outcome: i16 = match seat_end {
-            SeatEndCode::BodyEnded => 1,
-            _ => 2,
-        };
+    /// Begins `claimed` and ends it as `end` says.
+    async fn end(&self, claimed: &ClaimedAttempt, end: End) {
         self.execute(&format!(
             "UPDATE perennial.perennial_attempt_queue SET state = 3, begun_at = claimed_at \
              WHERE task_run_id = '{}'",
             claimed.task_run_id
         ))
         .await;
+        let facts = end.facts();
         let status: String = sql::query_scalar(
             "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => $3, \
@@ -197,27 +247,14 @@ impl Shared {
         )
         .bind(claimed.task_run_id)
         .bind(claimed.retention_class_id)
-        .bind(ended_by)
-        .bind(outcome)
+        .bind(facts.ended_by)
+        .bind(facts.outcome)
         .bind(self.fx.ids.worker_id)
         .bind(claimed.claim_generation)
-        .bind(seat_end.to_db_code())
-        .bind(match seat_end {
-            SeatEndCode::CrashedAloneInFreshChildProcess => Some(1_i16),
-            _ => None,
-        })
-        .bind(match seat_end {
-            SeatEndCode::CrashedAloneInFreshChildProcess => Some(9_i32),
-            _ => None,
-        })
-        .bind(match seat_end {
-            SeatEndCode::BodyEnded => None,
-            SeatEndCode::CrashedAloneInFreshChildProcess => {
-                Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned())
-            }
-            SeatEndCode::TimeLimitAloneInOwnCode => Some("TASK_TIMEOUT".to_owned()),
-            _ => Some("ATTEMPT_LOST_WITH_WORKER".to_owned()),
-        })
+        .bind(facts.seat_end.to_db_code())
+        .bind(facts.exit_kind)
+        .bind(facts.exit_value)
+        .bind(facts.error_code)
         .fetch_one(&self.fx.pool)
         .await
         .expect("an end");
@@ -287,7 +324,7 @@ async fn claims_of_a_suspected_task_send_as_many_attempts_alone_as_it_had_incide
         .map(|(attempt, _)| attempt)
         .collect();
     assert_eq!(shares.len(), 1, "three incidents, three open tests");
-    shared.end(shares[0], SeatEndCode::BodyEnded, 1).await;
+    shared.end(shares[0], End::Body).await;
     assert_eq!(
         shared.runs_left().await,
         Some(4),
@@ -311,7 +348,7 @@ async fn a_test_that_ends_without_a_crash_is_paid_and_the_last_one_ends_the_test
     let shared = Shared::new().await;
     shared.incident().await;
     let alone = shared.one_attempt_alone().await;
-    shared.end(&alone, SeatEndCode::BodyEnded, 1).await;
+    shared.end(&alone, End::Body).await;
     assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
 }
 
@@ -320,8 +357,7 @@ async fn a_crash_alone_proves_the_task_and_its_next_attempts_run_alone() {
     let shared = Shared::new().await;
     shared.incident().await;
     let alone = shared.one_attempt_alone().await;
-    let crash = SeatEndCode::CrashedAloneInFreshChildProcess;
-    shared.end(&alone, crash, 1).await;
+    shared.end(&alone, End::CrashAlone).await;
     match shared.placement().await {
         TaskPlacement::RunsAlone {
             cause:
@@ -336,7 +372,12 @@ async fn a_crash_alone_proves_the_task_and_its_next_attempts_run_alone() {
             assert_eq!(task_run_id, alone.task_run_id);
             assert_eq!(runs_without_crash, 0);
         }
-        other => panic!("the task runs alone: {other:?}"),
+        other @ (TaskPlacement::SharesProcess
+        | TaskPlacement::OnTest { .. }
+        | TaskPlacement::RunsAlone {
+            cause: AloneCause::SetByOperator { .. },
+            ..
+        }) => panic!("the task runs alone: {other:?}"),
     }
     let counted = shared.one_attempt_alone().await;
     assert_eq!(counted.sent_alone, SentAlone::Counted);
@@ -349,11 +390,11 @@ async fn a_test_whose_worker_died_is_owed_again() {
     let shared = Shared::new().await;
     shared.incident().await;
     let lost = shared.one_attempt_alone().await;
-    shared.end(&lost, SeatEndCode::WorkerLost, 2).await;
+    shared.end(&lost, End::WorkerLost).await;
     assert_eq!(shared.runs_left().await, Some(1));
 
     let again = shared.one_attempt_alone().await;
-    shared.end(&again, SeatEndCode::BodyEnded, 1).await;
+    shared.end(&again, End::Body).await;
     assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
 }
 
@@ -394,7 +435,7 @@ async fn an_operator_sets_a_task_alone_and_shares_it_again() {
     ));
     let alone = shared.one_attempt_alone().await;
     assert_eq!(alone.sent_alone, SentAlone::NotSent, "nothing is counted");
-    shared.end(&alone, SeatEndCode::BodyEnded, 1).await;
+    shared.end(&alone, End::Body).await;
     shared.incident().await;
     assert!(matches!(
         shared.placement().await,
@@ -440,8 +481,7 @@ async fn an_incident_without_the_task_leaves_the_test_that_it_owes() {
     assert_eq!(shared.runs_left().await, Some(1), "another task");
 
     let alone = shared.one_attempt_alone().await;
-    let crash = SeatEndCode::CrashedAloneInFreshChildProcess;
-    shared.end(&alone, crash, 1).await;
+    shared.end(&alone, End::CrashAlone).await;
     assert!(matches!(
         shared.placement().await,
         TaskPlacement::RunsAlone { .. }
@@ -455,8 +495,7 @@ async fn a_test_that_reached_its_time_limit_is_passed() {
     let shared = Shared::new().await;
     shared.incident().await;
     let alone = shared.one_attempt_alone().await;
-    let time_limit = SeatEndCode::TimeLimitAloneInOwnCode;
-    shared.end(&alone, time_limit, 1).await;
+    shared.end(&alone, End::TimeLimit).await;
     assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
 }
 
@@ -489,7 +528,7 @@ async fn a_parked_attempt_gives_its_test_back() {
 
     let other = shared.one_attempt_alone().await;
     assert_eq!(other.sent_alone, SentAlone::Test);
-    shared.end(&other, SeatEndCode::BodyEnded, 1).await;
+    shared.end(&other, End::Body).await;
     assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
 }
 
@@ -521,7 +560,7 @@ async fn share_again_forgets_the_incidents_of_a_task_that_shares_a_process() {
     let shared = Shared::new().await;
     shared.incident().await;
     let alone = shared.one_attempt_alone().await;
-    shared.end(&alone, SeatEndCode::BodyEnded, 1).await;
+    shared.end(&alone, End::Body).await;
     let share = shared.fx.mint_id_at_db_now().await;
     assert!(matches!(
         shared.command(OperatorPlacement::ShareAgain, share).await,
