@@ -1848,7 +1848,12 @@ fn end_hook_cycles(fixture: Fixture) -> Vec<(String, String)> {
             .problems()
             .iter()
             .filter(|problem| problem.code == CheckProblemCode::EndHookCycle)
-            .map(|problem| (problem.subject.to_string(), problem.detail.to_string()))
+            .map(|problem| {
+                (
+                    problem.subject.as_str().to_owned(),
+                    problem.detail.as_str().to_owned(),
+                )
+            })
             .collect(),
     }
 }
