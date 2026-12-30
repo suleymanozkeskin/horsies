@@ -183,7 +183,6 @@ REAPER_AND_PRODUCER_PROXIES: Final[tuple[str, ...]] = (
 
 REPL_PROXY_NAME: Final = 'pg-repl'
 REPL_LATENCY_TOXIC_NAME: Final = 'tier2_repl_latency'
-UNHELD_OWNERS_FUNC_NAME: Final = 'perennial_unheld_worker_owners'
 
 PRIMARY_KILL_WAIT_S: Final = 15.0
 STANDBY_PROMOTE_WAIT_S: Final = 30

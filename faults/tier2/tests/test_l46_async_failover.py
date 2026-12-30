@@ -71,7 +71,6 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'reaper-pg',
     'reaper-session-pg',
 )
-MARKER_KEY: Final = 'l46_marker'
 PROMOTE_WAIT_S: Final = 30
 PRIMARY_KILL_WAIT_S: Final = 15.0
 TASK_TIMEOUT_S: Final = 45.0

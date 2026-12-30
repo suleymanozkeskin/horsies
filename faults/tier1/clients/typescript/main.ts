@@ -1049,19 +1049,6 @@ async function readNodeRequestBody(incoming: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-function parseHostPort(raw: string, label: string): { host: string; port: number } {
-  const lastColon = raw.lastIndexOf(":");
-  if (lastColon < 0) {
-    throw new Error(`bad ${label} ${JSON.stringify(raw)}`);
-  }
-  const host = raw.slice(0, lastColon) || "0.0.0.0";
-  const port = Number(raw.slice(lastColon + 1));
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error(`bad ${label} ${JSON.stringify(raw)}`);
-  }
-  return { host, port };
-}
-
 function forwardHeaders(headers: ReadonlyMap<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of headers.entries()) {
@@ -1148,63 +1135,6 @@ async function runWebMount(app: PerennialApp, args: readonly string[]): Promise<
   return 0;
 }
 
-async function runMetricsServer(app: PerennialApp, args: readonly string[]): Promise<number> {
-  let listen = "0.0.0.0:9103";
-  for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === "--metrics-listen" && i + 1 < args.length) {
-      listen = args[i + 1]!;
-      i += 1;
-    } else {
-      process.stderr.write(`perennial-fault-ts metrics unknown arg: ${JSON.stringify(args[i])}\n`);
-      return 2;
-    }
-  }
-  const { host, port } = parseHostPort(listen, "metrics-listen");
-  const webUi = app.ops.webUi({ allowCommands: false });
-  const server = createServer((incoming: IncomingMessage, outgoing: ServerResponse) => {
-    void (async () => {
-      try {
-        const response = await webUi.handle({
-          method: incoming.method ?? "GET",
-          path: incoming.url ?? "/",
-          headers: new Map(),
-          body: new Uint8Array(0),
-        });
-        outgoing.writeHead(response.status, forwardHeaders(response.headers));
-        outgoing.end(Buffer.from(response.body));
-      } catch (cause) {
-        const msg = cause instanceof Error ? cause.message : String(cause);
-        process.stderr.write(`perennial-fault-ts metrics request error: ${msg}\n`);
-        if (!outgoing.headersSent) {
-          outgoing.writeHead(500, { "content-type": "text/plain" });
-        }
-        outgoing.end("Internal Server Error");
-      }
-    })();
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen({ host, port }, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  await new Promise<void>((resolve) => {
-    const stop = (): void => {
-      void app.close().catch(() => undefined);
-      server.close(() => resolve());
-      server.closeIdleConnections();
-      setTimeout(() => {
-        server.closeAllConnections();
-        resolve();
-      }, 2_000).unref();
-    };
-    process.once("SIGTERM", stop);
-    process.once("SIGINT", stop);
-  });
-  return 0;
-}
-
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === "web-mount") {
@@ -1215,16 +1145,6 @@ async function main(): Promise<void> {
       return;
     }
     process.exitCode = await runWebMount(built.app, argv.slice(1));
-    return;
-  }
-  if (argv[0] === "metrics") {
-    const built = buildApp();
-    if (!built.ok) {
-      process.stderr.write(`perennial-fault-ts: buildApp refused: ${built.message}\n`);
-      process.exitCode = 1;
-      return;
-    }
-    process.exitCode = await runMetricsServer(built.app, argv.slice(1));
     return;
   }
   if (argv[0] === "worker") {
