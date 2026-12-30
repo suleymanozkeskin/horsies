@@ -101,7 +101,7 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
             cause: stop_cause_of(stop),
             stopped_at: Utc::now(),
         }),
-        WorkerRunEnd::SchemaStopped { stop, .. } => Err(serve_refusal(schema_stop_failure(&stop))),
+        WorkerRunEnd::SchemaStopped { stop } => Err(serve_refusal(schema_stop_failure(&stop))),
         WorkerRunEnd::ChildrenFailed { failure, .. } => {
             Err(serve_refusal(failure.failure(&SERVE_SITE)))
         }
