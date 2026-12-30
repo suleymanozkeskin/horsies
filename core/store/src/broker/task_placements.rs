@@ -417,3 +417,6 @@ fn decode_place_outcome(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests;
