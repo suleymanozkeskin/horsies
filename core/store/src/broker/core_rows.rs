@@ -178,6 +178,20 @@ pub fn query_on<'a>(
     })
 }
 
+/// Runs one write that a later pass repeats until it holds on a checked-out connection, and
+/// reads the count of its rows, within `deadline` ([`PooledConnection::execute_repeated`]).
+pub fn repeated_write_on<'a>(
+    connection: &'a mut PooledConnection,
+    log: StatementLog,
+    statement: &'a BoundStatement<'_>,
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<u64, StatementFailure>> {
+    Box::pin(async move {
+        log.log(statement.statement());
+        connection.execute_repeated(statement, deadline).await
+    })
+}
+
 /// Runs one statement that writes and locks no row on a checked-out connection
 /// and reads every row, within `deadline` ([`PooledConnection::read`]).
 pub fn read_on<'a>(
