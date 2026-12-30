@@ -69,7 +69,6 @@ use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, Spawner, SpawnerHandle, SpawnerStopReport,
 };
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
-use crate::worker::idle_timeout_at_start::log_idle_timeout_at_start;
 use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{
@@ -83,6 +82,7 @@ use crate::worker::runner_beats::{
     WorkerBeatRuntimeConfig,
 };
 use crate::worker::scheduler::service::SchedulerConfig;
+use crate::worker::server_settings_at_start::log_server_settings_at_start;
 use crate::worker::worker::lost_ends::LostEndRule;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use perennial_core_db::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
@@ -882,7 +882,7 @@ async fn boot_connected(
     let wake_up_time_limit = WakeUpTimeLimit::OfWorker(Duration::from_micros(
         start.manifest.recovery.wake_up_time_limit_micros.0.get(),
     ));
-    let _idle_timeout = log_idle_timeout_at_start(pools.main(), log, wake_up_time_limit).await;
+    let _settings = log_server_settings_at_start(pools.main(), log, wake_up_time_limit).await;
     log_boot_step(BootStep::Registration);
     let codec = match &start.codec {
         perennial_core_model::core::declarations::AppCodec::PlainValues => None,

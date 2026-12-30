@@ -83,13 +83,29 @@ def _global_names_of(code: types.CodeType) -> frozenset[str]:
     return known
 
 
+# SAFETY: `__wrapped__` is what a decorator of the app sets, of any kind; the callers check the type of the answer.
+def _written_function(fn: Callable[..., object]) -> object:
+    """The function whose source `inspect.getsource` gives for `fn`: under a decorator with `functools.wraps`, the
+    decorated one. Its names mean what its own module and closure hold, and not those of the decorator."""
+    current: object = fn
+    seen: set[int] = set()
+    while id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, types.MethodType):
+            current = current.__func__
+        elif isinstance(current, types.FunctionType):
+            current = getattr(current, '__wrapped__', current)
+    return current
+
+
 def resolve_name(name: str, fn: Callable[..., object]) -> object:
-    """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none.
+    """The object that `name` means in the source of `fn`: a closure name, a global or a builtin. `None` when there is
+    none.
 
     The rule is the one of `inspect.getclosurevars`, which reads the whole bytecode of `fn` at each call. Only a builtin
     needs the bytecode here: it counts when the code of `fn` itself loads the name.
     """
-    function: object = fn.__func__ if isinstance(fn, types.MethodType) else fn
+    function = _written_function(fn)
     if not isinstance(function, types.FunctionType):
         # A callable with no Python code (a builtin, an extension function, an object with `__call__`).
         globs = getattr(fn, '__globals__', None)

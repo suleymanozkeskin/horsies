@@ -34,6 +34,11 @@ and there is no migration contract between pre-1.0 versions.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
+- **`perennial check --live` reports `POOLED_SESSION_LACKS_PLANNER_SETTINGS`**, a
+  finding, when the sessions of a transaction pooler lack a planner setting that
+  Perennial sets on a direct connection. A claim can then be slower. The finding
+  gives the `connect_query` for the entry in `pgbouncer.ini`, and a worker logs it
+  at its start.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or
@@ -111,6 +116,12 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **Python: `perennial check` reads a decorated durable body like a plain one.** Under
+  a decorator with `functools.wraps`, the check looked up the names of the body in
+  the module of the decorator. So a clock read through an alias (`import time as t`,
+  `t.time()`) passed, and a step target could be refused as one that the check cannot
+  name. A graph builder under such a decorator had the same fault. `create` runs the
+  same check: a body that passed before can now be refused.
 - **A step read does not make up the cause of a cancel.** Retention removes a large
   workflow run in parts, and the end of a task step, which holds the cause of its
   cancel, can go before the run. `app.step` and `app.steps` then answered

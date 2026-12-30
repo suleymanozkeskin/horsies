@@ -44,6 +44,36 @@ Managed services, such as PlanetScale Postgres, may show a pooled and a direct c
 | `default_pool_size` | The transactions that run at the same time for one database and one user. A transaction that finds every server connection in use waits in PgBouncer. |
 | `max_prepared_statements` | No value is needed: 0 works. |
 
+### The Entry of Perennial
+
+Give Perennial an entry of its own in `[databases]`, with this `connect_query`:
+
+```ini
+[databases]
+perennial = host=db.internal port=5432 dbname=perennial connect_query='SET jit = off; SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off; SET enable_bitmapscan = off; SET search_path = perennial, pg_temp'
+```
+
+- On a direct connection Perennial sets these planner settings and the search path itself. Through a transaction pooler it sets nothing for the session, because other clients share the server session.
+- PgBouncer runs the query one time on each server connection that it opens. A call of Perennial costs nothing more.
+- Without the query, a claim can read the index entries of tasks that ended. It is then slower. No answer changes.
+- An entry is only a name, and two entries can lead to one database. Do not use this entry for another program: the search path hides its unqualified table names.
+- PgBouncer logs an error in the query and goes on. To see whether the sessions have the settings, run `perennial check --live`. It reports `POOLED_SESSION_LACKS_PLANNER_SETTINGS` when one is missing, and a worker logs the same line at its start.
+- The query holds for new server connections. After a change of the file, run `RELOAD` and then `RECONNECT perennial` on the admin console of PgBouncer.
+- Leave `server_reset_query_always` at 0. With 1 and the default `server_reset_query`, PgBouncer removes the settings after each transaction.
+
+A pooler can lack such a query. Then set the four planner settings for a database role that only Perennial uses. Do not set `search_path` for the role.
+
+```sql
+ALTER ROLE perennial SET jit = off;
+ALTER ROLE perennial SET plan_cache_mode = force_generic_plan;
+ALTER ROLE perennial SET enable_seqscan = off;
+ALTER ROLE perennial SET enable_bitmapscan = off;
+```
+
+The settings of a role hold for the server connections that open after the change.
+
+### Connections to the Session URL
+
 The connections to `pooler_session_url` reach the server directly. Count them in `max_connections` of the server.
 
 ## Refusals

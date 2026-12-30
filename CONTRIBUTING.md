@@ -35,6 +35,7 @@ and drop temporary `<prefix>*` databases (prefix configured via
 
 PgBouncer lanes use the same direct URL (`PERENNIAL_TEST_DATABASE_URL`) plus
 `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` (and, for pool-mode contract tests,
-`PERENNIAL_TEST_DATABASE_URL_PREPARED`, `PERENNIAL_TEST_DATABASE_URL_SESSION`, and
-`PERENNIAL_TEST_DATABASE_URL_STATEMENT`). Python PgBouncer tests also require
+`PERENNIAL_TEST_DATABASE_URL_PREPARED`, `PERENNIAL_TEST_DATABASE_URL_SESSION`,
+`PERENNIAL_TEST_DATABASE_URL_STATEMENT`, and
+`PERENNIAL_TEST_DATABASE_URL_CONNECT_QUERY`). Python PgBouncer tests also require
 `PERENNIAL_PGBOUNCER_TEST=1` (omitting it skips all Python PgBouncer tests).

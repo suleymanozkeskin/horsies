@@ -662,6 +662,7 @@ pub enum CheckProblemCode {
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     StatementTimeoutOff,
+    PooledSessionLacksPlannerSettings,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,

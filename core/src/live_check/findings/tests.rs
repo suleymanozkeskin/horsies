@@ -18,7 +18,7 @@ use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
 };
-use perennial_core_db::db::{CorePool, SessionSetup};
+use perennial_core_db::db::{CorePool, CoreSettings, OtherSetting, SessionSetup};
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -264,6 +264,7 @@ fn depends_on_the_server(finding: &LiveFinding) -> bool {
             | LiveFinding::ValueCompressionWithoutLz4 { .. }
             | LiveFinding::IdleTransactionTimeoutOff
             | LiveFinding::StatementTimeoutOff
+            | LiveFinding::PooledSessionLacksPlannerSettings { .. }
     )
 }
 
@@ -1310,6 +1311,7 @@ fn standard_settings() -> ServerSettings {
         default_isolation: DefaultIsolation::ReadCommitted,
         idle_timeout: Duration::from_secs(10),
         statement_limit: StatementLimit::SetForEachSession,
+        core_settings: CoreSettings::Present,
     }
 }
 
@@ -1318,7 +1320,7 @@ fn standard_settings() -> ServerSettings {
 #[test]
 fn a_server_that_ends_no_statement_has_a_finding_only_behind_a_transaction_pooler() {
     let ran = SessionSetup::Ran("SET a = 1".into());
-    let shared = SessionSetup::SharedSession;
+    let shared = SessionSetup::SharedSession(CoreSettings::Present);
     let off = Duration::ZERO;
     let limit = Duration::from_secs(40);
     for (setup, of_the_server, found) in [
@@ -1338,6 +1340,33 @@ fn a_server_that_ends_no_statement_has_a_finding_only_behind_a_transaction_poole
             "{setup:?} {of_the_server:?}: {findings:?}"
         );
     }
+}
+
+/// A pooled session with a planner setting of the server has the finding, and one with the
+/// settings of the core has none.
+#[test]
+fn a_pooled_session_without_a_planner_setting_of_the_core_has_a_finding() {
+    let jit = OtherSetting {
+        name: "jit",
+        value: "on".to_owned(),
+        source: "default".to_owned(),
+    };
+    let lacking = SessionSetup::SharedSession(CoreSettings::Lacking([jit.clone()].into()));
+    let settings = ServerSettings {
+        core_settings: lacking.core_settings(),
+        ..standard_settings()
+    };
+    let findings = findings_of_settings(&settings, WakeUpTimeLimit::NoWorker);
+    assert!(
+        matches!(
+            findings.as_slice(),
+            [LiveFinding::PooledSessionLacksPlannerSettings { lacking }]
+                if *lacking == [jit.clone()]
+        ),
+        "{findings:?}"
+    );
+    let none = findings_of_settings(&standard_settings(), WakeUpTimeLimit::NoWorker);
+    assert!(none.is_empty(), "{none:?}");
 }
 
 #[test]

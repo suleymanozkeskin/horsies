@@ -49,9 +49,10 @@ use perennial_core_store::test_support::sql;
 
 /// The live check codes that the settings of the test server decide, not
 /// the state of the test database.
-const SERVER_SETTING_CODES: [&str; 5] = [
+const SERVER_SETTING_CODES: [&str; 6] = [
     "SYNCHRONOUS_REPLICATION_OFF",
     "STATEMENT_TIMEOUT_OFF",
+    "POOLED_SESSION_LACKS_PLANNER_SETTINGS",
     "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED",
     "VALUE_COMPRESSION_WITHOUT_LZ4",
     "IDLE_TRANSACTION_TIMEOUT_OFF",
