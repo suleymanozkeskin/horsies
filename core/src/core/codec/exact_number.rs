@@ -144,7 +144,7 @@ mod tests {
     /// heap blocks; mixed integer+fraction numbers allocate at most 1 block.
     #[test]
     fn exact_number_of_avoids_double_alloc_and_zero_allocs_integers_and_fractions() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let before = alloc_count_of_this_thread();
         for literal in [

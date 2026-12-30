@@ -198,7 +198,7 @@ const NO_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// does not grow with the tasks of the worker.
 #[tokio::test]
 async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_registry_lock() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let tasks = [
         ("first", ExecutionMode::Isolated),
         ("second", ExecutionMode::Isolated),
@@ -252,7 +252,7 @@ async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_reg
 /// one server connection. The refresh writes the declaration on the session pool.
 #[tokio::test]
 async fn a_refresh_that_writes_takes_the_session_pool() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let tasks = [(ECHO_TASK, ExecutionMode::Isolated)];
     let serving = app_definitions(&tasks, Vec::new());
     let declaration = other_declaration(&serving);

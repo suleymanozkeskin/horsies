@@ -19,15 +19,16 @@ use crate::client::client_core::tests::{app_code, checked_on, empty_definitions,
 use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
 use crate::core::child_command::ChildCommand;
 use crate::events::FeedNotice;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::{manifest, named, parsed};
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
-    idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
+    idle_child_recording_pid, idle_child_until_its_boots_fail,
 };
 use crate::worker::from_manifest::RegistrationRefused;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
-use crate::worker_manifest::tests::{manifest, named, parsed};
 
 fn one_isolated_child() -> Value {
     json!({
@@ -164,7 +165,7 @@ async fn a_client_with_no_worker_is_refused_with_worker_config_missing() {
 
 #[tokio::test]
 async fn a_worker_on_a_database_of_another_family_is_refused_with_a_deploy_error() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -450,7 +451,7 @@ async fn serve_self_stop_exit_probe() {
 }
 
 async fn run_serve_exit_probe(form: &str) -> (Option<i32>, String) {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let child = Command::new(std::env::current_exe().expect("the test binary"))
         .args([
             "--exact",

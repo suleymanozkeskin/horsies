@@ -568,27 +568,6 @@ mod tests {
         }
     }
 
-    /// Every code that the engine writes passes the check of the stored
-    /// catalog of error codes, so no engine write is refused.
-    #[test]
-    fn every_code_that_the_engine_writes_is_an_error_code_text() {
-        let workflow_codes = [
-            crate::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-            crate::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-            crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
-            crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
-        ];
-        let engine = crate::catalog::engine_written_error_codes();
-        assert!(!engine.is_empty());
-        for code in engine.into_iter().chain(workflow_codes) {
-            assert_eq!(
-                ErrorCodeText::parse(code).map(|text| text.to_string()),
-                Ok(code.to_owned()),
-                "{code}"
-            );
-        }
-    }
-
     #[test]
     fn a_retry_code_over_sixty_four_bytes_is_refused_by_the_text_rule() {
         let over = "A".repeat(ERROR_CODE_TEXT_MAX_BYTES + 1);

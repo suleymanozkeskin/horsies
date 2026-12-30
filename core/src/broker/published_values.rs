@@ -1066,7 +1066,7 @@ mod tests {
             )
             .await
         });
-        crate::test_support::listening::until_the_wait_listens(fx.pool.url()).await;
+        crate::db_test_support::listening::until_the_wait_listens(fx.pool.url()).await;
         assert!(!waiter.is_finished(), "nothing is published yet");
         publish_task_value(
             &fx.core,

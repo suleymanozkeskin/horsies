@@ -278,9 +278,9 @@ mod tests {
     use super::*;
     use crate::core::child_command::ChildCommand;
     use crate::core::served_app::ServedApp;
+    use crate::model_test_support::worker_manifests::parsed;
     use crate::worker::from_manifest::boot::plan_of;
     use crate::worker::from_manifest::tests::{definitions, start_of, worker_document_on};
-    use crate::worker_manifest::tests::parsed;
 
     #[test]
     fn a_handler_and_an_endpoint_share_one_telemetry_registry() {

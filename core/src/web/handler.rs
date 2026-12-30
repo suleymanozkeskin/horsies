@@ -562,12 +562,12 @@ mod allocation_tests {
             (Method::GET, "/assets/app.js", AccessNeed::Public),
             (Method::GET, "/a/b/c/d/e/f", AccessNeed::Public),
         ];
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         for (method, path, expected) in &cases {
             let access = route_access(Actions::Enabled, method, path);
             assert_eq!(access.need, *expected, "{method} {path}");
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

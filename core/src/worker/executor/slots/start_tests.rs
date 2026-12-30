@@ -11,11 +11,12 @@ use super::scripted::{
     answer_of, answer_runs, boot, fail_boot, idle_child, isolated_config, isolated_init, layout,
     reported, result_frame, serving, serving_pid, shared_config, shared_thread_init, shell,
     short_of_descriptors, start_isolated, start_shared, submit_isolated, task, ticket, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::reported_work::{RssMb, RssReading};
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};

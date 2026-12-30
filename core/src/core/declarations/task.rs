@@ -153,7 +153,7 @@ impl TaskDeclaration {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TaskDeclaration {
     /// Sets the run limit of a queued task. Panics for a database step task,
     /// which has none: a test that asks for it has a bug.

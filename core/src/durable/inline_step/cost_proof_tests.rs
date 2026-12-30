@@ -76,6 +76,8 @@ use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
     WorkDeadline,
 };
+use crate::db_test_support::own_process::OwnProcess;
+use crate::db_test_support::reply_relay::{Passing, ReplyRelay};
 use crate::durable::recorded_calls::TaskRunTarget;
 use crate::durable::replay::compute_durable_input_digest;
 use crate::durable::waits::{
@@ -91,15 +93,13 @@ use crate::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use crate::history::identity::uuid7::uuid_time_birth_at;
-use crate::test_support::own_process::OwnProcess;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::partitions::{covered_workflow_range, CoveredWorkflowRange};
 use crate::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of, plan_in_a_core_session,
     relations_of,
 };
-use crate::test_support::reply_relay::{Passing, ReplyRelay};
 use crate::test_support::LogCapture;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::change_waiters::confirm::{confirm_unchanged_targets_on, WaitedFact};
 use crate::workflow_engine::change_waiters::{
     run_change_waiter_pass, ChangeMemberRefusal, SeenToken, TaskRunFact, TaskRunLocation,

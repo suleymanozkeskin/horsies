@@ -156,14 +156,14 @@ mod tests {
     #[test]
     fn connection_notices_clear_and_read_are_lock_free_and_zero_alloc() {
         let notices = ConnectionNotices::new();
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         for _ in 0..100 {
             notices.clear();
             assert_eq!(notices.read(), NoticeSlot::NoWarning);
             notices.write(NoticeSlot::ReplicationWaitCancelled);
             assert_eq!(notices.read(), NoticeSlot::ReplicationWaitCancelled);
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(after - before, 0);
         // Guard against regressing back to Arc<Mutex<NoticeSlot>> (larger than AtomicBool).
         assert_eq!(

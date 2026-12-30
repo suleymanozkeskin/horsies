@@ -916,7 +916,7 @@ mod pure_tests {
         use super::super::registered_names::TaskDefaults;
         use crate::broker::outbox::call_names::OutboxRetention;
         use crate::history::enqueue::TaskSendDue;
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
         use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
         let task_payload = vec![CODEC_HEADER_PLAIN; 64 * 1024 + 1];

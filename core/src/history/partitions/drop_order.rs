@@ -55,7 +55,7 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
+    use crate::db_test_support::lock_waits::wait_for_a_lock_wait_on;
     use crate::test_support::TestDatabase;
 
     #[test]

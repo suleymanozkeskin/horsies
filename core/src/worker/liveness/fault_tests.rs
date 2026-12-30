@@ -34,7 +34,7 @@ use crate::db::{
     ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
     StatementProtocol, TypedStatement, WorkDeadline,
 };
-use crate::test_support::silent_server::LostHost;
+use crate::db_test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
 use crate::worker::reconnect_flush::LastRegain;
 use crate::worker::recovery::owner_gone::{
@@ -599,7 +599,7 @@ async fn wait_for_db_beat_count(
 /// `perennial_worker_workflow_versions`, and marks `reaped_at`.
 #[tokio::test]
 async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -869,7 +869,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 /// `reaped_at`.
 #[tokio::test]
 async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1119,7 +1119,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 /// after self-stop even if connectivity returns.
 #[tokio::test]
 async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackholed() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-split-pool"))
         .await
@@ -1243,7 +1243,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
 /// `T_dead`), and clean peer reaping afterward.
 #[tokio::test]
 async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1446,7 +1446,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 /// or closing the claim gate.
 #[tokio::test]
 async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-short-outage"))
         .await
@@ -1533,7 +1533,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
 /// end batcher ramps. A beat that commits after a committed one notes none.
 #[tokio::test]
 async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-regain"))
         .await
@@ -1599,7 +1599,7 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
 /// clock on `beat_count`) to declare the live worker dead.
 #[tokio::test]
 async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1759,7 +1759,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
 async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time() {
     const CONNECT_TIMEOUT_SECONDS: u32 = 4;
     let connect_time = Duration::from_secs(u64::from(CONNECT_TIMEOUT_SECONDS));
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(
         &mut client,
@@ -1833,7 +1833,7 @@ async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time(
 /// until the session path answers too. The short outage does not self-stop.
 #[tokio::test]
 async fn fault_a_beat_commits_only_when_the_main_and_session_paths_answer() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-session-path"))
         .await

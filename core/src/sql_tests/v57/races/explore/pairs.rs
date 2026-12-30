@@ -21,7 +21,7 @@ use super::walk_pair::{WalkEnd, WalkPlan};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::db::{RefusalCause, StatementFailure, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
-use crate::test_support::own_process::OwnProcess;
+use crate::db_test_support::own_process::OwnProcess;
 
 mod claim_lease;
 mod command_lock_order;

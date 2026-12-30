@@ -39,8 +39,8 @@ use crate::client_settings::app_settings::SendsAndStarts;
 use crate::core::declarations::TaskOptionsSpec;
 use crate::core::task::execution::ExecutionMode;
 use crate::history::enqueue::{TaskSendDue, TaskSendItem};
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::connect;
-use crate::worker::executor::slots::scripted::TestDir;
 
 /// The stored options of the late call task: a timeout that leaves the call the
 /// time to reach the worker, and a grace that its body does not use up.

@@ -2317,7 +2317,7 @@ mod tests {
     /// and maps) allocates constant bounded heap (zero per-record / per-key allocs).
     #[test]
     fn checking_many_typed_orders_uses_constant_heap() {
-        use crate::test_support::allocator::{
+        use crate::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
         let desc = r#"{

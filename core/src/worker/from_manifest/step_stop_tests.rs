@@ -40,10 +40,11 @@ use crate::core::declarations::{
 use crate::core::task::execution::ExecutionMode;
 use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
+use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{process_ended, TestDir};
-use crate::worker::task_path_fault_tests::{CancelRequestRule, TaskFaultProxy};
-use crate::worker_manifest::tests::parsed;
+use crate::worker::executor::slots::scripted::process_ended;
 
 /// The advisory lock that a test holds while the steps wait for it.
 pub(super) const STEP_LOCK: i64 = 88_143;

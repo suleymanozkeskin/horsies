@@ -4,14 +4,11 @@ use tracing::Level;
 use uuid::Uuid;
 
 use super::logs::{LogFormat, LogSubscriber};
-use super::logs_tests::SharedBuffer;
 use crate::core::id_texts::WorkflowRunIdText;
 use crate::core::logged_step::LoggedStep;
-use crate::events::StepNumber;
-use crate::worker::executor::protocol::RunWorkflow;
+use crate::telemetry::log_buffer_in_tests::SharedBuffer;
 
 const RUN: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0007);
-const ROOT: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0009);
 
 /// The two step fields of the JSON line of a record about `step`.
 fn fields_in_the_line(step: LoggedStep) -> (serde_json::Value, serde_json::Value) {
@@ -60,24 +57,4 @@ fn the_record_of_a_claim_names_the_run_and_leaves_the_position_out() {
     let run_text = WorkflowRunIdText(RUN).to_text().expect("a text form");
     assert_eq!((run, seq), (run_text.into(), serde_json::Value::Null));
     assert_eq!(LoggedStep::of_claim(None), LoggedStep::NotAStep);
-}
-
-/// The step is the node of the run that owns it, not of the root run of
-/// its tree.
-#[test]
-fn the_step_of_a_run_frame_is_its_workflow_node() {
-    let frame = RunWorkflow::InWorkflow {
-        workflow_id: RUN,
-        step_seq: StepNumber::try_from(4).expect("a step number"),
-        root_workflow_id: ROOT,
-    };
-
-    assert_eq!(
-        LoggedStep::from(frame),
-        LoggedStep::of_columns(Some(RUN), Some(4))
-    );
-    assert_eq!(
-        LoggedStep::from(RunWorkflow::NotInWorkflow),
-        LoggedStep::NotAStep
-    );
 }

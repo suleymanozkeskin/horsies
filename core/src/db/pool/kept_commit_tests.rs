@@ -11,7 +11,8 @@ use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, TypedStatement,
 };
-use crate::test_support::{test_deadline, TestDatabase};
+use crate::db_test_support::databases::TestDatabase;
+use crate::db_test_support::errors::test_deadline;
 
 /// The deadline of a commit that the test holds.
 const COMMIT_BOUND: Duration = Duration::from_millis(300);

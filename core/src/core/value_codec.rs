@@ -1303,7 +1303,7 @@ mod tests {
     /// refused value answer as the borrowed decode does.
     #[test]
     fn an_owned_plain_value_decodes_in_its_own_allocation() {
-        use crate::test_support::allocator::{
+        use crate::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
         let ctx = CodecContext::new(CodecRole::Input, CodecRoot::task_run(Uuid::new_v4()));

@@ -1353,7 +1353,7 @@ mod live_wake_ups_index_tests {
     /// `by_run` / `entries` hash index with 0 heap allocations.
     #[test]
     fn live_wake_ups_wake_run_and_route_signal_make_zero_heap_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let live = LiveWakeUps::default();
         let mut held = Vec::with_capacity(64);

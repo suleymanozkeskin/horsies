@@ -63,6 +63,8 @@ mod attempt_points_tests;
 #[cfg(test)]
 mod boot_tests;
 #[cfg(test)]
+mod cancel_policy_tests;
+#[cfg(test)]
 mod cancel_tests;
 #[cfg(test)]
 mod child_rss_tests;

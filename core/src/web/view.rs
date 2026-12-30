@@ -1089,7 +1089,7 @@ mod view_allocation_tests {
 
     #[test]
     fn step_kind_and_state_text_allocate_zero_heap_blocks() {
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         for code in 1..=19 {
             let kind = WorkflowStepKind::from_db_code(code).expect("valid kind");
             let text = step_kind_text(kind);
@@ -1100,7 +1100,7 @@ mod view_allocation_tests {
             let text = step_state_text(state);
             assert!(!text.is_empty());
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(after - before, 0);
     }
 }

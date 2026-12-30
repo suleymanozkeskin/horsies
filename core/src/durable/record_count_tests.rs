@@ -27,7 +27,7 @@ use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
 use crate::db::CorePool;
-use crate::test_support::own_process::OwnProcess;
+use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::LogCapture;
 
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module("durable::record_count_tests", "vr_");

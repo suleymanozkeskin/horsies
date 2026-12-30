@@ -29,10 +29,11 @@ use crate::core::config::recovery::RecoveryConfig;
 use crate::core::defaults::PURGE_PASS_INTERVAL_SECS;
 use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::sent_statements;
-use crate::test_support::own_process::OwnProcess;
+use crate::db_test_support::own_process::OwnProcess;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker_manifest::tests::parsed;
+use crate::worker::executor::slots::scripted::child_answering_every_run;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::idle_count_tests", "ic_");

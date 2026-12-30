@@ -1632,7 +1632,7 @@ mod tests {
 
     #[test]
     fn send_options_fingerprint_makes_zero_heap_allocs_for_normal_queue_names() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut item = TaskSendItem::new("orders.charge", 1, br#"{"id":1}"#.to_vec());
         item.queue_override = Some("payments".to_owned());

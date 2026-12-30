@@ -1446,7 +1446,7 @@ pub async fn claim_wake_ups(
 #[cfg(test)]
 mod take_perf_tests {
     use super::*;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn bindings_of_writes_queue_slots_without_per_queue_temp_vecs() {

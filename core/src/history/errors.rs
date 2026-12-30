@@ -133,7 +133,7 @@ mod leaf_refusal_tests {
         StatementFailure::StatementRefused {
             statement: "end_write",
             cause: RefusalCause::Server(Box::new(
-                crate::test_support::raised_server_error(code, "test refusal").await,
+                crate::db_test_support::errors::raised_server_error(code, "test refusal").await,
             )),
         }
     }

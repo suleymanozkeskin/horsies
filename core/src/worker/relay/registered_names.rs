@@ -332,7 +332,7 @@ mod wk03_registered_names_tests {
     /// without allocating a `String` on every lookup.
     #[test]
     fn start_names_version_class_lookup_makes_zero_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut version_classes = HashMap::new();
         version_classes.insert("orders.flow".to_owned(), vec![(1, 10), (2, 20)]);

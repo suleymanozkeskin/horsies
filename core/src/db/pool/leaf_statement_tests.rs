@@ -8,7 +8,7 @@
 use super::*;
 use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{parse_connection_url, ConnectPurpose, ConnectionEnvironment, ParameterType};
-use crate::test_support::TestDatabase;
+use crate::db_test_support::databases::TestDatabase;
 
 /// The checkout wait of the test pools, and the bound of each unit of work.
 const CHECKOUT_WAIT: Duration = Duration::from_secs(30);

@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
-use crate::test_support::proxied_url;
+use crate::db_test_support::databases::proxied_url;
 
 /// The type byte of `ReadyForQuery`, the last message of each answer.
 const READY_FOR_QUERY: u8 = b'Z';

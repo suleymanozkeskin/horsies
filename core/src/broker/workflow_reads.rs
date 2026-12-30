@@ -4705,7 +4705,7 @@ mod tests {
     }
 
     async fn setup_reads_fixture() -> ReadsFixture {
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
 
         let period_rc = RetentionClassDeclaration {

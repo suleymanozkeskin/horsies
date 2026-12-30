@@ -37,8 +37,8 @@ use crate::core::config::app_databases::{
 };
 use crate::core::PostgresConfig;
 use crate::db::ConnectPurpose;
-use crate::test_support::gated_server::GatedServer;
-use crate::test_support::silent_server::SilentServer;
+use crate::db_test_support::gated_server::GatedServer;
+use crate::db_test_support::silent_server::SilentServer;
 use crate::test_support::TestDatabase;
 
 /// A URL with nothing listening on its port.

@@ -29,10 +29,6 @@ thread_local! {
 /// The system allocator, with a count of the bytes that each thread holds.
 pub(crate) struct CountingAllocator;
 
-/// The allocator of the library's test binary.
-#[global_allocator]
-static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
-
 /// The heap bytes that the calling thread allocated and did not free.
 pub(crate) fn held_bytes_of_this_thread() -> isize {
     HELD_BYTES.with(Cell::get)

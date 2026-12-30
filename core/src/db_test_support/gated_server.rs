@@ -66,7 +66,7 @@ impl GatedServer {
 
     /// `database_url` through the gate.
     pub(crate) fn url_for(&self, database_url: &str) -> String {
-        super::proxied_url(database_url, self.address)
+        crate::db_test_support::databases::proxied_url(database_url, self.address)
     }
 
     /// Lets every later connection through.

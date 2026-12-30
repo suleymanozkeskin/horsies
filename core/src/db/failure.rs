@@ -1198,7 +1198,7 @@ mod tests {
 
     /// A statement that the server refused with the SQLSTATE `code`.
     async fn refused_with(code: &str) -> StatementFailure {
-        let error = crate::test_support::raised_server_error(code, "test refusal").await;
+        let error = crate::db_test_support::errors::raised_server_error(code, "test refusal").await;
         StatementFailure::StatementRefused {
             statement: "probe",
             cause: RefusalCause::Server(Box::new(error)),
@@ -1207,7 +1207,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict() {
-        let canceled = crate::test_support::raised_server_error("57014", "canceled").await;
+        let canceled =
+            crate::db_test_support::errors::raised_server_error("57014", "canceled").await;
         let cancelled_after_bound = StatementFailure::StatementRefused {
             statement: "probe",
             cause: RefusalCause::CancelledAfterBound {

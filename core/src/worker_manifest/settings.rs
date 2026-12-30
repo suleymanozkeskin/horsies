@@ -305,7 +305,7 @@ pub(crate) struct DatabaseStepModes {
 /// The connections for database steps of each child process of a mode: the ones
 /// that `setting` names, or `wake_up_pool`, the size of the pool of the
 /// wake-ups, when the definitions run database steps on the mode. Pure.
-const fn step_connections_of(
+pub(crate) const fn step_connections_of(
     setting: DatabaseStepConnectionsSetting,
     steps: DatabaseStepUse,
     wake_up_pool: u32,
@@ -321,7 +321,7 @@ const fn step_connections_of(
 
 /// The size of the pool of the wake-ups of a child process with `seats` seats,
 /// by the rule `rule` of its mode; 0 for a refused seat count of 0. Pure.
-fn wake_up_pool_of(seats: u32, rule: fn(NonZeroU32) -> PoolConnectionCount) -> u32 {
+pub(crate) fn wake_up_pool_of(seats: u32, rule: fn(NonZeroU32) -> PoolConnectionCount) -> u32 {
     NonZeroU32::new(seats).map_or(0, |seats| rule(seats).get())
 }
 
@@ -380,7 +380,10 @@ fn bounded_u64<const MIN: u64, const MAX: u64>(
 ///
 /// Errors: [`WorkerSettingCause::NotWholeMicroseconds`] for a part below a
 /// microsecond; [`WorkerSettingCause::OutsideBound`] above `u64` of them.
-fn micros(length: Duration, field: WorkerSettingField) -> Result<u64, WorkerSettingRefused> {
+pub(crate) fn micros(
+    length: Duration,
+    field: WorkerSettingField,
+) -> Result<u64, WorkerSettingRefused> {
     if !length.subsec_nanos().is_multiple_of(1_000) {
         return Err(WorkerSettingRefused {
             field,
@@ -1363,6 +1366,3 @@ impl WorkerManifest {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

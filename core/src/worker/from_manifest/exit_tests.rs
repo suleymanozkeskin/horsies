@@ -43,12 +43,13 @@ use crate::core::served_app::ServedApp;
 use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_holding_its_first_run, process_ended,
-    shared_child_dying_with_its_runs, shared_child_with_a_stuck_run, stuck_run_log, TestDir,
+    shared_child_dying_with_its_runs, shared_child_with_a_stuck_run, stuck_run_log,
 };
-use crate::worker_manifest::tests::parsed;
 
 /// The `max_drain_time` of the draining test: far below the timeout of its
 /// tasks ([`SHARED_TIMEOUT_MICROS`]), so the kill at it is the drain kill.

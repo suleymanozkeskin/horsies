@@ -488,7 +488,7 @@ mod tests {
     /// `into_body_result` move it without re-parsing or re-copying.
     #[test]
     fn returned_failed_outcome_parses_once_and_moves_json_text_without_copy() {
-        use crate::test_support::allocator::{
+        use crate::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
 

@@ -15,11 +15,12 @@ use uuid::Uuid;
 use super::{
     assert_nothing_left, assert_stopped_clean, confirmation_worker, ended_workflow_run,
     lose_a_wake_up, lose_a_wake_up_in_a_reused_child, session_core_pool_for_test_url, Children,
-    CorePool, StatementLog, TestDatabase, TestDir, UseBeforeTheLoss, WorkflowRunState,
+    CorePool, StatementLog, TestDatabase, UseBeforeTheLoss, WorkflowRunState,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::EndingTaskPolicy;
 use crate::history::identity::uuid7::mint_workflow_id;
+use crate::model_test_support::test_dir::TestDir;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,

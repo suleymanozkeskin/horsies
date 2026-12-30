@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::read_task_run_end;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{read_output_chunks, ReadOutputChunksRequest};
-use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
+use crate::db_test_support::lock_waits::wait_for_a_lock_wait_on;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };

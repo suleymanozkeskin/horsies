@@ -33,6 +33,8 @@ pub use crate::history::identity::uuid7::Uuid7Error;
 mod limits_tests;
 #[cfg(test)]
 mod lost_reply_tests;
+#[cfg(test)]
+mod nul_character_tests;
 pub mod queues;
 #[cfg(test)]
 mod queues_tests;

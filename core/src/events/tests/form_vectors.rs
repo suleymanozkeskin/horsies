@@ -16,8 +16,9 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use super::super::*;
-use super::{value_type, vector_events};
+use super::vector_events;
 use crate::catalog::RunEndKind;
+use crate::model_test_support::largest_event::value_type;
 
 /// One form of the contract.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

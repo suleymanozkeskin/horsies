@@ -624,12 +624,12 @@ mod tests {
     use crate::catalog::RunEndKind;
     use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
     use crate::db::{ConnectPurpose, TypedStatement};
+    use crate::db_test_support::listening::{last_listen_statement, until_the_wait_listens};
+    use crate::db_test_support::silent_server::SilentServer;
     use crate::history::commands::{CloseOptions, DropOptions};
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::history::identity::uuid7::mint_task_id;
     use crate::history::reads::DecodedValue;
-    use crate::test_support::listening::{last_listen_statement, until_the_wait_listens};
-    use crate::test_support::silent_server::SilentServer;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 

@@ -27,6 +27,7 @@ use crate::catalog::QuarantineReason;
 use crate::core::declarations::{WaitTarget, WorkflowForm};
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::db_test_support::errors::test_deadline;
 use crate::durable::journal_state::StoredChangeAnswer;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
@@ -35,7 +36,7 @@ use crate::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::test_support::{connect, test_deadline, LogCapture};
+use crate::test_support::{connect, LogCapture};
 use crate::workflow_engine::change_waiters::confirm::{confirm_unchanged_targets_on, WaitedFact};
 use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, run_change_waiter_pass, ChangeWaiterRegistration,

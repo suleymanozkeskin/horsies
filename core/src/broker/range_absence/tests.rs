@@ -21,6 +21,8 @@ use crate::broker::repeat::{
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::db::{CheckoutClass, IsolationLevel};
+use crate::db_test_support::errors::test_deadline;
+use crate::db_test_support::overtaken::overtaken_before;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
@@ -30,9 +32,8 @@ use crate::history::identity::uuid7::mint_task_id_at;
 use crate::history::periods::first_day_of_range;
 use crate::history::reads::TaskReadOutcome;
 use crate::history::rerun::{read_rerun_source_on_pool, RerunSourceSnapshot, TaskRerunRequest};
-use crate::test_support::overtaken::overtaken_before;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::{connect, test_deadline, LogCapture};
+use crate::test_support::{connect, LogCapture};
 
 static TAKE_A_SNAPSHOT: TypedStatement = TypedStatement::new(
     "test_take_a_snapshot",

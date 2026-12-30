@@ -39,7 +39,7 @@ pub(crate) async fn last_listen_statement(client: &Client) -> Option<String> {
 /// When no session listens within [`LISTEN_WAIT`]: a notice could not wake
 /// the wait, and the test would not see that.
 pub(crate) async fn until_the_wait_listens(url: &str) {
-    let observer = super::connect(url).await;
+    let observer = crate::db_test_support::databases::connect(url).await;
     let listens = async {
         while !last_listen_statement(&observer)
             .await

@@ -10,12 +10,13 @@ use std::time::Duration;
 use super::scripted::{
     answer_of, async_work, boot, ended, layout, read_frame, run_ref, seat_end_of, send, serving,
     shared_async_init, shared_config, shell, start_shared, started_at, submit_shared, task, ticket,
-    tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 use crate::catalog::SeatEndCode;
 use crate::core::reported_work::RssReading;
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     ChildFrame, FailureDetail, RunEnd, RunRef, SeatEnd, SharedResultFrame,
 };

@@ -48,9 +48,9 @@ use crate::core::declarations::AppDefinitions;
 use crate::core::declarations::{TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm};
 use crate::core::task::execution::ExecutionMode;
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker_manifest::tests::parsed;
 
 /// The stored options of the tasks of the tests: a timeout far past every
 /// bound of the tests (so no task is stuck), and on an async seat a cancel

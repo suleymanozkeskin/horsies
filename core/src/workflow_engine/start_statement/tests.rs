@@ -201,7 +201,7 @@ struct StartFixture {
 }
 
 async fn start_fixture() -> StartFixture {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let mut client = crate::test_support::connect(database.url()).await;
     let class = RetentionClassDeclaration {
         family: RetentionFamily::Workflow,

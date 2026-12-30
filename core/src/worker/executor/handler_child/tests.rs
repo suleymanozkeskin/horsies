@@ -16,12 +16,14 @@ use crate::core::child_command::ChildCommand;
 use crate::core::reported_work::RssMb;
 use crate::core::task::ExecutionMode;
 use crate::events::{decode_event, AnyEvent, EventTypeName};
+use crate::model_test_support::test_dir::TestDir;
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
+use crate::telemetry::series_in_tests::series_of;
 use crate::test_support::notices::{numbered_notice, numbers_of};
-use crate::test_support::telemetry::{counted_series_of, series_of};
+use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::{
     encode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
     ChildLogLevel, ChildProgram, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
@@ -29,7 +31,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, LossCause, Spawner, CHILD_KILL_WAIT};
 use crate::worker::telemetry::{Emitted, Offer, SentEventTypes, TelemetryOn};

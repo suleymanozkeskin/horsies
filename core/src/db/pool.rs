@@ -105,7 +105,7 @@ use super::statement::{
     TogetherRead, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use crate::core::config::idle_close::IdleClose;
@@ -582,7 +582,7 @@ enum ConnectionState {
 
 /// The count of the prepares of each leaf statement, by its name, of the
 /// connections of one pool; tests only.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type LeafPrepares = Arc<std::sync::Mutex<std::collections::HashMap<&'static str, u64>>>;
 
 /// A pooled connection: the driver client with its statement cache, the
@@ -948,16 +948,16 @@ pub struct CorePool {
     commit_bell: OnceLock<Arc<tokio::sync::Notify>>,
     /// The statements that the connections of this pool sent, for the tests
     /// that pin the round trips of a path.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
     /// The same statements by name, for the tests of a pool that other work
     /// uses beside the measured path.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     sent_by_name: sent_statements::SentOfPool,
     /// The leaf statements that the connections of this pool prepared, by
     /// the name of the statement, for the tests that pin one prepare of a
     /// statement for a connection.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     leaf_statements_prepared: LeafPrepares,
     /// The retention classes that the connections of this pool read.
     retention_classes: Arc<RetentionClassCache>,
@@ -1136,11 +1136,11 @@ impl CorePool {
             evictions: Arc::new(OversizedEvictions::default()),
             feed_tap: OnceLock::new(),
             commit_bell: OnceLock::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             sent_by_name: sent_statements::SentOfPool::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             leaf_statements_prepared: LeafPrepares::default(),
             retention_classes: Arc::new(RetentionClassCache::default()),
             send_defaults: SendDefaultsCache::default(),
@@ -1163,7 +1163,7 @@ impl CorePool {
 
     /// The connections that left this pool for a payload above the limit,
     /// with those of the pools that share its tally.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn oversized_evictions(&self) -> u64 {
         self.evictions.total()
     }
@@ -1179,14 +1179,14 @@ impl CorePool {
     /// ([`PooledConnection::query_with_follower`]); a pair in sequence is two.
     /// A prepare is not counted: the first run of a statement on a connection
     /// takes one more exchange with the server.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn statements_sent(&self) -> u64 {
         self.statements_sent
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How often this pool sent each statement, by its name.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn sent_by_name(&self) -> &sent_statements::SentOfPool {
         &self.sent_by_name
     }
@@ -1194,7 +1194,7 @@ impl CorePool {
     /// The leaf statements that the connections of this pool prepared so
     /// far: each is one round trip more than the run that needed it
     /// ([`PooledConnection::query_leaf`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn leaf_statements_prepared(&self) -> u64 {
         self.leaf_statements_prepared
             .lock()
@@ -1205,7 +1205,7 @@ impl CorePool {
 
     /// The times that the connections of this pool prepared the leaf
     /// statement with the name `statement` so far.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn leaf_statements_prepared_of(&self, statement: &str) -> u64 {
         self.leaf_statements_prepared
             .lock()
@@ -1272,7 +1272,7 @@ impl CorePool {
     }
 
     /// The pool plan (size, checkout wait, protocol).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn plan(&self) -> PoolPlan {
         self.plan
     }
@@ -1372,19 +1372,19 @@ impl CorePool {
             feed_tap: self.feed_tap.get().cloned(),
             commit_bell: self.commit_bell.get().cloned(),
             claim_of_call: super::claim_of_call::claim_of_running_call(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             statements_sent: Arc::clone(&self.statements_sent),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             sent_by_name: self.sent_by_name.clone(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             leaf_statements_prepared: Arc::clone(&self.leaf_statements_prepared),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             step_gate_backend: super::step_gate::GateBackend::NotRead,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             last_statement: super::statement_sites::FIRST_OF_CHECKOUT,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             after_reply: super::statement_sites::AfterReply::Give,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             in_transaction: false,
             retention_classes: Arc::clone(&self.retention_classes),
             home: self.home,
@@ -1620,24 +1620,24 @@ pub struct PooledConnection {
     /// ([`super::claim_of_call`]): the one of the call that checked it out;
     /// `None` for work that is no call of an attempt.
     pub(super) claim_of_call: Option<super::claim_of_call::ClaimOfCall>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     sent_by_name: sent_statements::SentOfPool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     leaf_statements_prepared: LeafPrepares,
     /// The server process id that the step gate of this checkout read
     /// ([`super::step_gate`]); tests only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     step_gate_backend: super::step_gate::GateBackend,
     /// The statement that this checkout ran last, and what the watch of its
     /// database does with the answer of the running one
     /// ([`super::statement_sites`]); tests only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     last_statement: &'static str,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     after_reply: super::statement_sites::AfterReply,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     in_transaction: bool,
     retention_classes: Arc<RetentionClassCache>,
     home: ConnectionHome,
@@ -1828,12 +1828,12 @@ impl PooledConnection {
         statement: &BoundStatement<'_>,
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.set_read_only_proof("on").await;
         let answer = self
             .query_showing(statement, CommitOfRun::ShowsNothing, deadline)
             .await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.set_read_only_proof("off").await;
         answer
     }
@@ -1857,7 +1857,7 @@ impl PooledConnection {
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, commit, deadline)?;
         self.start_run(&bounding);
@@ -1877,9 +1877,9 @@ impl PooledConnection {
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -1935,7 +1935,7 @@ impl PooledConnection {
     /// ([`Self::hold_follower`]). In a test whose task has a step gate, or
     /// whose database has a watch, each statement stops at a site of its own.
     fn held_follower(&self, follower: &'static str) -> Option<tokio_postgres::Statement> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if self.runs_each_statement_at_its_site() {
                 return None;
@@ -1964,7 +1964,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         let follower_name = follower.statement().name();
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             sent_statements::record(follower_name);
             self.sent_by_name.record(follower_name);
@@ -2060,7 +2060,7 @@ impl PooledConnection {
     /// that runs alone, and `off` after it. A pool for a transaction pooler has no
     /// session of its own, and proves nothing. A failed setting has no answer here:
     /// the next run on the connection meets its cause.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn set_read_only_proof(&self, turned: &'static str) {
         match (self.protocol, self.disposition) {
             (StatementProtocol::PreparedPerConnection, Disposition::Reusable) => {
@@ -2074,7 +2074,7 @@ impl PooledConnection {
     /// Tests only: whether each statement of this connection stops at a site
     /// of its own: its task has a step gate ([`super::step_gate`]), or its
     /// database has a watch ([`super::statement_sites`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn runs_each_statement_at_its_site(&self) -> bool {
         super::step_gate::has_step_gate()
             || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())
@@ -2202,7 +2202,7 @@ impl PooledConnection {
     ) -> Result<u64, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, commit, deadline)?;
         self.start_run(&bounding);
@@ -2214,9 +2214,9 @@ impl PooledConnection {
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -2323,7 +2323,7 @@ impl PooledConnection {
     /// statement. The first gate of a checkout reads the process id; no
     /// transaction of the checkout is open then. With no gate, it does
     /// nothing.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn wait_at_step_gate(&mut self, statement: &'static str) {
         use super::step_gate::{has_step_gate, read_backend_pid, wait_at_step_gate, GateBackend};
         if !has_step_gate() {
@@ -2347,7 +2347,7 @@ impl PooledConnection {
     ///
     /// Errors, as the watch says: `NotSent` with a closed connection, or
     /// `StatementRefused`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn before_statement(&mut self, statement: &'static str) -> Result<(), StatementFailure> {
         use super::statement_sites::{reach, BeforeSend, Reached, SiteEffect};
         self.wait_at_step_gate(statement).await;
@@ -2396,7 +2396,7 @@ impl PooledConnection {
     /// runs in its place ([`super::statement_sites::REFUSAL_SQL`]), so an open
     /// transaction is aborted as by the statement itself, and a refused `COMMIT`
     /// ends its transaction.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn refused_in_its_place(&mut self, statement: &'static str) -> StatementFailure {
         let client = &self.pooled().client;
         let refused = run_command(client, super::statement_sites::REFUSAL_SQL).await;
@@ -2414,7 +2414,7 @@ impl PooledConnection {
     /// Tests only: [`Self::settle`], then the answer as the watch of this
     /// database says ([`super::statement_sites`]): at once, after a hold, or
     /// as a lost reply of a statement that the server ran.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn settle_at_its_site<T>(
         &mut self,
         statement: &'static str,
@@ -2448,7 +2448,7 @@ impl PooledConnection {
     /// ([`Disposition::CommitWaits`]). And its notice slot is empty, so a mark
     /// read after the reply belongs to this run.
     fn start_run(&mut self, bounding: &Bounding) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.statements_sent
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.disposition = match bounding {
@@ -2475,7 +2475,7 @@ impl PooledConnection {
                 })
             }
             (Disposition::Reusable, false) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 {
                     sent_statements::record(statement);
                     self.sent_by_name.record(statement);
@@ -2502,7 +2502,7 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         let name = command.name();
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = match command {
             TransactionCommand::Begin(_, _) | TransactionCommand::Rollback(_) => {
@@ -2528,9 +2528,9 @@ impl PooledConnection {
             self.cancel_target()
         })
         .await;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -2556,7 +2556,7 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
         self.start_run(&bounding);
@@ -2564,9 +2564,9 @@ impl PooledConnection {
             self.cancel_target()
         })
         .await;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -2595,13 +2595,13 @@ impl PooledConnection {
     /// connection sends none, and the server does not see a closed socket
     /// while a statement runs, so without it the statement would run to its
     /// end and keep its locks (the session install lock among them).
-    async fn run_unbounded(
+    pub(crate) async fn run_unbounded(
         &mut self,
         name: &'static str,
         sql: &str,
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = Bounding::Unbounded;
         self.start_run(&bounding);
@@ -2616,9 +2616,9 @@ impl PooledConnection {
         })
         .await;
         cancel.disarm();
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -2647,7 +2647,7 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, commit, deadline)?;
         self.start_run(&bounding);
@@ -2668,9 +2668,9 @@ impl PooledConnection {
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -2720,7 +2720,7 @@ impl PooledConnection {
             StatementProtocol::PreparedPerConnection => {}
         }
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, commit, deadline)?;
         self.start_run(&bounding);
@@ -2748,13 +2748,13 @@ impl PooledConnection {
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
         if let Some(statement) = prepared.into_inner() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             self.count_leaf_prepare(name);
             self.hold_leaf_statement(sql, parameter_types, statement);
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         if answer.as_ref().is_err_and(names_a_missing_relation) {
             // The statement that leaves is closed on the server when this
@@ -2805,7 +2805,7 @@ impl PooledConnection {
         if let Err(failure) = self.ensure_usable(BEGIN_STATEMENT_NAME) {
             return Some(Err(failure));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             sent_statements::record(name);
             self.sent_by_name.record(name);
@@ -2849,7 +2849,7 @@ impl PooledConnection {
             StatementProtocol::UnnamedOnly => return None,
             StatementProtocol::PreparedPerConnection => {}
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if self.runs_each_statement_at_its_site() {
                 return None;
@@ -2956,7 +2956,7 @@ impl PooledConnection {
             StatementProtocol::UnnamedOnly => return None,
             StatementProtocol::PreparedPerConnection => {}
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.runs_each_statement_at_its_site() {
             return None;
         }
@@ -2966,7 +2966,7 @@ impl PooledConnection {
         let bounding = self
             .bounding(first, CommitOfRun::ShowsNothing, deadline)
             .ok()?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         for read in reads {
             sent_statements::record(read.name);
             self.sent_by_name.record(read.name);
@@ -3069,7 +3069,7 @@ impl PooledConnection {
 
     /// Counts one prepare of the leaf statement `statement` for the pool of
     /// this checkout.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn count_leaf_prepare(&self, statement: &'static str) {
         *self
             .leaf_statements_prepared
@@ -3112,7 +3112,7 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<CountedFirstRows, StatementFailure> {
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
         self.start_run(&bounding);
@@ -3142,7 +3142,7 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, commit, deadline)?;
         self.start_run(&bounding);
@@ -3154,9 +3154,9 @@ impl PooledConnection {
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -3178,7 +3178,7 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         let name = ddl.name();
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
         self.start_run(&bounding);
@@ -3187,9 +3187,9 @@ impl PooledConnection {
             self.cancel_target()
         })
         .await;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let answer = self.settle(name, outcome);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
     }
@@ -3208,7 +3208,7 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.wait_at_step_gate(name).await;
         let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
         self.start_run(&bounding);
@@ -3801,7 +3801,7 @@ mod idle_transaction_tests;
 #[cfg(test)]
 mod leaf_statement_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod sent_statements;
 
 #[cfg(test)]
@@ -4161,62 +4161,5 @@ mod tests {
         .await;
         assert!(matches!(outcome, BoundedOutcome::Completed(Ok(42))));
         assert_eq!(cancel_builds.load(std::sync::atomic::Ordering::Relaxed), 0);
-    }
-
-    /// A run with no deadline (a schema change) that its caller drops before
-    /// its reply, as a stop request does, sends a cancel request: the server
-    /// ends the statement within the cancel bound, so its backend does not
-    /// run on to the end of the statement with its locks. Without the
-    /// request, the `pg_sleep(60)` of this test runs for 60 s.
-    #[tokio::test]
-    async fn a_run_with_no_deadline_dropped_before_its_reply_is_cancelled() {
-        const APPLICATION: &str = "perennial_cancel_on_drop_probe";
-        let database = crate::test_support::TestDatabase::create_empty().await;
-        let separator = if database.url().contains('?') {
-            '&'
-        } else {
-            '?'
-        };
-        let url = format!(
-            "{}{separator}application_name={APPLICATION}",
-            database.url()
-        );
-        let pool = crate::broker::pools::core_pool_for_test_url(&url);
-        let mut connection = pool
-            .checkout(CheckoutClass::Batch)
-            .await
-            .expect("check out a connection of the probe");
-
-        let cut = tokio::time::timeout(
-            Duration::from_millis(500),
-            connection.run_unbounded("cancel_on_drop_probe", "SELECT pg_sleep(60)"),
-        )
-        .await;
-        assert!(cut.is_err(), "the sleep runs past the cut: {cut:?}");
-        drop(connection);
-
-        let bound = Instant::now() + CANCEL_REQUEST_BOUND + CANCEL_GRACE;
-        loop {
-            let active: i64 = database
-                .client()
-                .query_one(
-                    "SELECT count(*) FROM pg_stat_activity
-                     WHERE application_name = $1 AND state = 'active'",
-                    &[&APPLICATION],
-                )
-                .await
-                .expect("read the sessions of the probe")
-                .get(0);
-            if active == 0 {
-                break;
-            }
-            assert!(
-                Instant::now() < bound,
-                "the cut statement still runs after the cancel bound"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        pool.close();
-        database.drop().await;
     }
 }

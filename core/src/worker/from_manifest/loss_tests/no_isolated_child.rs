@@ -17,10 +17,11 @@ use super::{
     app_definitions, assert_nothing_left, assert_stopped_clean, confirmation_worker, ended_run,
     ended_workflow_run, json, registered_class, send_attempts_when_open,
     session_core_pool_for_test_url, start_when_open, workflow_class, Children, RunEndKind,
-    TestDatabase, TestDir, TestWorker, WorkflowRunState, ABORT_ONCE_TASK, CRASH_ONCE_FLOW,
+    TestDatabase, TestWorker, WorkflowRunState, ABORT_ONCE_TASK, CRASH_ONCE_FLOW,
 };
 use crate::core::declarations::TaskOptionsSpec;
 use crate::core::task::execution::ExecutionMode;
+use crate::model_test_support::test_dir::TestDir;
 
 /// The children of a worker that has no isolated one.
 const ONE_SHARED_CHILD: Children = Children {

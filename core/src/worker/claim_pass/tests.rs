@@ -853,7 +853,7 @@ fn an_attempt_whose_begin_got_no_reply_is_begun_again_unless_its_input_was_erase
 #[tokio::test]
 async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
     let refused_with = |code: &'static str| async move {
-        let error = crate::test_support::raised_server_error(code, "refused").await;
+        let error = crate::db_test_support::errors::raised_server_error(code, "refused").await;
         BeginFailure::of(&BrokerError::Statement(
             StatementFailure::StatementRefused {
                 statement: "the_begin",

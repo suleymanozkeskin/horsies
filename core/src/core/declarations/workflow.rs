@@ -125,12 +125,12 @@ impl WorkflowVersionBody {
 }
 
 /// The step limit that the tests of the core give a durable function version.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const TEST_DURABLE_SEGMENT_STEPS: SegmentStepLimit =
     SegmentStepLimit(crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT);
 
 /// The body that the tests of the core give a durable function version.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_durable_body() -> WorkflowVersionBody {
     WorkflowVersionBody::DurableFunction {
         segment_limit: TEST_DURABLE_SEGMENT_STEPS,
@@ -187,7 +187,7 @@ pub struct WorkflowVersionDeclaration {
     pub retention: Option<RetentionKind>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl WorkflowVersionDeclaration {
     /// The runs that the version waits on by reference, to change. Panics for
     /// a graph, which has none: a test that asks for it has a bug.

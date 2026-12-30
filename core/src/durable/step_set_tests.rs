@@ -25,12 +25,13 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::{CancelCause, EndingTaskPolicy, WorkflowEventKind};
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::db_test_support::errors::test_deadline;
 use crate::durable::waits::{WaitAllAnswer, WaitMember, WaitUntil};
 use crate::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of, plan_in_a_core_session,
     whole_relation_reads,
 };
-use crate::test_support::{test_deadline, LogCapture};
+use crate::test_support::LogCapture;
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;

@@ -37,20 +37,21 @@ use crate::db::CorePool;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::reads::detail::{DecodedValue, TaskReadOutcome};
 use crate::history::reads::result::TaskEndRead;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
+use crate::model_test_support::worker_manifests::{manifest, named};
 use crate::test_support::LogCapture;
 use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::slots::scripted::{
-    child_answering_every_run, idle_child_recording_pid, process_ended, TestDir,
+    child_answering_every_run, idle_child_recording_pid, process_ended,
 };
 use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::runner_beats::FnSelfStopHook;
 use crate::worker::worker::EndsAtStop;
-use crate::worker_manifest::tests::parsed;
-use crate::worker_manifest::tests::{manifest, named};
 
 /// The longest wait for the worker to register and open its partitions.
 pub(super) const BOOT_WAIT: Duration = Duration::from_secs(60);
@@ -545,7 +546,7 @@ async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_ref
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use crate::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("worker::from_manifest::tests::span_sink_tests", "sw_");
@@ -1262,7 +1263,7 @@ async fn a_worker_reports_its_first_state_only_after_its_coverage_pass() {
     use crate::broker::ops::health::{read_health, HealthReadSettings};
     use crate::broker::ops::health_facts::FeedSequencerWatch;
 
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     database

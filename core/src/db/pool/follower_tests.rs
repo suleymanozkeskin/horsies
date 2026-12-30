@@ -18,8 +18,8 @@ use super::leaf_statement_tests::{checkout, command, pool_on, pool_on_url};
 use super::*;
 use crate::db::statement_sites::{SiteWatch, WatchWork};
 use crate::db::TypedStatement;
-use crate::test_support::reply_relay::{Passing, ReplyRelay};
-use crate::test_support::TestDatabase;
+use crate::db_test_support::databases::TestDatabase;
+use crate::db_test_support::reply_relay::{Passing, ReplyRelay};
 
 /// Writes the row `$1` and gives its id.
 static WRITE_THE_ROW: TypedStatement = TypedStatement::new(
@@ -423,7 +423,7 @@ async fn until_copied(reader: &tokio_postgres::Client, id: i64) {
 #[tokio::test]
 async fn the_follower_is_written_before_an_answer_of_its_statement_is_read() {
     let (database, relay, pool, mut connection) = relayed_pool_with_a_held_follower().await;
-    let reader = crate::test_support::connect(database.url()).await;
+    let reader = crate::db_test_support::databases::connect(database.url()).await;
     let id = 2_i64;
     let write = WRITE_THE_ROW.bind().value(&id).finish();
     let copy = COPY_THE_ROW.bind().value(&id).finish();
@@ -809,7 +809,7 @@ async fn a_refused_statement_whose_follower_ends_the_session_discards_the_connec
 #[tokio::test]
 async fn a_pair_that_its_caller_drops_leaves_the_connection_discarded() {
     let (database, relay, pool, mut connection) = relayed_pool_with_a_held_follower().await;
-    let reader = crate::test_support::connect(database.url()).await;
+    let reader = crate::db_test_support::databases::connect(database.url()).await;
     let id = 2_i64;
     let write = WRITE_THE_ROW.bind().value(&id).finish();
     let copy = COPY_THE_ROW.bind().value(&id).finish();

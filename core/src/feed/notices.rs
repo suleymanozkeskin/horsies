@@ -702,3 +702,5 @@ fn held_call_refused(source: &HeldCallRefused) -> Result<FeedEventNotice, Notice
         refused_at: source.refused_at,
     })
 }
+#[cfg(test)]
+mod event_tests;

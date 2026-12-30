@@ -20,7 +20,7 @@ use crate::broker::SessionCheckFailure;
 use crate::core::client_family::ClientFamily;
 use crate::core::config::PostgresConfig;
 use crate::db::LoopWork;
-use crate::test_support::silent_server::LostHost;
+use crate::db_test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -91,7 +91,7 @@ async fn backends_named(database: &TestDatabase, application_name: &str) -> i64 
 /// database gets no schema.
 #[tokio::test]
 async fn a_session_url_on_another_database_fails_the_session_check_as_not_retryable() {
-    let main = TestDatabase::create().await;
+    let main = crate::test_support::installed_database().await;
     let session = TestDatabase::create_empty().await;
 
     let refused = connect_process(
@@ -131,7 +131,7 @@ async fn a_session_url_on_another_database_fails_the_session_check_as_not_retrya
 /// database is refused with the same cause.
 #[tokio::test]
 async fn an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is() {
-    let main = TestDatabase::create().await;
+    let main = crate::test_support::installed_database().await;
     let session = TestDatabase::create_empty().await;
 
     let refused = connect_process(
@@ -163,7 +163,7 @@ async fn an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is
 /// server takes the connection and never answers. The app holds no listener after it.
 #[tokio::test]
 async fn an_app_connects_when_its_session_url_cannot_be_checked() {
-    let main = TestDatabase::create().await;
+    let main = crate::test_support::installed_database().await;
     // The system accepts connections for this socket, and no program answers them.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
     let silent_port = silent.local_addr().expect("the bound address").port();
@@ -194,7 +194,7 @@ async fn an_app_connects_when_its_session_url_cannot_be_checked() {
 /// only sends holds no connection on its session URL.
 #[tokio::test]
 async fn an_app_holds_no_listening_connection_after_its_session_check() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let suffix = Uuid::new_v4().simple().to_string();
     let main_name = format!("app_main_{suffix}");
     let session_name = format!("app_session_{suffix}");
@@ -229,7 +229,7 @@ async fn an_app_holds_no_listening_connection_after_its_session_check() {
 /// check, and each URL has a connection of its own.
 #[tokio::test]
 async fn a_split_session_url_passes_the_session_check_on_its_own_connection() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let suffix = Uuid::new_v4().simple().to_string();
     let main_name = format!("split_main_{suffix}");
     let session_name = format!("split_session_{suffix}");
@@ -350,7 +350,7 @@ const CONNECT_TIMEOUT_SECONDS: u32 = 3;
 /// word: its session check waits for that host and goes on to the second one.
 async fn assert_connects_past_a_lost_first_host(profile: PoolProfile, process: ConnectingProcess) {
     assert!(Duration::from_secs(u64::from(CONNECT_TIMEOUT_SECONDS)) > SESSION_CAPABILITY_TIMEOUT);
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let lost = LostHost::start().await;
     let mut config = PostgresConfig::from_database_url(
         lost.before_the_host_of(database.url(), CONNECT_TIMEOUT_SECONDS),

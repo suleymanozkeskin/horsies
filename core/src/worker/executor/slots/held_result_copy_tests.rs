@@ -31,7 +31,7 @@ use crate::core::value_codec::{PlainStoredValue, CODEC_HEADER_PLAIN, VALUE_CODEC
 use crate::db::{Transience, WorkDeadline};
 use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
 use crate::events::AttemptStart;
-use crate::test_support::allocator::{
+use crate::model_test_support::allocator::{
     held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
 };
 use crate::worker::end_write_span::{wait_after, write_held_end, HeldEndWrite};

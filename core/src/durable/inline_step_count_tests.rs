@@ -35,7 +35,7 @@ use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
 use crate::db::{CheckoutClass, CorePool};
-use crate::test_support::own_process::OwnProcess;
+use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of,
 };

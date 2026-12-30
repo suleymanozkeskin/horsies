@@ -354,7 +354,7 @@ mod tests {
     /// (without allocating a per-scalar `String` or copying on `JsonText::parse`).
     #[test]
     fn json_text_of_any_format_1000_items_makes_no_per_scalar_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut input = String::from("[");
         for i in 0..1_000_usize {

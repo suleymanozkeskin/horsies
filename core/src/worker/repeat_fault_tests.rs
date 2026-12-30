@@ -16,7 +16,6 @@
 
 use uuid::Uuid;
 
-use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
@@ -28,6 +27,7 @@ use crate::catalog::WorkflowRunState;
 use crate::core::declarations::WorkflowForm;
 use crate::db::{CheckoutClass, CorePool};
 use crate::history::identity::uuid7::mint_workflow_id;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,

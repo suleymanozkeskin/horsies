@@ -19,9 +19,10 @@ use super::tests::{
     definitions, other_connections, recorded_pid, registered_class, until, worker_manifest_on,
 };
 use super::*;
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::board::PoolFailure;
-use crate::worker::executor::slots::scripted::{idle_child_until_its_boots_fail, TestDir};
+use crate::worker::executor::slots::scripted::idle_child_until_its_boots_fail;
 use crate::worker::executor::supervisor::boot::CHILD_BOOT_ATTEMPTS;
 
 /// A worker of one isolated child whose child dies while it serves, and

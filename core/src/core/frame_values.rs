@@ -266,7 +266,7 @@ impl ReportedResult {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ReportedResult {
     /// The result whose envelope text is `envelope`, as a child reports it.
     pub(crate) fn of_envelope_text(envelope: impl AsRef<str>) -> Self {

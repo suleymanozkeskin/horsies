@@ -24,8 +24,7 @@ use super::scripted::{
     printf_bytes, read_frame, reported, result_frame, run_ref, seat_end_of, send, serving,
     serving_pid, shared_async_init, shared_config, shared_result, shared_thread_init, shell,
     start_isolated_from, start_shared_from, submit_shared, task, thread_work, ticket,
-    timeout_micros, until, wake_up_frame, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT,
-    STATE_WAIT,
+    timeout_micros, until, wake_up_frame, Shown, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -35,6 +34,7 @@ use crate::core::lifecycle::ExitFacts;
 use crate::core::reported_work::{LeftoverName, LoopHoldsTasks};
 use crate::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
 use crate::events::LostClaimEnd;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, CancelGraceMicros, ChildFrame, InitFrame,

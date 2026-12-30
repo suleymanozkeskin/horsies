@@ -87,7 +87,7 @@ mod size_tests {
 
     #[test]
     fn refusal_detail_truncation_makes_one_alloc() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let long = "é".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES);
         let before = alloc_count_of_this_thread();

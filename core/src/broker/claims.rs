@@ -3152,7 +3152,7 @@ mod stop_cause_tests {
     #[test]
     fn input_keys_by_leaf_groups_keys_without_per_item_leaf_names() {
         use crate::history::identity::uuid7::mint_task_id_at;
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut class_meta = HashMap::new();
         class_meta.insert(1, RetentionClassMeta::Period { leaf_days: 7 });
@@ -3189,7 +3189,7 @@ mod stop_cause_tests {
 
     #[test]
     fn contiguous_seat_ends_happy_path_skips_temp_expected_and_read_vecs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let run_id = Uuid::from_u128(42);
         let attempt = FRESH_RULE_PROBE_DEPTH + 1;

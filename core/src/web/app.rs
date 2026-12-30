@@ -448,10 +448,10 @@ mod allocation_tests {
     #[test]
     fn borrowed_spa_asset_body_makes_zero_payload_copies() {
         static LARGE_JS: [u8; 256 * 1024] = [b'a'; 256 * 1024];
-        crate::test_support::allocator::start_peak_of_this_thread();
-        let base = crate::test_support::allocator::held_bytes_of_this_thread();
+        crate::model_test_support::allocator::start_peak_of_this_thread();
+        let base = crate::model_test_support::allocator::held_bytes_of_this_thread();
         let body = body_of_asset(Cow::Borrowed(&LARGE_JS));
-        let peak_delta = crate::test_support::allocator::peak_bytes_of_this_thread() - base;
+        let peak_delta = crate::model_test_support::allocator::peak_bytes_of_this_thread() - base;
         drop(body);
         assert!(
             peak_delta < 4096,

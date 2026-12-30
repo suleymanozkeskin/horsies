@@ -1466,7 +1466,7 @@ mod pure_tests {
 
     /// A refusal of the server with SQLSTATE `code`.
     async fn server_refused(code: &str) -> RelayError {
-        let error = crate::test_support::raised_server_error(code, "test refusal").await;
+        let error = crate::db_test_support::errors::raised_server_error(code, "test refusal").await;
         RelayError::Broker(BrokerError::Statement(StatementFailure::StatementRefused {
             statement: "relay_test_statement",
             cause: RefusalCause::Server(Box::new(error)),

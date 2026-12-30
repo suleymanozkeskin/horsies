@@ -30,9 +30,9 @@ use crate::core::id_texts::QuarantineId;
 use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker_manifest::tests::parsed;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
 };

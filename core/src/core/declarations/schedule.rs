@@ -90,7 +90,7 @@ impl CodeSchedules {
     }
 
     /// The schedules of the set `test-set`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_set(schedules: Vec<CodeScheduleDeclaration>) -> Self {
         Self::Set(ScheduleSetDeclaration {
             name: "test-set".to_owned(),
@@ -100,7 +100,7 @@ impl CodeSchedules {
 
     /// The schedules of the set, to change them; it makes the empty set
     /// `test-set` when there is no set.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn listed_mut(&mut self) -> &mut Vec<CodeScheduleDeclaration> {
         if *self == Self::NoSet {
             *self = Self::test_set(Vec::new());
@@ -112,7 +112,7 @@ impl CodeSchedules {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl CodeScheduleDeclaration {
     /// The schedule `name` of the task `task_name`: no priority and no deadline,
     /// a retention of 14 days, UTC, a catch-up of 1 and the input `{}`.

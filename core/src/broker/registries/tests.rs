@@ -293,7 +293,7 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
 
 #[tokio::test]
 async fn full_registration_round_trip_populates_every_registry_table() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let shared_opts = TaskOptionsSpec::from_encoded(b"shared-opts-payload".to_vec());
@@ -711,7 +711,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
 #[tokio::test]
 async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_fields() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let task_rc = RetentionClassDeclaration {
@@ -863,7 +863,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
 
 #[tokio::test]
 async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_finding() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let mut base = empty_request("seed-worker");
@@ -1149,7 +1149,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
 
 #[tokio::test]
 async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping_names() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let task_rc = RetentionClassDeclaration {
@@ -1308,7 +1308,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
 #[tokio::test]
 async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_definitions() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Seed shared queues and limits.
@@ -1470,7 +1470,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
 /// mode, and no route of the queue that it does not serve.
 #[tokio::test]
 async fn a_registration_gives_each_attempt_route_of_its_declared_queues() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut first = empty_request("first-build");
     first.queues.push(uncapped_queue("kept", 50));
@@ -1515,7 +1515,7 @@ async fn served_versions(client: &tokio_postgres::Client, worker_id: i32) -> i64
 /// was declared dead stay for the reaper, which deletes them with its claims.
 #[tokio::test]
 async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("declared-dead");
     request.queues.push(uncapped_queue("default", 50));
@@ -1546,7 +1546,7 @@ async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
 
 #[tokio::test]
 async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Part A: retired source version still served by a live worker blocks cycle until that worker stops.
@@ -1725,7 +1725,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
 
 #[tokio::test]
 async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_cycle() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut setup_client = db.connect().await;
 
     let mut seed = empty_request("concurrent-seed");
@@ -1828,7 +1828,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
 
 #[tokio::test]
 async fn a_registration_with_a_cluster_cap_and_a_prefetch_buffer_writes_nothing() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let mut bad_prefetch = empty_request("prefetch-fail");
@@ -1848,7 +1848,7 @@ async fn a_registration_with_a_cluster_cap_and_a_prefetch_buffer_writes_nothing(
 
 #[tokio::test]
 async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and_catch_up() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let task_rc = RetentionClassDeclaration {
@@ -1967,7 +1967,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
 #[tokio::test]
 async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_for_the_same_version(
 ) {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut base = empty_request("deadline-worker");
     base.queues.push(uncapped_queue("default", 50));
@@ -2048,7 +2048,7 @@ fn a_stored_deadline_with_a_length_that_no_definition_stores_is_refused() {
 /// the rule "not taken".
 #[tokio::test]
 async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_changes_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let request = |rule: MatchKeyRule| {
         let mut request = empty_request("rules-worker");
@@ -2088,7 +2088,7 @@ async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_chan
 #[tokio::test]
 async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses_another_list_for_it(
 ) {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut base = empty_request("signals-worker");
     base.queues.push(uncapped_queue("default", 50));
@@ -2294,7 +2294,7 @@ async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
     const SHARED_LIMIT: &str = "lim.shared";
     /// The limit of `wf.kept` v2.
     const KEPT_LIMIT: &str = "lim.kept";
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut removed = limited_version("wf.removed", 1, SHARED_LIMIT);
     removed
@@ -2362,7 +2362,7 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
     /// The longest time a registration beside the held start may take.
     const NO_WAIT: Duration = Duration::from_secs(10);
 
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let class = retired_b_v1(&mut client).await;
     let core = session_core_pool_for_test_url(db.url(), 4);
@@ -2422,7 +2422,7 @@ static REGISTRATION_TEST_CHECKOUT: crate::db::TypedStatement =
 
 #[tokio::test]
 async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("key-field-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2492,7 +2492,7 @@ fn scoped_limit(name: &str, scope: RunLimitScope) -> RunLimitDeclaration {
 
 #[tokio::test]
 async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let client = db.connect().await;
     let insert = |scope: i16, key_field: Option<&'static str>, id: i32| {
         let client = &client;
@@ -2543,7 +2543,7 @@ async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field
 
 #[tokio::test]
 async fn a_registration_that_finds_another_scope_for_a_limit_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("limit-scope-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2584,7 +2584,7 @@ async fn a_registration_that_finds_another_scope_for_a_limit_is_refused() {
 
 #[tokio::test]
 async fn a_binding_of_another_scope_than_its_limit_is_refused_for_a_task_and_a_workflow_version() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut limits = empty_request("binding-scope-worker");
     limits.queues.push(uncapped_queue("default", 50));
@@ -2640,7 +2640,7 @@ fn refusing_constraint(outcome: Result<u64, tokio_postgres::Error>) -> String {
 
 #[tokio::test]
 async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_limit() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("binding-key-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2699,7 +2699,7 @@ async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_l
 
 #[tokio::test]
 async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("registered-at-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2780,7 +2780,7 @@ fn a_registration_that_declares_an_error_code_outside_the_error_code_text_is_ref
 #[tokio::test]
 async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writes_and_refuses_a_text_outside_the_error_code_text(
 ) {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("engine-codes-worker");
     request.error_codes = crate::catalog::engine_written_error_codes()
@@ -2888,7 +2888,7 @@ fn database_step_task(name: &str) -> TaskDeclaration {
 
 #[tokio::test]
 async fn a_run_hook_on_a_database_step_task_is_refused_by_the_hook_rule() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut req = empty_request("hook-step");
     req.queues.push(uncapped_queue("default", 50));
@@ -2913,7 +2913,7 @@ async fn a_run_hook_on_a_database_step_task_is_refused_by_the_hook_rule() {
 
 #[tokio::test]
 async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut req = empty_request("schedule-step");
     req.queues.push(uncapped_queue("default", 50));
@@ -2963,7 +2963,7 @@ async fn seeds_of_the_limit(client: &tokio_postgres::Client) -> (i32, i32) {
 
 #[tokio::test]
 async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_changes_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let limit_of = |seed: i32| RunLimitDeclaration {
         name: "lim.seed".to_owned(),
@@ -3056,7 +3056,7 @@ fn declared_task_options_that_break_a_rule_give_every_refusal() {
 
 #[tokio::test]
 async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_clock_next_fire_at() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Pin the clock of the database to a fixed future time, to prove that next_fire_at uses it
@@ -3436,7 +3436,7 @@ fn agreement_cases() -> Vec<AgreementCase> {
 
 #[tokio::test]
 async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for_every_case() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut refused = 0_usize;
     let mut accepted = 0_usize;
@@ -3518,7 +3518,7 @@ fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() 
 /// bound in two.
 #[tokio::test]
 async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let client = db.connect().await;
     let definition = |table: &'static str, name: &'static str| {
         crate::test_support::schema_rules::rule_expression(&client, table, name)
@@ -3567,7 +3567,7 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
 
 #[tokio::test]
 async fn a_registration_refuses_a_missing_or_unregistered_retention_class() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut admin = db.connect().await;
 
     let mut missing_task_ret = empty_request("missing-task-ret");
@@ -3612,7 +3612,7 @@ async fn a_registration_refuses_a_missing_or_unregistered_retention_class() {
 
 #[tokio::test]
 async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut admin = db.connect().await;
 
     let class_30 = RetentionClassDeclaration {
@@ -3727,7 +3727,7 @@ async fn stored_schedule_sets(client: &tokio_postgres::Client) -> Vec<(String, i
 /// empty one. A registration with no set and one with another set leave the row.
 #[tokio::test]
 async fn a_registration_names_its_worker_as_the_registrant_of_its_schedule_set() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let of = |code_schedules: CodeSchedules| {
         let mut request = empty_request("schedule-set-registrant");
@@ -3780,7 +3780,7 @@ fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
 /// name of another set refuses, and definitions with no set delete nothing.
 #[tokio::test]
 async fn a_registration_changes_only_the_code_schedules_of_its_own_set() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut base = empty_request("schedule-sets");
     base.retention_classes.push(RetentionClassDeclaration {

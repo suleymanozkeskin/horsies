@@ -28,7 +28,7 @@ use super::step_batch_tests::{batch, numbered};
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::test_support::own_process::OwnProcess;
+use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::queue_plans::assert_no_other_leaf_of_the_runs;
 use crate::test_support::LogCapture;
 

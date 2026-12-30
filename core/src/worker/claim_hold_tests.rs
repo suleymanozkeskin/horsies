@@ -55,6 +55,7 @@ use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::registry::SampleValue;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
@@ -71,7 +72,6 @@ use crate::worker::held_ends::{
 };
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::worker::worker::{
     AttemptConfirmationBegin, ConfirmationBeginError, EndBeforeLaunch, NoLaunchCause,
     WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,

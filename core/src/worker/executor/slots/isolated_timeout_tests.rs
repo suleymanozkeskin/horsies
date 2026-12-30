@@ -28,7 +28,7 @@ use super::scripted::{
     answer_of, boot, isolated_config, isolated_init, process_ended, read_frame, reported,
     result_frame, run_cancelled, send, serving, serving_pid, shell, start_isolated_with_live,
     started_at, submit_isolated, submit_isolated_with_cancel_stop, task, timeout_micros, until,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
@@ -37,6 +37,7 @@ use crate::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
 use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
 use crate::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
 use crate::host::running_body::end_path::EndWork;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, IsolatedEndPathFrame, NoLeftWork,

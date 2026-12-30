@@ -107,7 +107,7 @@ impl MaskedUrl {
         &self.0
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_tests(text: &str) -> MaskedUrl {
         MaskedUrl(text.to_owned())
     }

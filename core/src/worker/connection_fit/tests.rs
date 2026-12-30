@@ -343,7 +343,7 @@ async fn a_transaction_pooler_reads_no_connection_limit_at_boot() {
     let pool = unreachable_pool();
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
-        crate::test_support::TEST_KEY_HORIZON,
+        crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
     );
     config.database.session_database = crate::core::config::SessionDatabase::Separate {
         url: "postgresql://postgres:none@127.0.0.1:2/none".to_owned(),

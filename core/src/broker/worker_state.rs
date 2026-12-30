@@ -888,7 +888,7 @@ mod worker_state_borrow_tests {
     /// `WorkerStateSnapshot` makes 0 heap allocations (no full snapshot clone).
     #[test]
     fn worker_state_validate_and_normalized_slices_make_zero_heap_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let snapshot = WorkerStateSnapshot {
             worker_id: 1,

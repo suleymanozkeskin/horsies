@@ -495,7 +495,7 @@ mod end_of_a_task_body_tests {
     fn registered_name_check_and_borrow_lookup_make_zero_allocs() {
         use std::collections::BTreeMap;
 
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut map = BTreeMap::new();
         map.insert(

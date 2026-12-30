@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use super::scripted::{
     act_on_runs, answer_of, boot, fail_boot, isolated_config, isolated_init, serving_pid, shell,
-    short_of_descriptors, submit_isolated, task, ticket, until, Shown, TestDir, SPAWNER_STOP_WAIT,
+    short_of_descriptors, submit_isolated, task, ticket, until, Shown, SPAWNER_STOP_WAIT,
     STATE_WAIT,
 };
 use super::*;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::Spawner;

@@ -435,8 +435,8 @@ mod async_input_lifetime_tests {
     use super::*;
     use crate::client_calls::attempt::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
     use crate::core::task::fn_trait::AsyncTaskFn;
+    use crate::model_test_support::allocator::held_bytes_of_this_thread;
     use crate::operations::wire::WireCall;
-    use crate::test_support::allocator::held_bytes_of_this_thread;
 
     struct NoCalls;
     impl RelayCalls for NoCalls {

@@ -1287,7 +1287,7 @@ impl CronFields {
 /// - Returns `true` if `next_run_at` is `None` (first run — should execute).
 /// - Returns `true` if `next_run_at <= check_time` (schedule is due).
 /// - Returns `false` otherwise (schedule is in the future).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn should_run_now(next_run_at: Option<DateTime<Utc>>, check_time: DateTime<Utc>) -> bool {
     match next_run_at {
         None => true,
@@ -2268,7 +2268,7 @@ mod tests {
     /// `Copy` bitmasks and evaluates 100 cron patterns with 0 heap allocations.
     #[test]
     fn cron_fields_bitmasks_evaluate_100_times_with_zero_heap_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         assert!(std::mem::size_of::<CronFields>() <= 24);
         let SchedulePattern::Cron(cron) =

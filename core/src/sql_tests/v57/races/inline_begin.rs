@@ -24,7 +24,7 @@ use crate::catalog::{EndingTaskPolicy, RunEndKind};
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, InlineStepConfig,
 };
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,

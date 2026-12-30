@@ -46,6 +46,8 @@ pub mod scalars;
 pub mod wait_answers;
 
 #[cfg(test)]
+mod message_text_tests;
+#[cfg(test)]
 mod tests;
 
 pub use calls::{
