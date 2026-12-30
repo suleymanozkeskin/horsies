@@ -1903,6 +1903,16 @@ id = "a-second-try-of-a-start-looks-with-the-class-of-its-first-copy"
 file = "core/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''
     let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
+        .await
+        .map_err(|error| error.failure(site))?;
+    match looked {
+        FirstCopyLook::Answered(outcome) => {
+            outcome_of_one_start(outcome).map_err(|error| error.failure(site))
+        }
+        FirstCopyLook::MustWrite(absent) => {
+            let write = (absent, repeat_write(on, site, start, class).await?);
+            let drain = NoticeDrain::Pump(&pools);
+            write_of_repeated_start(pool, log, drain, start, lineage, write)
 '''
 replace = '''
     let mut start_of_now = start.clone();
@@ -1910,8 +1920,17 @@ replace = '''
     let name = start.workflow_name.as_str();
     start_of_now.retention_class_id =
         workflow_default_retention_class_id(on, site.call, name, version).await?;
-    let items = std::slice::from_ref(&start_of_now);
-    let looked = look_for_first_copy_of_start_items(pool, log, items)
+    let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(&start_of_now))
+        .await
+        .map_err(|error| error.failure(site))?;
+    match looked {
+        FirstCopyLook::Answered(outcome) => {
+            outcome_of_one_start(outcome).map_err(|error| error.failure(site))
+        }
+        FirstCopyLook::MustWrite(absent) => {
+            let write = (absent, repeat_write(on, site, start, class).await?);
+            let drain = NoticeDrain::Pump(&pools);
+            write_of_repeated_start(pool, log, drain, &start_of_now, lineage, write)
 '''
 command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_second_try_of_a_start_finds_its_run_after_a_deploy_between_the_tries --exact'
 expect = "fail"

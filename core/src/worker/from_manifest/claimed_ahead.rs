@@ -226,7 +226,7 @@ impl ClaimedAhead {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use chrono::Utc;
     use uuid::Uuid;
 
@@ -236,7 +236,8 @@ mod tests {
     use crate::worker::claim_pass::ReadAttempt;
     use crate::worker::held_claims::HeldClaims;
 
-    fn attempt(mode: ExecutionMode) -> ClaimedAheadAttempt {
+    /// An attempt of a plain send, claimed ahead.
+    pub(in crate::worker::from_manifest) fn attempt(mode: ExecutionMode) -> ClaimedAheadAttempt {
         let now = Utc::now();
         let task_run_id = Uuid::new_v4();
         ClaimedAheadAttempt {

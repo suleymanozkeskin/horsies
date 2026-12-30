@@ -3109,7 +3109,7 @@ def decide_l12_partition_lapse_verdict(obs: L12Observation) -> Tier2VerdictDecis
 
 @dataclass(frozen=True, slots=True)
 class L8Observation:
-    """Observables for L8 (``db-clock/worker-skew``)."""
+    """Observables for L8 (``P14/worker-skew``)."""
 
     worker_skews_s: tuple[int, ...]
     workers_alive: bool
