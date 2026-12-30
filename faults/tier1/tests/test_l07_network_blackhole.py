@@ -20,7 +20,6 @@ public ``TaskHandle`` / ``perennial.monitoring`` APIs.
 
 from __future__ import annotations
 
-import asyncio
 import time
 from typing import Any, Final, assert_never
 
