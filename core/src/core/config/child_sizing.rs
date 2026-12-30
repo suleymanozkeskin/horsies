@@ -52,12 +52,19 @@ pub const SHARED_ASYNC_POOL_CONNECTIONS_CAP: u32 = 40;
 /// throughput of 80. No answer depends on it.
 pub const SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE: u32 = 20;
 
-/// How long a wake-up waits for a returned connection before the pool of a shared async child
-/// grows by one. Engine tuning, not measured yet: a shorter wait opens more connections near the
-/// server, a longer one lets a pool on a slow network grow later. Correctness does not depend on
-/// it: the call gets a connection either way, inside the one bound of its checkout, and the pool
-/// never passes its size.
-pub const SHARED_ASYNC_POOL_PATIENCE: Duration = Duration::from_millis(5);
+/// A wake-up of a shared async child that gets its connection within this time shows that the line
+/// for the connections moves. Engine tuning. A lower value lets the pool grow with shorter waits, a
+/// higher one keeps it small with longer ones. Correctness does not depend on it: each call gets a
+/// connection inside the one bound of its checkout or fails there, and the pool never passes its size.
+pub const SHARED_ASYNC_POOL_LINE_TARGET: Duration = Duration::from_millis(5);
+
+/// The pool of a shared async child grows by one when no wake-up was served within
+/// [`SHARED_ASYNC_POOL_LINE_TARGET`] for this long. Engine tuning. The longest such time was 0.58 s
+/// with 5 connections for each of 8 children, 96 open runs, 0.07 ms for a round trip and other work
+/// on the host. With 3.5 ms added to the network it was the whole run of 15 s. A shorter interval
+/// opens more connections near the server, a longer one lets the pool grow later on a slow network.
+/// Correctness does not depend on it, for the reason of the target.
+pub const SHARED_ASYNC_POOL_LINE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Seats of a shared async child per connection of the pool of its database steps, when no
 /// setting names the size. A step holds its connection for its whole body, so this size does not

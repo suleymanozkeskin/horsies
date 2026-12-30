@@ -105,7 +105,7 @@ use crate::process_runtime::spawn_on_process_runtime;
 mod growth;
 mod upkeep;
 
-pub use growth::Growth;
+pub use growth::{Growth, StayingLine};
 use growth::{Place, Places, PlacesClosed};
 pub use upkeep::IdleClose;
 use upkeep::Upkeep;
@@ -666,6 +666,8 @@ pub(crate) struct CoreManager {
     protocol: StatementProtocol,
     home: ConnectionHome,
     idle_transaction_bound: Duration,
+    /// The places of the pool, which count the connections that open now.
+    places: Arc<Places>,
 }
 
 impl Manager for CoreManager {
@@ -673,6 +675,7 @@ impl Manager for CoreManager {
     type Error = ConnectError;
 
     async fn create(&self) -> Result<CoreConnection, ConnectError> {
+        let _opening = self.places.opening();
         let notices = ConnectionNotices::new();
         let (client, driver) = match self.home {
             ConnectionHome::ProcessRuntime => {
@@ -1065,6 +1068,7 @@ impl CorePool {
         home: ConnectionHome,
         deadlines: PoolDeadlines,
     ) -> CorePool {
+        let places = Arc::new(Places::of(plan.sizing));
         let manager = CoreManager {
             plan: Arc::clone(&connect),
             idle_ping: plan.idle_ping,
@@ -1072,6 +1076,7 @@ impl CorePool {
             protocol: plan.protocol,
             home,
             idle_transaction_bound: deadlines.idle_transaction_bound(),
+            places: Arc::clone(&places),
         };
         let config = PoolConfig {
             max_size: usize_of_u32(plan.sizing.size()),
@@ -1094,7 +1099,6 @@ impl CorePool {
                 batch_permits: Arc::new(Semaphore::new(usize_of_u32(plan.sizing.batch_limit()))),
             },
         };
-        let places = Arc::new(Places::of(plan.sizing));
         let upkeep = Upkeep::start(&pool, &places, &plan, home);
         CorePool {
             pool,

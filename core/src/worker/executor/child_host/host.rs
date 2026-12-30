@@ -32,10 +32,11 @@ use super::seats::{
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::client::{AttemptAppFacts, IdClock};
 use crate::core::config::child_sizing::{
-    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_PATIENCE,
+    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_LINE_INTERVAL,
+    SHARED_ASYNC_POOL_LINE_TARGET,
 };
 use crate::core::config::{PostgresConfig, SessionDatabase};
-use crate::db::{Growth, KeptOpen};
+use crate::db::{Growth, KeptOpen, StayingLine};
 pub use crate::host::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
@@ -544,7 +545,10 @@ fn growth_of(kind: TaskChild) -> Growth {
                 .expect("a shared async child has 1 to MAX_SEATS_PER_SHARED_ASYNC_CHILD seats");
             Growth::ByNeed {
                 free_size: shared_async_connections_opened_at_once(seats).into(),
-                patience: SHARED_ASYNC_POOL_PATIENCE,
+                line: StayingLine {
+                    target: SHARED_ASYNC_POOL_LINE_TARGET,
+                    interval: SHARED_ASYNC_POOL_LINE_INTERVAL,
+                },
             }
         }
     }
