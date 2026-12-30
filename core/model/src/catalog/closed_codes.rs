@@ -994,6 +994,7 @@ pub enum DeployCode {
     DatabaseSchemaOlderThanClient,
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -1073,7 +1074,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 79] = [
+    pub const ALL: [Self; 80] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1082,6 +1083,7 @@ impl DeployCode {
         Self::DatabaseSchemaOlderThanClient,
         Self::SchemaMigrationBlockedByOlderWorkers,
         Self::DatabaseSchemaNotOwnChain,
+        Self::DatabaseSchemaHasNoUpgradePath,
         Self::DatabaseSchemaVersionDiffersFromClient,
         Self::DatabaseOfOtherClientFamily,
         Self::DatabaseReadOnly,
@@ -1167,6 +1169,7 @@ impl DeployCode {
                 "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
             }
             Self::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            Self::DatabaseSchemaHasNoUpgradePath => "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
             Self::DatabaseSchemaVersionDiffersFromClient => {
                 "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
             }
@@ -1261,6 +1264,7 @@ impl DeployCode {
                 Some(Self::SchemaMigrationBlockedByOlderWorkers)
             }
             "DATABASE_SCHEMA_NOT_OWN_CHAIN" => Some(Self::DatabaseSchemaNotOwnChain),
+            "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH" => Some(Self::DatabaseSchemaHasNoUpgradePath),
             "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" => {
                 Some(Self::DatabaseSchemaVersionDiffersFromClient)
             }
@@ -3753,7 +3757,7 @@ mod tests {
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 79);
+        assert_eq!(DeployCode::ALL.len(), 80);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);

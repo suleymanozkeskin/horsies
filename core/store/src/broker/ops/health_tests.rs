@@ -348,7 +348,7 @@ async fn the_report_admits_seventy_versions_until_the_last_one_refuses_the_build
             .expect("read the health");
         let check = check_named(&report, HealthCheckName::Schema);
         assert_eq!(check.status, status, "{}", check.detail);
-        let names_the_newest = format!("the lowest versions 1 and the newest version {newest}");
+        let names_the_newest = format!("the lowest versions 2 and the newest version {newest}");
         assert!(check.detail.contains(&names_the_newest), "{}", check.detail);
     }
 }

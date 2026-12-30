@@ -289,6 +289,14 @@ pub enum ProcessConnectError {
     /// (`DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`). Not retryable.
     #[error("schema migration {version} was applied from another text than this build ships")]
     SchemaEdited { version: i64 },
+    /// An older release installed the schema, and no migration of this build
+    /// starts at its version (`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`). Not
+    /// retryable.
+    #[error(
+        "an older release installed the schema perennial of this database (schema version \
+         {stored}), and this release (schema version {own}) cannot upgrade it. Nothing changed"
+    )]
+    SchemaHasNoUpgradePath { stored: i64, own: i64 },
     /// The schema holds versions that are not a prefix of this build's chain,
     /// or no chain table (`DATABASE_SCHEMA_NOT_OWN_CHAIN`). Not retryable.
     #[error(
@@ -343,6 +351,7 @@ impl ProcessConnectError {
             | Self::SchemaOlder { .. }
             | Self::SchemaNewer { .. }
             | Self::SchemaEdited { .. }
+            | Self::SchemaHasNoUpgradePath { .. }
             | Self::SchemaNotOwnChain { .. }
             | Self::InstallationNotRecorded
             | Self::NoInstallationTable => false,
@@ -402,6 +411,9 @@ fn chain_error(refusal: ChainRefusal) -> ProcessConnectError {
             minimum,
         },
         ChainRefusal::Edited { version, .. } => ProcessConnectError::SchemaEdited { version },
+        ChainRefusal::BeforeBaseline { stored, own } => {
+            ProcessConnectError::SchemaHasNoUpgradePath { stored, own }
+        }
         ChainRefusal::NotOwnChain { content } => ProcessConnectError::SchemaNotOwnChain { content },
     }
 }
@@ -665,6 +677,7 @@ async fn run_schema_and_installation_steps(
 /// [`ProcessConnectError::SchemaOlder`],
 /// [`ProcessConnectError::SchemaNewer`],
 /// [`ProcessConnectError::SchemaEdited`],
+/// [`ProcessConnectError::SchemaHasNoUpgradePath`],
 /// [`ProcessConnectError::SchemaNotOwnChain`],
 /// [`ProcessConnectError::InstallLockWaitExpired`],
 /// [`ProcessConnectError::FamilyReadFailed`].

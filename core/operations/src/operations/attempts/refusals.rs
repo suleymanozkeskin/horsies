@@ -60,6 +60,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaOlderThanClient,
     RefusalCode::SchemaMigrationBlockedByOlderWorkers,
     RefusalCode::DatabaseSchemaNotOwnChain,
+    RefusalCode::DatabaseSchemaHasNoUpgradePath,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,
     RefusalCode::DatabaseReadOnly,

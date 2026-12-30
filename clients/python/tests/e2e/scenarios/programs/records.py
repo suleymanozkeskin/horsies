@@ -49,7 +49,7 @@ from tests.e2e.scenarios.programs.common import (
 )
 
 STORED_VALUE_LIMIT_BYTES: Final = 64 * 1024
-"""The registered limit of the scenario. The setting allows 1 KiB to 256 MiB; 64 KiB is far above every record of the
+"""The registered limit of the scenario. The setting allows 1 KiB to 255 MiB; 64 KiB is far above every record of the
 scenario (about 2 KiB) and small enough that a value near the limit is a few tens of KiB."""
 NEAR_LIMIT_MARGIN_BYTES: Final = 1024
 """The catalog entry: the near-limit value is the limit minus 1 KiB."""

@@ -75,7 +75,7 @@ mod tests;
 
 /// The most bytes of ends that one worker keeps for a resend at once
 /// ([`held_bytes_of`] of each end). Two values of the largest stored size
-/// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is kept
+/// (`STORED_VALUE_MAXIMUM`, 255 MiB) fit, so one end of that size is kept
 /// beside any ends below it.
 pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
 
