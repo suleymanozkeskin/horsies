@@ -176,6 +176,8 @@ pub async fn rule_expression(client: &Client, table: &str, rule: &str) -> String
 /// is the definitions of both functions without the rule: the other rules of
 /// the table stay, and a rule that is lifted already stays lifted. A
 /// transaction that runs the statement and rolls back restores the rule.
+/// The text of a row rule holds several commands, so it runs as a script and
+/// not as a prepared statement.
 pub async fn lift_statement(client: &Client, table: &str, rule: &str) -> String {
     match rule_place(client, table, rule).await {
         RulePlace::Constraint => format!("ALTER TABLE perennial.{table} DROP CONSTRAINT {rule}"),

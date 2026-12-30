@@ -527,6 +527,16 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
             first_end = await app.wait(first[0].started.run, max_wait=STEP_BOUND)
             # guarantee: O18p
             assert first_end == perennial.Completed(storefront.Done(effect='checkout', cart_id='c00')), first_end
+            # The relay gives the held delete up at its work deadline and applies the email row next. The kill takes an
+            # email that runs, and an email has no retry. So its end comes first.
+
+            async def c00_email_found() -> bool | None:
+                state = await app.state(first[0].sent.run)
+                return True if isinstance(state, perennial.Found) else None
+
+            await wait_until(c00_email_found, bound=STEP_BOUND, what='c00: the poll relay applied the email send')
+            first_email = await app.wait(first[0].sent.run, max_wait=STEP_BOUND)
+            assert first_email == perennial.Completed(storefront.Done(effect='email', cart_id='c00')), first_email
             # guarantee: O19p
             assert _outbox_count(app_db_url) == 30, 'the applied rows were not deleted: the trigger holds the delete'
             for held in first[1:]:
