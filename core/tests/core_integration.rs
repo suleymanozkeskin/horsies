@@ -31,9 +31,13 @@ mod core_crates;
 /// The test databases of the core, once for the whole program: it keeps one template for each process.
 #[allow(dead_code)]
 #[path = "../src/test_support/database.rs"]
-mod test_database;
+mod database;
+#[allow(dead_code)]
+#[path = "../src/test_support/installed_database.rs"]
+mod installed_database;
 
-// `test_database` installs the schema of its template with the function of this name of its parent module.
+use database as test_database;
+// `installed_database` installs the schema of its template with the function of this name of its parent module.
 use writer_inventory::install_template;
 
 /// A test file that no program compiles would run nowhere, and nothing would be red.
