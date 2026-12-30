@@ -42,7 +42,7 @@ use crate::broker::pools::PoolSettingsError;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    ConnectionEnvironment, CorePool, IdleClose, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
     StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
@@ -140,6 +140,7 @@ fn worker_beat_pool_on(
         checkout_wait: connect.first_checkout_bound(),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
+        idle_close: IdleClose::Never,
         protocol,
     };
     Ok(CorePool::on_checkout_runtime(plan, Arc::new(connect)))

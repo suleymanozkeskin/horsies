@@ -16,6 +16,12 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 ### Changed
+- **A connection pool closes its idle connections.** A connection that waited
+  for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
+  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
+  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
+  part of the database settings of the three clients, and it holds for the
+  pools of a worker and of its child processes.
 - **`perennial-core`: the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any

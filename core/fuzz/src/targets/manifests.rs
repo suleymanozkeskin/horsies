@@ -20,6 +20,7 @@ pub const TARGET: Target = Target {
         b"\"max_overflow\":30",
         b"\"pool_timeout_micros\":30000000",
         b"\"pool_recycle\":{\"kind\":\"AFTER_MICROSECONDS\",\"microseconds\":1800000000}",
+        b"\"pool_idle_close\":{\"kind\":\"AFTER_MICROSECONDS\",\"microseconds\":600000000}",
         b"\"echo\":false",
         b"\"tcp_keepalives\":{\"kind\":\"ON\",\"idle_seconds\":30,\"interval_seconds\":10,\"probes\":3}",
         b"\"tcp_user_timeout\":{\"kind\":\"AFTER\",\"microseconds\":30000000}",

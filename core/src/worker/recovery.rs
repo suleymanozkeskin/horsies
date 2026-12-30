@@ -2256,6 +2256,7 @@ mod dead_worker_releaser_tests {
                 checkout_wait: Duration::from_secs(5),
                 idle_ping: crate::db::IdlePing::Off,
                 max_age: crate::db::ConnectionAge::Unlimited,
+                idle_close: crate::db::IdleClose::Never,
                 protocol: crate::db::StatementProtocol::PreparedPerConnection,
             },
             Arc::new(connect),
