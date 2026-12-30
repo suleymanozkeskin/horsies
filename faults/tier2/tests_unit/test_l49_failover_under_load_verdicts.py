@@ -2599,11 +2599,11 @@ def test_every_l49_payload_is_below_the_registered_value_limit(profile: str) -> 
 
 
 def test_every_l49_worker_can_read_the_core_bounds() -> None:
-    """The app of each L49 worker reads its value limit from ``core/src``."""
+    """The app of each L49 worker reads its value limit from the sources of the core."""
     compose = (REPO_ROOT / 'faults/tier2/compose.yaml').read_text(encoding='utf-8')
     services = dict(re.findall(r'(?ms)^  (worker-l49-[a-z0-9-]+):\n(.*?)(?=^  [a-z]|^[a-z]|\Z)', compose))
     assert len(services) == L49_WORKER_COUNT + 1
-    assert [name for name, text in services.items() if '../../core/src:/workspace/core/src:ro' not in text] == []
+    assert [name for name, text in services.items() if '../../core:/workspace/core:ro' not in text] == []
 
 
 def _release(variant: L49Variant, ends: int, *, held_after_samples: int, wait_s: float) -> tuple[list[str], int]:

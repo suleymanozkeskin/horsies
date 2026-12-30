@@ -23,7 +23,7 @@ FILES_WITH_A_SERVER: Final = (
     REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'Dockerfile.faketime',
 )
 POSTGRES_IMAGE_RE: Final = re.compile(r'ghcr\.io/suleymanozkeskin/perennial/postgres:\S+')
-CORE_SOURCES_MOUNT: Final = '- ../../core/src:/workspace/core/src:ro'
+CORE_SOURCES_MOUNT: Final = '- ../../core:/workspace/core:ro'
 
 
 def _service_block(service: str) -> str:

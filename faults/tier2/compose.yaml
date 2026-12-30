@@ -493,7 +493,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
-      - ../../core/src:/workspace/core/src:ro
+      - ../../core:/workspace/core:ro
     command:
       - sh
       - -c
@@ -517,7 +517,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
-      - ../../core/src:/workspace/core/src:ro
+      - ../../core:/workspace/core:ro
     command:
       - sh
       - -c
@@ -541,7 +541,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
-      - ../../core/src:/workspace/core/src:ro
+      - ../../core:/workspace/core:ro
     command:
       - sh
       - -c
@@ -565,7 +565,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
-      - ../../core/src:/workspace/core/src:ro
+      - ../../core:/workspace/core:ro
     command:
       - sh
       - -c
@@ -591,7 +591,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
-      - ../../core/src:/workspace/core/src:ro
+      - ../../core:/workspace/core:ro
     command:
       - sh
       - -c
@@ -649,7 +649,7 @@ services:
       - fault_shared:/fault-shared
       - ./out:/fault-out
       # Row L49-above-budget reads HELD_ENDS_BYTE_BOUND and the stored value bounds from these sources.
-      - ../../core/src:/workspace/core/src:ro
+      - ../../core:/workspace/core:ro
     depends_on:
       pg-primary:
         condition: service_healthy
