@@ -153,7 +153,7 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
 | `RunLimitFull` | `RUN_LIMIT_FULL` | `AFTER_TARGET_STATE_CHANGE` | The limit key of the run has no free place, and the limit uses WhenFull.REFUSE. Nothing was written. |
 | `RunNotFound` | `RUN_NOT_FOUND` | `NEVER` | No run has this id, and its id window is closed: the run never committed and never will. |
-| `RunDroppedByRetention` | `RUN_DROPPED_BY_RETENTION` | `NEVER` | Retention dropped the id window; if the run existed, its record is gone. |
+| `RunDroppedByRetention` | `RUN_DROPPED_BY_RETENTION` | `NEVER` | Retention removed the run, or a part of its record that this read needs. |
 | `RunDroppedOutsideRetention` | `RUN_DROPPED_OUTSIDE_RETENTION` | `NEVER` | Something other than retention dropped the partition of the run; if the run existed, its record is gone. |
 | `RunNotFoundMayStillCommit` | `RUN_NOT_FOUND_MAY_STILL_COMMIT` | `AFTER_TARGET_STATE_CHANGE` | No run has this id yet, and its id window is still open. |
 | `RunOfAnotherDefinition` | `RUN_OF_ANOTHER_DEFINITION` | `AFTER_CALL_CHANGE` | The ref names a run of another definition, or of the other workflow form. |
