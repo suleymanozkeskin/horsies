@@ -3,12 +3,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::db::{
+use crate::test_support::migrated_pool;
+use crate::test_support::sql;
+use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
 };
-use crate::test_support::migrated_pool;
-use crate::test_support::sql;
 use perennial_core_model::core::config::bounded::BoundedU32;
 use perennial_core_model::core::config::worker_profile::input;
 use perennial_core_model::core::config::worker_profile::{
@@ -442,16 +442,18 @@ async fn a_server_refusal_makes_the_connection_limit_unreadable_with_its_sqlstat
 
     match &read {
         Err(ConnectionLimitUnreadable::Database(BrokerError::Statement(
-            crate::db::StatementFailure::NotSent {
+            perennial_core_db::db::StatementFailure::NotSent {
                 cause:
-                    crate::db::NotSentCause::Checkout(crate::db::CheckoutFailure::ConnectFailed {
-                        cause: connect,
-                        ..
-                    }),
+                    perennial_core_db::db::NotSentCause::Checkout(
+                        perennial_core_db::db::CheckoutFailure::ConnectFailed {
+                            cause: connect,
+                            ..
+                        },
+                    ),
                 ..
             },
         ))) => match &connect.cause {
-            crate::db::ConnectFailure::ServerRefused(error) => {
+            perennial_core_db::db::ConnectFailure::ServerRefused(error) => {
                 assert_eq!(error.code().code(), "3D000", "{error}");
             }
             _ => panic!("expected the server's refusal, got {read:?}"),

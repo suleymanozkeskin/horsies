@@ -46,7 +46,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
     end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
 };
-use crate::db::Transaction;
 use crate::durable::child_cascade::{children_held_by_the_parent_in, ChildCommand, ParentRun};
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::leaf_answer::LeafAnswer;
@@ -55,6 +54,7 @@ use crate::workflow_engine::step_events::{
     events_leaf_of, record_released_children_in, StepEventScope,
 };
 use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
+use perennial_core_db::db::Transaction;
 use perennial_core_model::catalog::{AttemptEndedBy, CancelCause, EndingTaskPolicy};
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 use perennial_core_model::core::value_codec::CodecRoot;

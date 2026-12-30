@@ -29,9 +29,9 @@ use super::tests::{database_step_attempts, flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::db::{CheckoutClass, CorePool, StatementFailure};
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{CheckoutClass, CorePool, StatementFailure};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 

@@ -54,7 +54,6 @@ use crate::broker::outbox::{
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::db::{Transaction, WorkDeadline};
 use crate::history::partitions::call_ranges::RunOfCall;
 use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
@@ -64,6 +63,7 @@ use crate::workflow_engine::signals::{
     SignalOrStartAnswer, SignalOrStartError, SignalOrStartRefusal, SignalOrStartTry, SignalRefusal,
     SignalSendAnswer, SignalSendError, SignalTargetKnowledge,
 };
+use perennial_core_db::db::{Transaction, WorkDeadline};
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
 use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
 use perennial_core_model::core::value_codec::{
@@ -181,7 +181,7 @@ pub(super) async fn apply_signal_command(
 async fn run_script(
     tx: &mut Transaction<'_>,
     apply: &HeldSignalApply<'_>,
-    script: &crate::db::SqlScript,
+    script: &perennial_core_db::db::SqlScript,
 ) -> Result<(), RelayError> {
     apply.log.log_script(script);
     tx.run_script(script, apply.deadline)

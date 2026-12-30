@@ -26,7 +26,7 @@ ProfileName = Literal['fast', 'default-bounds']
 DEFAULT_DB_URL: Final = (
     'postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_default'
 )
-# Mirror core/src/worker/liveness.rs, ride_through.rs, core/src/db/listener.rs, and url.rs.
+# Mirror core/src/worker/liveness.rs, ride_through.rs, core/db/src/db/listener.rs, and url.rs.
 # Guarded against drift by core::worker::liveness::ride_through::tests::
 # tier1_fault_harness_profiles_match_core_bounds.
 LIVENESS_PROBE_INTERVAL_MS: Final = 5_000
@@ -116,7 +116,7 @@ FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
 RUN_LEASE_WATCH_TICK_MS: Final = 100
 RUN_LEASE_END_LOG_BOUND_MS: Final = 100
 # Finalize batcher and worker pool sizing bounds mirroring core/src/worker/finalize_batch.rs,
-# core/src/worker/reconnect_flush.rs, core/model/src/core/config/child_sizing.rs, core/src/db/pool.rs
+# core/src/worker/reconnect_flush.rs, core/model/src/core/config/child_sizing.rs, core/db/src/db/pool.rs
 # and core/src/worker/runner_beats.rs (the runner heartbeat pool on the main URL).
 # Pinned against core/src in faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py.
 FUSED_BATCH_MAX_ROWS: Final = 64
@@ -170,7 +170,7 @@ def finalize_flusher_bound(parent_pool_connections: int) -> int:
     """Flusher bound of a worker whose parent pool has ``parent_pool_connections`` connections. Pure.
 
     Mirrors ``FlusherBound::of_worker_pool`` in ``core/src/worker/finalize_batch.rs``: the batch
-    limit of the worker pool (the pool less ``WORKER_RESERVED_CONNECTIONS``, ``core/src/db/pool.rs``)
+    limit of the worker pool (the pool less ``WORKER_RESERVED_CONNECTIONS``, ``core/db/src/db/pool.rs``)
     less ``PARENT_POOL_CLAIM_CONNECTIONS``.
     """
     bound = parent_pool_connections - WORKER_RESERVED_CONNECTIONS - PARENT_POOL_CLAIM_CONNECTIONS
@@ -295,7 +295,7 @@ class ProfileTiming:
 
     @property
     def effective_connect_timeout_ms(self) -> int:
-        """Single-host session connect timeout in ms (defaults to 10 s in core/src/db/url.rs)."""
+        """Single-host session connect timeout in ms (defaults to 10 s in core/db/src/db/url.rs)."""
         return (
             self.connect_timeout_s * 1_000
             if self.connect_timeout_s is not None

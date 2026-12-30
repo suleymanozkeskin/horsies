@@ -25,7 +25,6 @@ use super::{
 use crate::broker::connected::Connected;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::run_limits::run_workflow_arrival_pass;
-use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::rerun::caller::OwnTransaction;
@@ -54,6 +53,7 @@ use crate::workflow_engine::start_statement::{
 };
 use crate::workflow_engine::stored_run::DurableStepState;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{BuiltInCode, WorkflowEventKind, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{

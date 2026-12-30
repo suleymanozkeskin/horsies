@@ -23,7 +23,7 @@ use crate::broker::core_rows::{
     checkout_reserved, column, execute_in, query_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::db::{
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::{FRONTIER_TARGETS_MAXIMUM, LOCK_NS_SHAPE};

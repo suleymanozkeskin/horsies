@@ -40,9 +40,9 @@ use super::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, read_leaf_on, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 use perennial_core_model::catalog::SeatEndCode;
 
 /// The name of the probe statement in logs and decode errors.
@@ -395,7 +395,7 @@ async fn note_wake_ups_without_code(
 
 /// The column `column` of a row of `statement`.
 fn decoded<'a, T>(
-    row: &'a crate::db::Row,
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<T, BrokerError>

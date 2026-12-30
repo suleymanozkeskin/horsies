@@ -21,8 +21,8 @@ use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::SchedulerSettings;
 use crate::client_calls::config::CheckedWorker;
-use crate::db::{PoolRole, PoolSizingError};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
+use perennial_core_db::db::{PoolRole, PoolSizingError};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::app_databases::AppDatabases;
@@ -574,7 +574,7 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
     assert_eq!(plan.checkout_wait, Duration::from_micros(500));
     assert_eq!(
         plan.max_age,
-        crate::db::ConnectionAge::ReplaceAfter(Duration::from_micros(1_500))
+        perennial_core_db::db::ConnectionAge::ReplaceAfter(Duration::from_micros(1_500))
     );
 }
 

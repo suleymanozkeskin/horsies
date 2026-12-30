@@ -18,12 +18,12 @@ use crate::broker::ops::worker_facts::{WorkerFacts, WorkerFactsRead, WorkerState
 use crate::broker::outbox::{
     outbox_schema_difference, read_outbox_schema, verify_separate_app_database, OutboxError,
 };
-use crate::db::{CorePool, TypedStatement};
 use crate::worker::connection_fit::{
     connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
     ServerAddress, ServerConnectionFit,
 };
 use crate::worker::recovery::DEFAULT_TASK_MAINTENANCE_BATCH;
+use perennial_core_db::db::{CorePool, TypedStatement};
 use perennial_core_model::core::config::worker_profile::checked_worker_profiles;
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH,
@@ -132,7 +132,7 @@ async fn connection_findings(
             cause,
         }]
     };
-    let environment = match crate::db::ConnectionEnvironment::capture() {
+    let environment = match perennial_core_db::db::ConnectionEnvironment::capture() {
         Ok(environment) => environment,
         Err(cause) => return unreadable(cause.to_string()),
     };
@@ -267,13 +267,13 @@ mod tests {
     use crate::broker::registries::{
         RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
-    use crate::db::{
-        parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-        IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
-    };
     use crate::host::{AppCode, AppCodeParts, WorkflowCode};
     use crate::live_check::findings::DecodeSample;
     use crate::worker::connection_fit::WorkerWorkloadKind;
+    use perennial_core_db::db::{
+        parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+        IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
+    };
     use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
     use perennial_core_model::core::child_start::ChildStartHook;
     use perennial_core_model::core::config::bounded::BoundedU32;

@@ -43,12 +43,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::schedules::over_days::OverDays;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection, SqlScript,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::history::enqueue::{
     DeclaredRunLimitBinding, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
 };
@@ -58,6 +52,12 @@ use crate::history::identity::fingerprint::{
 use crate::history::identity::uuid7::{is_client_uuid7, try_mint_schedule_fire_id};
 use crate::history::partitions::call_ranges::RunOfCall;
 use crate::history::reads::{validate_page_size, PageRequestError};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection, SqlScript,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::config::SchedulePattern;
 use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
 use perennial_core_model::core::defaults::{
@@ -2146,7 +2146,7 @@ async fn resolve_target_and_class_in_tx(
 }
 
 fn decode_schedule_record(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     stmt: &TypedStatement,
 ) -> Result<ScheduleRecord, ScheduleError> {
     let schedule_name_id: i32 = column(row, stmt, "schedule_name_id").map_err(BrokerError::from)?;
@@ -2418,8 +2418,8 @@ async fn holder_of_name_in_tx(
 fn required_row(
     statement: &'static str,
     schedule: &str,
-    row: Option<crate::db::Row>,
-) -> Result<crate::db::Row, BrokerError> {
+    row: Option<perennial_core_db::db::Row>,
+) -> Result<perennial_core_db::db::Row, BrokerError> {
     row.ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement,
@@ -2431,7 +2431,7 @@ fn required_row(
 /// The next fire time of a locked state row; none while the schedule is
 /// paused. Pure.
 fn next_fire_of_locked_state(
-    state: &crate::db::Row,
+    state: &perennial_core_db::db::Row,
 ) -> Result<Option<DateTime<Utc>>, ScheduleError> {
     let code: i16 = column(state, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
         .map_err(BrokerError::from)?;
@@ -4907,8 +4907,8 @@ async fn fire_schedule_now_in_tx(
     ))
 }
 
-fn col_unnamed<'a, T: crate::db::FromSql<'a>>(
-    row: &'a crate::db::Row,
+fn col_unnamed<'a, T: perennial_core_db::db::FromSql<'a>>(
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column_name: &'static str,
 ) -> Result<T, BrokerError> {

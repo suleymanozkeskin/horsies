@@ -31,8 +31,8 @@ use super::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{CorePool, IsolationLevel};
 use crate::durable::tests::DurableFixture;
+use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 

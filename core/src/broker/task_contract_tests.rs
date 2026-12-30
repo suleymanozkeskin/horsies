@@ -56,12 +56,6 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-use crate::db::{
-    parse_connection_url, CheckoutClass, CheckoutFailure, ConnectPlan, ConnectPurpose,
-    ConnectionAge, ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, NotSentCause,
-    PoolPlan, PoolRole, PoolSizing, Reserve, StatementFailure, StatementProtocol, TypedStatement,
-    WorkDeadline,
-};
 use crate::history::commands::{CloseOptions, DropOptions};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
@@ -74,6 +68,12 @@ use crate::test_support::TestDatabase;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
+use perennial_core_db::db::{
+    parse_connection_url, CheckoutClass, CheckoutFailure, ConnectPlan, ConnectPurpose,
+    ConnectionAge, ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, NotSentCause,
+    PoolPlan, PoolRole, PoolSizing, Reserve, StatementFailure, StatementProtocol, TypedStatement,
+    WorkDeadline,
+};
 use perennial_core_model::catalog::{
     DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
@@ -2138,7 +2138,7 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
         "test_lock_sched_state_for_pause",
         "SELECT schedule_name_id FROM perennial.perennial_schedule_state \
          WHERE schedule_name_id = $1 FOR UPDATE",
-        &[crate::db::ParameterType::Int4],
+        &[perennial_core_db::db::ParameterType::Int4],
     );
     let pause_stmt = TypedStatement::new(
         "test_pause_sched_state_inline",
@@ -2146,8 +2146,8 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
          SET firing_state = 2, paused_at = perennial.perennial_now(), pause_command_id = $2 \
          WHERE schedule_name_id = $1",
         &[
-            crate::db::ParameterType::Int4,
-            crate::db::ParameterType::Uuid,
+            perennial_core_db::db::ParameterType::Int4,
+            perennial_core_db::db::ParameterType::Uuid,
         ],
     );
     let pause_cmd_id = fx.mint_id_at_db_now().await;
@@ -2256,10 +2256,10 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
              p_ended_how => 19::smallint, p_result => '\\x007b7d'::bytea \
          )",
         &[
-            crate::db::ParameterType::Uuid,
-            crate::db::ParameterType::Int2,
-            crate::db::ParameterType::Int4,
-            crate::db::ParameterType::Int8,
+            perennial_core_db::db::ParameterType::Uuid,
+            perennial_core_db::db::ParameterType::Int2,
+            perennial_core_db::db::ParameterType::Int4,
+            perennial_core_db::db::ParameterType::Int8,
         ],
     );
 

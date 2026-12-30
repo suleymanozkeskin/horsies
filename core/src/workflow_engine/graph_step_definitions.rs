@@ -30,10 +30,10 @@ use std::collections::BTreeSet;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphNodeKind, GraphValidationProblem,
 };
+use perennial_core_db::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 
 /// `perennial_workflow_version_waits.edge_kind` of a `step_definitions` entry.
 const EDGE_KIND_STEP: i16 = 1;

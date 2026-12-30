@@ -8,11 +8,11 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{register_worker, RegistrationRequest};
-use crate::db::PING_SQL;
 use crate::history::commands::CoverageOptions;
 use crate::history::maintenance::coverage::ensure_partition_coverage_at_boot;
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{connect, proxied_url, server_address, TestDatabase};
+use perennial_core_db::db::PING_SQL;
 
 /// What a piece of work sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

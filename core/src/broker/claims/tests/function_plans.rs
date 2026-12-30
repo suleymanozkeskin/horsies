@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use super::batch_plans::{array_text, claimed_batch, rows_refused_by_joins, BATCH};
 use super::*;
-use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::test_support::connect_collecting_notices;
 use crate::test_support::queue_plans::PLANNERS;
+use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 
 /// `auto_explain` sends the plan of each statement, also inside a function, as a notice.

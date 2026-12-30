@@ -22,7 +22,6 @@ use super::workflow_world::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_waits::{ChangeAfter, ChangeWaitOutcome};
-use crate::db_test_support::listening::until_the_wait_listens;
 use crate::operations::reads::context::ReadContext;
 use crate::operations::reads::workflow_wait::state_answer;
 use crate::operations::reads::*;
@@ -33,6 +32,7 @@ use crate::workflow_engine::signals::{
     prepare_signal, send_signal, ReplyNotComingCause, SentSignalRef, SignalDedup, SignalMatchKey,
     SignalSendRequest, SignalSender,
 };
+use perennial_core_db::db_test_support::listening::until_the_wait_listens;
 use perennial_core_model::catalog::{
     InvalidCallCode, RunEndKind, WorkflowRunState, WorkflowRunStateCode,
 };

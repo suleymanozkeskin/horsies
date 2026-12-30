@@ -31,11 +31,6 @@ use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_unnamed_in, read_on, run_ddl_in,
     run_ddl_on, StatementLog,
 };
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
-    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
-    WORST_END_AFTER_DEADLINE,
-};
 use crate::history::commands::{CloseOptions, DropOptions};
 use crate::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name};
@@ -59,6 +54,11 @@ use crate::history::partitions::session_timeouts::{
     reset_session_timeouts_on, set_session_timeouts_on, StatementTimeouts,
 };
 use crate::history::periods::{first_day_of_range, sql_days};
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
+    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
+    WORST_END_AFTER_DEADLINE,
+};
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::LOCK_NS_ID_RANGE;
 
@@ -719,7 +719,7 @@ async fn start_detaching(
 
 /// Tries the id range lock of `range_id` inside `tx`. `true`: held.
 pub(crate) async fn try_id_range_lock_in(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     range_id: i32,
     deadline: WorkDeadline,

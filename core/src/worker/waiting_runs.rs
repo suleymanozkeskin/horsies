@@ -36,10 +36,10 @@ use crate::broker::run_limits::{
     read_next_arrival, run_arrival_pass, run_workflow_arrival_pass, ArrivalPassReport,
 };
 use crate::broker::BrokerError;
-use crate::db::{CorePool, TypedStatement};
 use crate::worker::recovery::{ReaperPassReport, StepOutcome};
 use crate::worker::telemetry::WorkerTelemetry;
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
+use perennial_core_db::db::{CorePool, TypedStatement};
 
 /// The waiting runs that a round looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,11 +365,11 @@ mod tests {
     use crate::broker::enqueue_task::SendMode;
     use crate::broker::outbox::send_in_caller_tx;
     use crate::broker::pools::open_pools_with_held_pump_for_test_url;
-    use crate::db::IsolationLevel;
     use crate::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_db::db::IsolationLevel;
     use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
     static TEST_CHECKOUT: TypedStatement =

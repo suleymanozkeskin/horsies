@@ -17,8 +17,8 @@
 )]
 
 use super::*;
-use crate::db::Row;
 use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
+use perennial_core_db::db::Row;
 use perennial_core_model::catalog::DeployCode;
 
 static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(

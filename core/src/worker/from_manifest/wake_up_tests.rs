@@ -33,7 +33,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
-use crate::db::CorePool;
 use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::process_ended;
@@ -41,6 +40,7 @@ use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::declarations::{

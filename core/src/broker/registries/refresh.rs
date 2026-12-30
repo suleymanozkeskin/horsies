@@ -68,7 +68,7 @@ use super::{
     REGISTRY_REFRESH_INTERVAL,
 };
 use crate::broker::core_rows::{first_row, StatementLog};
-use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::declarations::{CodeSchedules, TaskDeclaration};
 use perennial_core_model::core::value_codec::ValueCodec;
 

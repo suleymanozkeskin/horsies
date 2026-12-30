@@ -35,9 +35,9 @@ use crate::broker::error::BrokerError;
 use crate::broker::incident_suspects::{
     IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
 };
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
 use perennial_core_model::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
 use perennial_core_model::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
 use perennial_core_model::core::lifecycle::{

@@ -31,8 +31,8 @@ use crate::broker::migrations::{
     SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::pools::PoolSettingsError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, RollbackOutcome,
     StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
@@ -601,7 +601,7 @@ mod tests {
         );
     }
 
-    fn statement_failure(cause: crate::db::NotSentCause) -> StatementFailure {
+    fn statement_failure(cause: perennial_core_db::db::NotSentCause) -> StatementFailure {
         StatementFailure::NotSent {
             statement: "read_client_family",
             cause,
@@ -610,7 +610,7 @@ mod tests {
 
     fn pools_not_reopened() -> FamilyCheckFailure {
         FamilyCheckFailure::PoolsNotReopened(PoolSettingsError::Environment(
-            crate::db::EnvironmentError::NotUnicode { name: "PGPASSWORD" },
+            perennial_core_db::db::EnvironmentError::NotUnicode { name: "PGPASSWORD" },
         ))
     }
 
@@ -624,13 +624,15 @@ mod tests {
     #[test]
     fn a_failed_family_read_keeps_the_transience_of_its_statement() {
         let lost = FamilyCheckFailure::Statement(statement_failure(
-            crate::db::NotSentCause::ConnectionClosed,
+            perennial_core_db::db::NotSentCause::ConnectionClosed,
         ));
         assert_eq!(lost.transience(), Transience::Transient);
         let closed = FamilyCheckFailure::Statement(statement_failure(
-            crate::db::NotSentCause::Checkout(crate::db::CheckoutFailure::PoolClosed {
-                role: crate::db::PoolRole::Main,
-            }),
+            perennial_core_db::db::NotSentCause::Checkout(
+                perennial_core_db::db::CheckoutFailure::PoolClosed {
+                    role: perennial_core_db::db::PoolRole::Main,
+                },
+            ),
         ));
         assert_eq!(closed.transience(), Transience::Permanent);
     }
@@ -648,7 +650,7 @@ mod tests {
     #[test]
     fn each_failure_keeps_its_broker_error() {
         let lost = FamilyCheckFailure::Statement(statement_failure(
-            crate::db::NotSentCause::ConnectionClosed,
+            perennial_core_db::db::NotSentCause::ConnectionClosed,
         ));
         let lost = BrokerError::from(lost);
         assert!(matches!(lost, BrokerError::Statement(_)));

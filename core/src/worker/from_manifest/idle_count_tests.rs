@@ -24,10 +24,10 @@ use super::serve_tests::{
 use super::tests::{definitions, ended_run, registered_class, send_when_open, worker_document_on};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::REGISTRY_REFRESH_INTERVAL;
-use crate::db::sent_statements;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_db::db::sent_statements;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::config::recovery::RecoveryConfig;
 use perennial_core_model::core::defaults::PURGE_PASS_INTERVAL_SECS;

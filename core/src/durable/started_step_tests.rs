@@ -19,13 +19,13 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::{execute_unnamed_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CheckoutClass, IsolationLevel, ParameterType};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CheckoutClass, IsolationLevel, ParameterType};
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 
 /// One turn of the parent: it starts the child `dur.child` and waits on it.
@@ -207,10 +207,10 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
 /// names the partitioned table, which routes it to the leaf of `run`, and
 /// sets no partition key.
 async fn erase_the_segment_in(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     lift_the_form_check: &str,
     run: uuid::Uuid,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) {
     execute_unnamed_in(
         tx,

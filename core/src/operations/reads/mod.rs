@@ -90,7 +90,6 @@ pub use crate::broker::workflow_reads::{
     WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepState,
 };
 pub use crate::broker::workflow_waits::ChangeAfter;
-pub use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
 pub use crate::feed::event::TaskRunEndCause;
 pub use crate::history::reads::detail::{
     RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
@@ -99,6 +98,7 @@ pub use crate::history::reads::PageRequestError;
 pub use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
 pub use crate::workflow_engine::hooks::model::HookRun;
 pub use crate::workflow_engine::signals::{ReplyNotComingCause, SentSignalRef};
+pub use perennial_core_db::db::failure_cause::{FailureCause, ServerErrorFacts};
 pub use perennial_core_model::core::id_texts::QuarantineId;
 pub use perennial_core_model::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
 pub use perennial_core_model::core::lifecycle::AttemptQueueState;

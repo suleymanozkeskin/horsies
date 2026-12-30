@@ -7,7 +7,6 @@ use uuid::Uuid;
 use crate::broker::enqueue_task::{ReplayedRunEnd, RerunLineage};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{retention_family_of_task_run_id, TaskReadError};
-use crate::db::StatementFailure;
 use crate::history::enqueue::{
     encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedTaskSend,
     SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendItem, TaskSendTrace,
@@ -18,6 +17,7 @@ use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth
 use crate::history::reads::{
     DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
+use perennial_core_db::db::StatementFailure;
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::{

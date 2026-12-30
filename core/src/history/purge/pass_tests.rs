@@ -27,7 +27,6 @@ use super::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::errors::HistoryError;
@@ -37,6 +36,7 @@ use crate::history::periods::{boundary_uuid, uuid_utc_date, uuid_utc_datetime};
 use crate::test_support::partitions::covered_task_range;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::EndingTaskPolicy;
 
 const DAY: Duration = Duration::from_secs(86_400);

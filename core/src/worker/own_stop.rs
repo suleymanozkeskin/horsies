@@ -30,7 +30,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{column, first_row, StatementLog};
 use crate::broker::BrokerError;
-use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 
 static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
     "write_worker_own_stop",
@@ -114,11 +114,11 @@ mod tests {
     use super::{write_own_stop, OwnStopWrite};
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::db::WorkDeadline;
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::liveness::{write_worker_beat, BeatOutcome};
     use crate::worker::recovery::owner_gone::{declare_stalled_workers_dead, OwnerDeathTracker};
+    use perennial_core_db::db::WorkDeadline;
 
     async fn row_of(fixture: &TaskSendFixture) -> (bool, bool) {
         let client = crate::test_support::connect(fixture.pool.url()).await;

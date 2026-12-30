@@ -31,11 +31,6 @@ use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
-};
 use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
@@ -50,6 +45,11 @@ use crate::workflow_engine::signals::{
     end_request_dedup_digest, poke_notices, signal_payload_digest, PreparedMatchKey,
     PreparedSignal, SignalNameKind, SignalRefusal, SignalSendError, SignalSender,
     SignalTargetKnowledge,
+};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -196,8 +196,8 @@ pub enum EndRequestError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::db::row_decode::RowDecodeError> for EndRequestError {
-    fn from(error: crate::db::row_decode::RowDecodeError) -> Self {
+impl From<perennial_core_db::db::row_decode::RowDecodeError> for EndRequestError {
+    fn from(error: perennial_core_db::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }
@@ -849,7 +849,7 @@ async fn insert_command_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::NotSentCause;
+    use perennial_core_db::db::NotSentCause;
     use perennial_core_model::core::value_codec::ValueCodecError;
 
     fn lost_connection() -> StatementFailure {

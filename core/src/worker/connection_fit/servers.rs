@@ -32,7 +32,7 @@ use super::{
     WorkerConnectionNeed,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::db::{parse_connection_url, ConnectionEnvironment, CorePool, UrlError};
+use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment, CorePool, UrlError};
 
 /// The server that a connection URL reaches: each of its hosts (a host name,
 /// an address, or a Unix socket directory) with its port, each once, in

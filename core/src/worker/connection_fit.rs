@@ -44,7 +44,7 @@ pub use servers::{
 
 use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::BrokerError;
-use crate::db::{CheckoutClass, CorePool, TypedStatement};
+use perennial_core_db::db::{CheckoutClass, CorePool, TypedStatement};
 use perennial_core_model::core::config::child_sizing::relay_places;
 use perennial_core_model::core::config::worker_profile::{
     profile_path, quoted_profile_name, IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,

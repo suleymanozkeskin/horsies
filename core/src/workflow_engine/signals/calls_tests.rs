@@ -23,7 +23,6 @@ use crate::broker::outbox::{
 use crate::broker::published_values::{
     publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest,
 };
-use crate::db::{IsolationLevel, TypedStatement};
 use crate::durable::inline_step::InlineStepConfig;
 use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedRead, RecordedReadRefusal, RecordedReadTarget,
@@ -49,6 +48,7 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
@@ -577,7 +577,7 @@ pub(super) async fn wait_for_lock_waiter(h: &GraphTestHarness) -> bool {
 /// The registration of a published value wait in its own transaction: the
 /// fact read under the entry's `FOR SHARE`, then a waiter row when it waits.
 async fn register_publish_wait(
-    pool: Arc<crate::db::CorePool>,
+    pool: Arc<perennial_core_db::db::CorePool>,
     watched: WatchedFact,
     token: SeenToken,
     waiter: WorkflowRunLocation,

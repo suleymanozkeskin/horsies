@@ -55,7 +55,6 @@ use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::db::CorePool;
 use crate::worker::claim_release::{
     log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
 };
@@ -66,6 +65,7 @@ use crate::worker::end_write_span::{
 use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
 use crate::worker::held_ends::{EndSubject, HeldEnds};
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::codec::JsonText;
 use perennial_core_model::core::config::payload::{

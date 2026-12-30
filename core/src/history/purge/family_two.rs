@@ -35,7 +35,6 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, read_unnamed_on};
-use crate::db::{IsolationLevel, ParameterType, Transaction};
 use crate::history::errors::HistoryError;
 use crate::history::names::WORKFLOW_RUNS_TABLE;
 use crate::history::outcomes::PartitionUnitFailure;
@@ -52,6 +51,7 @@ use crate::history::purge::trees::{
     half_of_batch, pack_batches, BatchLimits, DeleteUnit, TaskMember, TreeMembers, WorkflowMember,
 };
 use crate::history::purge::walk::{DeleteSize, EndedRun, FamilyOutcome, HalfBatch, RangeWalk};
+use perennial_core_db::db::{IsolationLevel, ParameterType, Transaction};
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::core::length::postgres_millis_setting;
 
@@ -312,7 +312,7 @@ async fn eligible_in(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
     roots: &[Uuid],
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<HashSet<Uuid>, HistoryError> {
     if roots.is_empty() {
         return Ok(HashSet::new());
@@ -345,7 +345,7 @@ async fn members_in(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
     roots: &[Uuid],
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<HashMap<Uuid, TreeMembers>, HistoryError> {
     if roots.is_empty() {
         return Ok(HashMap::new());
@@ -441,7 +441,7 @@ async fn delete_batch_in(
     job: RangeJob<'_>,
     batch: &[DeleteUnit],
     limit: RowLimit,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<BatchEnd, HistoryError> {
     set_statement_timeout(tx, job, deadline).await?;
     let units = match lock_units_in(tx, job, batch, deadline).await? {
@@ -475,7 +475,7 @@ async fn lock_units_in<'a>(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
     batch: &'a [DeleteUnit],
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<LockPhase<'a>, HistoryError> {
     let all_ids: Vec<Uuid> = batch
         .iter()
@@ -525,7 +525,7 @@ async fn plan_deletes_in(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
     units: &[&DeleteUnit],
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<DeletePlan, HistoryError> {
     let roots: Vec<Uuid> = units.iter().map(|unit| unit.root_id).collect();
     let eligible = eligible_in(tx, job, &roots, deadline).await?;
@@ -574,7 +574,7 @@ async fn plan_deletes_in(
 pub(super) async fn set_statement_timeout(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<(), HistoryError> {
     let timeout = postgres_millis_setting(job.options.batch_statement_timeout);
     let _rows = query_unnamed_in(
@@ -596,7 +596,7 @@ async fn lock_workflow_rows_in(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
     ids: &[Uuid],
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<HashSet<Uuid>, HistoryError> {
     if ids.is_empty() {
         return Ok(HashSet::new());
@@ -633,7 +633,7 @@ async fn try_workflow_run_locks_in(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
     ids: &[Uuid],
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<HashSet<Uuid>, HistoryError> {
     if ids.is_empty() {
         return Ok(HashSet::new());
@@ -670,7 +670,7 @@ async fn try_workflow_run_locks_in(
 pub(super) async fn range_is_purging_in(
     tx: &mut Transaction<'_>,
     job: RangeJob<'_>,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<bool, HistoryError> {
     let rows = query_unnamed_in(
         tx,

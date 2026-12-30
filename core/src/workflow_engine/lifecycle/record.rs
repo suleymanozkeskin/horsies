@@ -19,7 +19,7 @@ use super::{CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::WorkflowCommand;
 use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 

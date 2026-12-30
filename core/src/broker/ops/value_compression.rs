@@ -14,7 +14,7 @@ use std::fmt;
 
 use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, TypedStatement};
+use perennial_core_db::db::{CorePool, TypedStatement};
 
 /// What the server can do, and the `bytea` columns whose new long values it
 /// does not compress with lz4. A column with no method of its own takes the

@@ -40,11 +40,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::schema_admission::SchemaStop;
-use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
-    StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
-};
 #[cfg(test)]
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
@@ -55,6 +50,11 @@ use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
 use crate::worker::runner_beats::wall_clock::{WallClockSeen, WallClockWatch};
 use crate::worker::thread_dispatch::with_starter_dispatch;
+use perennial_core_db::db::{
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 use perennial_core_model::core::PostgresConfig;
@@ -1264,7 +1264,7 @@ mod tests {
                 .connect_plan()
                 .first_attempt()
                 .get_connect_timeout(),
-            Some(&crate::db::DEFAULT_CONNECT_TIMEOUT),
+            Some(&perennial_core_db::db::DEFAULT_CONNECT_TIMEOUT),
             "unset connect_timeout uses DEFAULT_CONNECT_TIMEOUT"
         );
         assert_eq!(

@@ -35,7 +35,6 @@ use crate::broker::process_listener::RUN_REPLY_CHANNEL;
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::frontier::DurableContext;
 use crate::durable::observed_definitions::{watched_workflow_in, WatchedWorkflow};
 use crate::durable::replay::{
@@ -67,6 +66,9 @@ use crate::workflow_engine::signals::{
     SignalSender,
 };
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
+use perennial_core_db::db::{
+    IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::CodeEnum;
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::value_codec::{
@@ -1180,7 +1182,7 @@ impl DurableContext {
         .map_err(BrokerError::from)?;
         let sender: Option<Uuid> = match first_row(rows) {
             Some(row) => row.try_get("sent_by_workflow_run_id").map_err(|cause| {
-                BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
+                BrokerError::from(perennial_core_db::db::row_decode::RowDecodeError::Column {
                     statement: SIGNAL_SENDER,
                     column: "sent_by_workflow_run_id",
                     cause,
@@ -1252,14 +1254,14 @@ impl DurableContext {
         let row = first_row(rows)
             .ok_or_else(|| ContractBreach::impossible(&reply, "its insert answered no row"))?;
         let inserted: Option<i32> = row.try_get("inserted_step").map_err(|cause| {
-            BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
+            BrokerError::from(perennial_core_db::db::row_decode::RowDecodeError::Column {
                 statement: "durable_reply_insert_reply",
                 column: "inserted_step",
                 cause,
             })
         })?;
         let earlier: Option<DateTime<Utc>> = row.try_get("earlier_at").map_err(|cause| {
-            BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
+            BrokerError::from(perennial_core_db::db::row_decode::RowDecodeError::Column {
                 statement: "durable_reply_insert_reply",
                 column: "earlier_at",
                 cause,

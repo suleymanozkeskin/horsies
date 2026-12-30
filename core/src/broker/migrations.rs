@@ -1,6 +1,6 @@
 //! The 0.9.0 schema install: the embedded migration chain, its bookkeeping
 //! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
-//! record, on the statement layer ([`crate::db`]).
+//! record, on the statement layer ([`perennial_core_db::db`]).
 //!
 //! The chain of this build is one migration: the baseline, version
 //! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
@@ -65,8 +65,8 @@ use tokio_postgres::error::SqlState;
 use crate::broker::client_family::{recorded_family_from, RecordedFamily, RECORD_CLIENT_FAMILY};
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::{BrokerError, InstallLockFailure};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
     IsolationLevel, NotSentCause, ParameterType, PooledConnection, RefusalCause, RollbackOutcome,
     Row, SchemaChangeText, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,

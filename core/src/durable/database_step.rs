@@ -118,18 +118,6 @@ use crate::broker::terminalization::{
     EndTaskRunRetry, ErrorDataOverLimit,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{
-    core_statement_settings, owe_permit_returns, reset_all_but_owed_returns, return_owed_permits,
-    server_statement_settings, SessionSetup,
-};
-use crate::db::{
-    AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
-    CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
-    PooledConnection, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline, WORST_END_AFTER_DEADLINE,
-};
 use crate::durable::codec_failure::end_of_codec_refusal;
 use crate::durable::context_database::NoPendingEnd;
 use crate::durable::frontier::{
@@ -155,6 +143,20 @@ use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::run_events::lookup_error_code_id_in;
 use crate::workflow_engine::stored_run::DurableStepMetadata;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    body_limits_sql, classify_transient_or_deploy, SqlStateClassification,
+};
+use perennial_core_db::db::{
+    core_statement_settings, owe_permit_returns, reset_all_but_owed_returns, return_owed_permits,
+    server_statement_settings, SessionSetup,
+};
+use perennial_core_db::db::{
+    AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
+    CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
+    PooledConnection, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline, WORST_END_AFTER_DEADLINE,
+};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
@@ -645,7 +647,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
-        params: &[&dyn crate::db::SizedValue],
+        params: &[&dyn perennial_core_db::db::SizedValue],
     ) -> Result<(), StatementFailure> {
         Box::pin(self.query_sql(name, sql, param_types, params))
             .await
@@ -659,7 +661,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
-        params: &[&dyn crate::db::SizedValue],
+        params: &[&dyn perennial_core_db::db::SizedValue],
     ) -> Result<u64, StatementFailure> {
         let deadline = self.start_statement(name, sql)?;
         self.tx
@@ -674,7 +676,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
-        params: &[&dyn crate::db::SizedValue],
+        params: &[&dyn perennial_core_db::db::SizedValue],
     ) -> Result<CountedRows, StatementFailure> {
         let deadline = self.start_statement(name, sql)?;
         self.tx
@@ -689,7 +691,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         &mut self,
         name: &'static str,
         sql: &str,
-        parameters: &[(ParameterType, &dyn crate::db::SizedValue)],
+        parameters: &[(ParameterType, &dyn perennial_core_db::db::SizedValue)],
         most: usize,
     ) -> Result<CountedFirstRows, StatementFailure> {
         let deadline = self.start_statement(name, sql)?;
@@ -1324,7 +1326,7 @@ impl RunRead {
 /// What a read of the run row says of the claim of this wake-up.
 enum RunOfClaim {
     /// This wake-up holds the run: the row that the read gave.
-    Held(crate::db::Row),
+    Held(perennial_core_db::db::Row),
     /// Another generation holds the run, or none does.
     Lost,
     /// The run row or its leaf is gone.
@@ -1385,7 +1387,7 @@ async fn lock_of_run_in(
         .value(&namespace)
         .value(&call.req.workflow_run_id)
         .finish();
-    let _locked: Vec<crate::db::Row> = query_in(tx, call.log, &lock, deadline).await?;
+    let _locked: Vec<perennial_core_db::db::Row> = query_in(tx, call.log, &lock, deadline).await?;
     Ok(())
 }
 
@@ -1397,7 +1399,7 @@ async fn lock_of_run_in(
 /// [`DurableBodyError::RunNotActive`], and a column that does not decode.
 fn refuse_stopped_run(
     req: &DatabaseStepRequest,
-    run: &crate::db::Row,
+    run: &perennial_core_db::db::Row,
 ) -> Result<(), DurableBodyError> {
     use crate::durable::HeldRunNotActive;
     let statement = RunRead::OfTheOpen.statement();

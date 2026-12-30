@@ -13,7 +13,7 @@
 
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 
 /// The first isolated route of `$1` (task routes, whose queues are `$2`) or of
 /// `$4` (wake-up routes, whose queues are `$5`) with a due entry that a claim

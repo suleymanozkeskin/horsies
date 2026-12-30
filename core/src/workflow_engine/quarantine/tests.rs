@@ -8,11 +8,11 @@ use super::detail::tests::sample_detail;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::db::{CheckoutClass, IsolationLevel};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::catalog::{
     EndingTaskPolicy, PauseReason, WorkflowEventKind, WorkflowStateChangeCause,
 };

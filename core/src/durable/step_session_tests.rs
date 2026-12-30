@@ -22,7 +22,7 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::handle_for_test_url;
-use crate::db::{
+use perennial_core_db::db::{
     CheckoutClass, CorePool, IsolationLevel, RollbackOutcome, SessionLocks, SessionSetup,
     TypedStatement,
 };

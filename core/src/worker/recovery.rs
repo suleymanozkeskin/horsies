@@ -32,8 +32,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::broker::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::errors::HistoryError;
 use crate::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
@@ -46,6 +44,8 @@ use crate::worker::relay::{
 };
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 use crate::workflow_engine::graph_shape_sweep::{sweep_graph_shapes, GraphShapeSweepPosition};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::defaults::{
     END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
@@ -325,9 +325,9 @@ async fn read_lost_task_runs(
         .checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
-            BrokerError::Statement(crate::db::StatementFailure::NotSent {
+            BrokerError::Statement(perennial_core_db::db::StatementFailure::NotSent {
                 statement: READ_LOST_TASK_RUNS_MARKER.name(),
-                cause: crate::db::NotSentCause::Checkout(cause),
+                cause: perennial_core_db::db::NotSentCause::Checkout(cause),
             })
         })?;
     let class_meta = load_retention_classes_on(&mut conn, log, &class_ids, deadline).await?;
@@ -671,7 +671,7 @@ async fn run_operational_sweeps(
 /// a column does not decode, or the count is negative.
 fn sweep_answer_of(
     statement: &TypedStatement,
-    rows: Vec<crate::db::Row>,
+    rows: Vec<perennial_core_db::db::Row>,
 ) -> Result<(u64, Option<DateTime<Utc>>), RowDecodeError> {
     let row = one_row(rows, statement)?;
     let count: i64 = column(&row, statement, "deleted_count")?;
@@ -2262,31 +2262,31 @@ mod dead_worker_releaser_tests {
     }
 
     fn reserved_reaper_test_pool(url: &str) -> CorePool {
-        let env = crate::db::ConnectionEnvironment::isolated();
-        let settings = crate::db::parse_connection_url(url, &env).expect("url");
-        let connect = crate::db::ConnectPlan::load(
+        let env = perennial_core_db::db::ConnectionEnvironment::isolated();
+        let settings = perennial_core_db::db::parse_connection_url(url, &env).expect("url");
+        let connect = perennial_core_db::db::ConnectPlan::load(
             &settings,
             &env,
             &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
-            crate::db::ConnectPurpose::Writes,
+            perennial_core_db::db::ConnectPurpose::Writes,
         )
         .expect("connect plan");
         CorePool::on_checkout_runtime(
-            crate::db::PoolPlan {
-                role: crate::db::PoolRole::WorkerProfile,
-                sizing: crate::db::PoolSizing::new(
+            perennial_core_db::db::PoolPlan {
+                role: perennial_core_db::db::PoolRole::WorkerProfile,
+                sizing: perennial_core_db::db::PoolSizing::new(
                     3,
-                    crate::db::Reserve::KeepFree(
+                    perennial_core_db::db::Reserve::KeepFree(
                         perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS,
                     ),
                 )
                 .expect("sizing"),
                 // It also bounds the opening of a connection, on a loaded machine too.
                 checkout_wait: Duration::from_secs(5),
-                idle_ping: crate::db::IdlePing::Off,
-                max_age: crate::db::ConnectionAge::Unlimited,
+                idle_ping: perennial_core_db::db::IdlePing::Off,
+                max_age: perennial_core_db::db::ConnectionAge::Unlimited,
                 idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
-                protocol: crate::db::StatementProtocol::PreparedPerConnection,
+                protocol: perennial_core_db::db::StatementProtocol::PreparedPerConnection,
             },
             Arc::new(connect),
         )

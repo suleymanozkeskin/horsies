@@ -42,11 +42,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
-    WorkDeadline,
-};
 use crate::durable::child_cascade::{
     deliver_child_cascades, is_pause_of_the_parent, write_change_by_parent_in, ChangeByParent,
     ParentRun,
@@ -104,6 +99,11 @@ use crate::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, OwedWork, StepsRecorded, WakeUpReleaseOutcome,
 };
 use crate::workflow_engine::value_refusal::ValueRefusal;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
+    WorkDeadline,
+};
 use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode, QuarantineReason,
     WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
@@ -2010,7 +2010,9 @@ fn graph_build_refused_detail(problems: &[GraphValidationProblem]) -> Quarantine
 ///
 /// Errors: a column that does not decode; a kind and a length that do not fit
 /// ([`BrokerError::ReadContract`]).
-fn child_run_deadline(row: &crate::db::Row) -> Result<WorkflowRunDeadline, BrokerError> {
+fn child_run_deadline(
+    row: &perennial_core_db::db::Row,
+) -> Result<WorkflowRunDeadline, BrokerError> {
     let version_id: i32 = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "workflow_version_id")?;
     let kind: i16 = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_deadline_kind")?;
     let micros: Option<i64> = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_deadline_micros")?;
@@ -2693,7 +2695,7 @@ enum RunRowProbe {
     Absent,
 }
 
-fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerError> {
+fn decode_run_row(row: &perennial_core_db::db::Row) -> Result<WorkflowRunLeafRow, BrokerError> {
     let col = |name: &'static str| {
         move |cause: tokio_postgres::Error| {
             BrokerError::RowDecode(RowDecodeError::Column {
@@ -2755,7 +2757,7 @@ fn build_run_stage_probe_sql(leaf: &str) -> String {
 }
 
 async fn load_run_stage_probe_on(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     leaf: &str,
     workflow_run_id: Uuid,
@@ -2822,7 +2824,7 @@ fn build_stage2_build_row_sql(leaf: &str) -> String {
 }
 
 async fn load_stage2_build_row_on(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     leaf: &str,
     workflow_run_id: Uuid,
@@ -2979,7 +2981,7 @@ async fn load_run_row_in(
 }
 
 async fn load_workflow_version_meta_on(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     workflow_version_id: i32,
     deadline: WorkDeadline,
@@ -3009,7 +3011,7 @@ async fn load_workflow_version_meta_on(
 /// transaction). Errors: a failed statement (outer); a value that cannot be
 /// used (inner).
 async fn build_input_on(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     run: &Stage2BuildRow,
@@ -3095,7 +3097,7 @@ fn hook_input_refusal(run: Uuid, refused: EndHookInputTextError) -> ValueRefusal
 }
 
 async fn load_inbox_on(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     workflow_run_id: Uuid,
     deadline: WorkDeadline,
@@ -3126,7 +3128,7 @@ async fn load_inbox_in(
     decode_inbox_rows(&rows)
 }
 
-fn decode_inbox_rows(rows: &[crate::db::Row]) -> Result<Vec<InboxRow>, BrokerError> {
+fn decode_inbox_rows(rows: &[perennial_core_db::db::Row]) -> Result<Vec<InboxRow>, BrokerError> {
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         out.push(InboxRow {
@@ -5012,7 +5014,7 @@ mod upstream_outcome_tests {
 #[cfg(test)]
 mod trace_end_tests {
     use super::*;
-    use crate::db_test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("durable::graph_steps::trace_end_tests", "te_");

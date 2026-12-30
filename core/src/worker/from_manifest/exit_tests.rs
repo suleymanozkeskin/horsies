@@ -36,13 +36,13 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_holding_its_first_run, process_ended,
     shared_child_dying_with_its_runs, shared_child_with_a_stuck_run, stuck_run_log,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     engine_written_error_codes, ChildProcessExitKind, RunEndKind, SeatEndCode,
 };

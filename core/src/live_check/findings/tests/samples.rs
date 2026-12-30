@@ -8,10 +8,6 @@ use std::time::Instant;
 use tracing::Level;
 
 use super::*;
-use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-    IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
-};
 use crate::live_check::findings::host_values::{codec_findings, host_findings};
 use crate::live_check::findings::samples::{
     scan, SampleIds, SampledTable, Scan, ScanBounds, ScanEnd,
@@ -19,6 +15,10 @@ use crate::live_check::findings::samples::{
 use crate::live_check::findings::ShortSample;
 use crate::test_support::task_send_fixture::RETRYING_TASK;
 use crate::test_support::LogCapture;
+use perennial_core_db::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
+};
 
 /// A time that no scan of these tests uses up.
 const AMPLE: Duration = Duration::from_secs(30);

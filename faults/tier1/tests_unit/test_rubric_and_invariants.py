@@ -4294,7 +4294,7 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> N
     )
 
     # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
-    stmt_src = (REPO_ROOT / 'core/src/db/statement.rs').read_text(encoding='utf-8')
+    stmt_src = (REPO_ROOT / 'core/db/src/db/statement.rs').read_text(encoding='utf-8')
     fleet_src = (REPO_ROOT / 'core/src/cluster_gauges/fleet.rs').read_text(encoding='utf-8')
     assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
     assert (
@@ -5159,7 +5159,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     assert (repo_root / 'core/src').is_dir(), f'Expected core/src mount in {repo_root}'
 
-    stmt_rs = (repo_root / 'core/src/db/statement.rs').read_text(encoding='utf-8')
+    stmt_rs = (repo_root / 'core/db/src/db/statement.rs').read_text(encoding='utf-8')
     assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({cfg.CANCEL_GRACE_MS // 1_000});' in stmt_rs
     assert (
         f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({cfg.CANCEL_REQUEST_BOUND_MS // 1_000});'
@@ -5612,7 +5612,7 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     assert (repo_root / 'core/src').is_dir(), f'Expected core/src mount in {repo_root}'
 
-    stmt_rs = (repo_root / 'core/src/db/statement.rs').read_text(encoding='utf-8')
+    stmt_rs = (repo_root / 'core/db/src/db/statement.rs').read_text(encoding='utf-8')
     assert (
         f'pub const CANCEL_GRACE: Duration = Duration::from_secs({cfg.CANCEL_GRACE_MS // 1_000});'
         in stmt_rs
@@ -8759,7 +8759,7 @@ def test_caller_work_bound_pinned_to_core() -> None:
 
 
 def test_finalizing_marker_bound_pinned_to_core() -> None:
-    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/db/deadline.rs."""
+    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/db/src/db/deadline.rs."""
     from faults.tier1.app.config import (
         FINALIZING_MARKER_BOUND_MS,
         FINALIZING_MARKER_END_MS,
@@ -8768,13 +8768,13 @@ def test_finalizing_marker_bound_pinned_to_core() -> None:
     )
 
     deadline_rs = (
-        Path(__file__).resolve().parents[3] / 'core/src/db/deadline.rs'
+        Path(__file__).resolve().parents[3] / 'core/db/src/db/deadline.rs'
     ).read_text(encoding='utf-8')
     marker_match = re.search(
         r'const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
         deadline_rs,
     )
-    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/src/db/deadline.rs'
+    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/db/src/db/deadline.rs'
     assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
     assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
     assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0

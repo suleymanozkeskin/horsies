@@ -32,10 +32,10 @@ use super::worker_pass_tests::{
 use super::{AppOutboxRelayRefusal, AppOutboxRelayRefused, RELAY_LISTEN_SAFETY_PASS_EVERY};
 use crate::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
 use crate::broker::process_listener::ProcessListener;
-use crate::db::ConnectPurpose;
-use crate::db_test_support::gated_server::GatedServer;
-use crate::db_test_support::silent_server::SilentServer;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::ConnectPurpose;
+use perennial_core_db::db_test_support::gated_server::GatedServer;
+use perennial_core_db::db_test_support::silent_server::SilentServer;
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseLocation, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
 };

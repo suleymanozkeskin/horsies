@@ -106,11 +106,6 @@ use crate::broker::terminalization::{
     EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    runs_at_read_committed, CorePool, IsolationLevel, ParameterType, PooledConnection,
-    RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::durable::frontier::{
     held_run_state, look_for_an_accepted_stop_in, stop_accepted_expression, stop_pending_signal,
     HeldRunState, StepAtCall, StopLook,
@@ -133,6 +128,11 @@ use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::run_events::lookup_error_code_id_in;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    runs_at_read_committed, CorePool, IsolationLevel, ParameterType, PooledConnection,
+    RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode,
 };
@@ -4180,7 +4180,7 @@ struct LostWakeUpRecord {
 /// Errors: a column that does not decode; a seat end or an exit outside the
 /// CHECKs of the wake-up records ([`BrokerError::ReadContract`]).
 fn lost_wake_up_record(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     subject: &str,
 ) -> Result<LostWakeUpRecord, BrokerError> {
     const STATEMENT: &str = "durable_inline_recover_read_wake_up";

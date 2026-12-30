@@ -14,7 +14,6 @@ use crate::broker::outbox::{
 };
 use crate::broker::pools::{core_pool_of_one_for_test_url, session_core_pool_for_test_url};
 use crate::client::ClientCore;
-use crate::db::CorePool;
 use crate::feed::event::{FeedEvent, HeldCallDefinition};
 use crate::feed::support::pending_typed_events;
 use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
@@ -37,6 +36,7 @@ use crate::workflow_engine::hooks::run_by_id_tests::{failed_hook_run, hooked_har
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use perennial_core_model::core::declarations::{

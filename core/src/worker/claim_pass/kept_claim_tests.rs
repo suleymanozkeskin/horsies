@@ -46,7 +46,6 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::db::{IsolationLevel, PermitReturns, TransactionCommand};
 use crate::test_support::partitions::covered_workflow_range;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -55,6 +54,7 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::give_back_unbegun_wake_up;
+use perennial_core_db::db::{IsolationLevel, PermitReturns, TransactionCommand};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::config::bounded::PassBatchSize;
 use perennial_core_model::core::declarations::WorkflowForm;

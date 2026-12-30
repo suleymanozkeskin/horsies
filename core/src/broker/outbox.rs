@@ -66,11 +66,6 @@ use crate::broker::repeat::{
     read_prepared_task_send, write_len_prefixed, write_prepared_task_send,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, StatementFailure, Transaction,
-    TypedStatement, WorkDeadline,
-};
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
 use crate::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
@@ -84,6 +79,11 @@ use crate::history::rerun::caller::{
 };
 use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer, SignalSender};
 use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, StatementFailure, Transaction,
+    TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
@@ -3908,7 +3908,7 @@ async fn wait_for_replication_on(
 async fn _unused_execute_helper(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    bound: &crate::db::BoundStatement<'_>,
+    bound: &perennial_core_db::db::BoundStatement<'_>,
     deadline: WorkDeadline,
 ) -> Result<u64, BrokerError> {
     execute_in(tx, log, bound, deadline)

@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use super::tests::{approval, fixture, request, turn, until_hour};
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::durable::waits::WaitFirstAnswer;
 use crate::durable::DurableBodyResult;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("workflow_engine::signals::taken_signal_count_tests", "ts_");

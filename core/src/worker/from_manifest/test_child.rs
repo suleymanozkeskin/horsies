@@ -240,7 +240,8 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     record_pid(&arguments);
     fail_boot_when_flagged(&arguments);
     wait_while_boots_are_held(&arguments);
-    let _sites = crate::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
+    let _sites =
+        perennial_core_db::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {

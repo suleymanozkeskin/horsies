@@ -1087,20 +1087,24 @@ fn end_batch_write_error_retryability_follows_its_cause() {
         transience: Transience::Transient,
         detail: "deadlock".to_owned(),
         sqlstate: Some("40P01".to_owned()),
-        cause: FailureCause::Server(crate::db::failure_cause::ServerErrorFacts::of_code(
-            "40P01",
-            "deadlock".to_owned(),
-        )),
+        cause: FailureCause::Server(
+            perennial_core_db::db::failure_cause::ServerErrorFacts::of_code(
+                "40P01",
+                "deadlock".to_owned(),
+            )
+        ),
     }
     .is_retryable());
     assert!(!EndBatchWriteError::Refused {
         transience: Transience::Permanent,
         detail: "check violation".to_owned(),
         sqlstate: Some("23514".to_owned()),
-        cause: FailureCause::Server(crate::db::failure_cause::ServerErrorFacts::of_code(
-            "23514",
-            "check violation".to_owned(),
-        )),
+        cause: FailureCause::Server(
+            perennial_core_db::db::failure_cause::ServerErrorFacts::of_code(
+                "23514",
+                "check violation".to_owned(),
+            )
+        ),
     }
     .is_retryable());
     assert!(EndBatchWriteError::OutcomeUnknown {
@@ -1134,10 +1138,12 @@ fn refused_with(code: &str, transience: Transience) -> EndBatchWriteError {
         transience,
         detail: "refused".to_owned(),
         sqlstate: Some(code.to_owned()),
-        cause: FailureCause::Server(crate::db::failure_cause::ServerErrorFacts::of_code(
-            code,
-            "refused".to_owned(),
-        )),
+        cause: FailureCause::Server(
+            perennial_core_db::db::failure_cause::ServerErrorFacts::of_code(
+                code,
+                "refused".to_owned(),
+            ),
+        ),
     }
 }
 

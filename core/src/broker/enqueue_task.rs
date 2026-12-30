@@ -51,11 +51,6 @@ use crate::broker::run_limits::{
     arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
     NewRunArrival, NewRunKind,
 };
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
-    RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::history::enqueue::resolve::{
     bind_registrations, bind_routes, forever_classes, period_requests, range_not_open,
     refuse_unopened_classes, resolve_item_timings, stored_limit_of, PeriodRequests,
@@ -72,6 +67,11 @@ use crate::history::partitions::forever::{
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::rerun::caller::RunsToArrive;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
+    RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
@@ -1282,7 +1282,7 @@ fn validate_route_priority_batch(items: &[PreparedTaskSend]) -> Result<(), SendT
 }
 
 fn decode_task_registrations(
-    task_rows: &[crate::db::Row],
+    task_rows: &[perennial_core_db::db::Row],
 ) -> Result<HashMap<String, RegisteredTaskMeta>, SendTaskError> {
     let mut task_map: HashMap<String, RegisteredTaskMeta> = HashMap::with_capacity(task_rows.len());
     for row in task_rows {
@@ -1298,7 +1298,7 @@ fn decode_task_registrations(
 /// Errors: a column that does not decode, and a run limit whose columns break
 /// their CHECKs (see [`RegisteredRunLimit::of_columns`]).
 fn task_registration_of_row(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
 ) -> Result<(String, RegisteredTaskMeta), BrokerError> {
     let statement = &LOAD_TASK_REGISTRATIONS;
     let name: String = column(row, statement, "name")?;
@@ -1327,7 +1327,7 @@ fn task_registration_of_row(
 }
 
 fn decode_override_queues(
-    queue_rows: &[crate::db::Row],
+    queue_rows: &[perennial_core_db::db::Row],
 ) -> Result<HashMap<String, i16>, SendTaskError> {
     let mut queue_by_name: HashMap<String, i16> = HashMap::with_capacity(queue_rows.len());
     for row in queue_rows {
@@ -1386,7 +1386,7 @@ fn resolve_route_keys(
 }
 
 fn decode_route_pairs(
-    route_rows: &[crate::db::Row],
+    route_rows: &[perennial_core_db::db::Row],
     item_route_keys: Vec<(i16, i16, i16)>,
     items: &[PreparedTaskSend],
 ) -> Result<BTreeSet<(i32, i16)>, SendTaskError> {
@@ -3925,7 +3925,7 @@ mod borrowed_insert_tests {
         .await
         .expect("transactional batch send commits");
         assert_eq!(answer.items.len(), 3);
-        let stmt = crate::db::TypedStatement::new(
+        let stmt = perennial_core_db::db::TypedStatement::new(
             "test_read_borrowed_task_run",
             "SELECT input, trace_carrier, key_text FROM perennial.perennial_task_runs WHERE id = $1",
             &[ParameterType::Uuid],
@@ -3933,7 +3933,7 @@ mod borrowed_insert_tests {
         let deadline = fx.core.worker_parent_work_deadline();
         let mut conn = fx
             .core
-            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
             .await
             .expect("checkout");
         for (index, outcome) in answer.items.iter().enumerate() {

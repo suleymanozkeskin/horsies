@@ -23,13 +23,13 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::db::CorePool;
 use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, SendValidationError, TaskSendItem, TaskSendTrace,
 };
 use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A marker that is part of an input value and of no error text.

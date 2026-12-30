@@ -382,9 +382,9 @@ fn a_registry_failure_that_no_deployment_causes_is_a_defect_with_its_own_cause()
 #[test]
 fn a_statement_of_the_registration_goes_through_the_database_failure_rule() {
     let lost = registry(RegistrationError::Statement(
-        crate::db::StatementFailure::NotSent {
+        perennial_core_db::db::StatementFailure::NotSent {
             statement: "registry transaction",
-            cause: crate::db::NotSentCause::ConnectionClosed,
+            cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
         },
     ));
     assert_eq!(
@@ -639,7 +639,7 @@ fn a_panic_of_a_slot_task_is_a_defect_of_the_worker() {
 #[test]
 fn a_session_url_that_keeps_no_session_state_has_its_own_deploy_code() {
     use crate::broker::process_listener::SessionCheckFailure;
-    use crate::db::MaskedUrl;
+    use perennial_core_db::db::MaskedUrl;
     let refused = ProcessConnectError::SessionCheck(SessionCheckFailure::NotCapable {
         session_url: MaskedUrl::for_tests("postgresql://u:***@h/db"),
         waited: Duration::from_secs(5),
@@ -663,8 +663,8 @@ fn kind_of_error(error: impl RefusalOf) -> RefusalKind {
 
 #[test]
 fn an_app_relay_whose_listen_never_got_its_notify_has_its_own_deploy_code() {
-    use crate::db::MaskedUrl;
     use crate::worker::relay::AppOutboxRelayRefusal;
+    use perennial_core_db::db::MaskedUrl;
     let not_delivered = AppOutboxRelayRefusal::ListenNotDelivered {
         listen_url: MaskedUrl::for_tests("postgresql://u:***@h/app"),
         waited: Duration::from_secs(5),
@@ -675,18 +675,20 @@ fn an_app_relay_whose_listen_never_got_its_notify_has_its_own_deploy_code() {
     );
 }
 
-fn subscription_refused(cause: crate::db::SubscribeError) -> impl RefusalOf {
+fn subscription_refused(cause: perennial_core_db::db::SubscribeError) -> impl RefusalOf {
     use crate::broker::process_listener::{ChannelSubscriptionRefused, ListenError};
     ChannelSubscriptionRefused {
-        channel: crate::db::ChannelName::parse("perennial_test").expect("a channel name"),
+        channel: perennial_core_db::db::ChannelName::parse("perennial_test")
+            .expect("a channel name"),
         cause: ListenError::Subscribe(cause),
     }
 }
 
 #[test]
 fn a_listener_that_holds_its_most_subscriptions_has_its_own_deploy_code() {
-    let refused =
-        subscription_refused(crate::db::SubscribeError::SubscriptionLimit { limit: 4_096 });
+    let refused = subscription_refused(perennial_core_db::db::SubscribeError::SubscriptionLimit {
+        limit: 4_096,
+    });
     assert_eq!(
         kind_of_error(refused),
         RefusalKind::Deploy(DeployCode::ListenerSubscriptionLimitReached)
@@ -695,12 +697,12 @@ fn a_listener_that_holds_its_most_subscriptions_has_its_own_deploy_code() {
 
 #[test]
 fn a_listener_that_stopped_or_timed_out_is_a_transient_error() {
-    let stopped = subscription_refused(crate::db::SubscribeError::ListenerStopped);
+    let stopped = subscription_refused(perennial_core_db::db::SubscribeError::ListenerStopped);
     assert_eq!(
         kind_of_error(stopped),
         RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
     );
-    let timed_out = subscription_refused(crate::db::SubscribeError::TimedOut {
+    let timed_out = subscription_refused(perennial_core_db::db::SubscribeError::TimedOut {
         bound: Duration::from_secs(5),
     });
     assert_eq!(

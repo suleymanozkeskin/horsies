@@ -36,7 +36,6 @@ use crate::broker::workflow_reads::{
     WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunLocation, WorkflowStepReadOutcome,
     WorkflowStepsReadOutcome,
 };
-use crate::db::CorePool;
 use crate::durable::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
 };
@@ -65,6 +64,7 @@ use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, SeatEndCode,
 };

@@ -18,7 +18,6 @@ use crate::broker::ops::limit_load::{
     LoadWindow, SpanRun, SpanStanding,
 };
 use crate::broker::run_limits::{set_max_open, SetMaxOpenRequest};
-use crate::db::CorePool;
 use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
@@ -32,6 +31,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::{
     PlaceReuse, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };

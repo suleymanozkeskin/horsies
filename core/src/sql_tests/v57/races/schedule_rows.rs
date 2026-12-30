@@ -35,8 +35,8 @@ use crate::broker::schedules::{
     FireScheduleSlotOutcome, FireSlotOutcome, RemoveDataScheduleOutcome, RemoveDataScheduleRequest,
     ScheduleError, ScheduleOwner, ScheduleTarget,
 };
-use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 

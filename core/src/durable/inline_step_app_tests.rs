@@ -34,7 +34,6 @@ use crate::broker::enqueue_task::SendItemOutcome;
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::broker::repeat::OutcomeUnknownTaskSend;
 use crate::client_calls::attempt::{AttemptAppFacts, AttemptHandle, HeldFence};
-use crate::db::{ConnectionEnvironment, CorePool, KeptOpen};
 use crate::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode,
     InlineStepCall,
@@ -54,6 +53,7 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallName, CallOrigin};
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, KeptOpen};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::PostgresConfig;

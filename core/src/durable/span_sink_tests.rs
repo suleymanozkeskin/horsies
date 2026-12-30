@@ -2,7 +2,6 @@
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{
@@ -24,6 +23,7 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use chrono::{DateTime, Utc};
 use opentelemetry::trace::Status;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::keys::MatchKeyRule;

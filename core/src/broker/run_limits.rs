@@ -27,16 +27,16 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, SqlScript,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::hooks::run_end::{
     read_run_hook_plan_in, start_run_hooks_of_ended_run_in,
 };
 use crate::workflow_engine::hooks::start::insert_route_pairs_in;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, SqlScript,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::declarations::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull};
 use perennial_core_model::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -1306,7 +1306,7 @@ pub async fn run_grow_pass(
 /// The sweep of each raise that has keys to grow, after the wait for the open
 /// arrivals when a sweep starts.
 async fn read_sweeps(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<Vec<GrowthSweep>, BrokerError> {
@@ -1325,7 +1325,7 @@ async fn read_sweeps(
 }
 
 async fn read_pending_growths(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<Vec<PendingGrowth>, BrokerError> {
@@ -1345,7 +1345,7 @@ async fn read_pending_growths(
 /// Waits until each limit key lock that is held now was given up once, at most
 /// [`OPEN_ARRIVAL_WAIT`] for each. Holds no lock at its end.
 async fn wait_for_open_arrivals(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<OpenArrivals, BrokerError> {
@@ -1377,7 +1377,7 @@ async fn wait_for_open_arrivals(
 /// Grows the next `grow_batch` keys of `sweep` in one transaction, and counts
 /// them in `report`.
 async fn grow_one_batch(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     sweep: GrowthSweep,
     grow_batch: usize,
@@ -1736,7 +1736,7 @@ mod held_key_wait_tests;
 #[cfg(test)]
 mod detail_tests {
     use super::decode_max_open_detail;
-    use crate::db::row_decode::RowDecodeError;
+    use perennial_core_db::db::row_decode::RowDecodeError;
 
     /// The answer detail of an applied command holds both maxima; an absent
     /// or short detail is a corrupt record, never the live bound.

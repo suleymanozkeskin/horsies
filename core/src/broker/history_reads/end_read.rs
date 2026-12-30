@@ -55,13 +55,13 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{owner_root_of_facts_on, TaskRunTreeFacts};
-use crate::db::retention_class_cache::CachedClass;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 use crate::history::reads::{
     TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord, TaskRunLifecycleState,
 };
+use perennial_core_db::db::retention_class_cache::CachedClass;
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
 
@@ -470,7 +470,9 @@ async fn probe_class(
 }
 
 /// The tree facts of the run of the end probe row `row`.
-fn tree_facts_of_end_row(row: &crate::db::Row) -> Result<TaskRunTreeFacts, BrokerError> {
+fn tree_facts_of_end_row(
+    row: &perennial_core_db::db::Row,
+) -> Result<TaskRunTreeFacts, BrokerError> {
     Ok(TaskRunTreeFacts {
         workflow_run_id: decode_col(row, END_PROBE_STATEMENT, "workflow_run_id")?,
         rerun_root_task_run_id: decode_col(row, END_PROBE_STATEMENT, "rerun_root_task_run_id")?,

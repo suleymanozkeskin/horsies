@@ -16,7 +16,7 @@ use super::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::column;
-use crate::db::{BoundStatement, ParameterType, TypedStatement};
+use perennial_core_db::db::{BoundStatement, ParameterType, TypedStatement};
 use perennial_core_model::core::lifecycle::AttemptEndOutcome;
 
 /// The name of the function in the message of a broken answer.

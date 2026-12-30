@@ -13,7 +13,6 @@ use crate::broker::outbox::{
     HeldSignalCommand, HeldSignalKind, APP_OUTBOX_TABLE,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{IsolationLevel, ParameterType, TypedStatement};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::rerun::caller::OwnTransaction;
 use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
@@ -26,6 +25,7 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::signals::{
     SignalDedup, SignalMatchKey, SignalSendRequest, SignalTargetKnowledge,
 };
+use perennial_core_db::db::{IsolationLevel, ParameterType, TypedStatement};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::WorkflowForm;

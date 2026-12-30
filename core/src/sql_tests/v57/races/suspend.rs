@@ -30,7 +30,6 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
-use crate::db::IsolationLevel;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::waits::{WaitFirstAnswer, WaitMember};
 use crate::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
@@ -48,6 +47,7 @@ use crate::workflow_engine::signals::{
     SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::lifecycle::AttemptFence;
 

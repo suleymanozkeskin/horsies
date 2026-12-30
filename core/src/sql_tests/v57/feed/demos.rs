@@ -47,7 +47,11 @@ const D4_HOLD: Duration = Duration::from_millis(1_500);
 /// holds its transaction open.
 const D4_NO_WAIT_LIMIT: Duration = Duration::from_secs(1);
 
-async fn read_after(core: &crate::db::CorePool, reader: &FeedReaderName, after: i64) -> Vec<i64> {
+async fn read_after(
+    core: &perennial_core_db::db::CorePool,
+    reader: &FeedReaderName,
+    after: i64,
+) -> Vec<i64> {
     let saves = FeedPositionSaves::of_design();
     let context = FeedReadContext {
         pool: core,
@@ -71,7 +75,7 @@ async fn read_after(core: &crate::db::CorePool, reader: &FeedReaderName, after: 
     }
 }
 
-async fn register(core: &crate::db::CorePool, name: &str) -> FeedReaderName {
+async fn register(core: &perennial_core_db::db::CorePool, name: &str) -> FeedReaderName {
     let reader = FeedReaderName::parse(name).expect("a name");
     let _registered = register_reader(
         core,
@@ -85,7 +89,7 @@ async fn register(core: &crate::db::CorePool, name: &str) -> FeedReaderName {
     reader
 }
 
-async fn sequence(core: &crate::db::CorePool) -> SequencerOutcome {
+async fn sequence(core: &perennial_core_db::db::CorePool) -> SequencerOutcome {
     sequence_once(core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer")

@@ -7,15 +7,15 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, one_row, query_in, read_on, StatementLog};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
-};
 use crate::history::errors::HistoryError;
 #[cfg(test)]
 use crate::history::outcomes::RangeAbsenceReason;
 use crate::history::outcomes::{PartitionRangeRow, RangeState};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
+};
 use perennial_core_model::core::declarations::RetentionFamily;
 
 /// Maximum retry attempts when two concurrent coverage passes race on
@@ -591,7 +591,7 @@ pub(crate) async fn ensure_partition_range_row(
 }
 
 /// Decodes a named column from an unnamed query result row.
-pub(crate) fn unnamed_column<'row, T: crate::db::FromSql<'row>>(
+pub(crate) fn unnamed_column<'row, T: perennial_core_db::db::FromSql<'row>>(
     row: &'row Row,
     statement_name: &'static str,
     column_name: &'static str,

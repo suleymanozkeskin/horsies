@@ -88,7 +88,7 @@ from faults.tier1.tests.conftest import (
     _ensure_postgres_unpaused,
 )
 
-# Product constants mirrored from core/src/db/statement.rs and core/src/monitoring/fleet/
+# Product constants mirrored from core/db/src/db/statement.rs and core/src/monitoring/fleet/
 # (pinned against core/src/ in unit tests).
 CANCEL_REQUEST_BOUND_S: Final = 5.0
 CANCEL_GRACE_S: Final = 5.0

@@ -29,18 +29,18 @@ use crate::broker::schema_admission::SchemaStop;
 use crate::broker::BrokerError;
 use crate::client_calls::refusal_of::connect::schema_stop_failure;
 use crate::client_calls::refusal_of::database::database_failure;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    parse_connection_url, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
-    ConnectFailure, ConnectPlanError, ConnectionEnvironment, EnvironmentError, NotSentCause,
-    PoolRole, PoolSizingError, RefusalCause, StatementFailure, UnknownOutcomeCause, UrlError,
-};
 use crate::history::enqueue::SendPart;
 use crate::history::errors::HistoryError;
 use crate::operations::{
     CallName, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
 };
-use crate::process_runtime::{OsErrorCode, ProcessRuntimeRefusal};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    parse_connection_url, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, ConnectPlanError, ConnectionEnvironment, EnvironmentError, NotSentCause,
+    PoolRole, PoolSizingError, RefusalCause, StatementFailure, UnknownOutcomeCause, UrlError,
+};
+use perennial_core_db::process_runtime::{OsErrorCode, ProcessRuntimeRefusal};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::PostgresConfigError;
@@ -74,7 +74,7 @@ fn write_site() -> CallSite {
 }
 
 async fn server_error(code: &str) -> DbError {
-    crate::db_test_support::errors::raised_server_error(code, "test refusal").await
+    perennial_core_db::db_test_support::errors::raised_server_error(code, "test refusal").await
 }
 
 async fn refused(code: &str) -> StatementFailure {
@@ -445,7 +445,7 @@ fn a_statement_that_never_reached_the_server_never_answers_outcome_unknown() {
     }
 }
 
-fn masked_url() -> crate::db::MaskedUrl {
+fn masked_url() -> perennial_core_db::db::MaskedUrl {
     parse_connection_url(
         "postgresql://user@host.example/db",
         &ConnectionEnvironment::isolated(),

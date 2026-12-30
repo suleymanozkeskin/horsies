@@ -12,7 +12,6 @@ use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefused
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::repeat::Repeat;
@@ -28,6 +27,7 @@ use crate::workflow_engine::signals::{
     SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalValidationError,
 };
+use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use perennial_core_model::catalog::{
     DeployCode, EndingTaskPolicy, InvalidCallCode, RetryCondition, RunEndKind, TransientCode,
 };

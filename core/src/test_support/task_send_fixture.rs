@@ -13,10 +13,10 @@ use crate::broker::registries::{
     register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::db::CorePool;
 use crate::history::commands::CoverageOptions;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{PreparedDatabase, WORKERS_START_NOW_SQL};
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
     RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,

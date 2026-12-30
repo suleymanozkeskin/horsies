@@ -27,7 +27,6 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::db::{Transaction, WorkDeadline};
 use crate::durable::observed_definitions::{
     require_observed_in, watched_task_in, watched_workflow_in, ObservedDefinition, WatchedTask,
     WatchedWorkflow,
@@ -53,6 +52,7 @@ use crate::workflow_engine::change_waiters::{
     WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::expected_run::{DefinitionFit, ExpectedWorkflowRun, RefDefinition};
+use perennial_core_db::db::{Transaction, WorkDeadline};
 
 /// The version that waits and the step of its wait.
 #[derive(Clone, Copy)]

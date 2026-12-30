@@ -28,9 +28,9 @@ use crate::broker::outbox::{
     decode_command_answer, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
     OutboxError,
 };
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::feed::held_call_refused::notice_of;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::events::held_call_codes::code_text;
 use perennial_core_model::events::HeldCallRefusalNotice;
 
@@ -183,7 +183,9 @@ pub async fn read_refused_calls(
     Ok(counter.finish(window))
 }
 
-fn decode_refusal(row: &crate::db::Row) -> Result<HeldCallRefusalNotice, RefusedCallsError> {
+fn decode_refusal(
+    row: &perennial_core_db::db::Row,
+) -> Result<HeldCallRefusalNotice, RefusedCallsError> {
     let statement = &READ_REFUSED_CALLS;
     let shape = |cause: RowDecodeError| RefusedCallsError::Broker(BrokerError::from(cause));
     let kind_code: i16 = column(row, statement, "kind").map_err(shape)?;

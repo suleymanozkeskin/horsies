@@ -21,11 +21,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::incident_suspects::IncidentSuspectsPayload;
-use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
-};
 use crate::feed::decode::FactsReadError;
 use crate::feed::event::SuspectGroup;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
+};
 
 /// Why the suspect list of an incident cannot be read. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -19,7 +19,7 @@
 //!
 //! The scan does not follow a transaction of several statements. Such a
 //! transaction of the core owes its returns up to its commit command
-//! (`begin_owing_permit_returns` in `core/src/db/transaction.rs`). The other
+//! (`begin_owing_permit_returns` in `core/db/src/db/transaction.rs`). The other
 //! guards keep that true:
 //!
 //! - the list of the functions that need this begin is the computed set. The

@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, TypedStatement};
+use perennial_core_db::db::{CorePool, TypedStatement};
 
 pub(crate) static DATABASE_TIME: TypedStatement = TypedStatement::new(
     "database_time_read",

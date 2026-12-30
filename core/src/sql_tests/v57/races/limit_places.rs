@@ -34,9 +34,9 @@ use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
 use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::db::IsolationLevel;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendDeadline};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::task::DeadlineScope;
 

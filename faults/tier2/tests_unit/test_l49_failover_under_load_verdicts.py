@@ -251,7 +251,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
         f'pub const SHARED_ASYNC_POOL_CONNECTIONS_CAP: u32 = {cfg.SHARED_ASYNC_POOL_CONNECTIONS_CAP};'
     ) in sizing_rs
 
-    pool_rs = (REPO_ROOT / 'core/src/db/pool.rs').read_text(encoding='utf-8')
+    pool_rs = (REPO_ROOT / 'core/db/src/db/pool.rs').read_text(encoding='utf-8')
     assert (
         f'pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = '
         f'match NonZeroU32::new({cfg.WORKER_RESERVED_CONNECTIONS}) {{'

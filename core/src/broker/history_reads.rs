@@ -43,13 +43,6 @@ use crate::broker::value_tree_root::{
     owner_of_task_run, root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql,
     TaskRunTreeFacts, TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
 };
-use crate::db::retention_class_cache::CachedClass;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SizedValue, SqlScript,
-    Transaction, TypedStatement, WorkDeadline,
-};
 use crate::feed::decode::end_cause_of;
 use crate::feed::event::TaskRunEndCause;
 use crate::history::identity::keys::task_key_digest;
@@ -66,6 +59,13 @@ use crate::history::reads::{
 use crate::workflow_engine::hooks::end_cause::cancel_cause_of_stopper;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
+use perennial_core_db::db::retention_class_cache::CachedClass;
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SizedValue, SqlScript,
+    Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{
     AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
@@ -712,7 +712,7 @@ fn decode_col<'a, T: tokio_postgres::types::FromSql<'a>>(
 /// ([`crate::workflow_engine::hooks::input_text`]). A rerun stores it as its
 /// own input. An erased value of the subject is an erased input.
 async fn hook_input_in(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     stored: StoredHookInput<'_>,
     codec: Option<&dyn ValueCodec>,
@@ -3907,7 +3907,7 @@ mod tests {
         stored_error_data.push(perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN);
         stored_error_data.extend_from_slice(&vec![b'e'; 16 * 1024]);
 
-        let stmt = crate::db::TypedStatement::new(
+        let stmt = perennial_core_db::db::TypedStatement::new(
             "test_task_end_row_borrow",
             "SELECT $1::uuid AS task_run_id, \
                     1::smallint AS retention_class_id, \
@@ -3939,7 +3939,7 @@ mod tests {
         let deadline = fx.core.worker_parent_work_deadline();
         let mut conn = fx
             .core
-            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
             .await
             .expect("checkout");
         let rows = conn
@@ -3978,11 +3978,14 @@ mod tests {
         let deadline = fx.core.worker_parent_work_deadline();
         let mut conn = fx
             .core
-            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
             .await
             .expect("checkout");
         let mut tx = conn
-            .begin(crate::db::IsolationLevel::ReadCommitted, deadline)
+            .begin(
+                perennial_core_db::db::IsolationLevel::ReadCommitted,
+                deadline,
+            )
             .await
             .expect("begin tx");
 

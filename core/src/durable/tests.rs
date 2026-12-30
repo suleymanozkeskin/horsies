@@ -26,7 +26,6 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::CodedArgument;
 use crate::history::commands::CoverageOptions;
@@ -43,6 +42,7 @@ use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     BuiltInCode, InvalidCallCode, QuarantineReason, SeatEndCode, WorkflowRunState,
 };

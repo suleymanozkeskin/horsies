@@ -33,11 +33,11 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::db::step_gate::SessionIndex;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::sweep_expired_keys;
+use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::core::task::SendOnce;
 
 const SESSIONS: &[&str] = &["send", "sweep"];

@@ -38,7 +38,6 @@ use super::support::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowAbsenceReason};
-use crate::db::IsolationLevel;
 use crate::durable::recorded_calls::{
     RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat,
 };
@@ -51,6 +50,7 @@ use crate::workflow_engine::change_waiters::{
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{send_signal, SignalDedup, SignalSendError};
 use crate::workflow_engine::stored_run::StoredObservedFact;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The task of [`begun_attempt_with_a_retry_left`].

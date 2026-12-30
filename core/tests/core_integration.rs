@@ -31,17 +31,10 @@ mod core_crates;
 
 /// The test databases of the core, once for the whole program: it keeps one template for each process.
 #[allow(dead_code)]
-#[path = "../src/db_test_support/databases.rs"]
-mod databases;
-/// The path that the library gives to this file.
-mod db_test_support {
-    pub(crate) use super::databases;
-}
-#[allow(dead_code)]
 #[path = "../src/test_support/installed_database.rs"]
 mod installed_database;
 
-use databases as test_database;
+use perennial_core_db::db_test_support::databases as test_database;
 // `installed_database` installs the schema of its template with the function of this name of its parent module.
 use writer_inventory::install_template;
 

@@ -27,10 +27,10 @@ use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{execute_in, execute_unnamed_in};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Transaction};
 use crate::workflow_engine::args_merge::{encode_plain_null_bytes, encode_step_error_envelope};
 use crate::workflow_engine::graph_runtime::{GraphSignalWaitNodeSpec, GraphSleepNodeSpec};
 use crate::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_db::db::{ParameterType, Transaction};
 use perennial_core_model::catalog::BuiltInCode;
 
 /// The statement that records one outcome for a group of ended waits.

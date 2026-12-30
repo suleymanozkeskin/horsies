@@ -134,7 +134,7 @@ async fn a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child()
 
 /// Sends one task of `max_attempts` attempts and waits until it ended.
 async fn sent_and_ended(
-    pool: &crate::db::CorePool,
+    pool: &perennial_core_db::db::CorePool,
     class: i16,
     max_attempts: i16,
 ) -> crate::history::reads::detail::TaskRunEndRecord {

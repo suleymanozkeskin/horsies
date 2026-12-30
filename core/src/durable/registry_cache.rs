@@ -25,8 +25,10 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::values::{RetentionDays, RetentionWire};
+use perennial_core_db::db::{
+    CorePool, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
 
 static LOOKUP_PERIOD_CLASS: TypedStatement = TypedStatement::new(

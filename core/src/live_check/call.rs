@@ -40,7 +40,6 @@ use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::db::{ConnectionEnvironment, LoopWork};
 use crate::host::AppCode;
 pub use crate::live_check::findings::ShortSample;
 use crate::live_check::findings::{
@@ -55,6 +54,7 @@ use crate::operations::{
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
+use perennial_core_db::db::{ConnectionEnvironment, LoopWork};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, AppDatabases, SeparateAppDatabase,

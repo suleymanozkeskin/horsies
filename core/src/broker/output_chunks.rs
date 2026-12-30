@@ -34,8 +34,8 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
@@ -771,7 +771,7 @@ fn parse_kind(code: i16, statement: &'static str) -> Result<OutputChunkKind, Bro
 }
 
 fn decode_col<'a, T>(
-    row: &'a crate::db::Row,
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<T, BrokerError>

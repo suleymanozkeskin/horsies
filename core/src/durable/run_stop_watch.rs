@@ -29,8 +29,8 @@ use std::time::Duration;
 use crate::broker::core_rows::{checkout_batch, column, first_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::host::running_body::wake_up_host::WakeUpWorkBell;
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::defaults::DEFAULT_BEAT_INTERVAL_MICROS;
 
 /// The longest time between two looks. A stop request to a queued attempt

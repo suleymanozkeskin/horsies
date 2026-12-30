@@ -25,11 +25,11 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
-use crate::db::{
+use crate::durable::database_step::{DatabaseStepTx, StepStopCause};
+use perennial_core_db::db::{
     starts_with_words, AbortedBy, CommandCount, FirstRows, NotSentCause, ParameterType,
     StatementFailure,
 };
-use crate::durable::database_step::{DatabaseStepTx, StepStopCause};
 use perennial_core_model::own_frame::EntryFuture;
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -169,7 +169,7 @@ pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
 }
 
 /// Borrowed wrapper around a [`StepParam`] that implements [`ToSql`] and
-/// [`crate::db::SizedValue`] directly without boxing or cloning the payload.
+/// [`perennial_core_db::db::SizedValue`] directly without boxing or cloning the payload.
 #[derive(Debug, Clone, Copy)]
 struct BorrowedStepParam<'a>(&'a StepParam);
 
@@ -236,7 +236,7 @@ impl ToSql for BorrowedStepParam<'_> {
     tokio_postgres::types::to_sql_checked!();
 }
 
-impl crate::db::SizedValue for BorrowedStepParam<'_> {
+impl perennial_core_db::db::SizedValue for BorrowedStepParam<'_> {
     fn encoded_bytes(&self) -> usize {
         match self.0 {
             StepParam::Null => 0,
@@ -293,18 +293,22 @@ impl<'a> BorrowedParamStorage<'a> {
 enum BoundParamRefs<'a> {
     Inline {
         len: usize,
-        refs: [(ParameterType, &'a dyn crate::db::SizedValue); INLINE_STEP_PARAMS],
+        refs: [(ParameterType, &'a dyn perennial_core_db::db::SizedValue); INLINE_STEP_PARAMS],
     },
-    Heap(Vec<(ParameterType, &'a dyn crate::db::SizedValue)>),
+    Heap(Vec<(ParameterType, &'a dyn perennial_core_db::db::SizedValue)>),
 }
 
 impl<'a> BoundParamRefs<'a> {
     fn of(values: &'a [BorrowedStepParam<'a>]) -> Self {
         if values.len() <= INLINE_STEP_PARAMS {
-            let mut refs: [(ParameterType, &'a dyn crate::db::SizedValue); INLINE_STEP_PARAMS] =
+            let mut refs: [(ParameterType, &'a dyn perennial_core_db::db::SizedValue);
+                INLINE_STEP_PARAMS] =
                 [(ParameterType::Text, &NULL_BORROWED_PARAM); INLINE_STEP_PARAMS];
             for (slot, value) in refs.iter_mut().zip(values) {
-                *slot = (value.parameter_type(), value as &dyn crate::db::SizedValue);
+                *slot = (
+                    value.parameter_type(),
+                    value as &dyn perennial_core_db::db::SizedValue,
+                );
             }
             Self::Inline {
                 len: values.len(),
@@ -314,13 +318,18 @@ impl<'a> BoundParamRefs<'a> {
             Self::Heap(
                 values
                     .iter()
-                    .map(|value| (value.parameter_type(), value as &dyn crate::db::SizedValue))
+                    .map(|value| {
+                        (
+                            value.parameter_type(),
+                            value as &dyn perennial_core_db::db::SizedValue,
+                        )
+                    })
                     .collect(),
             )
         }
     }
 
-    fn as_slice(&self) -> &[(ParameterType, &'a dyn crate::db::SizedValue)] {
+    fn as_slice(&self) -> &[(ParameterType, &'a dyn perennial_core_db::db::SizedValue)] {
         match self {
             Self::Inline { len, refs } => &refs[..*len],
             Self::Heap(refs) => refs.as_slice(),

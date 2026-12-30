@@ -27,7 +27,6 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::db::CorePool;
 use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::{
     boot_connection_fit_on, boot_connection_log, log_boot_connection_fit, BootConnectionLog,
@@ -36,6 +35,7 @@ use crate::worker::connection_fit::{
 use crate::worker::memory_fit::{
     boot_memory_log, log_boot_memory_fit, read_boot_memory_fit, BootMemoryLog,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::config::worker_profile::{quoted_profile_name, SelectedProfile};
 use perennial_core_model::core::config::PostgresConfig;

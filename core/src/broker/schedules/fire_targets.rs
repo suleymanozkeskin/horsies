@@ -47,8 +47,6 @@ use super::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::column;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::{ParameterType, TypedStatement};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::history::periods::aligned_range_for_date;
 use crate::workflow_engine::start::{
@@ -58,6 +56,8 @@ use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartLineage, StartMode, StartWorkflowError,
     StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::declarations::{RetentionFamily, RunLimitScope};
 use perennial_core_model::core::task::TaskRunOrigin;
@@ -999,7 +999,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
 async fn run_script(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    script: &'static crate::db::SqlScript,
+    script: &'static perennial_core_db::db::SqlScript,
     deadline: WorkDeadline,
 ) -> Result<(), ScheduleError> {
     log.log_script(script);

@@ -19,7 +19,6 @@ use super::host::{run_child_host, ChildApp, ChildHostExit, ChildHostFacts, Child
 use super::host_core::HostCoreWatch;
 use super::link::read_frame;
 use crate::client_calls::config::OtlpEndpointText;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::host::AppCode;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
@@ -27,6 +26,7 @@ use crate::worker::executor::protocol::{
     ChildProgram, FrameReader, InitFrame, IsolatedChild, NoticeForwarding, ParentFrame,
     PoolMaxSize, PoolMinSize, ProcessId, StartHookLimit, StoredValueLimitBytes,
 };
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::process_exit::ProcessExit;

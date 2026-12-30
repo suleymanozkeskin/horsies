@@ -87,14 +87,14 @@ use crate::broker::outbox::{
 };
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
-};
 use crate::feed::held_call_refused::{notice_of, verb_of};
 use crate::history::errors::HistoryError;
 use crate::history::partitions::call_ranges::{make_ranges_of_runs, RangesOfRuns};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
 use perennial_core_model::core::length::postgres_millis_setting;
@@ -1444,7 +1444,7 @@ fn existing_command_of(state: i16) -> Result<ExistingCommand, BrokerError> {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+    use perennial_core_db::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
     use perennial_core_model::events::{
         HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallVerbNotice,
     };
@@ -1468,7 +1468,9 @@ mod pure_tests {
 
     /// A refusal of the server with SQLSTATE `code`.
     async fn server_refused(code: &str) -> RelayError {
-        let error = crate::db_test_support::errors::raised_server_error(code, "test refusal").await;
+        let error =
+            perennial_core_db::db_test_support::errors::raised_server_error(code, "test refusal")
+                .await;
         RelayError::Broker(BrokerError::Statement(StatementFailure::StatementRefused {
             statement: "relay_test_statement",
             cause: RefusalCause::Server(Box::new(error)),

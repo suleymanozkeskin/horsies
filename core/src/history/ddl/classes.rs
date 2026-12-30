@@ -1,8 +1,8 @@
 //! Retention-class partition naming and class-level DDL builders.
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::db::{PartitionDdl, SqlIdentifier};
 use crate::history::names::FactTableSpec;
+use perennial_core_db::db::{PartitionDdl, SqlIdentifier};
 use perennial_core_model::core::periods::FOREVER_CLASS_KEY;
 
 /// Resolves an optional caller retention class key, defaulting to `forever`.
@@ -125,8 +125,8 @@ fn attached_as_class(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::MAX_IDENTIFIER_BYTES;
     use crate::history::names::ALL_FACT_TABLES;
+    use perennial_core_db::db::MAX_IDENTIFIER_BYTES;
 
     #[test]
     fn class_keys_and_resolution_are_pinned() {

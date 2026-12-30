@@ -17,15 +17,15 @@ use crate::broker::registries::{
 use crate::broker::worker_state::{
     write_worker_state_snapshot, HandlerChildSnapshotState, TelemetryState, WorkerStateSnapshot,
 };
-use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
-};
 use crate::test_support::TestDatabase;
 use crate::worker::liveness::{write_worker_beat, BeatOutcome};
 use crate::worker::recovery::{
     run_reaper_pass, sweep_operational_tables, ReaperPassContext, ReaperPassMemory,
     ReaperPassOptions, ReaperRelayInputs, DEFAULT_OPERATIONAL_SWEEP_BATCH,
+};
+use perennial_core_db::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
 };
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,

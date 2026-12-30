@@ -65,7 +65,6 @@ use crate::broker::registries::{
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
-use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::reads::detail::DecodedValue;
@@ -79,6 +78,7 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState,
 };

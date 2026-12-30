@@ -25,14 +25,14 @@
 )]
 
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
-use crate::db::claim_of_call::is_claim_of_call_lost;
-use crate::db::{
+use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
+use perennial_core_db::db::claim_of_call::is_claim_of_call_lost;
+use perennial_core_db::db::{
     classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure, NotSentCause,
     PoolingCheckFailure, SqlStateClassification, StatementFailure, UnknownOutcomeCause,
     IN_FAILED_SQL_TRANSACTION,
 };
-use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
-use crate::process_runtime::ProcessRuntimeRefusal;
+use perennial_core_db::process_runtime::ProcessRuntimeRefusal;
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::sql_state::SqlStateCode;
 use perennial_core_model::refusal::WhyUnknown;

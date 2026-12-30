@@ -44,12 +44,14 @@ use super::{
     SCHEDULE_CURSOR_VERSION,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::{CorePool, IsolationLevel, ParameterType, Row, SqlIdentifier, TypedStatement};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::periods::boundary_uuid_from_millis;
 use crate::history::reads::{validate_page_size, PageRequestError};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, Row, SqlIdentifier, TypedStatement,
+};
 use perennial_core_model::catalog::{
     RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode,
 };
@@ -1110,7 +1112,7 @@ async fn refused_fires_in(
 }
 
 /// One column of a row of a typed statement.
-fn get<'row, T: crate::db::FromSql<'row>>(
+fn get<'row, T: perennial_core_db::db::FromSql<'row>>(
     row: &'row Row,
     statement: &TypedStatement,
     name: &'static str,

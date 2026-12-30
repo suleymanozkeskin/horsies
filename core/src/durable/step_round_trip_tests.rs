@@ -20,7 +20,7 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{handle_for_test_url, transaction_mode_core_pool_for_test_url};
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
 
 /// The most round trips of a step whose body sends one statement, on a connection that prepared
 /// the statements of the engine. The settings for the body and those for the end of the step go

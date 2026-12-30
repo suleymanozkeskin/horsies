@@ -15,8 +15,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
 use crate::broker::enqueue_task::{ensure_route_priorities_in_tx, RerunLineage, SendItemOutcome};
 use crate::broker::outbox::{DeferredCallRecord, DeferredRunEntry, TaskRerunCommandPayload};
-use crate::db::{CorePool, Transaction, WorkDeadline};
 use crate::history::enqueue::PrepareSendConfig;
+use perennial_core_db::db::{CorePool, Transaction, WorkDeadline};
 
 use super::operations::{read_rerun_source_in, read_rerun_source_on_pool};
 use super::steps::{
@@ -140,7 +140,6 @@ pub(crate) mod own_transaction_calls {
     use crate::broker::enqueue_task::SendMode;
     use crate::broker::outbox::task_caller::{outbox_rerun, rerun_in_caller};
     use crate::broker::outbox::{AppOutbox, CallerSendOutcome, OutboxError};
-    use crate::db::{CorePool, Transaction, WorkDeadline};
     use crate::history::enqueue::PrepareSendConfig;
     use crate::history::rerun::caller::OwnTransaction;
     use crate::history::rerun::rerun_in::{
@@ -148,6 +147,7 @@ pub(crate) mod own_transaction_calls {
         OutboxRerunOutcome,
     };
     use crate::history::rerun::steps::{PrepareTaskRerunOutcome, TaskRerunError, TaskRerunRequest};
+    use perennial_core_db::db::{CorePool, Transaction, WorkDeadline};
     use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
     /// The task rerun error of a failed call.

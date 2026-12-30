@@ -36,7 +36,6 @@ use crate::broker::partition_maintenance::{
 };
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::run_limits::run_arrival_pass;
-use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::commands::{CloseOptions, CoverageOptions, DropOptions};
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::enqueue::{
@@ -56,6 +55,7 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 use perennial_core_model::core::lifecycle::AttemptQueueState;
@@ -998,9 +998,9 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
         "test_hold_limit_lock",
         "SELECT pg_advisory_xact_lock($1, perennial.perennial_run_limit_lock_key($2, $3))",
         &[
-            crate::db::ParameterType::Int4,
-            crate::db::ParameterType::Int4,
-            crate::db::ParameterType::Uuid,
+            perennial_core_db::db::ParameterType::Int4,
+            perennial_core_db::db::ParameterType::Int4,
+            perennial_core_db::db::ParameterType::Uuid,
         ],
     );
     let wait_limit_id = fx.ids.run_limits["wait_whole"];

@@ -24,10 +24,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{column, count_column, one_row, read_on, StatementLog};
-use crate::db::{
+use crate::feed::position::{FeedPosition, NegativePosition};
+use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use crate::feed::position::{FeedPosition, NegativePosition};
 
 /// The most pending groups that a health read counts.
 pub(crate) const PENDING_COUNT_CAP: i64 = 100_000;
@@ -114,7 +114,7 @@ pub(crate) enum FeedHealthError {
     #[error("the feed lag read failed: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
+    Unreadable(#[from] perennial_core_db::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -147,7 +147,13 @@ static READ_READERS: TypedStatement = TypedStatement::new(
 async fn connection_for(
     pool: &CorePool,
     statement: &TypedStatement,
-) -> Result<(crate::db::PooledConnection, crate::db::WorkDeadline), FeedHealthError> {
+) -> Result<
+    (
+        perennial_core_db::db::PooledConnection,
+        perennial_core_db::db::WorkDeadline,
+    ),
+    FeedHealthError,
+> {
     let deadline = pool.caller_work_deadline();
     let connection = pool
         .checkout_before(CheckoutClass::Batch, deadline)

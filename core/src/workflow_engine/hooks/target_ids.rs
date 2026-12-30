@@ -36,11 +36,11 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2};
-use crate::db::{
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookTargetId};
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RollbackOutcome, Row,
     TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookTargetId};
 use perennial_core_model::core::declarations::{
     HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind,
 };
@@ -666,7 +666,7 @@ async fn insert_targets_on(
 
 /// The lock, the inserts and the count of [`insert_targets_on`].
 async fn insert_and_count_in(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     keys: &[HookTargetKey],
     deadline: WorkDeadline,
@@ -695,7 +695,7 @@ async fn insert_and_count_in(
 
 /// Ends the insert transaction with nothing written. A connection that cannot
 /// roll back is discarded by the pool, which ends the transaction too.
-async fn roll_back_targets(tx: crate::db::Transaction<'_>, deadline: WorkDeadline) {
+async fn roll_back_targets(tx: perennial_core_db::db::Transaction<'_>, deadline: WorkDeadline) {
     match tx.rollback(deadline).await {
         RollbackOutcome::RolledBack | RollbackOutcome::ConnectionDiscarded(_) => {}
     }

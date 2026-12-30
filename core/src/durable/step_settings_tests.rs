@@ -20,7 +20,7 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::pools::handle_for_test_url;
-use crate::db::{IsolationLevel, TypedStatement};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 
 /// The settings as one text; the search path stands last.
 const READ_SETTINGS: &str = "concat_ws(' ', current_setting('jit'), \

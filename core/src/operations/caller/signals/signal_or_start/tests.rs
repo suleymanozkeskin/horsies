@@ -14,7 +14,6 @@ use crate::broker::outbox::{
     PayloadBound, APP_OUTBOX_TABLE,
 };
 use crate::broker::owed_notices::COMMIT_WATCH_SPAN;
-use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::rerun::caller::OwnTransaction;
 use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
@@ -24,6 +23,7 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey};
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::RELAY_NOTICE_CHANNEL;
@@ -241,7 +241,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
         StatementLog::Off,
         "held_sos_tests_read",
         "SELECT payload, kind, state FROM perennial.perennial_caller_commands WHERE command_id = $1",
-        &[crate::db::ParameterType::Uuid],
+        &[perennial_core_db::db::ParameterType::Uuid],
         &[&command_id],
         deadline,
     )

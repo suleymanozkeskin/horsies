@@ -1,4 +1,4 @@
-//! Running core statements (`crate::db`) and reading their rows: the
+//! Running core statements (`perennial_core_db::db`) and reading their rows: the
 //! statement log, checkout and run helpers, the row helpers and the readers
 //! of the broker's row types. Each reader takes the columns by name, with
 //! the Rust type of the field.
@@ -7,14 +7,14 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::broker::error::BrokerError;
-use crate::db::read_ahead::AheadRead;
-use crate::db::{
+use perennial_core_db::db::read_ahead::AheadRead;
+use perennial_core_db::db::{
     BoundStatement, CheckoutClass, CommitOfRun, CorePool, DiscardReason, Followed, FromSql,
     NotSentCause, ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue,
     SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
-use crate::db::row_decode::RowDecodeError;
+use perennial_core_db::db::row_decode::RowDecodeError;
 
 /// Whether the broker logs each core statement it runs
 /// (`PostgresConfig::echo`).

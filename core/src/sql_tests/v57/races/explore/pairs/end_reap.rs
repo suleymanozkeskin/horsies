@@ -37,12 +37,12 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     TerminalizationError,
 };
-use crate::db::step_gate::SessionIndex;
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::{
     reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
 };
+use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::core::lifecycle::AttemptFence;
 
 const SESSIONS: &[&str] = &["worker", "reaper"];
