@@ -53,7 +53,11 @@ impl ValueCodec for KeyServiceAway {
 }
 
 /// Sends one run of `item` by an app that sends with `config`.
-async fn sent(fx: &TaskSendFixture, item: &TaskSendItem, config: &PrepareSendConfig<'_>) -> Uuid {
+pub(super) async fn sent(
+    fx: &TaskSendFixture,
+    item: &TaskSendItem,
+    config: &PrepareSendConfig<'_>,
+) -> Uuid {
     let prepared = prepare_task_send(item, config).expect("a valid send");
     let answer = send_task(
         &fx.core,
@@ -85,6 +89,15 @@ pub(super) async fn sent_run(fx: &TaskSendFixture, task: &str) -> Uuid {
 pub(super) async fn pass_of(
     fx: &TaskSendFixture,
     codec: Option<&dyn ValueCodec>,
+) -> ClaimPassOutcome {
+    pass_with_room(fx, codec, BeginRoom::unbounded()).await
+}
+
+/// As [`pass_of`], by a worker whose seats give `begin_room`.
+pub(super) async fn pass_with_room(
+    fx: &TaskSendFixture,
+    codec: Option<&dyn ValueCodec>,
+    begin_room: BeginRoom,
 ) -> ClaimPassOutcome {
     let routes = ["default", "secondary"]
         .into_iter()
@@ -118,7 +131,7 @@ pub(super) async fn pass_of(
         ClaimPassScope {
             registered_bodies: &bodies,
             codec,
-            begin_room: BeginRoom::unbounded(),
+            begin_room,
             held_claims: &HeldClaims::default(),
         },
         NoticeDrain::LeaveInOutbox,
