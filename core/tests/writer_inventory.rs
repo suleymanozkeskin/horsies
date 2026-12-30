@@ -27,24 +27,6 @@ use std::str::FromStr;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use crate::core_crates::core_crates;
-use crate::test_database;
-
-/// Installs the embedded 0.9.0 compact baseline into the test template, in
-/// the schema `perennial`, as the installer does: the schema is the search path
-/// of this test connection while the baseline files run.
-pub(crate) async fn install_template(url: &str) {
-    let client = test_database::connect(url).await;
-    client
-        .batch_execute("CREATE SCHEMA perennial; SET search_path = perennial, pg_temp")
-        .await
-        .unwrap_or_else(|err| panic!("create the schema perennial: {err}"));
-    for (name, sql) in perennial_core::BASELINE_SQL_FILE_TEXTS {
-        client
-            .batch_execute(sql)
-            .await
-            .unwrap_or_else(|err| panic!("install baseline file {name}: {err}"));
-    }
-}
 
 /// Remove `-- ...` SQL single-line comments while preserving newlines.
 fn strip_sql_line_comments(sql: &str) -> String {
