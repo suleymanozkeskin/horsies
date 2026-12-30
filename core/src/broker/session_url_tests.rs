@@ -13,15 +13,15 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::broker::connect::{connect_process, ConnectingProcess, ProcessConnectError};
+use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::process_listener::SESSION_CAPABILITY_TIMEOUT;
 use crate::broker::PoolProfile;
 use crate::broker::SessionCheckFailure;
-use crate::client::ConnectInputs;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::PostgresConfig;
 use crate::db::LoopWork;
 use crate::test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
-use crate::ClientFamily;
 
 /// The loops of a worker parent, as the worker builder passes them.
 const WORKER_LOOPS: LoopWork = LoopWork::WorkerParent {

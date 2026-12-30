@@ -20,13 +20,14 @@ use super::support::{checkout_statement, pid_in};
 use super::task_support::entry_state;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{apply_send_items_on_tx, SendMode};
-use crate::broker::registries::{
+use crate::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::core::history::enqueue::{
+use crate::db::IsolationLevel;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
 };
-use crate::db::IsolationLevel;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -35,7 +36,6 @@ use crate::workflow_engine::port_tests::run_end_support::step_of;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 
 /// The run limit of the race: one place for each value of [`KEY_FIELD`], and a
 /// full key waits.

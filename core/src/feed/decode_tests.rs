@@ -20,7 +20,7 @@ use super::held_call_refused::{
     DEFINITION_NOT_REGISTERED, DEFINITION_TASK, DEFINITION_VERSIONED_WORKFLOW,
     DEFINITION_WORKFLOW_NAME, NO_ITEM,
 };
-use super::packed::{FeedEventKind, PackedEvent};
+use super::packed::PackedEvent;
 use super::position::FeedPosition;
 use super::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
@@ -37,11 +37,12 @@ use crate::catalog::{
     SeatEndCode, WakeUpEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::events::feed_codes::FeedEventKind;
+use crate::events::feed_codes::HookNotStartedCause;
 use crate::events::{
     HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice,
     RunRefNotice,
 };
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 fn at() -> DateTime<Utc> {
     Utc.timestamp_micros(1_796_000_000_123_456)
@@ -441,7 +442,7 @@ fn a_refused_fire_has_no_detail_text_in_the_feed_or_in_the_fire_history() {
         skipped_before: _,
     } = in_feed;
     let in_history = crate::broker::schedules::ScheduleFireEntryKind::Refused {
-        cause: crate::broker::schedules::ScheduleRefusalCause::RunLimitFull,
+        cause: crate::events::feed_codes::ScheduleRefusalCause::RunLimitFull,
         refused_at: at(),
         skipped_before: 0,
     };
@@ -957,7 +958,7 @@ fn layout_facts() -> DecodeFacts {
     let mut facts = facts();
     facts.signal_names.insert(
         52,
-        crate::broker::registries::RESERVED_END_REQUEST_SIGNAL.to_owned(),
+        crate::core::declarations::RESERVED_END_REQUEST_SIGNAL.to_owned(),
     );
     facts
 }

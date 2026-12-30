@@ -12,7 +12,7 @@ use super::logs::{
     FieldForm, IdField, LogFormat, LogLevel, LogRecord, LogSubscriber, CORRELATION_FIELDS,
     JSON_KEYS,
 };
-use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+use crate::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
 /// A writer that keeps its bytes where the test can read them.
 #[derive(Clone, Default)]

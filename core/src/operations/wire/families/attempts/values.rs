@@ -26,11 +26,11 @@ use crate::operations::attempts::{
     ReadPublishedFromAttempt, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
     PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
 };
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::RawBytes;
-use crate::operations::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{CallField, TaskRunId};
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::RawBytes;
+use crate::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::{wire_request, wire_union};
 
 /// The largest retention class id: the stored column is a signed 16-bit

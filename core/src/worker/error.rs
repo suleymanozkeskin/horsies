@@ -1,9 +1,10 @@
 use crate::broker::registries::RegistrationError;
+use crate::broker::worker_state::WorkerStateError;
 use crate::broker::{
     is_retryable_statement_failure, BrokerError, ListenError, SessionCheckFailure,
 };
-use crate::worker::liveness::{BeatError, LivenessTimingError};
-use crate::worker::worker_state::WorkerStateError;
+use crate::core::worker_liveness::LivenessTimingError;
+use crate::worker::liveness::BeatError;
 
 /// Message emitted when a child process's `child_process_start` hook fails.
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str =
@@ -18,7 +19,7 @@ pub enum WorkerError {
 
     /// Task-history coverage or partition contract error.
     #[error("task-history error: {0}")]
-    History(#[from] crate::core::history::errors::HistoryError),
+    History(#[from] crate::history::errors::HistoryError),
 
     /// Registry registration conflict or failure during worker boot.
     #[error("worker registration failed: {0}")]

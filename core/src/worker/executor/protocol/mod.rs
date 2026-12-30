@@ -300,7 +300,7 @@
 //! channel; everything else is pure.
 
 mod attempt_frames;
-mod bounds;
+
 mod child_frames;
 mod event_batch;
 mod exit_codes;
@@ -313,37 +313,64 @@ mod preload_frames;
 mod reader;
 mod run_workflow;
 mod timing;
-mod values;
 
 #[cfg(test)]
 mod tests;
 
+pub use crate::core::boot_failure::ShortageErrno;
+pub use crate::core::bounded_values::MAX_BODY_BYTES;
+pub use crate::core::bounded_values::{BoundedCount, BoundedText, TextOverBound};
+pub use crate::core::child_start::MemoryLimit;
+pub use crate::core::child_start::{
+    AsyncSeats, ThreadSeats, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
+};
+pub use crate::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+pub use crate::core::frame_bounds::{
+    CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros, PoolMaxSize,
+    PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes, TaskTimeoutMicros,
+    MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS, MAX_CHILD_POOL_CONNECTIONS,
+    MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
+    MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_PRELOAD_REASON_CHARS,
+    MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MICROS,
+};
+pub use crate::core::frame_values::{
+    BootDetail, BootErrorName, FailureDetail, HandlerName, HeldValue, PreloadReason, ProcessId,
+    RefusalReason, ReportedError, ReportedResult, ReportedValue, TaskInputText,
+};
+pub use crate::core::reported_work::STUCK_REPORT_DELAY;
+pub use crate::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, LoopHoldsTasks, NameCountMismatch, RssMb,
+    RssReading, StuckWork, StuckWorkInvalid,
+};
+pub use crate::core::reported_work::{
+    MAX_BLOCKED_WHERE_CHARS, MAX_LEFTOVER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES,
+};
+pub use crate::core::task::retry::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
+pub use crate::host::running_body::end_path::EndWork;
+pub use crate::host::running_body::end_path::END_WORK_BOUND;
+pub use crate::host::running_body::end_path::END_WORK_PER_BYTE;
+pub use crate::host::running_body::host_seat::HostSeatReport;
+pub use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
+pub use crate::host::running_body::wake_up_report::WakeUpCancelCause;
+pub use crate::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+};
+pub use crate::operations::wire::frame_bounds::MAX_META_BYTES;
+pub use crate::operations::wire::frame_bounds::{
+    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
+};
 pub use attempt_frames::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     CallMetaRefused, CallNotFramed, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
-    ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER, ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
 };
-pub use bounds::{
-    AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
-    PoolMaxSize, PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes,
-    TaskTimeoutMicros, ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS,
-    MAX_BOOT_ERROR_NAME_CHARS, MAX_CANCEL_GRACE_MICROS, MAX_CHILD_POOL_CONNECTIONS,
-    MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
-    MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_NAME_CHARS,
-    MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS,
-    MAX_RUN_LEASE_MICROS, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
-    MIN_CANCEL_GRACE_MICROS,
-};
-pub use child_frames::END_WORK_BOUND;
 pub use child_frames::{
     decode_child_frame, encode_child_frame, BodyEnd, BodyReturnedFrame, BootFailedFrame,
-    CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildFrameRefusal, EndProgressFrame,
-    EndWork, HandlerCounts, HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame,
-    HostSeatFrame, HostSeatReport, IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame,
-    LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
-    NoLeftWork, ReadyFrame, ReportedBootCause, ResultFrame, RunCancelledFrame, RunEnd, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, ShortageErrno, WakeUpCodeMissingFrame,
-    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+    CancelledBody, CancelledLoop, ChildFrame, ChildFrameRefusal, EndProgressFrame, HandlerCounts,
+    HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame, HostSeatFrame,
+    IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
+    ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
+    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -355,7 +382,7 @@ pub use exit_codes::{
 };
 pub use header::{
     parse_header, BodySlices, EncodedFrame, FrameBody, FrameEncodeError, FrameOverBound,
-    FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
+    FrameSizes, HEADER_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
 pub use notice_frames::{
@@ -369,7 +396,7 @@ pub use parent_frames::{
     ChildProgram, DatabaseUrl, EventsFrame, InitFrame, IsolatedChild, IsolatedWork, ParentFrame,
     ParentFrameRefusal, PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild,
     SharedRunFrame, SharedThreadChild, SharedWork, StartHookLimit, StoredOptionsRefusal,
-    WakeUpCancelCause, WakeUpFrame,
+    WakeUpFrame,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,
@@ -379,17 +406,7 @@ pub use reader::{
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
 pub use run_workflow::RunWorkflow;
-pub use timing::{
-    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT,
-    STOOD_STILL_AFTER, STUCK_REPORT_DELAY,
-};
-pub use values::MemoryLimit;
-pub use values::{
-    BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
-    FailureDetail, HandlerName, HeldValue, LeftoverName, LoopHoldsTasks, NameCountMismatch,
-    PreloadReason, ProcessId, RefusalReason, ReportedError, ReportedResult, ReportedValue, RssMb,
-    RssReading, StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
-};
+pub use timing::{END_PROGRESS_INTERVAL, LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER};
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.

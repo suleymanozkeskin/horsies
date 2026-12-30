@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{column, one_row, query_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::chain::{
     classify_chain, ChainRefusal, ChainState, ShippedChain, StoredMigration,
@@ -31,7 +31,8 @@ use crate::broker::migrations::{
     SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::pools::PoolSettingsError;
-pub use crate::core::client_family::ClientFamily;
+use crate::core::client_family::ClientFamily;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, RollbackOutcome,
     StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,

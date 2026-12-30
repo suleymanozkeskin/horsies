@@ -33,8 +33,8 @@ use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
 use crate::broker::claims::{BeginAttemptOutcome, ReleaseDue};
 use crate::broker::terminalization::EndTaskRunItemOutcome;
+use crate::core::task::retry::StoredOptionsCache;
 use crate::telemetry::labels::ClaimReleaseReason;
-use crate::telemetry::worker::release_reason_of;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{due_after_a_failure, AttemptConfirmation, ReadAttempt};
 use crate::worker::end_write_span::HeldEndWrite;
@@ -46,7 +46,7 @@ use crate::worker::executor::slots::{
     PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{EndSubject, HeldEnds};
-use crate::worker::retry::StoredOptionsCache;
+use crate::worker::telemetry::release_reason_of;
 use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 
 /// What the dispatch of a task confirmation reads of the serve loop.
@@ -422,7 +422,7 @@ async fn release_unreached(
 mod tests {
     use super::super::claimed_ahead::tests::attempt;
     use super::*;
-    use crate::broker::registries::ExecutionMode;
+    use crate::core::task::execution::ExecutionMode;
     use crate::test_support::LogCapture;
 
     /// The begin of a confirmation finds a partition missing: the claim goes back after

@@ -18,7 +18,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::broker::client_family::{admit_family_on, ClientFamily};
+use crate::broker::client_family::admit_family_on;
 use crate::broker::connect::{family_error, ProcessConnectError};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::installation::{reset_installation_on, InstallationQueryFailure};
@@ -27,6 +27,7 @@ use crate::broker::migrations::shipped_chain;
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::catalog::DeployCode;
 use crate::client::ConnectInputs;
+use crate::core::client_family::ClientFamily;
 use crate::db::LoopWork;
 use crate::own_frame::EntryFuture;
 

@@ -16,6 +16,8 @@ use super::support::{
     plain_codec, raised_defect, started_attempt, DoublingCodec, LostReplies, StartedAttempt,
     XorCodec,
 };
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::cut_output_for_test;
 use crate::broker::output_chunks::{
@@ -24,7 +26,8 @@ use crate::broker::output_chunks::{
 };
 use crate::broker::pools::open_pools_for_test_url;
 use crate::catalog::{InvalidCallCode, TransientCode};
-use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
+use crate::client_calls::attempt::AttemptHandle;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::value_codec::NoValueCodec;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
@@ -102,8 +105,8 @@ async fn a_chunk_of_exactly_65536_bytes_that_are_not_json_passes() {
 
 #[test]
 fn a_chunk_of_65537_bytes_is_refused_with_its_expected_code_before_any_call() {
+    use crate::client_calls::refusal_of::RefusalOf;
     use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::RefusalOf;
     let refused = OutputChunk::new(vec![0x80; 65_537]).expect_err("one byte too many");
     let site = CallSite {
         call: CallName::WriteOutput,
@@ -432,7 +435,7 @@ async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goe
     };
     let workflow_run_id = uuid::Uuid::from_u128(7);
     let mut origin = crate::operations::QueuedAttempt::of_own_root(attempt.fence);
-    origin.step = crate::telemetry::logged_step::LoggedStep::Step {
+    origin.step = crate::core::logged_step::LoggedStep::Step {
         workflow_run_id,
         step_seq: 4,
     };

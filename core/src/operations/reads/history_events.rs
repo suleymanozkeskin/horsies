@@ -33,12 +33,13 @@ use crate::catalog::{
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
+use crate::events::feed_codes::FeedEventKind;
 use crate::feed::decode::{failed_end_cause_of_code, workflow_end_cause_of_stored};
 use crate::feed::event::{
     EndRequestReason, RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause,
     WorkflowRunEvent,
 };
-use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::feed::packed::PackedEvent;
 use crate::workflow_engine::hooks::end_cause::ending_event_cause;
 use crate::workflow_engine::signals::decode_end_request_payload;
 
@@ -460,7 +461,7 @@ fn signal_event(
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = detail.run.workflow_run_id;
-    if row.name == crate::broker::registries::RESERVED_END_REQUEST_SIGNAL {
+    if row.name == crate::core::declarations::RESERVED_END_REQUEST_SIGNAL {
         return end_request_event(detail, row, codec);
     }
     let delivery = match row.accept_answer {

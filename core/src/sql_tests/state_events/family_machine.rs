@@ -30,10 +30,11 @@ use super::standing::{Command, RunningSteps, Standing};
 use super::walk::Machine;
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::WorkflowRunState;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
-    DurableRunOptions, DurableStepState,
+    DurableRunOptions,
 };
+use crate::workflow_engine::stored_run::DurableStepState;
 
 /// Test tuning: a parent and its child settle in far fewer steps.
 const SETTLE_STEPS: usize = 40;

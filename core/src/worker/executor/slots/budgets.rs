@@ -8,10 +8,10 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
 
-use super::dispatch::ExecutionMode;
-use super::route::ClaimPlan;
+use crate::broker::claim_plan::ClaimPlan;
 #[cfg(test)]
-use super::route::ClaimRoute;
+use crate::broker::claim_plan::ClaimRoute;
+use crate::core::task::execution::ExecutionMode;
 
 #[cfg(test)]
 /// A route referenced a budget class that has no configured capacity.

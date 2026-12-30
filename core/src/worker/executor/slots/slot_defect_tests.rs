@@ -14,9 +14,10 @@ use super::scripted::{
 };
 use super::*;
 use crate::catalog::SeatEndCode;
+use crate::core::reported_work::RssReading;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, FailureDetail, RssReading, RunEnd, RunRef, SeatEnd,
-    SharedResultFrame,
+    ChildFrame, FailureDetail, RunEnd, RunRef, SeatEnd, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::Spawner;
 
@@ -24,7 +25,7 @@ use crate::worker::executor::supervisor::Spawner;
 /// the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
         ..task(number, ExecutionMode::SharedAsync)
     }
 }

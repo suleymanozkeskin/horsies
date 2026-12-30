@@ -37,11 +37,11 @@ use crate::catalog::WorkflowRunState;
 use crate::core::defaults::{
     CHANGE_WAITER_BATCH, RUN_CHANGED_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
 };
-use crate::core::history::enqueue::{
+use crate::core::task::DeadlineScope;
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::task::DeadlineScope;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::{
     run_change_waiter_pass, MemberFactRead, SeenToken, TaskRunFact, TaskRunLocation, WatchedFact,
     WorkflowRunFact,
@@ -190,7 +190,7 @@ async fn a_deadline_pass_that_waits_for_an_end_wait_registration_writes_the_noti
         run_deadline_pass(
             &h.pool,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::try_from(DEADLINE_PASS_BATCH)
+            crate::core::config::bounded::PassBatchSize::try_from(DEADLINE_PASS_BATCH)
                 .expect("positive batch"),
         ),
         LockWait::Row,

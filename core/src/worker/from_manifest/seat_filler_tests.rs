@@ -27,9 +27,9 @@ use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorke
 use super::tests::{ended_run, registered_class, send_item_when_open, END_WAIT};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::RunEndKind;
-use crate::core::history::enqueue::TaskSendItem;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use crate::history::enqueue::TaskSendItem;
 use crate::test_support::TestDatabase;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{child_answering_every_run_after, TestDir};
 
 /// The task of the test: a name of its own, so its hold never holds the settle

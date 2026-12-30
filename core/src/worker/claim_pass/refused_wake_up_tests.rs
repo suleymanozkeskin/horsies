@@ -21,13 +21,14 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions};
-use crate::broker::claims::{ClaimLimit, ClaimWakeUpsRequest};
+use crate::broker::claims::ClaimWakeUpsRequest;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::declarations::WorkflowForm;
+use crate::durable::wake_up::reconcile_worker_claimed_wake_ups;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::reconcile_worker_claimed_wake_ups;
 
 const WORKFLOW: &str = "dur.refused";
 

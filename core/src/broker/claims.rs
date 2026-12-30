@@ -43,27 +43,29 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_in, query_on,
-    query_unnamed_in, read_leaf_on, read_on, roll_back, RowDecodeError, StatementLog,
+    query_unnamed_in, read_leaf_on, read_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{ExecutionMode, RetentionFamily};
-use crate::broker::retention_class_cache::CachedClass;
 use crate::broker::terminalization::RunKey;
 use crate::catalog::SeatEndCode;
-pub use crate::core::config::bounded::ClaimLimit;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::declarations::RetentionFamily;
 use crate::core::defaults::MONITORING_LIST_CAP;
-use crate::core::history::ddl::classes::class_partition_name;
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::identity::uuid7::uuid_time_birth_at;
-use crate::core::history::periods::aligned_range_for_date;
 use crate::core::lifecycle::AttemptQueueState;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::{AttemptLineage, AttemptStopCause};
 use crate::core::value_codec::{value_tree_root, CodecRoot};
+use crate::db::retention_class_cache::CachedClass;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::history::ddl::classes::class_partition_name;
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::identity::uuid7::uuid_time_birth_at;
+use crate::history::periods::aligned_range_for_date;
 
 mod failed_begin;
 mod fresh_rule_walk;
@@ -556,7 +558,7 @@ pub struct ClaimWakeUpsOutcome {
     pub left: LeftInRoutes,
 }
 
-pub use crate::db::retention_class_cache::RetentionClassMeta;
+use crate::db::retention_class_cache::RetentionClassMeta;
 
 /// The key of the pre-begin read of one claimed attempt: its task run, the
 /// retention class of the task run's rows, and the attempt number that the
@@ -3149,7 +3151,7 @@ mod stop_cause_tests {
 
     #[test]
     fn input_keys_by_leaf_groups_keys_without_per_item_leaf_names() {
-        use crate::core::history::identity::uuid7::mint_task_id_at;
+        use crate::history::identity::uuid7::mint_task_id_at;
         use crate::test_support::allocator::alloc_count_of_this_thread;
 
         let mut class_meta = HashMap::new();

@@ -18,9 +18,10 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::value_codec::{value_tree_root, CodecRoot};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
 /// The most keys in use that one read ranks. Engine tuning: the database has

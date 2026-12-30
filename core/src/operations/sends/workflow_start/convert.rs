@@ -21,13 +21,14 @@ use crate::broker::outbox::OutboxError;
 use crate::broker::repeat::RepeatStartError;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::core::history::rerun::{WorkflowRerunError, WorkflowRerunRefusal};
+use crate::client_calls::refusal_of::database::{database_failure, defect};
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::history::rerun::{WorkflowRerunError, WorkflowRerunRefusal};
 use crate::operations::sends::task_send::convert::why_unknown;
 use crate::operations::{CallName, CallSite, LostReplyRepair};
-use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile, WorkflowRunId,
+    NonEmptyRunIds, RefusalKind, RegisteredName, RunId, RunsToReconcile, WorkflowRunId,
 };
 use crate::workflow_engine::start::WorkflowStartValidationError;
 use crate::workflow_engine::start_statement::StartWorkflowError;

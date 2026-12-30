@@ -24,14 +24,17 @@ use crate::broker::enqueue_task::{
     apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendMode,
 };
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::SendOnce;
 use crate::db::{IsolationLevel, RollbackOutcome};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The key of the two keyed sends.
@@ -79,7 +82,7 @@ fn moving_deploy() -> RegistrationRequest {
         }],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

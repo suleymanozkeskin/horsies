@@ -20,20 +20,21 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::repeat::{
     look_for_first_copy_of_start_items, outcome_of_one_start, write_of_repeated_start,
     FirstCopyLook, LeftOutOptions, RepeatOutcome, RepeatWrite,
 };
 use crate::catalog::DeployCode;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::sends::task_send::made_with::{AfterFirstStatement, RegistryNow};
 use crate::operations::sends::task_send::send::repeat_by_text_ran_as_first_copy;
 use crate::operations::wire::families::sends::resolve::workflow_default_retention_class_id;
 use crate::operations::CallSite;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
-    RefusalKind, RefusalOf,
+    RefusalKind,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::{

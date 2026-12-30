@@ -20,29 +20,38 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::board::{ChildLayout, DrainingChild, PoolBoard, SlotPhase};
-use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow};
-use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
+use super::dispatch::{AttemptEnd, ClaimedTask, RetryFacts};
+use super::pool::{IsolatedPool, IsolatedPoolConfig, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::WorkflowRunState;
+use crate::core::boot_failure::ShortageErrno;
+use crate::core::child_command::ChildCommand;
+use crate::core::child_start::MemoryLimit;
+use crate::core::child_start::{AsyncSeats, ThreadSeats};
+use crate::core::declarations::WorkflowForm;
+use crate::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
+};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::retry::read_stored_options;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
+use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, BodyEnd, BootDetail,
-    BootErrorName, BootFailedFrame, CancelGraceMicros, CancelledBody, CancelledLoop,
-    ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
-    ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame, LeftoverName,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize,
-    PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ReportedResult, ResultFrame, RssReading,
-    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild,
-    SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText,
-    TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
+    encode_child_frame, encode_parent_frame, BodyEnd, BootDetail, BootErrorName, BootFailedFrame,
+    CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, ChildKind, ChildLogLevel,
+    ChildPool, ChildProgram, ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork,
+    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
+    ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause,
+    ReportedResult, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame,
+    SeatEnd, SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, TaskInputText,
+    TaskTimeoutMicros, WakeUpFrame, HEADER_BYTES,
 };
 use crate::worker::executor::supervisor::{
-    ChildChannel, ChildCommand, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
+    ChildChannel, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
 };
-use crate::worker::retry::read_stored_options;
 
 /// The `max_drain_time` of every scripted shared child: longer than every
 /// wait of the tests of the slot rules, so only a test that names its own
@@ -102,7 +111,7 @@ pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
         },
         options: read_stored_options(Some("{}")),
         trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -160,11 +169,11 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -246,7 +255,7 @@ pub(super) fn wake_up_frame(run: u128) -> WakeUpFrame {
         workflow_name: "app.flows.order".to_owned(),
         workflow_version: 1,
         form: WorkflowForm::DurableFunction,
-        max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
+        max_steps_per_segment: Some(crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS),
         run_state: WorkflowRunState::Active,
         wake_up_placement: 1,
         wake_up_crash_count: 0,

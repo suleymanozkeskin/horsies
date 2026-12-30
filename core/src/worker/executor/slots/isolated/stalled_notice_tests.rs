@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{first_answer_of_sent_run, CancelWatch, FirstAnswer, RunClock, SentRun, SentRunWait};
+use crate::core::task::execution::ExecutionMode;
 use crate::worker::cancel_router::{AttemptFenceKey, CancelBell, LiveDispatches};
 use crate::worker::executor::protocol::{CancelGraceMicros, TaskTimeoutMicros};
 use crate::worker::executor::slots::board::PoolBoard;
-use crate::worker::executor::slots::dispatch::ExecutionMode;
 use crate::worker::executor::slots::pool::IsolatedPool;
 use crate::worker::executor::slots::scripted::{
     child_with_a_full_socket, isolated_config, layout, shell, task, SPAWNER_STOP_WAIT,

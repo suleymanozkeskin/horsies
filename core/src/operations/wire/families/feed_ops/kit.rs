@@ -14,11 +14,11 @@
 use serde_json::Value;
 
 use crate::core::cut_text::cut_text_to_bytes;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Int, Text};
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Int, Text};
+use crate::wire::shape::{WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 
 /// The object of the variant `variant` of a tagged request: the member
 /// `kind` and then the members of the variant. Pure.
@@ -42,18 +42,18 @@ macro_rules! request_union {
     ($ty:ty, $field:expr, {
         $( $tag:literal { $( $member:ident : $wire:ty ),* $(,)? } => $make:expr ),+ $(,)?
     }) => {
-        impl $crate::operations::wire::shape::WireShape for $ty {
-            const SHAPE: $crate::operations::wire::shape::WireType =
-                $crate::operations::wire::shape::WireType::Tagged {
+        impl $crate::wire::shape::WireShape for $ty {
+            const SHAPE: $crate::wire::shape::WireType =
+                $crate::wire::shape::WireType::Tagged {
                     tag: "kind",
                     variants: &[
-                        $( $crate::operations::wire::shape::WireVariant {
+                        $( $crate::wire::shape::WireVariant {
                             tag: $tag,
                             fields: &[
-                                $( $crate::operations::wire::shape::WireField {
+                                $( $crate::wire::shape::WireField {
                                     name: stringify!($member),
-                                    ty: <$wire as $crate::operations::wire::shape::WireShape>::SHAPE,
-                                    presence: <$wire as $crate::operations::wire::shape::WireShape>::PRESENCE,
+                                    ty: <$wire as $crate::wire::shape::WireShape>::SHAPE,
+                                    presence: <$wire as $crate::wire::shape::WireShape>::PRESENCE,
                                 } ),*
                             ],
                         } ),+
@@ -61,22 +61,22 @@ macro_rules! request_union {
                 };
         }
 
-        impl $crate::operations::wire::read::ReadWire for $ty {
+        impl $crate::wire::read::ReadWire for $ty {
             fn read(
-                from: &$crate::operations::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                from: &$crate::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::wire::read::ReadFailure> {
                 let kind = from.member("kind")?;
                 match kind.text()? {
                     $( $tag => {
                         from.only_members(&["kind" $(, stringify!($member))*])?;
-                        $( let $member = $crate::operations::wire::read::read_member::<$wire>(
+                        $( let $member = $crate::wire::read::read_member::<$wire>(
                             from,
                             stringify!($member),
                             $field,
                         )?; )*
                         Ok($make)
                     } )+
-                    _ => Err(kind.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)),
+                    _ => Err(kind.shape($crate::wire::read::ShapeCause::VariantUnknown)),
                 }
             }
         }

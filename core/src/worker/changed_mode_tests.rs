@@ -27,32 +27,35 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{ClaimLimit, ClaimRouteInput};
+use crate::broker::claim_plan::ClaimPlan;
+use crate::broker::claims::ClaimRouteInput;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::core::config::bounded::ClaimLimit;
 use crate::core::config::ByteSize;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{
-    BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions, UNHOSTED_OR_CODEC_RELEASE_DELAY,
-};
-use crate::worker::executor::slots::route::ClaimPlan;
+use crate::worker::claim_pass::{BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::held_ends::test_held_ends_watched;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::{
     ClaimedModes, WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
@@ -143,7 +146,7 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

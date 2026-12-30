@@ -22,19 +22,21 @@ use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::core_test_child_command;
 use super::test_child::loss_bodies::STUCK_ONCE_FLOW;
 use super::test_child::FLOW_OUTPUT;
-use super::tests::{parsed, POLL};
+use super::tests::POLL;
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::{assert_nothing_left, start_when_open, wake_up_records, workflow_class};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
 use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::core::declarations::WorkflowForm;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker_manifest::tests::parsed;
 
 /// The wake-up time limit of the blocked-loop test: well past the blocked
 /// loop limit of the child, so the child's own watch reports first and the

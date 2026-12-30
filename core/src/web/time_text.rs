@@ -15,8 +15,8 @@ use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
+use crate::core::id_texts::TextFormKind;
 use crate::core::id_texts::{write_run_id_text, RUN_ID_TEXT_LEN};
-use crate::text_forms::TextFormKind;
 
 /// Fixed-capacity ASCII buffer on the stack for zero-allocation serde formatting.
 struct StackAscii<const N: usize> {
@@ -123,13 +123,13 @@ impl Serialize for RunIdView {
 }
 
 /// The API text form of a task run id. Reads no state. Pure.
-pub(crate) fn task_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
-    crate::text_forms::TaskRunIdText(id).to_text()
+pub(crate) fn task_run_text(id: Uuid) -> Result<String, crate::core::id_texts::TextFormError> {
+    crate::core::id_texts::TaskRunIdText(id).to_text()
 }
 
 /// The API text form of a workflow run id. Reads no state. Pure.
-pub(crate) fn workflow_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
-    crate::text_forms::WorkflowRunIdText(id).to_text()
+pub(crate) fn workflow_run_text(id: Uuid) -> Result<String, crate::core::id_texts::TextFormError> {
+    crate::core::id_texts::WorkflowRunIdText(id).to_text()
 }
 
 /// Microseconds in one second.

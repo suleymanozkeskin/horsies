@@ -15,10 +15,11 @@ use crate::broker::class_coverage::{
     class_coverage, ExecutionClassBudgets, ExecutionClassCoverage, LiveWorker,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, one_row, read_on, ReadUnit, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, read_on, ReadUnit, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use crate::core::task::ExecutionMode;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement};
 
 /// Maximum snapshot rows scanned within the live window before refusing.

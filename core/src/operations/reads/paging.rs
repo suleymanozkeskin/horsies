@@ -13,9 +13,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::catalog::InvalidCallCode;
+use crate::core::id_texts::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::operations::reads::answers::Page;
 use crate::operations::reads::context::invalid_call;
 use crate::operations::wire::families::reads::PageSize;

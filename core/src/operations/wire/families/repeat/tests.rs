@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::broker::registries::WorkflowForm;
 use crate::client::ClientCore;
-use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use crate::core::declarations::WorkflowForm;
+use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};

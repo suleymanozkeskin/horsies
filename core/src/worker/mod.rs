@@ -13,7 +13,7 @@ pub(crate) mod claim_skips;
 pub mod config;
 pub mod connection_fit;
 pub(crate) mod death_notice;
-pub(crate) mod doorbells;
+
 pub mod end_write_span;
 pub mod error;
 pub mod executor;
@@ -39,11 +39,11 @@ pub mod relay;
 mod repeat_fault_tests;
 #[cfg(test)]
 mod reply_fault_tests;
-pub mod retry;
+
 pub mod run_end;
 pub mod runner_beats;
 pub mod scheduler;
-pub mod served_app;
+
 #[cfg(test)]
 pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;
@@ -52,6 +52,9 @@ pub(crate) mod waiting_runs;
 mod wake_up_fault_tests;
 #[allow(clippy::module_inception)]
 pub mod worker;
-pub mod worker_state;
+
+pub mod otlp;
+pub mod start_refusals;
+pub mod telemetry;
 
 pub use error::WorkerError;

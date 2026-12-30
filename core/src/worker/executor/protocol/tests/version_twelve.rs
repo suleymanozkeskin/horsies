@@ -10,8 +10,9 @@ use super::*;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::ExecutionMode;
+use crate::events::feed_codes::FeedEventKind;
 use crate::events::{RunTrace, StepNumber};
-use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
+use crate::feed::packed::{decode_group, encode_event, PackedEvent};
 use crate::worker::executor::protocol::{
     NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, RunWorkflow, StoredNoticeCountRefused,
     WorkerEndedSpanFrame,

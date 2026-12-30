@@ -8,10 +8,10 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::core::bounded_values::BoundedText;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::queue::MAX_QUEUE_NAME_BYTES;
-use crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES;
-use crate::worker::executor::protocol::BoundedText;
+use crate::core::trace_carrier::MAX_TRACE_CARRIER_BYTES;
 use crate::worker_manifest::MAX_QUEUE_PRIORITY;
 
 /// The most characters of a task name: the `task_name` column is

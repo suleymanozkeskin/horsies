@@ -23,7 +23,7 @@ use super::unreadable_record_tests::{
 };
 use super::{due_after_a_failure, route_begin_outcome, BeginRoom, ClaimPassOutcome, ReadyForBegin};
 use crate::broker::claims::{BeginAttemptOutcome, ReleaseDue};
-use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;

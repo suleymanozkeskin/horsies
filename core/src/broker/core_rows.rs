@@ -14,7 +14,7 @@ use crate::db::{
     SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
-pub use crate::db::row_decode::RowDecodeError;
+use crate::db::row_decode::RowDecodeError;
 
 /// Whether the broker logs each core statement it runs
 /// (`PostgresConfig::echo`).

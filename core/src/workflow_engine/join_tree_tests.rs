@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::check::rules::{route_of, BlueprintProblemRoute};
-use crate::check::CheckProblemCode;
+use crate::check_words::problem_code::CheckProblemCode;
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_blueprint_data::parse_graph_blueprint_data;

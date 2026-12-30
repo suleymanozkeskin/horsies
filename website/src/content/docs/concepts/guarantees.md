@@ -480,15 +480,15 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Fencing token | `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` | `core/src/core/task/fencing.rs` |
 | Fencing token | `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64` | `core/src/core/task/fencing.rs` |
 | Operation key | `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain` | `core/src/core/task/fencing.rs` |
-| Operation key | `a_steps_operation_key_is_the_same_on_every_replay_and_retry` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/src/workflow_engine/durable/exactly_once_tests.rs` |
-| Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/src/workflow_engine/durable/host_contract_tests.rs` |
-| Replay | `replay_cursor_classifies_all_divergences_and_bounds` | `core/src/workflow_engine/durable/tests.rs` |
-| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/workflow_engine/durable/replay_test_op_tests.rs` |
-| Patches | `a_patch_added_after_a_runs_history_answers_false_on_its_replay` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/workflow_engine/durable/semantics_tests.rs` |
-| Signals | `a_signal_to_a_paused_run_is_buffered` | `core/src/workflow_engine/durable/run_end_tests.rs` |
+| Operation key | `a_steps_operation_key_is_the_same_on_every_replay_and_retry` | `core/src/durable/semantics_tests.rs` |
+| Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/src/durable/exactly_once_tests.rs` |
+| Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/src/durable/host_contract_tests.rs` |
+| Replay | `replay_cursor_classifies_all_divergences_and_bounds` | `core/src/durable/tests.rs` |
+| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/durable/replay_test_op_tests.rs` |
+| Patches | `a_patch_added_after_a_runs_history_answers_false_on_its_replay` | `core/src/durable/semantics_tests.rs` |
+| Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/src/durable/semantics_tests.rs` |
+| Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/durable/semantics_tests.rs` |
+| Signals | `a_signal_to_a_paused_run_is_buffered` | `core/src/durable/run_end_tests.rs` |
 | Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
 | Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
 | Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |

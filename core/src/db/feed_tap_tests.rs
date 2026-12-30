@@ -9,7 +9,8 @@ use super::feed_tap::{FeedTap, TappedGroup, TAP_BYTES_MAXIMUM, TAP_GROUPS_MAXIMU
 use super::{
     CheckoutClass, IsolationLevel, StatementFailure, TapFeedOutcome, Transience, WorkDeadline,
 };
-use crate::feed::packed::{decode_group, FeedEventKind};
+use crate::events::feed_codes::FeedEventKind;
+use crate::feed::packed::decode_group;
 use crate::feed::support::{event_of, feed_fixture, send_plain, PLAIN_TASK};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

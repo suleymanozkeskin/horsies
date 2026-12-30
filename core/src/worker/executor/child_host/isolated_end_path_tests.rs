@@ -14,10 +14,10 @@ use super::cancel_tests::{
     async_task, begun_attempt, blocking_task, context_with, returns_one, run_frame,
     until_the_frames_are_handled, ChildFrames,
 };
-use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
 use super::seats::{serve_isolated, TaskServeEnd};
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
+use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, IsolatedEndPathFrame, ParentFrame,
     RunEnd, RunLease,

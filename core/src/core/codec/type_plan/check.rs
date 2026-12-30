@@ -22,7 +22,7 @@ use crate::core::codec::strict_read::{
     ObjectKeyMark, StrictJsonError, StrictScanner, SyntaxReason, TextRule, MAX_JSON_DEPTH,
 };
 use crate::core::codec::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
-use crate::text_forms::{
+use crate::core::id_texts::{
     ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText, PageCursorText,
     QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };

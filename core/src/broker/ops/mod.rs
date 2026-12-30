@@ -5,7 +5,6 @@
 //! Every read writes nothing. The one command, [`drain`], writes one worker
 //! row and one command row.
 
-pub mod check_live;
 pub mod child_exits;
 pub mod database_time;
 pub mod drain;

@@ -6,7 +6,7 @@
 //!
 //! 1. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_ends` in SQL, and only
-//!    `workflow_engine/durable/inline_step.rs` inserts directly into an
+//!    `durable/inline_step.rs` inserts directly into an
 //!    `ends_leaf` in production Rust (for inline step success), paired with
 //!    `perennial_feed_pending` via `perennial_feed_event(...)` in the same
 //!    statement.
@@ -562,8 +562,8 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     );
     assert_eq!(
         rust_ends_leaf_writers,
-        BTreeSet::from(["workflow_engine/durable/inline_step.rs".to_owned()]),
-        "only workflow_engine/durable/inline_step.rs may insert directly into an ends_leaf"
+        BTreeSet::from(["durable/inline_step.rs".to_owned()]),
+        "only durable/inline_step.rs may insert directly into an ends_leaf"
     );
     assert!(
         rust_leaf_feed_violations.is_empty(),

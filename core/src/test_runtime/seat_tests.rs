@@ -28,18 +28,18 @@ use super::tests::{
     ECHO,
 };
 use super::*;
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::{RunEndKind, SeatEndCode, TASK_CANCELLED_CODE};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::host::current_attempt;
-use crate::operations::wire::test_support::answered;
-use crate::operations::wire::WireCall;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::child_host::{
+use crate::host::running_body::run_work::{
     run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, CancelCause,
     RunCancelState,
 };
+use crate::operations::wire::test_support::answered;
+use crate::operations::wire::WireCall;
+use crate::test_support::TestDatabase;
 
 /// A timeout of one second and a grace of half a second.
 const ONE_SECOND: BodyLimits = BodyLimits {

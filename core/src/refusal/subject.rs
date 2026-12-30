@@ -13,8 +13,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::InvalidCallCode;
+use crate::core::call_name::CallName;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
-use crate::operations::CallName;
 use crate::refusal::ids::RunId;
 use crate::refusal::TextHasNul;
 

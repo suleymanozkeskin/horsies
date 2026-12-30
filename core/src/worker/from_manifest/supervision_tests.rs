@@ -23,8 +23,7 @@ use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorke
 use super::snapshots::SnapshotLoop;
 use super::supervision::{on_own_task, LoopFault};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
-    END_WAIT,
+    definitions, ended_run, registered_class, send_when_open, until, worker_document_on, END_WAIT,
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -35,6 +34,7 @@ use crate::worker::error::WorkerError;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
 use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::worker::EndsAtStop;
+use crate::worker_manifest::tests::parsed;
 
 /// A loop that panics when it starts stops the worker, and the end names
 /// that loop, the text of its panic, and the error of the death; the stop

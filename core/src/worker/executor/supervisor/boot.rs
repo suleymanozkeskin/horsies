@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use super::channel::{ChildLost, LossCause};
 use super::exit::{ChildExit, ReapedExit};
+use crate::core::boot_failure::ShortageErrno;
 use crate::core::boot_failure::MAX_BOOT_FAILURE_DETAIL_CHARS;
+use crate::core::bounded_values::BoundedText;
 use crate::worker::executor::protocol::{
-    BootFailedFrame, BoundedText, ChildExitCode, ReceivedProtocol, ReportedBootCause,
-    ShortageErrno, PROTOCOL_VERSION,
+    BootFailedFrame, ChildExitCode, ReceivedProtocol, ReportedBootCause, PROTOCOL_VERSION,
 };
 
 /// Counted attempts before the pool fails.

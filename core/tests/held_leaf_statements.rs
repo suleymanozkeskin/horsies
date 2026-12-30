@@ -117,7 +117,7 @@ const NAME_FIELDS: [NameField; 2] = [
     NameField {
         of: "LeafRead",
         field: "label",
-        reach: Reach::Below("workflow_engine/durable"),
+        reach: Reach::Below("durable/"),
     },
     NameField {
         of: "WritesWithTheEnd",
@@ -135,7 +135,7 @@ const PASSES_A_NAME_ON: [&str; 8] = [
     "broker/terminalization.rs::end_direct_step_task_with_writes_in_tx",
     "db/transaction.rs::begin_and_query_leaf",
     "db/transaction.rs::query_leaf",
-    "workflow_engine/durable/context_database.rs::query_leaf",
+    "durable/context_database.rs::query_leaf",
 ];
 
 /// The string constants of one block, by their names.
@@ -552,7 +552,14 @@ fn source(relative: &str, text: &str) -> ProductionSource {
 
 #[test]
 fn each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound() {
-    let Scanned { reading, list } = scan(production_sources_of_the_core());
+    let sources = production_sources_of_the_core();
+    for NameField { of, reach, .. } in NAME_FIELDS {
+        assert!(
+            sources.iter().any(|source| reach.holds(&source.relative)),
+            "no file is inside the reach of {of}: {reach:?}"
+        );
+    }
+    let Scanned { reading, list } = scan(sources);
     let ListOfTheBound::Entries(entries) = list else {
         panic!("the scan met no file {LIST_FILE}");
     };
@@ -611,7 +618,7 @@ fn the_scan_reads_the_name_at_each_kind_of_place() {
         }
     "#;
 
-    let scanned = scan(vec![source("workflow_engine/durable/example.rs", text)]);
+    let scanned = scan(vec![source("durable/example.rs", text)]);
 
     let names: Vec<&str> = scanned.reading.names.keys().map(String::as_str).collect();
     assert_eq!(

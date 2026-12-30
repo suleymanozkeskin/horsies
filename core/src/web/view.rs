@@ -21,7 +21,6 @@ use uuid::Uuid;
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
 use crate::broker::output_chunks::cut_outputs::CutOutputList;
-use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
 };
@@ -35,13 +34,14 @@ use crate::catalog::{
     QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand,
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
+use crate::core::declarations::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, PAGE_MAXIMUM};
-use crate::core::history::reads::detail::RunKeyText;
-use crate::core::history::reads::{
+use crate::core::task::TaskRunOrigin;
+use crate::history::reads::detail::RunKeyText;
+use crate::history::reads::{
     DecodedValue, LiveAttemptFacts, TaskAttemptEntryStatus, TaskListEntry, TaskListPage,
     TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
 };
-use crate::core::task::TaskRunOrigin;
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, QuarantineDetail};
@@ -619,7 +619,7 @@ pub(crate) fn segment_fill_warning(
 /// `child`, with the child in the API text form of a run id.
 pub(crate) fn quarantined_child_wait(
     child: Uuid,
-) -> Result<String, crate::text_forms::TextFormError> {
+) -> Result<String, crate::core::id_texts::TextFormError> {
     let child = workflow_run_text(child)?;
     Ok(format!("waiting on a quarantined child run {child}"))
 }

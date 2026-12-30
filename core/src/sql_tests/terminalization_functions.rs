@@ -21,13 +21,13 @@ use crate::broker::enqueue_task::{
     send_task, send_task_with_lineage, DurableSendLineage, NoticeDrain, RerunLineage,
     SendItemOutcome, SendMode, SendTaskLineage,
 };
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::history::enqueue::{
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::{SendOnce, TaskRunOrigin};
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::task::{SendOnce, TaskRunOrigin};
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

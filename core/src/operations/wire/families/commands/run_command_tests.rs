@@ -22,9 +22,10 @@ use super::test_support::{
     call, client_on, invalid_call_of, quarantine, shape_refused_path, workflow_harness, REASON,
 };
 use crate::client::client_core::tests::empty_definitions;
-use crate::client::{ClientCore, IdClock};
+use crate::client::ClientCore;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::core::fault_seam::IdClock;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::operations::commands::test_kit::defect_of;
 use crate::operations::wire::families::sends::test_support::client_with_definitions_and_codec;

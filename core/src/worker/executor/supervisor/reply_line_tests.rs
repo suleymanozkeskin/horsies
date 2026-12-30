@@ -24,12 +24,13 @@ use tokio::net::UnixStream;
 use super::channel::WriterLine;
 use super::relay::ReplyNotSent;
 use super::*;
+use crate::core::task::retry::MIN_CANCEL_GRACE_MICROS;
 use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
 use crate::operations::wire::WireReply;
 use crate::worker::executor::protocol::{
     decode_parent_frame, parse_header, AttemptCallId, AttemptReply, AttemptReplyFrame,
     CancelGraceMicros, IsolatedWork, ParentFrame, RunFrame, RunLease, RunLeaseMicros, RunWorkflow,
-    TaskInputText, HEADER_BYTES, MIN_CANCEL_GRACE_MICROS,
+    TaskInputText, HEADER_BYTES,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);

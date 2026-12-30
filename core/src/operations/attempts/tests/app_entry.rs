@@ -16,8 +16,10 @@ use std::sync::Arc;
 use super::support::{raised_defect, started_attempt, StartedAttempt, XorCodec};
 use crate::catalog::InvalidCallCode;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::{AttemptApp, ClientCore, SendsAndStarts};
+use crate::client::ClientCore;
+use crate::client_calls::attempt::AttemptApp;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_settings::app_settings::SendsAndStarts;
 use crate::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
 use crate::operations::reads::{
     ExpectedDefinition, PublicTaskRunLifecycle, PublishedRead, ReadTaskPublished, ReadTaskState,

@@ -29,31 +29,33 @@ use super::serve_tests::{
 use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::{core_test_child_command, ECHO_TASK, PAUSE_TASK};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on, TASK_NAME,
+    definitions, ended_run, registered_class, send_when_open, worker_document_on, TASK_NAME,
 };
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{NoticeDrain, SendItemOutcome, SendMode, SEND_DOORBELL_PAYLOAD};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ClusterCapDeclaration, ExecutionMode, TaskPlacement};
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
     RING_DOORBELL_STATEMENT,
 };
 use crate::catalog::RunEndKind;
-use crate::core::history::enqueue::{
-    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
-};
+use crate::core::declarations::{ClusterCapDeclaration, TaskPlacement};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::statement_sites::{SiteWatch, WatchWork};
 use crate::db::CorePool;
+use crate::history::enqueue::{
+    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::TestDatabase;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_answering_every_run_after, TestDir,
 };
 use crate::worker::worker::ClaimedModes;
+use crate::worker_manifest::tests::parsed;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::claim_count_tests", "cc_");

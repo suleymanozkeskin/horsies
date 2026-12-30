@@ -2,8 +2,8 @@
 
 use uuid::Uuid;
 
+use crate::core::logged_step::LoggedStep;
 use crate::events::StepNumber;
-use crate::telemetry::logged_step::LoggedStep;
 
 /// Whether a run is linked to a workflow node. The claim of the run knows it,
 /// so the run frames and the span of the run carry it.

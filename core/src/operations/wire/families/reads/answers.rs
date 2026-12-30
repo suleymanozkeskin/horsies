@@ -16,38 +16,37 @@
 use chrono::{DateTime, Utc};
 
 use crate::broker::output_chunks::OutputChunkRow;
+use crate::broker::public_state::{PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep};
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM, PAGE_MAXIMUM};
 use crate::operations::reads::answers::HistoryEventRead;
-use crate::operations::reads::public_state::{
-    PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep,
-};
 use crate::operations::reads::{
     EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedFact, PublishedRead, ReplyAnswer,
     Seen, StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
     WorkflowWaitAnswer,
 };
 use crate::operations::wire::families::feed_ops::feed::NoticeDocument;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::operations::wire::scalars::{Int, Items};
-use crate::operations::wire::shape::{ValueSlot, WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use crate::wire::read::{ReadFailure, ReadWire, Reader};
+use crate::wire::scalars::{Int, Items};
+use crate::wire::shape::{ValueSlot, WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
 use crate::{wire_answer_rw, wire_union_rw};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
 use super::codes::{
-    attempt_of, attempt_wire, count_of, int_of, integer, unsigned, AttemptNumberWire, Code,
+    attempt_of, attempt_wire, count_of, int_of, integer, unsigned, AttemptNumberWire,
     StoredInteger, UnsignedCount,
 };
 use crate::operations::wire::families::sends::answers::int4_of;
+use crate::wire::code::Code;
 
 impl WireShape for PlainValue {
     const SHAPE: WireType = WireType::Slot {
         kind: ValueSlot::UserJson,
-        max_bytes: crate::values::STORED_VALUE_MAXIMUM,
+        max_bytes: crate::core::defaults::STORED_VALUE_MAXIMUM,
     };
 }
 
@@ -60,7 +59,7 @@ impl WriteWire for PlainValue {
 impl ReadWire for PlainValue {
     /// The bytes of the slot, at most the stored value maximum.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.slot(crate::values::STORED_VALUE_MAXIMUM)
+        from.slot(crate::core::defaults::STORED_VALUE_MAXIMUM)
             .map(|bytes| PlainValue::new(bytes.to_vec()))
     }
 }

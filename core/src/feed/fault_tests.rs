@@ -11,7 +11,6 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::load_support::{check_feed_order, reader_loop, run_writers, sequencer_loop, LoadPlan};
-use super::packed::FeedEventKind;
 use super::position::FeedPosition;
 use super::sequencer::{
     sequence_once, sequence_until_idle, IdleStop, SequenceBatch, SequencerError, SequencerOutcome,
@@ -21,6 +20,7 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::events::feed_codes::FeedEventKind;
 use crate::test_support::partitions::covered_feed_leaf;
 use crate::test_support::{TestDatabase, TERMINATE_WAIT_MS};
 

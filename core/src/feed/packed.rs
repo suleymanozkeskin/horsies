@@ -36,7 +36,7 @@ use uuid::Uuid;
 use crate::core::defaults::{
     FEED_EVENT_DATA_MAXIMUM, FEED_GROUP_EVENTS_MAXIMUM, FEED_REASON_MAXIMUM,
 };
-pub(crate) use crate::events::feed_codes::FeedEventKind;
+use crate::events::feed_codes::FeedEventKind;
 
 #[cfg(test)]
 /// The bytes of one event without its data and its reason.

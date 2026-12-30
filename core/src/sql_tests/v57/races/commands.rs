@@ -21,23 +21,22 @@ use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, hand_off, pid_in, HandOff};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::registries::WaitTarget;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::declarations::WaitTarget;
 use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::recorded_calls::RecordedWorkflowCommand;
-use crate::workflow_engine::durable::{
+use crate::durable::recorded_calls::RecordedWorkflowCommand;
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
-};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The durable function that commands [`PEER`] runs.
 pub(super) const BOSS: &str = "dur.boss";
@@ -132,7 +131,7 @@ fn cancels(
     class: i16,
     answers: &Answers,
 ) -> impl for<'a> FnOnce(
-    &'a mut crate::workflow_engine::durable::DurableContext,
+    &'a mut crate::durable::DurableContext,
 ) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'a> {
     let answers = Arc::clone(answers);
     move |ctx| {
@@ -278,7 +277,7 @@ async fn claim_on_version(h: &GraphTestHarness, version: i16) -> (Uuid, i64) {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes,
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)

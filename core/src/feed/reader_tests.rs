@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::packed::{FeedEventKind, PackedEvent};
+use super::packed::PackedEvent;
 use super::position::{FeedPosition, FeedPositionTextError};
 use super::reader::{
     current_position, read_feed, read_feed_polling, register_reader, unregister_reader, Doorbell,
@@ -20,8 +20,10 @@ use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::process_listener::ProcessListener;
 use crate::catalog::InvalidCallCode;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::core::defaults::LOCK_NS_FEED_REGISTRY;
-use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+use crate::db::ConnectPurpose;
+use crate::events::feed_codes::FeedEventKind;
 use crate::refusal::TextHasNul;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::task_send_fixture::TaskSendFixture;

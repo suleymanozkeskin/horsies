@@ -17,16 +17,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
-use crate::broker::repeat::FeedPositionText;
 use crate::catalog::{
     CodeEnum, DeployCode, InvalidCallCode, RetryCondition, RunEndKind, TaskRunStateCode,
     TransientCode,
 };
-use crate::check::CheckProblemCode;
+use crate::check_words::problem_code::CheckProblemCode;
+use crate::core::call_name::CallName;
+use crate::core::call_site::{LostCallRecord, LostCallText};
+use crate::core::client_family::ClientFamily;
+use crate::core::id_texts::FeedPositionText;
 use crate::core::task::{SendOnce, SendOnceError};
 use crate::operations::commands::types::OperatorReason;
-use crate::operations::{CallName, LostCallRecord, LostCallText};
 use crate::refusal::expected_lists::{
     EXPECTED_CALL_NAMES, EXPECTED_CHECK_PROBLEM_CODES, EXPECTED_DEPLOY_CODES,
     EXPECTED_DOMAIN_CLASSES, EXPECTED_INVALID_CALL_CODES, EXPECTED_REFUSAL_CODES,
@@ -63,7 +64,7 @@ fn lost_record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![task_run()]).expect("one id"),
         LostCallText::new("text".to_owned()).expect("a short text"),
-        crate::operations::LostCallKeying::Unkeyed,
+        crate::core::call_site::LostCallKeying::Unkeyed,
     )
 }
 
@@ -820,7 +821,7 @@ fn each_cause_of_a_failed_caller_transaction_has_its_own_code() {
 
 #[test]
 fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
-    use crate::operations::LostCallKeying;
+    use crate::core::call_site::LostCallKeying;
     let record = |keying| {
         LostCallRecord::new(
             CallName::Send,

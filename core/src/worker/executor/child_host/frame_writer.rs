@@ -53,11 +53,13 @@ use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
 use crate::caught_future::Panicked;
+use crate::core::reported_work::DispatchNumber;
+use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::latch_watcher::LatchWatcher;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, EndProgressFrame, EndWork, IsolatedEndPathFrame,
-    CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    ChildFrame, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
+    PARENT_GONE_EXIT_CODE,
 };
 
 const WRITER_THREAD_NAME: &str = "perennial-child-writer";

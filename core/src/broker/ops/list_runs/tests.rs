@@ -28,29 +28,29 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::registries::{
-    ExecutionMode, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    WaitTarget,
-};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::catalog::{
     EndingTaskPolicy, PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode,
     WorkflowRunStateCode,
 };
-use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::reads::pages::PageRequestError;
+use crate::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+};
+use crate::core::fault_seam::IdClock;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::{ParameterType, TypedStatement};
-use crate::test_support::partitions::covered_workflow_range;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::durable::recorded_calls::RecordedTaskRunCancel;
-use crate::workflow_engine::durable::{
+use crate::durable::recorded_calls::RecordedTaskRunCancel;
+use crate::durable::{
     DatabaseStepConfig, DatabaseStepTarget, DurableBodyError, DurableBodyResult,
     DurableChildRequest, DurableContext, DurableTaskRequest, InlineStepConfig,
 };
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::reads::pages::PageRequestError;
+use crate::test_support::partitions::covered_workflow_range;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -357,7 +357,7 @@ async fn claim_one(fixture: &TaskSendFixture) {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -447,8 +447,8 @@ async fn a_page_size_out_of_range_a_bad_name_and_a_cursor_of_another_list_are_re
 
 #[test]
 fn a_cursor_of_a_newer_version_is_not_a_malformed_cursor() {
-    use crate::broker::repeat::PageCursorText;
     use crate::catalog::InvalidCallCode;
+    use crate::core::id_texts::PageCursorText;
 
     let code_of = |version: u8| {
         let text = PageCursorText(vec![version, 1, 0, 0])
@@ -574,7 +574,7 @@ async fn workflow_runs_before_excludes_runs_at_or_after_its_upper_bound() {
 
 #[test]
 fn each_workflow_form_lists_as_its_own_run_form() {
-    use crate::broker::registries::WorkflowForm;
+    use crate::core::declarations::WorkflowForm;
     assert_eq!(RunForm::of_workflow(WorkflowForm::Graph), RunForm::Graph);
     assert_eq!(
         RunForm::of_workflow(WorkflowForm::DurableFunction),

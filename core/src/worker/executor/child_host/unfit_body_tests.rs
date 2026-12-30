@@ -17,8 +17,9 @@ use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef, SeatEnd, SharedWork,
+    ChildFrame, ParentFrame, RunEnd, RunLease, RunRef, SeatEnd, SharedWork,
 };
 
 /// The seats of the child of these tests.

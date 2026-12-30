@@ -41,12 +41,14 @@ use super::permit_return_tests::{
     claim_one_attempt, each_of, locked_stripes, use_of_each_pool, with_two_due_steps,
 };
 use crate::broker::claims::{
-    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimLimit, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, SkippedTaskNameIds,
+    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt,
+    ClaimedWakeUp, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
-use crate::broker::registries::WorkflowForm;
+use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::config::bounded::PassBatchSize;
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{IsolationLevel, PermitReturns, TransactionCommand};
 use crate::test_support::partitions::covered_workflow_range;
@@ -56,7 +58,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::give_back_unbegun_wake_up;
+use crate::workflow_engine::unbegun_wake_up::give_back_unbegun_wake_up;
 
 pub(super) const DURABLE: &str = "dur.kept";
 pub(super) const GRAPH: &str = "wf.main";
@@ -600,7 +602,7 @@ async fn begin_the_stop_of_steps(
 }
 
 /// A turn of a run stops its steps (`stop_in` in
-/// `workflow_engine/durable/frontier/task_stops.rs`): it ends the step that has
+/// `durable/frontier/task_stops.rs`): it ends the step that has
 /// not begun, whose claim holds a permit, and then asks the begun step to stop.
 /// A worker releases the begun attempt at its drain between the two
 /// (`perennial_release_begun_attempt`): it locks the entry of the begun step and

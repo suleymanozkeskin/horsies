@@ -35,14 +35,14 @@ use uuid::Uuid;
 use super::fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows, FRESH_RULE_PROBE_DEPTH};
 use super::{
     is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
-    RetentionClassMeta, LOAD_RETENTION_CLASSES,
+    LOAD_RETENTION_CLASSES,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, read_leaf_on, read_unnamed_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, read_leaf_on, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
+use crate::db::retention_class_cache::RetentionClassMeta;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 
 /// The name of the probe statement in logs and decode errors.

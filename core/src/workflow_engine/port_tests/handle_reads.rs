@@ -9,7 +9,7 @@ use crate::broker::workflow_reads::{
     WorkflowStepReadOutcome, WorkflowStepState, WorkflowStepsReadOutcome,
 };
 use crate::catalog::{GraphBuildStage, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };

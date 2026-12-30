@@ -21,23 +21,27 @@ use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
 use super::{AttemptCalls, WorkerAttemptCalls};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{CoreHandle, OpenPools};
 use crate::broker::PoolProfile;
-use crate::client::{Connected, ConnectedScope, FaultSeam};
+use crate::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
 use crate::core::config::worker_profile::WorkerProfile;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::fault_seam::FaultSeam;
 use crate::core::lifecycle::AttemptFence;
+use crate::core::reported_work::DispatchNumber;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::{CheckoutClass, ConnectionEnvironment};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    DispatchNumber, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
 
 /// The seats of the load test.
@@ -256,9 +260,9 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
     let runner = Arc::new(WorkerAttemptCalls::new(
         connected,
         connections,
-        crate::broker::client_family::ClientFamily::Rust,
+        crate::core::client_family::ClientFamily::Rust,
         FaultSeam::Production,
-        crate::client::AttemptApp::NoClient,
+        crate::client_calls::attempt::AttemptApp::NoClient,
     ));
     let admissions = Admissions::default();
     let line = CountingLine::default();
@@ -581,7 +585,7 @@ async fn measured(
         Arc::new(NoValueCodec),
     ));
     let permits = Arc::new(tokio::sync::Semaphore::new(places));
-    let handle = crate::client::AttemptHandle::direct(
+    let handle = crate::client_calls::attempt::AttemptHandle::direct(
         crate::operations::CallOrigin::Attempt(load.attempt),
         connected,
         FaultSeam::Production,
@@ -609,7 +613,7 @@ async fn measured(
                     let _worker_place = permits.acquire().await.expect("a place of the worker");
                     let began = Instant::now();
                     let reply = handle
-                        .run_wire(call, crate::broker::client_family::ClientFamily::Rust)
+                        .run_wire(call, crate::core::client_family::ClientFamily::Rust)
                         .await;
                     drop(place);
                     (began.elapsed(), reply)

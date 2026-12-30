@@ -18,6 +18,7 @@ use std::time::Duration;
 use super::support::{
     begin_attempt, connect_app, connect_plain, run, send_task_run, ErasableCodec,
 };
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::schedules::{
@@ -27,13 +28,12 @@ use crate::broker::schedules::{
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, RunEndKind, SeatEndCode,
 };
-use crate::client::Connected;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::{RunKeyText, RunQueue, RunQueueShapeError};
 use crate::core::task::{AttemptStopCause, InvocationKind, SendOnce};
 use crate::core::value_codec::ValueCodec;
 use crate::feed::event::TaskRunEndCause;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::reads::{RunKeyText, RunQueue, RunQueueShapeError};
 use crate::operations::reads::*;
 use crate::refusal::TaskRunId;
 use crate::test_support::sql;

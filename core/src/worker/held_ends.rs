@@ -66,9 +66,9 @@ use uuid::Uuid;
 
 use crate::core::config::bounded::ClaimLimit;
 use crate::core::config::ByteSize;
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{EndPathStop, EndPathStopRequest, LivenessGate};
 use crate::worker::reconnect_flush::LockRegains;
+use crate::worker::telemetry::WorkerTelemetry;
 
 #[cfg(test)]
 mod tests;

@@ -18,25 +18,25 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::tests::harness;
-use crate::broker::client_family::ClientFamily;
+use crate::broker::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::RunEndKind;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
-use crate::operations::wire::families::sends::test_support::{call, client_on};
-use crate::operations::wire::{WireCall, WireReply};
-use crate::workflow_engine::change_waiters::{ObservedFact, SeenToken, TaskEndOutcome};
-use crate::workflow_engine::durable::expected_run::RefDefinition;
-use crate::workflow_engine::durable::recorded_calls::{
+use crate::durable::recorded_calls::{
     RecordedRead, RecordedReadTargetRequest, RecordedReadWhat, RecordedTaskRunCancel, TaskRunTarget,
 };
-use crate::workflow_engine::durable::waits::{
+use crate::durable::waits::{
     AfterOfMember, ChangeAnswer, ChangeOfMemberRequest, TaskFactOfMember, WaitFirstAnswer,
     WaitMemberRequest, WaitUntil, WatchedFactRequest,
 };
-use crate::workflow_engine::durable::{
+use crate::durable::{
     DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableContext, DurableTurnOutcome,
 };
+use crate::operations::wire::families::sends::test_support::{call, client_on};
+use crate::operations::wire::{WireCall, WireReply};
+use crate::workflow_engine::change_waiters::{ObservedFact, SeenToken, TaskEndOutcome};
+use crate::workflow_engine::expected_run::RefDefinition;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     plain_stored, DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
@@ -163,7 +163,7 @@ async fn a_durable_wait_for_the_end_of_a_step_run_by_its_id_answers_the_result_o
                 .wait_first_at_target(
                     &[end_of_step],
                     WaitUntil::Bound(hour),
-                    crate::workflow_engine::durable::waits::OtherMembers::LetRun,
+                    crate::durable::waits::OtherMembers::LetRun,
                 )
                 .await?;
             *answer.lock().expect("the answer") = Some(first);
@@ -302,7 +302,7 @@ async fn a_rerun_of_a_failed_hook_run_in_a_database_step_takes_the_class_of_its_
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main_db").expect("a database name"),
-        ids: crate::client::IdClock::Wall,
+        ids: crate::core::fault_seam::IdClock::Wall,
     };
     let seen = Arc::new(Mutex::new(None));
     let answer = Arc::clone(&seen);

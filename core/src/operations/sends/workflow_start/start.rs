@@ -20,12 +20,14 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     repeat_workflow_start_batch_with_lineage, LeftOutOptions, RepeatOutcome,
 };
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::declarations::WorkflowForm;
+use crate::core::operation_form::sealed;
 use crate::operations::dispatch::new_build_asked_where_none_follows;
 use crate::operations::operation::Tried;
 use crate::operations::prepare::refusal_at_prepare;
@@ -40,12 +42,10 @@ use crate::operations::sends::workflow_start::class_of_version::{
 };
 use crate::operations::sends::workflow_start::lost::{batch_record, repeat_answer, start_record};
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
+    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
     LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
-use crate::refusal::{
-    Failure, Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
-};
+use crate::refusal::{Failure, Refusal, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
@@ -201,7 +201,7 @@ fn run_target(prepared: &PreparedWorkflowStart) -> SubjectTarget {
     )))
 }
 
-impl sealed::Sealed for StartWorkflow {}
+impl crate::core::operation_form::sealed::Sealed for StartWorkflow {}
 
 impl CoreOperation for StartWorkflow {
     const CALL: CallName = CallName::Start;
@@ -479,7 +479,7 @@ impl StartWorkflowBatch {
     }
 }
 
-impl sealed::Sealed for StartWorkflowBatch {}
+impl crate::core::operation_form::sealed::Sealed for StartWorkflowBatch {}
 
 impl CoreOperation for StartWorkflowBatch {
     const CALL: CallName = CallName::StartBatch;

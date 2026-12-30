@@ -500,11 +500,11 @@ fn the_init_frame_of_a_host_child() {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
             child_kind: isolated_kind(),
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         }),
         &framed_at_this_version(
             concat!(
@@ -545,7 +545,7 @@ fn the_init_frame_of_a_python_child() {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
             child_kind: ChildKind::SharedAsync(SharedAsyncChild {
                 seats: AsyncSeats::new(100).unwrap(),
                 pool: pool(),
@@ -560,7 +560,7 @@ fn the_init_frame_of_a_python_child() {
             }),
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         }),
         &framed_at_this_version(
             concat!(
@@ -596,7 +596,7 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: pool(),
@@ -609,7 +609,7 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     })
 }
 
@@ -707,11 +707,11 @@ fn init_with(connection: ChildConnection) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: isolated_kind(),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -1627,11 +1627,11 @@ fn metadata_over_its_bound_is_not_sent() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: isolated_kind(),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     });
     assert!(matches!(
         encode_parent_frame(&frame),

@@ -77,7 +77,7 @@ use super::{
 };
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, read_on,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::installation::InstallationId;
@@ -89,15 +89,16 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
-use crate::core::history::errors::HistoryError;
-use crate::core::history::partitions::call_ranges::{make_ranges_of_runs, RangesOfRuns};
 use crate::core::length::postgres_millis_setting;
 use crate::core::value_codec::ValueCodec;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use crate::feed::held_call_refused::{notice_of, verb_of};
+use crate::history::errors::HistoryError;
+use crate::history::partitions::call_ranges::{make_ranges_of_runs, RangesOfRuns};
 
 /// The longest wait for one lock (`lock_timeout`) in the transaction that
 /// applies a relayed command: the lock of a workflow run whose database step is

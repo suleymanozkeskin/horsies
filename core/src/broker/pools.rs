@@ -46,17 +46,19 @@ use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
 };
 use crate::broker::process_listener::ProcessListener;
+use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+use crate::core::config::idle_close::IdleClose;
 use crate::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
+use crate::core::config::socket::SocketSettings;
 use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
-use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, EnvironmentError, IdleClose, IdlePing, KeptOpen, LoopWork,
+    ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
     OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
-    SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
-    WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
+    StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER, WORST_END_AFTER_DEADLINE,
 };
+use crate::history::rerun::caller::CallerTransactionId;
 use crate::manifest::{PoolIdleClose, PoolRecycle};
 
 /// The longest [`CoreHandle::close`] waits for the writes in flight
@@ -1094,7 +1096,7 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         url,
         plan,
         &ConnectionEnvironment::isolated(),
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
         PoolDeadlines::of_plan(&plan),
     )

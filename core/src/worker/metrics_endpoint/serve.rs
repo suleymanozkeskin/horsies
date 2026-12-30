@@ -17,11 +17,11 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::RunningEndpoint;
+use crate::core::listen_address::ListenAddress;
 use crate::telemetry::endpoint::{
     bind_endpoint, metrics_response, serve_endpoint, ENDPOINT_REQUEST_TIMEOUT,
 };
 use crate::telemetry::exposition::render;
-use crate::telemetry::listen::ListenAddress;
 use crate::telemetry::registry::Registry;
 use crate::worker::executor::supervisor::boot::slot_down_delay;
 use crate::worker::probes::{ProbeStatus, WorkerProbes};

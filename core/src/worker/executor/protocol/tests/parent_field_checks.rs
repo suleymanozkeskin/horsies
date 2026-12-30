@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::version_three::{malformed_parent_meta, run_meta, shared_run_meta, with_field};
 use super::*;
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use crate::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 fn missing(field: &str) -> MalformedFrame {
     MalformedFrame::MissingField {

@@ -17,22 +17,23 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{query_in, StatementLog};
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::declarations::WorkflowForm;
 use crate::db::{Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
 };
+use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
-    prepare_signal, EndRequestCommand, EndRequestIssuer, PreparedSignal, SignalDedup,
-    SignalMatchKey, SignalSendRequest, SignalSender,
+    prepare_signal, EndRequestCommand, PreparedSignal, SignalDedup, SignalMatchKey,
+    SignalSendRequest, SignalSender,
 };
 
 /// A graph workflow whose one node waits for the signal [`APPROVAL`].
@@ -68,7 +69,7 @@ pub(super) async fn signals_fixture() -> GraphTestHarness {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
                     publish_as: None,
@@ -110,7 +111,7 @@ pub(super) fn caller_signal(
     prepare_signal(
         SignalSendRequest {
             target: at(h, run),
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 workflow.to_owned(),
             ),
             signal_name: name.to_owned(),

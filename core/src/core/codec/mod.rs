@@ -5,7 +5,7 @@ use crate::core::task::result::TaskResult;
 mod any_format_text;
 mod exact_number;
 mod json_text;
-mod object_members;
+pub(crate) mod object_members;
 pub(crate) mod python_loads;
 mod strict;
 mod strict_read;

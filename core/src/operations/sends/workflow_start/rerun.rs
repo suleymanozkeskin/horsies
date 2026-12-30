@@ -14,11 +14,13 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::outbox::WorkflowDefinition;
-use crate::broker::repeat::TextFormError;
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
-use crate::core::history::rerun::{
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::id_texts::TextFormError;
+use crate::core::operation_form::sealed;
+use crate::history::rerun::{
     rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
     WorkflowRerunRefusal, WorkflowRerunRequest,
 };
@@ -27,12 +29,12 @@ use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIEN
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::workflow_start::answered::Answered;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
-    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
-    SubjectTarget, WorkflowRunId,
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget,
+    WorkflowRunId,
 };
 use crate::refusal_set;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
@@ -133,7 +135,7 @@ pub(crate) fn lost_record(
     Ok(LostCallRecord::new(CallName::Rerun, ids, text, keying))
 }
 
-impl sealed::Sealed for RerunWorkflowRun {}
+impl crate::core::operation_form::sealed::Sealed for RerunWorkflowRun {}
 
 impl CoreOperation for RerunWorkflowRun {
     const CALL: CallName = CallName::Rerun;

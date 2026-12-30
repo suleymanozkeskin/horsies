@@ -19,19 +19,20 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::broker::connected::Connected;
+use crate::broker::connected::ListenerAccess;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::OpenPools;
 use crate::broker::process_listener::ProcessListener;
 use crate::catalog::InvalidCallCode;
-use crate::client::connected::ListenerAccess;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::database::defect;
 use crate::refusal::RefusalKind;
 use crate::refusal::{
-    CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalOf,
+    CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
 };
 
 /// The pools and the statement log that one call reads on.

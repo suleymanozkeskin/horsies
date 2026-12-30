@@ -20,9 +20,10 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Column, Row, Statement};
 use uuid::Uuid;
 
-use crate::core::history::rerun::{
+use crate::core::sql_state::SqlStateOf;
+use crate::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
-    CallerType, RowShape, SqlStateOf, StatementValue,
+    CallerType, RowShape, StatementValue,
 };
 
 /// The error of the test driver.
@@ -288,7 +289,7 @@ const CALLER_STATEMENT_SOURCES: &[&str] = &[
     include_str!("../../broker/outbox/held_workflow_calls.rs"),
     include_str!("../../broker/caller_transaction/clock.rs"),
     include_str!("../../broker/caller_transaction/held_signal.rs"),
-    include_str!("rollback_only.rs"),
+    include_str!("../../broker/caller_transaction/rollback_only.rs"),
     include_str!("../../workflow_engine/start_statement/inline.rs"),
     include_str!("../../workflow_engine/start_statement/insert.rs"),
 ];
@@ -316,8 +317,9 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     statements.extend(
         crate::broker::caller_transaction::held_signal::caller_statements_for_column_check(),
     );
-    statements
-        .extend(crate::operations::caller::rollback_only::caller_statements_for_column_check());
+    statements.extend(
+        crate::broker::caller_transaction::rollback_only::caller_statements_for_column_check(),
+    );
     statements.extend(
         crate::workflow_engine::start_statement::inline::caller_statements_for_column_check(),
     );

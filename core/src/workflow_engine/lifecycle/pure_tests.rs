@@ -13,9 +13,9 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState, WorkflowStateChangeCause,
 };
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 
-use crate::broker::registries::WorkflowForm;
+use crate::core::declarations::WorkflowForm;
 
 /// The decision of a command on a durable function run.
 fn decide(action: WorkflowRunCommandAction, standing: &RunStanding) -> CommandDecision {

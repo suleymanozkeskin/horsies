@@ -22,10 +22,10 @@ use crate::broker::outbox::{
     AppliedCommandOutcome, BatchAppliedItem, DeferredCallRecord, DeferredCallStorage,
     DeferredRunEntry, DeferredVerb, RunDefinition, WorkflowBatchAppliedItem,
 };
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
 use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFINITION_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
 };
@@ -35,10 +35,10 @@ use crate::operations::wire::families::sends::answers::{
     U32_HIGHEST,
 };
 use crate::operations::wire::families::sends::requests::WorkflowVersion;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{TaskRunId, WorkflowRunId};
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Decimal, Int, Items, Text};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::signals::{SentSignalRef, SignalDelivery, SignalSendAnswer};
 use crate::{unit_union, wire_answer, wire_answer_rw, wire_union_rw};
 

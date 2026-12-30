@@ -10,12 +10,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::vector_file;
-use crate::core::history::enqueue::prepare_enqueue_facts;
+use crate::core::task::retry::{read_stored_options, stored_max_retries, RunPermit};
 use crate::core::task::{
     BackoffStrategy, BuiltInTaskCode, CustomCode, ExecutionMode, RetryPolicy, TaskErrorCode,
     TaskOptions,
 };
-use crate::worker::retry::{read_stored_options, stored_max_retries, RunPermit};
+use crate::history::enqueue::prepare_enqueue_facts;
 
 #[derive(Deserialize)]
 struct TaskOptionsForm {

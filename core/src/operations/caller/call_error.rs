@@ -11,8 +11,9 @@
 )]
 
 pub use crate::broker::caller_transaction::call_error::CallerCallError;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::CallSite;
-use crate::refusal::{Failure, RefusalOf};
+use crate::refusal::Failure;
 
 impl RefusalOf for CallerCallError {
     fn failure(self, site: &CallSite) -> Failure {

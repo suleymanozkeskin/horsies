@@ -18,12 +18,13 @@ use crate::broker::ops::refused_calls::RefusedCallsError;
 use crate::broker::ops::registered::RegisteredWorkflowError;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::DeployCode;
-use crate::core::history::errors::HistoryError;
+use crate::client_calls::refusal_of::database::{database_failure, defect};
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::history::errors::HistoryError;
 use crate::operations::commands::support::{invalid_call, page_field, record_lost_to_retention};
 use crate::operations::CallSite;
-use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf, StoredWhat,
+    ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat,
 };
 
 fn stored_corrupt() -> Failure {

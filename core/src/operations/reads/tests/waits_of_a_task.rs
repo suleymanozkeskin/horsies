@@ -17,13 +17,14 @@ use super::support::{
     send_owed_notices, send_task_run, send_task_run_with, ErasableCodec, LONG_WAIT, NO_RUN,
 };
 use super::task_values::{publish_again, publish_progress, register_progress};
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
     append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
 };
-use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
+use crate::broker::workflow_waits::ChangeAfter;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
-use crate::client::Connected;
+use crate::core::id_texts::ChangeToken;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;

@@ -310,7 +310,7 @@ pub mod input {
     use serde::{Deserialize, Serialize};
 
     use crate::core::config::no_member_after_the_tag;
-    use crate::db::{Keepalives, TcpUserTimeout};
+    use crate::core::config::socket::{Keepalives, TcpUserTimeout};
 
     use super::{KeepaliveProbes, KeepaliveSeconds, TcpUserTimeoutMicros};
 
@@ -479,7 +479,7 @@ pub mod input {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::DEFAULT_SOCKET_SETTINGS;
+    use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
     #[test]
     fn the_defaults_are_the_statement_layer_s() {

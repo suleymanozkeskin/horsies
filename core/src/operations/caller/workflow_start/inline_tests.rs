@@ -20,16 +20,18 @@ use uuid::Uuid;
 
 use super::tests::{main_database, run_driver};
 use super::*;
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::test_definition_of;
-use crate::broker::registries::{
+use crate::broker::run_limits::run_workflow_arrival_pass;
+use crate::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::broker::run_limits::run_workflow_arrival_pass;
-use crate::client::{Connected, FaultSeam};
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::rerun::{CallerResult, CallerStatement, CallerTransaction, SqlStateOf};
+use crate::core::fault_seam::FaultSeam;
+use crate::core::sql_state::SqlStateOf;
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
 use crate::operations::dispatch_caller;
 use crate::operations::sends::workflow_start::fixture::{connected, row_count};

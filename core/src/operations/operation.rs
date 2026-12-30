@@ -17,8 +17,8 @@
 
 use std::time::Duration;
 
+use crate::broker::connected::Connected;
 use crate::broker::good_reads::GoodReads;
-use crate::client::Connected;
 use crate::core::operation_form::{sealed, OperationFuture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallCopy, CallMode, CallName, LostCallRecord, LostReplyRepair};

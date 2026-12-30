@@ -8,14 +8,19 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::catalog::{
     ChildProcessExitKind, EndingTaskPolicy, PauseReason, QuarantineReason, SeatEndCode,
     WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
 };
-use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
+use crate::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use crate::core::wake_up_fence::WakeUpFence;
+use crate::durable::wake_up::{
+    begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
+    WakeUpCrashRecordRequest, WakeUpFailureKind,
+};
+use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -23,13 +28,11 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::{
-    quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite, WakeUpFence,
+    quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite,
 };
 use crate::workflow_engine::start::WorkflowStartDue;
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
-    BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
-    WakeUpReleaseOutcome,
+use crate::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
 
 const STOP: EndingTaskPolicy = EndingTaskPolicy::IncludeRunning;
@@ -110,7 +113,7 @@ async fn begin_for(h: &GraphTestHarness, run: Uuid) -> BegunWakeUp {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -162,7 +165,7 @@ pub(crate) async fn quarantine_by_wake_up(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -196,29 +199,30 @@ async fn start_limited(h: &GraphTestHarness) -> Uuid {
 }
 
 async fn start_limited_due(h: &GraphTestHarness, due: WorkflowStartDue) -> Uuid {
-    let mut item = crate::broker::workflow_start::WorkflowStartItem::new(
+    let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
         "wf.limited",
         Some(1),
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.declared_run_limit =
-        Some(crate::core::history::enqueue::DeclaredRunLimitBinding::whole("commands.wait"));
+    item.declared_run_limit = Some(crate::history::enqueue::DeclaredRunLimitBinding::whole(
+        "commands.wait",
+    ));
     item.due = due;
-    let config = crate::broker::workflow_start::PrepareWorkflowStartConfig::default();
+    let config = crate::workflow_engine::start::PrepareWorkflowStartConfig::default();
     let prepared =
-        crate::broker::workflow_start::prepare_workflow_start(&item, &config).expect("prepare");
-    let started = crate::broker::workflow_start::start_workflow(
+        crate::workflow_engine::start::prepare_workflow_start(&item, &config).expect("prepare");
+    let started = crate::workflow_engine::start_statement::start_workflow(
         &h.pool,
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::broker::workflow_start::StartMode::Fresh,
+        crate::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await
     .expect("start");
     match started.item {
-        crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+        crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
             workflow_run_id,
             ..
         } => workflow_run_id,

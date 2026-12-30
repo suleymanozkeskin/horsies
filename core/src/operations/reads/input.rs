@@ -9,10 +9,11 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::history_reads::read_task_run_input;
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
-use crate::client::Connected;
-use crate::core::history::reads::TaskReadOutcome;
+use crate::core::operation_form::sealed;
+use crate::history::reads::TaskReadOutcome;
 use crate::operations::reads::answers::PlainValue;
 use crate::operations::reads::context::{codec_of, read_failure, until_closed, ReadContext};
 use crate::operations::reads::convert::{plain_of, task_absent_failure, workflow_absent_failure};
@@ -21,9 +22,7 @@ use crate::operations::reads::target::{
     check_task_definition, check_workflow_definition, ExpectedDefinition, ExpectedForm,
     ExpectedWorkflow,
 };
-use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
+use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
 
 /// `input` of a task run.
@@ -85,7 +84,7 @@ async fn read_workflow_input(on: &Connected, op: ReadWorkflowInput) -> Result<Pl
     }
 }
 
-impl sealed::Sealed for ReadTaskInput {}
+impl crate::core::operation_form::sealed::Sealed for ReadTaskInput {}
 
 impl CoreOperation for ReadTaskInput {
     const CALL: CallName = CallName::Input;
@@ -105,7 +104,7 @@ impl CoreOperation for ReadTaskInput {
     }
 }
 
-impl sealed::Sealed for ReadWorkflowInput {}
+impl crate::core::operation_form::sealed::Sealed for ReadWorkflowInput {}
 
 impl CoreOperation for ReadWorkflowInput {
     const CALL: CallName = CallName::Input;

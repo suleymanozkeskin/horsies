@@ -16,12 +16,11 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    column, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, one_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{FromSql, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::run_ending::{lock_run_state_in, EnterEndingAnswer, LockedRunState};

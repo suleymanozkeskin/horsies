@@ -20,9 +20,10 @@ use super::scripted::{
 };
 use super::RetryPlacement;
 use super::*;
+use crate::core::reported_work::{RssMb, RssReading};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, ResultFrame, RssMb, RssReading,
-    RunEnd,
+    encode_child_frame, ChildFrame, NoLeftWork, ResultFrame, RunEnd,
 };
 use crate::worker::executor::supervisor::Spawner;
 

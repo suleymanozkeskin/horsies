@@ -47,14 +47,14 @@ use crate::core::config::app_databases::{
     SeparateAppDatabase,
 };
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
 use crate::core::PostgresConfig;
 use crate::db::{
     CheckoutFailure, ConnectionEnvironment, CorePool, IsolationLevel, LoopWork, NotSentCause,
     PoolRole, StatementFailure, TypedStatement,
 };
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::TestDatabase;
 use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::connection_fit::{SessionPoolTerm, WorkerConnectionNeed};
@@ -246,7 +246,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         registered_workflow_versions: RegisteredWorkflowVersions::default(),
         segment_limits: HashMap::new(),
         wake_up_policy: None,
-        claim_limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        claim_limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         claim_lease: Duration::from_secs(60),
         max_claim_renew_age: Duration::from_secs(180),
         end_batch_flushers: NonZeroUsize::MIN,
@@ -305,7 +305,7 @@ pub(super) async fn wait_until_applied(
 pub(super) fn task_send(
     h: &GraphTestHarness,
     key: Option<&str>,
-) -> crate::core::history::enqueue::PreparedTaskSend {
+) -> crate::history::enqueue::PreparedTaskSend {
     let mut item = TaskSendItem::new("t.echo", h.task_class_id, b"{\"order\":1}".to_vec());
     item.once = key.map(|key| SendOnce::new(key, 3600).expect("once"));
     prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send")
@@ -322,7 +322,7 @@ fn signal_to(h: &GraphTestHarness, run: Uuid) -> crate::workflow_engine::signals
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "wf.sig".to_owned(),
         ),
         signal_name: "ask".to_owned(),
@@ -336,7 +336,7 @@ fn signal_to(h: &GraphTestHarness, run: Uuid) -> crate::workflow_engine::signals
 
 /// One outbox call of the app, in a caller's transaction of its own.
 pub(super) enum OutboxCall<'a> {
-    Send(&'a crate::core::history::enqueue::PreparedTaskSend),
+    Send(&'a crate::history::enqueue::PreparedTaskSend),
     Start(&'a crate::workflow_engine::start::PreparedWorkflowStart),
     Signal(&'a crate::workflow_engine::signals::PreparedSignal),
 }
@@ -385,7 +385,7 @@ pub(super) async fn commit_outbox_call_into(
 /// Holds one keyed send in its own caller's transaction on the Perennial database.
 pub(super) async fn hold_keyed_send(
     h: &GraphTestHarness,
-    item: &crate::core::history::enqueue::PreparedTaskSend,
+    item: &crate::history::enqueue::PreparedTaskSend,
 ) -> DeferredCallRecord {
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)

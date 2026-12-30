@@ -13,6 +13,8 @@
 use std::time::Duration;
 
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::types::status::TaskAttemptOutcome;
 use crate::events::feed_codes::{FeedEventKind, HookNotStartedCause, ScheduleRefusalCause};
 use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 use crate::telemetry::labels::{
@@ -22,7 +24,6 @@ use crate::telemetry::labels::{
     RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
     SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
-use crate::{ExecutionMode, TaskAttemptOutcome};
 
 /// The upper bounds of the buckets of the histograms of the durations that
 /// run for a task or a wake-up (`perennial.task.run.duration`,

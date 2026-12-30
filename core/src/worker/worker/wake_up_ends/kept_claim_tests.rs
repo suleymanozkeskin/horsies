@@ -20,8 +20,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::route_tests::{coordinator, stop};
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::task::execution::ExecutionMode;
 use crate::worker::from_manifest::reconcile_claimed_wake_ups_at_the_stop;
 use crate::worker::locked_runs::{WakeUpClaim, FIRST_DELAY};
 use crate::worker::worker::{WorkerCoordinator, WorkerWakeUpClaimTurn};

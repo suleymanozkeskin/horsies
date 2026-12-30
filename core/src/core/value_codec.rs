@@ -22,7 +22,7 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::broker::repeat::{TaskRunIdText, WorkflowRunIdText};
+use crate::core::id_texts::{TaskRunIdText, WorkflowRunIdText};
 use crate::refusal::{TaskRunId, WorkflowRunId};
 
 /// Length in bytes of the leading stored-value codec header.
@@ -35,7 +35,7 @@ pub const CODEC_HEADER_PLAIN: u8 = 0x00;
 pub const CODEC_HEADER_CUSTOM: u8 = 0x01;
 
 /// Maximum stored byte length for a raw user value column (256 MiB).
-pub use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Extra byte margin for engine wrapper columns around a stored user value (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: usize = 1_048_576;

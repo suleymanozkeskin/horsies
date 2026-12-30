@@ -10,19 +10,22 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::core::history::commands::CoverageOptions;
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::commands::CoverageOptions;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{PreparedDatabase, WORKERS_START_NOW_SQL};
 
 /// The SQL of the test clock lives with the test runtime that owns it.
-pub(crate) use crate::test_runtime::INSTALL_TEST_CLOCK_SQL;
+use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 
 pub(crate) struct TaskSendFixture {
     pub(crate) pool: TestPool,
@@ -126,7 +129,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_reuse".to_owned(),
                 initial_max_open: 1,
-                place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(Duration::from_secs(60))),
+                place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(Duration::from_secs(60))),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -134,7 +137,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "refuse_reuse".to_owned(),
                 initial_max_open: 1,
-                place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(Duration::from_secs(60))),
+                place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(Duration::from_secs(60))),
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -247,7 +250,7 @@ fn task_registration() -> RegistrationRequest {
         ],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -309,7 +312,7 @@ impl TaskSendFixture {
 
     pub(crate) async fn mint_id_at_db_now(&self) -> Uuid {
         let now = self.db_now().await;
-        crate::core::history::identity::uuid7::mint_task_id_at(now.timestamp_millis())
+        crate::history::identity::uuid7::mint_task_id_at(now.timestamp_millis())
             .expect("mint UUIDv7 at db_now")
     }
 

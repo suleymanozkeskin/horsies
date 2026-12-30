@@ -37,8 +37,10 @@ fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
 /// The deploy code that an error answers on the path of an app, through the
 /// conversion of the core. `None` for an error that is not a deploy refusal.
 fn deploy_code_of(error: ProcessConnectError) -> Option<DeployCode> {
-    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::convert::{Failure, RefusalOf};
+    use crate::client_calls::refusal_of::RefusalOf;
+    use crate::core::call_name::CallName;
+    use crate::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+    use crate::refusal::failure::Failure;
     use crate::refusal::RefusalKind;
     let site = CallSite {
         call: CallName::Send,

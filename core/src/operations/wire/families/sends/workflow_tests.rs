@@ -18,7 +18,7 @@ use super::test_support::{
     assert_batch_item_refused, call, class_code_field, client_on, key, refused_item_members,
     run_of, slot, whole, with_members, workflow_item, DUE_MICROS,
 };
-use crate::broker::registries::WorkflowForm;
+use crate::core::declarations::WorkflowForm;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
 use crate::operations::wire::test_support::{answered, refused};
 use crate::workflow_engine::port_tests::support::{
@@ -136,7 +136,7 @@ async fn stored_deadline(h: &GraphTestHarness, run: Uuid) -> Option<chrono::Date
 #[tokio::test]
 async fn a_wire_start_with_no_deadline_has_none_where_its_version_declares_one() {
     let declaring = WorkflowSpecConfig {
-        run_deadline: crate::broker::registries::WorkflowRunDeadline::AfterDue(
+        run_deadline: crate::core::declarations::WorkflowRunDeadline::AfterDue(
             std::time::Duration::from_secs(7_200),
         ),
         ..WorkflowSpecConfig::graph(GRAPH)

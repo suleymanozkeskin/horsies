@@ -15,23 +15,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{main_pool_plan, open_pools_for_test_url};
-use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
-use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
+use crate::client_calls::config::CheckedWorker;
+use crate::core::child_start::ChildStartHook;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::app_databases::AppDatabases;
+use crate::core::declarations::ClusterSettingsDeclaration;
+use crate::core::declarations::{AppCodec, AppDefinitions};
 use crate::core::value_codec::NoValueCodec;
 use crate::core::{PostgresConfig, PostgresConfigError};
 use crate::db::{PoolRole, PoolSizingError};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::refusal::NameKind;
 use crate::refusal::RefusalKind;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -256,7 +256,7 @@ fn empty_definitions() -> AppDefinitions {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -340,7 +340,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
         SendTaskRequest, TaskItem, TaskTarget,
     };
     use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
+    use crate::wire::scalars::{Int, SmallInt, UserJson};
     SendTaskRequest {
         task: TaskTarget {
             name: crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
@@ -538,7 +538,9 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
     let settings = DatabaseSettings {
         acquire_timeout: Duration::from_micros(500),
         recycle_after: Duration::from_micros(1_500),
-        close_idle_after: crate::db::IdleClose::After(Duration::from_micros(2_500)),
+        close_idle_after: crate::core::config::idle_close::IdleClose::After(Duration::from_micros(
+            2_500,
+        )),
         tcp_user_timeout: Duration::from_micros(250),
         ..default_database_settings()
     };

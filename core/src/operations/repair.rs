@@ -65,10 +65,12 @@ use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
 
+use crate::broker::connected::Connected;
 use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::catalog::{CodeEnum, RetryCondition, TransientCode};
-use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
-use crate::client::{Connected, FaultSeam, GiveUpAfter};
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_calls::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
+use crate::core::fault_seam::FaultSeam;
 use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
     apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,

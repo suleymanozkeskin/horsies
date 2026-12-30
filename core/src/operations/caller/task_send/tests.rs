@@ -17,6 +17,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::call_names::{decode_outbox_task_send, OutboxRetention};
@@ -26,21 +28,21 @@ use crate::broker::outbox::{
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::catalog::{DeployCode, TransientCode};
-use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
-use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendDue,
-    TaskSendItem,
-};
-use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::history::rerun::{
-    CallerRerunOutcome, CallerResult, CallerStatement, CallerTransaction, SqlStateCode, SqlStateOf,
-    TaskRerunRequest,
-};
+use crate::core::fault_seam::FaultSeam;
+use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 use crate::core::value_codec::NoValueCodec;
 use crate::core::SendOnce;
 use crate::db::IsolationLevel;
+use crate::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendDue,
+    TaskSendItem,
+};
+use crate::history::rerun::caller::OwnTransaction;
+use crate::history::rerun::{
+    CallerRerunOutcome, CallerResult, CallerStatement, CallerTransaction, TaskRerunRequest,
+};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::dispatch_caller;
@@ -772,8 +774,9 @@ fn every_caller_refusal_set_holds_the_transient_codes_of_the_prelude_and_the_sta
 fn each_cause_of_a_refused_outbox_call_answers_its_own_code_or_defect() {
     use crate::broker::outbox::{DeferredCallStorage, OutboxError};
     use crate::catalog::InvalidCallCode;
+    use crate::client_calls::refusal_of::RefusalOf;
     use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::{CallField, ContractDefect, DefectCause, Failure, RefusalOf, StoredWhat};
+    use crate::refusal::{CallField, ContractDefect, DefectCause, Failure, StoredWhat};
 
     let site = CallSite {
         call: CallName::Send,

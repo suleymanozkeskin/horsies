@@ -33,10 +33,10 @@ use crate::broker::terminalization::{
 use crate::catalog::{AttemptEndedBy, SeatEndCode};
 use crate::core::lifecycle::AttemptFence;
 use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::waits::{WaitFirstAnswer, WaitMember};
-use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
-};
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable::waits::{WaitFirstAnswer, WaitMember};
+use crate::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
+use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
@@ -49,10 +49,7 @@ use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,
     SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::{
-    suspend_wake_up, BegunWakeUp, SuspendWakeUpRequest, WakeUpReleaseOutcome,
-};
+use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// A graph whose one node waits one second for the signal [`APPROVAL`]: the
 /// loop of rounds moves the test clock one second a round, and the start of
@@ -687,7 +684,7 @@ async fn fast_graph_fixture() -> GraphTestHarness {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(1)),
                     publish_as: None,

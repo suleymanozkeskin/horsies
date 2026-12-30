@@ -12,7 +12,7 @@
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::broker::claims::{waiting_isolated_route, IsolatedRoutes};
-use crate::broker::registries::ExecutionMode;
+use crate::core::task::execution::ExecutionMode;
 
 /// What waits on an isolated route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -24,25 +24,26 @@ use std::time::Duration;
 
 use super::found::Found;
 use super::parse::{bounded, bounded_duration, DurationUnit};
-use crate::broker::registries::{ExecutionMode, TaskDeclaration, TaskOptionsSpec, TaskPlacement};
-use crate::check::declared::{
+use crate::check::{CheckProblemCode, DefinitionSite, RetryCodeDeclaration};
+use crate::check_words::declared::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
     DeclaredOutputLimit, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
-use crate::check::defaults::effective_cancel_grace;
-use crate::check::{CheckProblemCode, DefinitionSite, RetryCodeDeclaration};
+use crate::check_words::defaults::effective_cancel_grace;
 use crate::core::config::queue::DEFAULT_QUEUE_NAME;
+use crate::core::declarations::{TaskDeclaration, TaskOptionsSpec, TaskPlacement};
 use crate::core::task::declared_options::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, RetryCodeScope,
 };
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::options::{
     MAX_JITTER_PERCENT, MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
     RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
 };
+use crate::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 use crate::core::task::{OutputLimit, TaskOutputLimit};
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// The bound of a timeout in microseconds: 1 second to the most milliseconds
 /// of a `u32` (about 49.7 days).
@@ -393,7 +394,7 @@ fn retry_wait(
     owner: &str,
     site: &DefinitionSite,
     field: &str,
-    micros: &crate::check::declared::DeclaredNumber,
+    micros: &crate::check_words::declared::DeclaredNumber,
 ) -> Option<Duration> {
     bounded_duration(
         found,

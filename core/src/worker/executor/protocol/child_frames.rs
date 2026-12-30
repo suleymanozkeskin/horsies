@@ -10,27 +10,29 @@ use uuid::Uuid;
 use super::attempt_frames::{
     decode_attempt_call, decode_occupant, AttemptCallFrame, AttemptOccupant,
 };
-use super::bounds::MAX_EVENT_HANDLERS;
 use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, NO_BODY};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
 use super::notice_frames::NoticeBatch;
-use super::values::{
-    BlockedWhere, BootDetail, BootErrorName, DispatchNumber, FailureDetail, HandlerName,
-    LeftoverName, LoopHoldsTasks, ProcessId, ReportedError, ReportedResult, ReportedValue,
-    RssReading, StuckWork,
-};
 use super::PROTOCOL_VERSION;
 use crate::core::codec::{check_json_bytes_with, TextRule};
+use crate::core::frame_bounds::MAX_EVENT_HANDLERS;
+use crate::core::frame_values::{
+    BootDetail, BootErrorName, FailureDetail, HandlerName, ProcessId, ReportedError,
+    ReportedResult, ReportedValue,
+};
+use crate::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, LoopHoldsTasks, RssReading, StuckWork,
+};
 use crate::core::value_codec::PlainStoredValue;
 use crate::events::AttemptStart;
 
-pub use crate::core::boot_failure::ShortageErrno;
-pub use crate::host::running_body::end_path::{EndWork, END_WORK_BOUND};
-pub use crate::host::running_body::host_seat::HostSeatReport;
-pub use crate::host::running_body::wake_up_report::{
+use crate::core::boot_failure::ShortageErrno;
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::host_seat::HostSeatReport;
+use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 

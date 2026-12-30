@@ -18,17 +18,17 @@ use uuid::Uuid;
 
 use super::tests::{app_call, definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
-use crate::broker::registries::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
 use crate::check::{
     DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
     DefinitionSite,
 };
+use crate::core::declarations::AppCodec;
+use crate::core::declarations::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::core::{IntervalSchedule, SchedulePattern};
 use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
-use crate::worker::from_manifest::AppCodec;
 
 const SCHEDULE_NAME: &str = "every.minute";
 const SCHEDULE_INPUT: &[u8] = b"\"scheduled\"";
@@ -386,7 +386,7 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
     assert_eq!(
         stored_digest,
         Some(
-            crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
+            crate::history::enqueue::DeclaredRunLimitBinding::input_field(
                 KEYED_LIMIT,
                 "tenant",
                 br#""acme""#,

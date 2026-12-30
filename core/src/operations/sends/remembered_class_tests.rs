@@ -27,13 +27,15 @@ use super::remembered_options_tests::{
     answer_of, causes_of_no_write, lost_and_repeated, lost_before_any_write, refusal_of_the_repeat,
     repeated_by_its_text, text_of_the_lost_call, PAST_THE_WINDOW_OF_AN_ID,
 };
-use crate::broker::registries::{
+use crate::broker::connected::Connected;
+use crate::caught_future::{caught, Panicked};
+use crate::client::ClientCore;
+use crate::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
 };
-use crate::caught_future::{caught, Panicked};
-use crate::client::{ClientCore, Connected, FaultSeam};
-use crate::core::history::identity::uuid7::mint_task_id_at;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::task::SendOnce;
+use crate::history::identity::uuid7::mint_task_id_at;
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::workflow_start::fixture::GRAPH;
 use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};

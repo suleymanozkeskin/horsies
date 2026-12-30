@@ -15,12 +15,16 @@ use uuid::Uuid;
 
 use super::channel::{enqueue, Enqueued, ProgressRun};
 use super::*;
+use crate::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
+};
 use crate::events::AttemptStart;
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BlockedWhere, BodyEnd, ChildAfterFrame, ChildFrame, DispatchNumber,
-    EndProgressFrame, EndWork, IsolatedEndPathFrame, LeftoverName, LoopBlockedFrame, LoopCulprit,
-    NoLeftWork, NoticeBatch, ReportedResult, ResultFrame, RssReading, RunEnd, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork, DIRECT_BODY_BYTES,
+    encode_child_frame, BodyEnd, ChildFrame, EndProgressFrame, IsolatedEndPathFrame,
+    LoopBlockedFrame, LoopCulprit, NoLeftWork, NoticeBatch, ReportedResult, ResultFrame, RunEnd,
+    RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, DIRECT_BODY_BYTES,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);

@@ -23,21 +23,21 @@ use crate::broker::ops::list_runs::{
 use crate::catalog::{
     InvalidCallCode, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
 };
+use crate::client_calls::refusal_of::database::defect;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR,
 };
 use crate::operations::commands::support::invalid_call;
 use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
-use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::shared::{run_of, subject_of};
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::convert::database::defect;
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, Failure, RegisteredName, RunId,
     TaskRunId, WorkflowRunId,
 };
+use crate::wire::read::{ReadFailure, ReadWire, Reader};
+use crate::wire::scalars::{Decimal, Int, Items, Text};
+use crate::wire::shape::{WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::render_quarantine_detail;
 use crate::{catalog_choice, closed_choice, wire_answer_rw, wire_request, wire_union};
@@ -391,7 +391,7 @@ impl ListRunsRequest {
 wire_answer_rw!(PublicRunPage {
     items: Items<PublicRunSummary, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next_page: Option<RunListCursor> = |page| page.next_after,
-    position: crate::broker::repeat::FeedPositionText = |page| page.position,
+    position: crate::core::id_texts::FeedPositionText = |page| page.position,
 } reads PublicRunPage {
     items: items.0,
     next_after: next_page,

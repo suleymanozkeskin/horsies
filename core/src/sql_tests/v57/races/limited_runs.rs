@@ -29,15 +29,15 @@ use crate::broker::enqueue_task::{
     apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
 };
 use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
-use crate::broker::registries::{
+use crate::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::core::history::enqueue::{
+use crate::db::IsolationLevel;
+use crate::durable::recorded_calls::{RecordedLimit, RecordedSend};
+use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::recorded_calls::{RecordedLimit, RecordedSend};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
@@ -122,8 +122,7 @@ async fn send_limited(h: &GraphTestHarness, tag: &str) -> SendLimitDisposition {
 fn sends_limited(
     item: TaskSendItem,
     seen: Arc<Mutex<Option<RecordedSend>>>,
-) -> impl for<'a> FnOnce(&'a mut crate::workflow_engine::durable::DurableContext) -> DurableBodyFuture<'a>
-{
+) -> impl for<'a> FnOnce(&'a mut crate::durable::DurableContext) -> DurableBodyFuture<'a> {
     move |ctx| {
         Box::pin(async move {
             let sent = ctx.send(item).await?;

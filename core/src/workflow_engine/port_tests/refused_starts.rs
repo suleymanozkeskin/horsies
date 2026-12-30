@@ -20,7 +20,9 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowRunState};
+use crate::core::id_texts::QuarantineId;
 use crate::db::BEGIN_STATEMENT_NAME;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -32,8 +34,6 @@ use crate::workflow_engine::port_tests::run_end_support::{send_test_signal, step
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::quarantine::QuarantineId;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 
 const GRAPH: &str = "wf.refused_start";
 const GO: &str = "go";
@@ -70,7 +70,7 @@ fn two_nodes_after_a_gate() -> GraphBlueprint {
     let task = || GraphTaskNodeSpec::new("t.a");
     let wait = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
-        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
         match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
         publish_as: None,

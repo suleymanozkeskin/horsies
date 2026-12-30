@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use super::boot::SPAWNER_STOP_BOUND;
 use crate::broker::pools::{CLOSE_NOTICE_DRAIN_BOUND, CLOSE_WRITE_BOUND};
+use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::db::WORST_END_AFTER_DEADLINE;
 use crate::worker::executor::handler_child::HandlerChildBounds;
 use crate::worker::finalize_batch::FINALIZE_BATCH_CLOSE_TIMEOUT;
-use crate::worker::liveness::WorkerLivenessTiming;
 
 /// The most time from the stop signal of a worker of `timing`, whose children
 /// drain for `drain_timeout`, to the end of its process: the sum of the bounds of
@@ -49,7 +49,7 @@ pub(super) fn stop_grace(timing: &WorkerLivenessTiming, drain_timeout: Duration)
 pub(super) fn log_stop_grace(timing: &WorkerLivenessTiming, drain_timeout: Duration) {
     let seconds = stop_grace(timing, drain_timeout).as_secs();
     tracing::info!(
-        target: crate::WORKER_BOOT,
+        target: crate::worker::from_manifest::WORKER_BOOT,
         stop_grace_seconds = seconds,
         "worker boot: a graceful stop takes at most {seconds} s; give the process supervisor a stop \
          grace of at least that, or it kills the worker with its running work",

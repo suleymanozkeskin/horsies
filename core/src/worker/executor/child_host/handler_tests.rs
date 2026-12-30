@@ -22,23 +22,25 @@ use super::handlers::{
     is_logged, Drained, EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError,
     HANDLER_ERROR_LOG_EVERY,
 };
-use super::host::{
-    ChildHookFailure, ChildHostExit, ChildStartFacts, ChildStartFuture, ChildStartHook,
-    NamedChildStartHook,
-};
-use super::link::{read_frame, FrameWriter};
+use super::host::ChildHostExit;
+use super::link::read_frame;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
+use crate::core::bounded_values::BoundedText;
+use crate::core::child_start::{
+    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
+};
 use crate::core::error::EngineErrorCode;
 use crate::events::{
     AnyEvent, EventDecodeError, EventTypeName, FeedEventNotice, FeedNotice, TaskEndCauseNotice,
     TaskRunNotice,
 };
 use crate::process_exit::ProcessExit;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildFrame,
-    ChildKind, ChildLogLevel, ChildProgram, EventBatch, EventsFrame, FrameReader, HandlerCounts,
-    InitFrame, ParentFrame, ReportedBootCause, WireEvent, MAX_EVENT_HANDLERS,
+    decode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
+    ChildLogLevel, ChildProgram, EventBatch, EventsFrame, FrameReader, HandlerCounts, InitFrame,
+    ParentFrame, ReportedBootCause, WireEvent, MAX_EVENT_HANDLERS,
 };
 use crate::worker_manifest::EventHandlers;
 
@@ -518,11 +520,11 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     };
     parent.send(ParentFrame::Init(init)).await.unwrap();
     let times = HandlerChildTimes {
@@ -692,7 +694,7 @@ fn an_app_without_handlers_has_no_handler_and_no_hook() {
 /// the host built stays as it is.
 #[test]
 fn the_span_scope_of_the_handler_child_follows_the_worker_setting() {
-    use crate::client::config::OtlpEndpointText;
+    use crate::client_calls::config::OtlpEndpointText;
     use crate::worker_manifest::WorkerEndedSpans;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

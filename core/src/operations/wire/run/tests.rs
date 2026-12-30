@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::client::{CallForm, CallGiveUp, ClientCore, GiveUpAfter};
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::give_up::{CallGiveUp, GiveUpAfter};
 use crate::operations::commands::queues::ReadQueueState;
 use crate::operations::wire::families::commands::NameArgs;
 use crate::operations::wire::families::sends::test_support::{

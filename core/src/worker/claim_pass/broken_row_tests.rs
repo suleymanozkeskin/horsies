@@ -22,17 +22,19 @@ use super::{
     WakeUpClaimPassOutcome,
 };
 use crate::broker::claims::{
-    break_the_wake_up_record, run_lost_in_a_reused_child, ClaimAttemptsRequest, ClaimLimit,
+    break_the_wake_up_record, run_lost_in_a_reused_child, ClaimAttemptsRequest,
     ClaimWakeUpsRequest, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::registries::{EndHookDeadline, ExecutionMode, HookTargetSpec, WorkflowForm};
 use crate::catalog::WorkflowRunState;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
+use crate::core::task::execution::ExecutionMode;
+use crate::durable::DurableBodyResult;
 use crate::test_support::broken_rows::{change_one_row, lift_checks};
 use crate::test_support::LogCapture;
 use crate::worker::held_claims::HeldClaims;
-use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };

@@ -24,17 +24,19 @@ use super::registry_refresh::{refresh_registrations, RegistryRefresh};
 use super::test_child::ECHO_TASK;
 use super::tests::{registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
-use super::AppDefinitions;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
 use crate::broker::registries::refresh::{RefreshDone, ScheduleSetWrite, WrittenRows};
 use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
-    WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1,
+    REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::{QueueDeclaration, TaskOptionsSpec};
+use crate::core::task::execution::ExecutionMode;
 use crate::test_support::TestDatabase;
 
 /// The stored options of the task in the registration of the other worker:
@@ -109,7 +111,7 @@ fn other_declaration(serving: &AppDefinitions) -> RegistrationRequest {
         tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings,
     }
 }

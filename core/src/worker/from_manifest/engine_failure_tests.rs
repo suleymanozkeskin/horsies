@@ -22,16 +22,18 @@ use super::step_stop_tests::{
 };
 use super::test_child::step_bodies::LOCK_STEP_FLOW;
 use super::test_child::{core_test_child_command, LEAF_FLOW};
-use super::tests::{parsed, until, END_WAIT};
+use super::tests::{until, END_WAIT};
 use super::wake_up_seat_tests::{manifest_document_of, Children, Workflow};
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
+use crate::core::declarations::WorkflowForm;
+use crate::core::task::execution::ExecutionMode;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker_manifest::tests::parsed;
 
 /// The wake-ups in a row that fail before the run is quarantined.
 const CRASH_LIMIT: usize = 3;

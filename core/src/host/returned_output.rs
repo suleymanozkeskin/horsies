@@ -10,9 +10,9 @@ use crate::catalog::{BuiltInCode, QuarantineReason};
 use crate::core::codec::{check_json_bytes_with, TextRule};
 use crate::core::task::result_blocks::OutputFault;
 use crate::core::task::unstorable_result::StorageRefusedBy;
+use crate::durable::{DatabaseStepBodyError, DurableBodyResult};
 use crate::host::body_end::HostBodyEnd;
 use crate::refusal::BoundedText;
-use crate::workflow_engine::durable::{DatabaseStepBodyError, DurableBodyResult};
 use crate::workflow_engine::quarantine::ReturnFault;
 
 /// The code of the end of a task run or a step whose output has the fault `fault`. Pure.
@@ -111,7 +111,7 @@ pub fn returned_step_output(output: Vec<u8>) -> Result<Vec<u8>, DatabaseStepBody
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::values::MAX_VALUE_JSON_DEPTH;
+    use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
 
     fn nested(levels: usize) -> Vec<u8> {
         format!("{}{}", "[".repeat(levels), "]".repeat(levels)).into_bytes()

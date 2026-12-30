@@ -7,9 +7,9 @@
 //! synchronous standby is held in the same way (`tests/db_statement_layer.rs`).
 
 use super::*;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, TypedStatement,
-    DEFAULT_SOCKET_SETTINGS,
 };
 use crate::test_support::{test_deadline, TestDatabase};
 
@@ -89,7 +89,7 @@ impl HeldCommits {
             checkout_wait: LONG_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::db::IdleClose::Never,
+            idle_close: crate::core::config::idle_close::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         };
         CorePool::new(plan, Arc::new(connect))

@@ -26,9 +26,9 @@ use tokio::time::Instant;
 
 use super::seat_places::WakeUpsWait;
 use crate::broker::claims::{LeftInRoutes, NextDue};
-use crate::worker::config::CLAIM_POLL_INTERVAL;
-use crate::worker::doorbells::RungTurns;
-use crate::worker::executor::slots::ExecutionMode;
+use crate::broker::doorbells::RungTurns;
+use crate::core::task::execution::ExecutionMode;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 
 /// One claim turn of a claim step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

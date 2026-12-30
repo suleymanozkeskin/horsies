@@ -35,9 +35,8 @@ use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowEventKind;
 use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
-use crate::workflow_engine::durable::{
-    insert_durable_workflow_event_in, DurableStepKind, DurableStepState, DurableWorkflowEvent,
-};
+use crate::workflow_engine::run_events::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
 /// The events leaf of the run leaf `run_leaf`.
 pub(crate) fn events_leaf_of(run_leaf: &str) -> String {

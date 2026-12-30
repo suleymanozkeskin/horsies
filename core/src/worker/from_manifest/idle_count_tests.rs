@@ -21,19 +21,18 @@ use serde_json::{json, Value};
 use super::serve_tests::{
     assert_nothing_left, assert_stopped_clean, send_owed_notices, RunningWorker,
 };
-use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
-};
+use super::tests::{definitions, ended_run, registered_class, send_when_open, worker_document_on};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::REGISTRY_REFRESH_INTERVAL;
 use crate::catalog::RunEndKind;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::defaults::PURGE_PASS_INTERVAL_SECS;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::sent_statements;
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::TestDatabase;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker_manifest::tests::parsed;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::idle_count_tests", "ic_");

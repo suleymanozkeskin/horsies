@@ -27,8 +27,8 @@ use crate::broker::schedules::{
     ScheduleFiresPageRequest, ScheduleFiringState, ScheduleRecord,
 };
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+use crate::core::schedule_times::next_fire_time_after;
 use crate::operations::commands::ListScheduleFires;
-use crate::worker::scheduler::calculator::next_fire_time_after;
 
 const FIRE_LIST_PARAMETERS: &[&str] = &["since", "size", "after"];
 

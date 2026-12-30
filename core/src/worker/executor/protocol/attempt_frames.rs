@@ -31,12 +31,10 @@
 use uuid::Uuid;
 
 use super::metadata::{Fields, MalformedFrame};
-use super::values::DispatchNumber;
 use crate::core::codec::check_json_bytes;
-pub use crate::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
-pub use crate::operations::wire::frame_bounds::{
-    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
-};
+use crate::core::reported_work::DispatchNumber;
+
+use crate::operations::wire::frame_bounds::{ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM};
 use crate::operations::wire::{WireCall, WireReply};
 
 /// The most calls of one seat occupant that wait for a reply at once. A

@@ -23,8 +23,8 @@ use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use crate::broker::terminalization::{
     end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
 };
-use crate::core::history::enqueue::TaskSendItem;
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::history::enqueue::TaskSendItem;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The capped queue of the send fixture, and a task of it.

@@ -14,16 +14,17 @@ use chrono::{DateTime, Utc};
 
 use super::convert::{absence_failure, locate_failure, OnRun};
 use super::WorkflowCommandFacts;
+use crate::broker::connected::Connected;
 use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::client::Connected;
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::commands::support::{issuer_of, no_op_time, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
 use crate::operations::reads::{check_workflow_run_target, ExpectedWorkflow};
 use crate::operations::{CallMode, CallSite};
-use crate::refusal::convert::database::defect;
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, Failure, RefusalOf, RunId};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, Failure, RunId};
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, WorkflowRunCommand, WorkflowRunCommandAction,
 };

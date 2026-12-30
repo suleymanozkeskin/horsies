@@ -18,12 +18,12 @@ use uuid::Uuid;
 use super::test_support::{call, client_on, invalid_call_of, REASON};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::client::IdClock;
 use crate::core::defaults::RUN_LIMIT_MAXIMUM;
-use crate::core::history::enqueue::{
+use crate::core::fault_seam::IdClock;
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::test_support::sql;

@@ -30,14 +30,15 @@ use super::tests::{
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::owed_notices::{drain_run, RunDeadline};
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
 use crate::broker::task_run_cancel::test_cancels::cancel_of;
 use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
 use crate::catalog::RunEndKind;
-use crate::client::SendsAndStarts;
-use crate::core::history::enqueue::{TaskSendDue, TaskSendItem};
+use crate::client_settings::app_settings::SendsAndStarts;
+use crate::core::declarations::TaskOptionsSpec;
+use crate::core::task::execution::ExecutionMode;
+use crate::history::enqueue::{TaskSendDue, TaskSendItem};
 use crate::test_support::connect;
 use crate::worker::executor::slots::scripted::TestDir;
 

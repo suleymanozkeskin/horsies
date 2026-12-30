@@ -25,13 +25,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::HookTargetSpec;
-use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
+use crate::client_calls::attempt::{AttemptApp, AttemptAppFacts, AttemptHandle};
+use crate::core::client_family::ClientFamily;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::HookTargetSpec;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::task::result_blocks::result_over_bound_error;
 use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode};
+use crate::core::wake_up_fence::WakeUpFence;
+use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx};
+use crate::durable::frontier::refused_input::StepAboveStoredMaximum;
+use crate::durable::step_without_body::{BodyNotRun, InProcessStep, StepWithoutBody};
+use crate::durable::{
+    CallInput, DurableBodyError, DurableContext, DurableStepOutcome, InlineAttemptFacts,
+    InlineStepBodyError, InlineStepConfig,
+};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
 use crate::host::returned_output::{code_of_fault, output_refused_message};
@@ -48,18 +58,7 @@ use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
 use crate::refusal::ids::{TaskRunId, WorkflowRunId};
 use crate::refusal::RegisteredName;
-use crate::workflow_engine::durable::database_step::{
-    DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
-};
-use crate::workflow_engine::durable::frontier::refused_input::StepAboveStoredMaximum;
-use crate::workflow_engine::durable::step_without_body::{
-    BodyNotRun, InProcessStep, StepWithoutBody,
-};
-use crate::workflow_engine::durable::{
-    CallInput, DurableBodyError, DurableContext, DurableStepOutcome, InlineAttemptFacts,
-    InlineStepBodyError, InlineStepConfig,
-};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, WakeUpFence};
+use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 
 /// The code that the wire calls of a wake-up run, the app database entry that
 /// its database steps send on, and what the calls of its inline steps run with.
@@ -78,8 +77,8 @@ pub struct HostedCode {
 impl HostedCode {
     /// The code `code` of a wake-up in a child of a test worker.
     pub(crate) fn of_test(code: Arc<AppCode>) -> HostedCode {
+        use crate::durable::database_step_app_database;
         use crate::operations::wire::operation::BuildFacts;
-        use crate::workflow_engine::durable::database_step_app_database;
 
         HostedCode {
             code,

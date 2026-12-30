@@ -20,9 +20,6 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome, COMMAND_PAYLOAD_VERSION};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
-};
 use crate::core::task::send_types::SendOnce;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::events::{
@@ -31,6 +28,9 @@ use crate::events::{
 };
 use crate::feed::event::{FeedEvent, HeldCallDefinition, HeldCallRefused};
 use crate::feed::support::{feed_fixture, pending_typed_events, PLAIN_TASK};
+use crate::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
+};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 static TEST_CHECKOUT: TypedStatement =

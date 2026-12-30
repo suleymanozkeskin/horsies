@@ -22,24 +22,22 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
 use crate::broker::pools::open_pools_for_test_url;
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::client::{
-    AnyAnswer, ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot,
-    TestFaultHooks,
-};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::client_calls::give_up::RepairCountsSnapshot;
+use crate::core::crash_points::CrashPoint;
+use crate::core::declarations::WorkflowForm;
+use crate::core::fault_seam::{AnyAnswer, CrashOr, LostReplyArm, RecoveryFuture, TestFaultHooks};
+use crate::core::operation_form::sealed;
 use crate::core::value_codec::NoValueCodec;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::sends::task_send::SendTask;
-use crate::operations::{
-    sealed, CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture,
-};
+use crate::operations::{CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
-use crate::test_runtime::CrashPoint;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -363,7 +361,7 @@ impl Sequence {
     }
 }
 
-impl sealed::Sealed for Sequence {}
+impl crate::core::operation_form::sealed::Sealed for Sequence {}
 
 impl CoreOperation for Sequence {
     const CALL: CallName = CallName::Send;
@@ -681,7 +679,7 @@ impl ScriptedWait {
     }
 }
 
-impl sealed::Sealed for ScriptedWait {}
+impl crate::core::operation_form::sealed::Sealed for ScriptedWait {}
 
 impl CoreOperation for ScriptedWait {
     const CALL: CallName = CallName::Wait;
@@ -865,7 +863,7 @@ impl FaultScript {
     }
 }
 
-impl sealed::Sealed for FaultScript {}
+impl crate::core::operation_form::sealed::Sealed for FaultScript {}
 
 impl TestFaultHooks for FaultScript {
     fn guard_crash<'a>(
@@ -1048,9 +1046,9 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
 #[tokio::test]
 async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_called_again_and_is_applied_once(
 ) {
-    use crate::broker::registries::WorkflowForm;
     use crate::broker::workflow_reads::WorkflowRunLocation;
-    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::core::declarations::WorkflowForm;
+    use crate::history::identity::uuid7::mint_workflow_id;
     use crate::operations::sends::signals::SignalWorkflow;
     use crate::workflow_engine::port_tests::support::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -1076,7 +1074,7 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.repair".to_owned(),
         ),
         signal_name: "approval".to_owned(),
@@ -1106,7 +1104,7 @@ struct EndsARunAfterTheLostTry {
     retention_class_id: i16,
 }
 
-impl sealed::Sealed for EndsARunAfterTheLostTry {}
+impl crate::core::operation_form::sealed::Sealed for EndsARunAfterTheLostTry {}
 
 impl TestFaultHooks for EndsARunAfterTheLostTry {
     fn guard_crash<'a>(
@@ -1224,7 +1222,7 @@ struct MovesTheKeyAfterTheLostTry {
     later: crate::operations::sends::signals::SignalOrStartWorkflow,
 }
 
-impl sealed::Sealed for MovesTheKeyAfterTheLostTry {}
+impl crate::core::operation_form::sealed::Sealed for MovesTheKeyAfterTheLostTry {}
 
 impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
     fn guard_crash<'a>(
@@ -1434,7 +1432,7 @@ impl Clone for CountingHappyOp {
     }
 }
 
-impl sealed::Sealed for CountingHappyOp {}
+impl crate::core::operation_form::sealed::Sealed for CountingHappyOp {}
 
 impl CoreOperation for CountingHappyOp {
     const CALL: CallName = CallName::SendBatch;

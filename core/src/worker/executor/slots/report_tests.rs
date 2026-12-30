@@ -25,16 +25,16 @@ use super::outcome_tests::{make_claimed_task, seed_codes};
 use super::scripted::task;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::core::config::payload::PayloadPolicy;
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::retry::read_stored_options;
 use crate::core::value_codec::PlainStoredValue;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{ProcessId, ReportedResult, TaskTimeoutMicros};
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame};
-use crate::worker::retry::read_stored_options;
 
 pub(super) const TIMEOUT_RETRY_OPTIONS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["TASK_TIMEOUT"]}}"#;
 

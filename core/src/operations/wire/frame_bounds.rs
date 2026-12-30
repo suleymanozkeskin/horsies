@@ -1,7 +1,7 @@
 //! The bounds of a call that travels in a frame between a child and its worker.
 
 use super::WIRE_META_MAXIMUM;
-use crate::host::running_body::bounded_values::MAX_BODY_BYTES;
+use crate::core::bounded_values::MAX_BODY_BYTES;
 
 /// The largest metadata of one frame: the widest legal call of the operation
 /// list ([`WIRE_META_MAXIMUM`]), so a call that the operation schema admits

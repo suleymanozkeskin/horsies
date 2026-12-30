@@ -21,13 +21,14 @@ use uuid::Uuid;
 use super::loss_tests::send_attempts_when_open;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::core_test_child_command;
-use super::tests::{parsed, registered_class};
+use super::tests::registered_class;
 use super::wake_up_seat_tests::{manifest_document_of, Children};
 use super::wake_up_tests::{assert_nothing_left, start_when_open, workflow_class};
-use super::AppDefinitions;
+use crate::core::declarations::AppDefinitions;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker_manifest::tests::parsed;
 
 /// The children of the worker: a graph runs two isolated tasks at once.
 const CHILDREN: Children = Children {

@@ -78,7 +78,7 @@ mod link;
 mod panic;
 mod relay;
 mod result_blocks;
-mod role;
+
 mod rss;
 mod run;
 mod run_lease;
@@ -134,12 +134,15 @@ mod unfit_body_tests;
 
 use crate::host::running_body::{run_work, wake_up_body_scope};
 
+use crate::worker::executor::protocol::RunWorkflow;
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans,
-    RunWorkflow,
 };
-pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
+
+use crate::core::child_start::{
+    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
+};
 pub use ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, HandlerSpanSource};
 pub use event_loop::{
     EventLoopWatch, HostLoop, HostLoopProgram, LoopSpanDefect, HOST_LOOP_TURN_TICK,
@@ -153,8 +156,7 @@ pub use handlers::{
 pub(crate) use host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
 pub use host::{
     child_command, child_runtime_shape, default_child_runtime_shape, run_child_host, ChildApp,
-    ChildHookFailure, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildStartFacts,
-    ChildStartFuture, ChildStartHook, NamedChildStartHook, CHILD_START_HOOK_BOUND,
+    ChildHostExit, ChildHostFacts, ChildLogSetup, CHILD_START_HOOK_BOUND,
 };
 pub use host_core::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, CORE_STOPPED_FLUSH_BOUND,
@@ -163,17 +165,13 @@ pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
 };
-pub(crate) use host_seat::run_on_host_seat;
+
+pub use crate::client_calls::process_role::{
+    process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole,
+};
 pub(in crate::worker::executor) use in_process_child::{
     ChildRuntime, FromChild, InProcessChild, StoppedChild,
 };
-pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
-pub use run_work::{
-    current_run, end_path_latch, end_path_step, enter_end_path, in_end_path, run_cancel_signal,
-    run_cancel_state, run_fencing_token, run_stop_request, run_task_attempt, spawn_in_run,
-    CancelCause, EndPathLatch, HostStopState, HostWork, HostWorkRefused, RequestedStop,
-    RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused,
-    RunSpawnRefused, RunStopRequest, WorkStopCause, MAX_RUN_WORK,
-};
-pub(crate) use run_work::{with_blocking_inline_step_scope, Fire, InlineAttemptScope};
-pub(crate) use wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
+use run_work::{current_run, CancelCause, HostWork, RunCancelSignal};
+
+use wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};

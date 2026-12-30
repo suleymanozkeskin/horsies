@@ -18,10 +18,10 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::round_trip_ceilings::{END_BATCH_AT_ANOTHER_LEVEL, END_BATCH_ONE_ITEM};
 use crate::catalog::SeatEndCode;
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN};
-use crate::core::history::enqueue::{
+use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::finalize_batch::statement::HELD_LOCK_WAIT;
 use crate::workflow_engine::graph_runtime::{

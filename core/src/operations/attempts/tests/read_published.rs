@@ -93,12 +93,12 @@ async fn a_value_whose_codec_key_was_erased_is_refused_as_erased() {
             )),
         }),
     );
-    let handle = crate::client::AttemptHandle::direct(
+    let handle = crate::client_calls::attempt::AttemptHandle::direct(
         crate::operations::CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(
             attempt.fence,
         )),
         erased,
-        crate::client::FaultSeam::Production,
+        crate::core::fault_seam::FaultSeam::Production,
     );
     let refusal = handle
         .run(read(&attempt, "progress"))

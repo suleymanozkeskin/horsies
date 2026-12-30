@@ -16,12 +16,12 @@ use uuid::Uuid;
 
 use super::tests::{begin_durable, harness, hook_task_runs, task_target, BodyFuture};
 use crate::broker::core_rows::StatementLog;
-use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
 };
+use crate::history::enqueue::TaskSendDeadline;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };

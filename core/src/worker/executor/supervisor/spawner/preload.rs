@@ -44,9 +44,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use super::{
-    exec_child, kill_session, ChildCommand, ChildId, SpawnError, SpawnedChild, SpawnerLoop,
-    MAX_LIVE_CHILDREN,
+    exec_child, kill_session, ChildId, SpawnError, SpawnedChild, SpawnerLoop, MAX_LIVE_CHILDREN,
 };
+use crate::core::child_command::ChildCommand;
 use crate::worker::executor::protocol::{
     decode_preload_frame, encode_parent_frame, FrameReader, InitFrame, ParentFrame, PreloadFrame,
     ProcessId,

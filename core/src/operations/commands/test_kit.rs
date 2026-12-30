@@ -13,14 +13,16 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::client::{
-    AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+use crate::broker::connected::Connected;
+use crate::core::crash_points::CrashPoint;
+use crate::core::fault_seam::{
+    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
+use crate::core::operation_form::sealed;
 use crate::operations::{
-    dispatch, sealed, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
+    dispatch, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
 };
 use crate::refusal::{Failure, PerennialDefect, Refusal};
-use crate::test_runtime::CrashPoint;
 
 /// A client scope on the migrated test database at `url`.
 pub(crate) async fn app_on(url: &str) -> Connected {
@@ -128,7 +130,7 @@ impl LostReplyHooks {
     }
 }
 
-impl sealed::Sealed for LostReplyHooks {}
+impl crate::core::operation_form::sealed::Sealed for LostReplyHooks {}
 
 impl TestFaultHooks for LostReplyHooks {
     fn guard_crash<'a>(

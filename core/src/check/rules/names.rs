@@ -14,16 +14,16 @@
 use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
-use crate::broker::registries::{
-    WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
-};
-use crate::check::declared::{
-    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredScheduleTarget, DeclaredSignal,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-};
+use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM};
 use crate::check::{
     CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
 };
+use crate::check_words::declared::{
+    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredScheduleTarget, DeclaredSignal,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+};
+use crate::core::declarations::WorkflowForm;
+use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
 use crate::refusal::TextHasNul;
 
@@ -211,11 +211,9 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
         // judges the stored form of a pattern that parsed. It can be longer than the
         // declared text, and the registration refuses the same form.
         if let Ok(pattern) =
-            crate::worker::scheduler::calculator::parse_schedule_pattern(&schedule.pattern_text)
+            crate::core::schedule_times::parse_schedule_pattern(&schedule.pattern_text)
         {
-            if let Err(cause) =
-                crate::worker::scheduler::calculator::canonical_pattern_text(&pattern)
-            {
+            if let Err(cause) = crate::core::schedule_times::canonical_pattern_text(&pattern) {
                 found.add(
                     cause.check_code(),
                     &owner,

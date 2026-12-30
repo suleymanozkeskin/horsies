@@ -24,11 +24,11 @@ use uuid::Uuid;
 use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
 use crate::broker::caller_transaction::values::{column, read, read_opt};
 use crate::broker::installation::{InstallationId, RecordedInstallation};
-use crate::core::history::identity::call_clock::CallClock;
-use crate::core::history::rerun::{
+use crate::db::TypedStatement;
+use crate::history::identity::call_clock::CallClock;
+use crate::history::rerun::{
     CallerColumn, CallerStatement, CallerTransaction, CallerType, RowShape,
 };
-use crate::db::TypedStatement;
 
 /// The settings and the installation have at most one row each, so the
 /// statement gives one row in every state of the database.
@@ -98,7 +98,7 @@ impl<T: CallerTransaction> CallerRun<'_, T> {
 /// adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     let statement = &READ_CALLER_CLOCK;
-    let built = crate::core::history::rerun::caller::with_ignored_parameters(
+    let built = crate::history::rerun::caller::with_ignored_parameters(
         statement,
         CLOCK_COLUMNS,
         RowShape::One,

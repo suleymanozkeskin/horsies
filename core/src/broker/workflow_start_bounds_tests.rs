@@ -17,25 +17,31 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartItem, WorkflowStartValidationError,
+    register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::catalog::RunEndKind;
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::identity::uuid7::MonotonicUuid7Generator;
-use crate::core::history::periods::aligned_range_for_date;
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::identity::uuid7::MonotonicUuid7Generator;
+use crate::history::periods::aligned_range_for_date;
 use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    WorkflowStartValidationError,
+};
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
 
 /// A start item of `workflow` whose key is `key` kept for one hour.
 fn keyed_item(h: &GraphTestHarness, workflow: &str, key: &str) -> WorkflowStartItem {
@@ -260,7 +266,7 @@ fn minimal_request(
             published_value_names: Vec::new(),
         }],
         workflow_versions: versions,
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,

@@ -210,8 +210,8 @@ pub enum SignalOrStartError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::broker::core_rows::RowDecodeError> for SignalOrStartError {
-    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+impl From<crate::db::row_decode::RowDecodeError> for SignalOrStartError {
+    fn from(error: crate::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }
@@ -319,7 +319,7 @@ pub fn prepare_signal_or_start(
     let signal = prepare_signal(
         SignalSendRequest {
             target: new_run,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 request.start.workflow_name.clone(),
             ),
             signal_name: request.signal_name,

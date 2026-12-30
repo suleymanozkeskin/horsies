@@ -50,7 +50,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, read_on, required_column, roll_back,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
 use crate::broker::enqueue_task::UnknownRunEndCode;
 use crate::broker::enqueue_task::{
@@ -62,39 +62,38 @@ use crate::broker::error::BrokerError;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
 };
-use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::repeat::{
-    read_prepared_task_send, write_len_prefixed, write_prepared_task_send, BinaryReader,
-    DeferredCallText, TextFormError, TextFormKind,
+    read_prepared_task_send, write_len_prefixed, write_prepared_task_send,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::{RetentionFamily, WorkflowForm};
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, LOCK_NS_APP_OUTBOX_CALL,
     MAX_CLIENT_CLOCK_SKEW_SECS, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM,
     STORED_VALUE_WRAPPER_MARGIN,
 };
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
-use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
-use crate::core::history::names::run_rows_table;
-use crate::core::history::partitions::lost_rows::loss_reaches;
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::periods::first_day_of_range;
-use crate::core::history::rerun::caller::{
-    CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
-    StatementValue,
-};
+use crate::core::id_texts::{BinaryReader, DeferredCallText, TextFormError, TextFormKind};
 use crate::core::width::item_index_i32;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, StatementFailure, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
+use crate::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::history::names::run_rows_table;
+use crate::history::partitions::lost_rows::loss_reaches;
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::periods::first_day_of_range;
+use crate::history::rerun::caller::{
+    CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
+    StatementValue,
+};
 use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer, SignalSender};
 use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
-
-pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
 
 mod app_outbox;
 pub(crate) mod call_names;
@@ -3018,9 +3017,9 @@ pub fn held_caller_command_statement(
 /// The caller statements of the held caller command and the separate app
 /// database outbox, for the declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
-    use crate::core::history::rerun::RowShape;
+    use crate::history::rerun::RowShape;
     let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
-        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+        crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     let database =
@@ -3916,8 +3915,8 @@ async fn _unused_execute_helper(
 
 #[cfg(test)]
 mod tests {
-    use crate::operations::CallName;
-    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::core::call_name::CallName;
     use std::time::Duration;
 
     use super::*;
@@ -3929,14 +3928,14 @@ mod tests {
     use crate::broker::run_limits::run_arrival_pass;
     use crate::catalog::RunEndKind;
     use crate::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
-    use crate::core::history::commands::{CloseOptions, DropOptions};
-    use crate::core::history::enqueue::{
+    use crate::core::task::SendOnce;
+    use crate::history::commands::{CloseOptions, DropOptions};
+    use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
-    use crate::core::history::identity::uuid7::mint_task_id;
-    use crate::core::history::outcomes::RangeDropOutcome;
-    use crate::core::task::SendOnce;
+    use crate::history::identity::uuid7::mint_task_id;
+    use crate::history::outcomes::RangeDropOutcome;
     use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
 
     fn replayed_task_answer(end_kind: ReplayedRunEnd) -> SendTaskBatchAnswer {

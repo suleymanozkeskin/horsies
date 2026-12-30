@@ -20,7 +20,7 @@
 use crate::catalog::BuiltInCode;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::core::task::TaskError;
-use crate::workflow_engine::durable::DurableBodyResult;
+use crate::durable::DurableBodyResult;
 
 /// Which name of an [`UnhandledMaybeOutcome`] a client gave wrongly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl UnhandledMaybeOutcome {
 mod tests {
     use super::*;
     use crate::catalog::SeatEndCode;
-    use crate::worker::retry::{
+    use crate::core::task::retry::{
         evaluate_retry_with_jitter, stored_retry_of, RetryDecision, RetryRejection,
     };
     use chrono::Utc;

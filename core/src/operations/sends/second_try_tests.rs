@@ -19,26 +19,27 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::WorkflowDefinition;
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::DeployCode;
 use crate::caught_future::{caught, Panicked};
-use crate::client::give_up::RepairCounts;
-use crate::client::{
-    AnyAnswer, Connected, CrashOr, FaultSeam, GiveUpAfter, LostReplyArm, RecoveryFuture,
-    TestFaultHooks,
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_calls::give_up::RepairCounts;
+use crate::core::crash_points::CrashPoint;
+use crate::core::declarations::WorkflowForm;
+use crate::core::fault_seam::{
+    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
-use crate::core::history::enqueue::{
+use crate::core::operation_form::sealed;
+use crate::core::task::DeadlineScope;
+use crate::core::SendOnce;
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend, TaskSendBatch,
     TaskSendDeadline, TaskSendItem,
 };
-use crate::core::history::rerun::{
-    RerunKey, TaskRerunAnswer, TaskRerunRequest, WorkflowRerunAnswer,
-};
-use crate::core::task::DeadlineScope;
-use crate::core::SendOnce;
+use crate::history::rerun::{RerunKey, TaskRerunAnswer, TaskRerunRequest, WorkflowRerunAnswer};
 use crate::operations::repair::tests::{FaultScript, Step};
 use crate::operations::repair::{dispatch_within_bound, CallBound};
 use crate::operations::repeat::Repeat;
@@ -51,11 +52,10 @@ use crate::operations::sends::workflow_start::{
 };
 use crate::operations::wire::families::sends::test_support::{failed_run_of, failed_task_run};
 use crate::operations::{
-    dispatch, sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+    dispatch, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::WhyUnknown;
 use crate::refusal::{Refusal, RefusalKind};
-use crate::test_runtime::CrashPoint;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::start::{
@@ -86,7 +86,7 @@ struct PauseAfterFirstTry {
     pause: Mutex<Option<Pause>>,
 }
 
-impl sealed::Sealed for PauseAfterFirstTry {}
+impl crate::core::operation_form::sealed::Sealed for PauseAfterFirstTry {}
 
 impl TestFaultHooks for PauseAfterFirstTry {
     fn guard_crash<'a>(

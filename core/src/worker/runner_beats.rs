@@ -39,10 +39,13 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::PoolSettingsError;
+use crate::broker::schema_admission::SchemaStop;
+use crate::core::config::idle_close::IdleClose;
+use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdleClose, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
     StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
@@ -50,8 +53,7 @@ use crate::process_exit::ProcessExit;
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
     compute_seat_occupant_lease, write_worker_beat, BeatError, BeatOutcome, EndPathStop,
-    EndPathStopSeen, LivenessState, SchemaStop, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
-    SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+    EndPathStopSeen, LivenessState, DEFAULT_WATCH_INTERVAL, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};

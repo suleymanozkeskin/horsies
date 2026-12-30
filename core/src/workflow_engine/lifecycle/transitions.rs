@@ -21,9 +21,7 @@ use super::record::{
 };
 use super::{CommandIssuer, WorkflowRunCommand};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, first_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
@@ -33,19 +31,20 @@ use crate::catalog::{
     WorkflowFailureCause, WorkflowRunState,
 };
 use crate::core::defaults::LOCK_NS_LIMIT_KEY;
+use crate::core::id_texts::QuarantineId;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::durable::version_move::{
-    insert_version_move_event_in, MoveDifference, PendingMove, RunVersions, VersionMoveEvent,
-    VersionRunLimit,
-};
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
-use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, decode_target_run_facts, RunLimitHold, RunWake, TargetRunFacts,
 };
 use crate::workflow_engine::signals::{
     lock_run_exclusive_in, workflow_run_leaves_in, WorkflowRunLeaves,
+};
+use crate::workflow_engine::version_move::{
+    insert_version_move_event_in, MoveDifference, PendingMove, RunVersions, VersionMoveEvent,
+    VersionRunLimit,
 };
 
 static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
@@ -332,7 +331,7 @@ fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
             statement: "workflow_command_lock_run",
             column: name,
             cause,
@@ -919,7 +918,7 @@ fn swap_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
             statement: "workflow_command_swap_state",
             column: name,
             cause,

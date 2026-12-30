@@ -37,13 +37,13 @@ use crate::broker::core_rows::{
 };
 use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
-use crate::broker::repeat::FeedPositionWithin;
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
     FEED_DOORBELL_CHANNEL, FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS,
     FEED_READER_MIN_LAG_SECS, FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
 };
+use crate::core::id_texts::FeedPositionWithin;
 use crate::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, NotSentCause, ParameterType,
     PayloadFilter, StatementFailure, TypedStatement, WakeEvent, WakeSubscription,
@@ -200,7 +200,7 @@ pub(crate) enum FeedRegisterError {
     #[error("the commit of the feed registration has an unknown outcome: {0}")]
     OutcomeUnknown(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -507,7 +507,7 @@ pub(crate) enum FeedFactsError {
     #[error("the feed read failed: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -606,7 +606,7 @@ pub(crate) enum FeedReadError {
     #[error("the feed read failed: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -859,7 +859,7 @@ async fn read_window_rows(
         .map_err(FeedReadError::Statement)?;
     let first = rows
         .first()
-        .ok_or(crate::broker::core_rows::RowDecodeError::NoRow {
+        .ok_or(crate::db::row_decode::RowDecodeError::NoRow {
             statement: READ_WINDOW.name(),
         })?;
     let next_position: Option<i64> = column(first, &READ_WINDOW, "next_position")?;

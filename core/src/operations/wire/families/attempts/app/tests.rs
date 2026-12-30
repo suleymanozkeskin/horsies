@@ -21,18 +21,18 @@ use crate::broker::enqueue_task::{
     ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
 };
 use crate::catalog::RunEndKind;
+use crate::client::operation_list::OPERATION_SCHEMAS;
 use crate::operations::commands::types::{CommandApplied, CommandEffect, VersionNumber};
-use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::reads::{PlainValue, PublishedFact, PublishedRead};
 use crate::operations::repeat::{FirstCall, RepeatAnswer, RepeatedAnswer};
 use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::operation::ReachedFrom;
-use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::schema::WireEntry;
-use crate::operations::wire::write::WriteWire;
 use crate::operations::wire::WireReply;
+use crate::wire::read::ReadWire;
+use crate::wire::write::WriteWire;
 use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };
@@ -151,8 +151,8 @@ fn the_answer_of_a_start_reads_back_for_each_item_each_limit_and_each_copy() {
     ];
     for (limit, copy) in limits.into_iter().zip(copies.into_iter().cycle()) {
         for form in [
-            crate::broker::registries::WorkflowForm::Graph,
-            crate::broker::registries::WorkflowForm::DurableFunction,
+            crate::core::declarations::WorkflowForm::Graph,
+            crate::core::declarations::WorkflowForm::DurableFunction,
         ] {
             round_trip(&Answered {
                 answer: StartWorkflowAnswer {
@@ -276,7 +276,7 @@ fn workflow_started() -> StartWorkflowItemOutcome {
         workflow_run_id: Uuid::from_u128(3),
         workflow_version_id: 11,
         version: 2,
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: crate::core::declarations::WorkflowForm::Graph,
         due_at: at(),
         deadline: None,
         route_id: 4,
@@ -287,7 +287,7 @@ fn workflow_started() -> StartWorkflowItemOutcome {
 /// One first answer for each call that a repeat repairs: the sends, the starts,
 /// the signals and the reruns.
 fn repeated_answers() -> Vec<RepeatedAnswer> {
-    use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+    use crate::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
     use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
     use crate::workflow_engine::start_statement::StartWorkflowBatchAnswer;
 
@@ -383,7 +383,7 @@ fn the_answer_of_each_command_reads_back() {
 
 #[test]
 fn the_answer_of_a_repeat_reads_back_for_each_call_that_a_repeat_repairs() {
-    use crate::operations::wire::shape::{WireShape, WireType};
+    use crate::wire::shape::{WireShape, WireType};
 
     let answers = repeated_answers();
     let WireType::Tagged { variants, .. } = RepeatedAnswer::SHAPE else {
@@ -406,7 +406,7 @@ fn the_answer_of_a_repeat_reads_back_for_each_call_that_a_repeat_repairs() {
 
 #[test]
 fn the_answers_of_a_rerun_and_of_a_batch_read_back_for_each_case() {
-    use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+    use crate::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
 
     for end_kind in [
         ReplayedRunEnd::NotEnded,
@@ -481,7 +481,7 @@ fn the_answer_of_a_start_batch_reads_back_for_each_item() {
                 workflow_run_id: Uuid::from_u128(3),
                 workflow_version_id: 11,
                 version: 2,
-                form: crate::broker::registries::WorkflowForm::Graph,
+                form: crate::core::declarations::WorkflowForm::Graph,
                 due_at: at(),
                 deadline: None,
                 route_id: 4,

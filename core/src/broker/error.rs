@@ -5,9 +5,9 @@
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::RowDecodeError;
 use crate::broker::pools::PoolSettingsError;
 use crate::core::value_codec::ValueCodecError;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{StatementFailure, Transience};
 
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +49,7 @@ pub enum BrokerError {
     )]
     ClientFamilyMismatch {
         stored: crate::broker::client_family::RecordedFamily,
-        own: crate::broker::client_family::ClientFamily,
+        own: crate::core::client_family::ClientFamily,
     },
 
     /// The schema install refused the database: its migration chain is not

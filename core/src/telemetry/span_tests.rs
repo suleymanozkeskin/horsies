@@ -5,7 +5,7 @@
 use tracing::Level;
 
 use super::logs::{LogFormat, LogSubscriber};
-use super::trace_carrier::{
+use crate::core::trace_carrier::{
     stored_trace, CarrierRefusalLog, PropagatedTrace, SendTrace, StoredTraceId,
 };
 use crate::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VALUE_TYPES};

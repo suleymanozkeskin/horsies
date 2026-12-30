@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::attempt::{AttemptEndOutcome, AttemptQueueState};
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::partitions::{covered_task_range, CoveredTaskRange};
 use crate::test_support::TestDatabase;
 

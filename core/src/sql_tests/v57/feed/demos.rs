@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::feed::packed::FeedEventKind;
+use crate::events::feed_codes::FeedEventKind;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,

@@ -30,22 +30,21 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-pub use crate::broker::incident_suspects::{
+use crate::broker::incident_suspects::{
     IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
 };
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
 use crate::core::lifecycle::{
     decide_solo_probation, ExitFacts, SoloProbationDecision, MAX_SUSPECT_COUNT,
 };
-pub use crate::core::worker_bounds::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::worker_bounds::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
-use crate::worker::executor::protocol::WakeUpPhase;
+use crate::host::running_body::wake_up_report::WakeUpPhase;
 
 /// Minimum number of suspects required to record a shared child process incident.
 pub const MIN_INCIDENT_SUSPECTS: usize = 2;

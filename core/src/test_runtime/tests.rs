@@ -19,19 +19,27 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::registries::{
-    ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode, HookTargetSpec,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
-    WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-};
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::WorkflowRunState;
 use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
+use crate::core::child_start::ChildStartHook;
+use crate::core::declarations::AppCodec;
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, EndHookDeadline, HookTargetSpec, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
+};
 use crate::core::registry::task::TaskRegistry;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::durable::database_step::DatabaseStepConfig;
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
+};
 use crate::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
     DurableBody, DurableContextHandle, InlineStepCall,
@@ -42,18 +50,12 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
-};
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule,
-    GraphJoinMember, GraphJoinTree, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
 };
+use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use std::collections::BTreeMap;
 
 pub(super) const ECHO: &str = "t.echo";
@@ -166,7 +168,7 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
             true => vec![SignalDeclaration {
                 name: APPROVAL.to_owned(),
                 buffer_limit: 4,
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
             }],
             false => Vec::new(),
         },
@@ -262,7 +264,7 @@ fn app() -> AppDefinitions {
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -721,7 +723,7 @@ static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, crate::core::task::AttemptPlace)
     std::sync::Mutex::new(Vec::new());
 
 fn note_place() {
-    let attempt = crate::worker::executor::child_host::run_task_attempt()
+    let attempt = crate::host::running_body::run_work::run_task_attempt()
         .expect("the body runs in the scope of its test run");
     SEEN_PLACES
         .lock()
@@ -828,7 +830,7 @@ fn registry_with(texts: HookTexts) -> TaskRegistry {
 
 /// The body of the database step of the fixture: it answers its input.
 fn echo_step<'a, 'tx>(
-    _tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+    _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
     input: Vec<u8>,
 ) -> crate::host::DatabaseStepFuture<'a> {
     Box::pin(async move { Ok(input) })
@@ -1421,7 +1423,7 @@ impl StepStandInProbe {
 impl DatabaseStepBody for StepStandInProbe {
     fn run<'a, 'tx>(
         &self,
-        _tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
     ) -> crate::host::DatabaseStepFuture<'a> {
         let _before = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1439,7 +1441,7 @@ struct CallerSendStepStandIn {
 impl DatabaseStepBody for CallerSendStepStandIn {
     fn run<'a, 'tx>(
         &self,
-        mut tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        mut tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
     ) -> crate::host::DatabaseStepFuture<'a> {
         let args = json!({"database": {"kind": "engine"}, "call": send_args(ECHO, b"2", None)});

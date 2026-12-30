@@ -11,8 +11,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::catalog::CodeCatalog;
+use crate::core::bounded_values::BoundedText;
 use crate::core::config::bounded::BoundedU32;
-use crate::worker::executor::protocol::{BoundedText, ProcessId};
+use crate::core::frame_values::ProcessId;
 
 /// A JSON value of the wire form.
 pub type WireValue = serde_json::Value;

@@ -3,11 +3,11 @@
 use tracing::Level;
 use uuid::Uuid;
 
-use super::logged_step::LoggedStep;
 use super::logs::{LogFormat, LogSubscriber};
 use super::logs_tests::SharedBuffer;
+use crate::core::id_texts::WorkflowRunIdText;
+use crate::core::logged_step::LoggedStep;
 use crate::events::StepNumber;
-use crate::text_forms::WorkflowRunIdText;
 use crate::worker::executor::protocol::RunWorkflow;
 
 const RUN: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0007);

@@ -18,8 +18,8 @@ use super::task_support::{end_row, plain_item, sent, take_entry};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
-use crate::core::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
 use crate::core::task::SendOnce;
+use crate::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The key of both sends.

@@ -15,12 +15,11 @@ use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::operation_form::sealed;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
-use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
+use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
@@ -398,7 +397,7 @@ async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_4
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::history::identity::uuid7::mint_workflow_id;
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
     let h = GraphTestHarness::default_harness().await;
@@ -457,7 +456,7 @@ enum Script {
 #[derive(Clone)]
 struct ScriptedCall(Script);
 
-impl sealed::Sealed for ScriptedCall {}
+impl crate::core::operation_form::sealed::Sealed for ScriptedCall {}
 
 impl CoreOperation for ScriptedCall {
     const CALL: CallName = CallName::PauseQueue;
@@ -590,9 +589,9 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
+    use crate::client_calls::refusal_of::database::database_failure;
     use crate::db::{RefusalCause, StatementFailure};
     use crate::operations::{CallSite, StatementAccess};
-    use crate::refusal::convert::database::database_failure;
 
     let database = TestDatabase::create().await;
     let state = state_with_one_try(database.url());
@@ -810,7 +809,7 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::history::identity::uuid7::mint_workflow_id;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
@@ -929,12 +928,12 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
 fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
     use super::refusal_answer::api_error_of_kind;
     use crate::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
+    use crate::core::id_texts::QuarantineId;
     use crate::operations::{LostCallRecord, LostCallText};
     use crate::refusal::{
         BoundedRunIds, CurrentQuarantine, RegisteredName, RunStateCode, RunsToReconcile,
         WorkflowRunId,
     };
-    use crate::workflow_engine::quarantine::QuarantineId;
 
     let wf_id = WorkflowRunId::new(uuid::Uuid::nil());
     let lost = LostCallRecord::new(

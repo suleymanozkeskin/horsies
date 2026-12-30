@@ -21,24 +21,23 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::repeat::{ChangeTokenText, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
-use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
+use crate::broker::workflow_waits::ChangeAfter;
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::PAGE_MAXIMUM;
+use crate::core::id_texts::ChangeToken;
+use crate::core::id_texts::{ChangeTokenText, PageCursorText, TextFormError, TextFormKind};
 use crate::operations::reads::{ExpectedForm, OutputPosition, OutputStart, PageAsked};
-use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{
-    Int, IntegerOutsideRange, LengthRefused, Span, Text, TextRefused,
-};
-use crate::operations::wire::shape::{
-    Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
-};
-use crate::operations::wire::write::{RecordOut, WireOut, WriteWire};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
     RegisteredName,
 };
+use crate::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Int, IntegerOutsideRange, LengthRefused, Span, Text, TextRefused};
+use crate::wire::shape::{
+    Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
+};
+use crate::wire::write::{RecordOut, WireOut, WriteWire};
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::workflow_engine::signals::SentSignalRef;
 use crate::{wire_choice, wire_request};

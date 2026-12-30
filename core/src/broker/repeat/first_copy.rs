@@ -24,8 +24,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
-use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
+use crate::history::identity::uuid7::uuid7_birth_at;
 
 /// Tries the call lock of `$2` and reads the clock after it. The lock ends with the statement.
 static TRY_CALL_LOCK: TypedStatement = TypedStatement::new(

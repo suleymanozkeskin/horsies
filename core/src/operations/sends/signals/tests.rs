@@ -6,18 +6,21 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefusedAtApply};
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::{
     DeployCode, EndingTaskPolicy, InvalidCallCode, RetryCondition, RunEndKind, TransientCode,
 };
-use crate::client::{Connected, FaultSeam};
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::declarations::WorkflowForm;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::value_codec::ValueCodecError;
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::repeat::Repeat;
 use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
@@ -26,9 +29,8 @@ use crate::operations::{
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, NonEmptyRunIds, Refusal,
-    RefusalCode, RefusalKind, RefusalOf, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
+    RefusalCode, RefusalKind, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
 };
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -73,7 +75,7 @@ fn request(
 ) -> SignalSendRequest {
     SignalSendRequest {
         target: location(h, run),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: name.to_owned(),
@@ -468,7 +470,7 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
     };
     let base = SignalSendRequest {
         target: location,
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.sig".to_owned(),
         ),
         signal_name: "approval".to_owned(),
@@ -515,7 +517,7 @@ fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without
                 workflow_run_id: Uuid::from_u128(1),
                 retention_class_id: 1,
             },
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 "dur.sig".to_owned(),
             ),
             signal_name: "approval".to_owned(),
@@ -552,7 +554,7 @@ fn the_lost_reply_of_a_signal_is_a_repeat_record_with_no_new_run_and_its_text_fo
     };
     let request = SignalSendRequest {
         target: location,
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.sig".to_owned(),
         ),
         signal_name: "approval".to_owned(),

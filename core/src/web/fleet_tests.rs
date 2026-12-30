@@ -4,8 +4,8 @@
 
 use super::db_tests::{handler_on, send_plain_task, ALLOWED};
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict};
-use crate::telemetry::fleet::FleetReading;
-use crate::telemetry::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
+use crate::cluster_gauges::fleet::FleetReading;
+use crate::cluster_gauges::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::web::WebHandler;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
@@ -90,7 +90,7 @@ async fn the_read_of_the_fleet_on_a_database_with_no_task_run_counts_no_waiting_
 async fn send_due_in(fx: &TaskSendFixture, task_name: &str, priority: i16, due_in_seconds: i64) {
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::core::history::enqueue::{
+    use crate::history::enqueue::{
         prepare_task_send, PrepareSendConfig, TaskSendDue, TaskSendItem,
     };
     let item = TaskSendItem {
@@ -114,8 +114,8 @@ async fn send_due_in(fx: &TaskSendFixture, task_name: &str, priority: i16, due_i
 /// priority of its route. An entry that is not due yet gives no wait.
 #[tokio::test]
 async fn the_oldest_due_entry_across_priorities_is_the_wait_of_its_class() {
+    use crate::cluster_gauges::fleet::ClassKey;
     use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::ClassKey;
     let fx = TaskSendFixture::new().await;
     for (priority, due_in_seconds) in [(1, -30), (50, -300), (50, -100), (90, 600)] {
         send_due_in(&fx, "plain_task", priority, due_in_seconds).await;
@@ -275,10 +275,10 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
     use crate::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
-        DEFAULT_SOCKET_SETTINGS,
     };
 
     let fx = TaskSendFixture::new().await;
@@ -301,7 +301,7 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
             checkout_wait: Duration::from_secs(2),
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::db::IdleClose::Never,
+            idle_close: crate::core::config::idle_close::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         },
         Arc::new(connect),
@@ -368,12 +368,12 @@ async fn write_test_snapshot(
     seats_isolated: i32,
     seats_shared_async: i32,
     seats_down: i32,
-    telemetry_state: crate::worker::worker_state::TelemetryState,
+    telemetry_state: crate::broker::worker_state::TelemetryState,
     queue_ids: Vec<i16>,
-    children: Vec<crate::worker::worker_state::ChildProcessFact>,
+    children: Vec<crate::broker::worker_state::ChildProcessFact>,
 ) {
     use crate::broker::core_rows::StatementLog;
-    use crate::worker::worker_state::{
+    use crate::broker::worker_state::{
         write_worker_state_snapshot, HandlerChildSnapshotState, WorkerStateSnapshot,
     };
 
@@ -413,7 +413,7 @@ async fn write_test_snapshot(
 async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_the_worker() {
     use crate::broker::core_rows::StatementLog;
     use crate::broker::ops::worker_facts::{read_worker_facts, WorkerFactsError};
-    use crate::worker::worker_state::TelemetryState;
+    use crate::broker::worker_state::TelemetryState;
 
     let fx = TaskSendFixture::new().await;
     let worker_id = fx.ids.worker_id;
@@ -542,8 +542,8 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 
 #[tokio::test]
 async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
+    use crate::cluster_gauges::fleet::{ClassKey, ClusterCap, SeatedWork};
     use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::{ClassKey, ClusterCap, SeatedWork};
     use crate::telemetry::labels::LiveTaskStatus;
     use crate::test_support::sql;
 
@@ -643,7 +643,7 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
 
 #[tokio::test]
 async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
-    use crate::telemetry::fleet::ScheduleRun;
+    use crate::cluster_gauges::fleet::ScheduleRun;
     use crate::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
@@ -732,12 +732,12 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
 
 #[tokio::test]
 async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
-    use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::{render_fleet, FleetErrors};
-    use crate::test_support::sql;
-    use crate::worker::worker_state::{
+    use crate::broker::worker_state::{
         ChildDrainClock, ChildProcessFact, ChildState, TelemetryState,
     };
+    use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
+    use crate::core::task::ExecutionMode;
+    use crate::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let w1 = fx.ids.worker_id;
@@ -870,8 +870,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
 /// The waiting wake-ups and the unserved gauge of one read, for the class of the
 /// workflow `wf.main`.
 async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, String) {
+    use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
     use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::{render_fleet, FleetErrors};
 
     let reading = read_fleet(&harness.pool).await;
     let (_class, work) = answered(&reading.wake_up_backlog)
@@ -918,8 +918,8 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
 /// waiting work, and it has no age. The metric counts it with the due entries.
 #[tokio::test]
 async fn an_entry_that_is_due_later_is_not_waiting_work() {
+    use crate::cluster_gauges::fleet::{render_fleet, ClassKey, DueWork, FleetErrors};
     use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::{render_fleet, ClassKey, DueWork, FleetErrors};
     use crate::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
@@ -980,7 +980,7 @@ async fn an_entry_that_is_due_later_is_not_waiting_work() {
 
 #[tokio::test]
 async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_seq_scan() {
-    use crate::telemetry::fleet::{
+    use crate::cluster_gauges::fleet::{
         FLEET_COUNT_LIMIT, READ_OLDEST_WAITING_TASK, READ_WAITING_TASKS,
     };
     use crate::test_support::sql;
@@ -1085,7 +1085,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
 
 #[tokio::test]
 async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_backlog() {
-    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+    use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
     use crate::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
@@ -1177,9 +1177,9 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
 
 #[tokio::test]
 async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots() {
-    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+    use crate::broker::worker_state::TelemetryState;
+    use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
     use crate::test_support::sql;
-    use crate::worker::worker_state::TelemetryState;
 
     let fx = TaskSendFixture::new().await;
     let qid = fx.ids.queues["default"];
@@ -1348,8 +1348,8 @@ async fn workflows_count_open_active_and_paused_rows_only() {
 async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
     use std::time::Duration;
 
+    use crate::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
     use crate::telemetry::labels::OpenWaitKind;
-    use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
     };

@@ -476,7 +476,10 @@ mod tests {
             crate::core::SessionDatabase::SameAsDatabaseUrl
         );
         assert_eq!(config.pool_size, 30);
-        assert_eq!(config.socket_settings(), crate::db::DEFAULT_SOCKET_SETTINGS);
+        assert_eq!(
+            config.socket_settings(),
+            crate::core::config::socket::DEFAULT_SOCKET_SETTINGS
+        );
         let declared = manifest.app_databases.app_databases();
         assert_eq!(
             declared
@@ -536,10 +539,13 @@ mod tests {
             .database
             .to_postgres_config(false)
             .socket_settings();
-        assert_eq!(settings.keepalives, crate::db::Keepalives::Off);
+        assert_eq!(
+            settings.keepalives,
+            crate::core::config::socket::Keepalives::Off
+        );
         assert_eq!(
             settings.tcp_user_timeout,
-            crate::db::TcpUserTimeout::SystemDefault
+            crate::core::config::socket::TcpUserTimeout::SystemDefault
         );
     }
 

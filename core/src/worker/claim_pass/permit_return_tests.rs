@@ -26,14 +26,15 @@ use super::kept_claim_tests::{
     DURABLE, GRAPH, PASS_BATCH, PAST_THE_LEASE,
 };
 use crate::broker::claims::{
-    claim_attempts, release_attempt_to_isolated_route, ClaimAttemptsRequest, ClaimLimit,
-    ClaimedAttempt, ReleaseAttemptOutcome, SkippedTaskNameIds,
+    claim_attempts, release_attempt_to_isolated_route, ClaimAttemptsRequest, ClaimedAttempt,
+    ReleaseAttemptOutcome, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::broker::registries::ExecutionMode;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::task::execution::ExecutionMode;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };

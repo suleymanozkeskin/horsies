@@ -23,18 +23,18 @@ use super::health::{
     ClassHorizonFacts, FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthInputs,
     HealthReadSettings, OldestOpenRun, PinnedRangeFacts, RetentionHealthFacts,
 };
-use crate::broker::core_rows::RowDecodeError;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::ops::database_time::read_database_time;
-use crate::core::history::errors::HistoryError;
-use crate::core::history::periods::uuid_utc_datetime;
-use crate::core::history::purge::{
-    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, ReadyPartitions,
-};
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, StatementFailure};
 use crate::feed::health::{
     read_lag_facts, FeedHealthError, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
+};
+use crate::history::errors::HistoryError;
+use crate::history::periods::uuid_utc_datetime;
+use crate::history::purge::{
+    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, ReadyPartitions,
 };
 
 /// The oldest pending group of the feed and when a read first saw it.

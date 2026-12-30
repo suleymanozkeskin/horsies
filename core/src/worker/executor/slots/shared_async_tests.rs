@@ -29,10 +29,11 @@ use super::seat_runs::{
     LossSight, OpenChildLoad, Placement, Recycle, RunStopReport, RunWork, SeatRun,
 };
 use super::*;
+use crate::core::reported_work::{RssMb, RssReading};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RssMb,
-    RssReading, RunEnd, SeatEnd, SharedResultFrame, SharedWork, StoredOptionsRefusal,
-    CORE_STOPPED_EXIT_CODE,
+    ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RunEnd, SeatEnd,
+    SharedResultFrame, SharedWork, StoredOptionsRefusal, CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
@@ -925,7 +926,7 @@ async fn the_timeout_json_log_line_carries_the_task_run_id() {
         .expect("the timeout log line");
     assert_eq!(
         line["task_run_id"],
-        crate::text_forms::TaskRunIdText(late.task_id)
+        crate::core::id_texts::TaskRunIdText(late.task_id)
             .to_text()
             .expect("a task run id has a text form")
     );

@@ -17,18 +17,19 @@ use std::time::Duration;
 use chrono::DateTime;
 use uuid::Uuid;
 
-use super::model::{EndHookList, HookNotStartedCause, HookStart};
+use super::model::{EndHookList, HookStart};
 use super::steps::StepHookPlan;
 use super::tests::{
     harness, harness_config, hook_task_runs, hook_workflow_runs, limit, not_started_events,
     one_task_graph, owner_of, step_hook_target, task_target, workflow_target,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::registries::{
+use crate::catalog::WorkflowRunState;
+use crate::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::catalog::WorkflowRunState;
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::events::feed_codes::HookNotStartedCause;
 use crate::test_support::LogCapture;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
@@ -119,7 +120,7 @@ async fn the_hooks_of_forty_steps_start_with_the_statements_of_one_step() {
 #[tokio::test]
 async fn an_end_is_written_when_the_deadline_of_its_hook_comes_before_the_place_of_the_hook() {
     let paced_limit = RunLimitDeclaration {
-        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+        place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(
             Duration::from_secs(3_600),
         )),
         ..limit("hooks.paced", RunLimitWhenFull::Wait)
@@ -199,7 +200,7 @@ fn a_hooked_task_and_a_wait_that_is_over() -> GraphBlueprint {
     let long_ago = DateTime::from_timestamp_micros(0).expect("a time");
     let wait = GraphSignalWaitNodeSpec {
         signal_name: "ping".to_owned(),
-        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
         match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::Until(long_ago),
         publish_as: None,

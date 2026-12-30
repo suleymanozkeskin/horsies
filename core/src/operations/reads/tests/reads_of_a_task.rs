@@ -19,7 +19,7 @@ use super::support::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
 use crate::catalog::{RunEndKind, TaskRunStateCode};
-use crate::core::history::commands::{CloseOptions, DropOptions};
+use crate::history::commands::{CloseOptions, DropOptions};
 
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
@@ -121,7 +121,7 @@ async fn a_state_read_of_an_absent_id_born_before_the_kept_history_is_run_not_fo
         .expect("drop the ranges");
     fx.ensure_coverage_now().await;
     let now = fx.db_now().await;
-    let before_all_history = crate::core::history::identity::uuid7::mint_task_id_at(
+    let before_all_history = crate::history::identity::uuid7::mint_task_id_at(
         (now - chrono::Duration::days(400)).timestamp_millis(),
     )
     .expect("an id of a time long before the history");

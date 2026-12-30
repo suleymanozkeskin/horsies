@@ -9,22 +9,24 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::operation_form::sealed;
 use crate::operations::commands::support::record_lost_to_retention;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::convert::SignalWorkflowError;
 use crate::operations::sends::signals::refused_run::read_refused_run_facts;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
-    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf,
-    RegisteredName, RunId, SubjectTarget, WorkflowRunId,
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RegisteredName, RunId,
+    SubjectTarget, WorkflowRunId,
 };
 use crate::refusal_set;
 use crate::text_forms::signal::OutcomeUnknownSignal;
@@ -153,7 +155,7 @@ pub(crate) fn lost_call_of(prepared: &PreparedSignal) -> Result<LostCallRecord, 
     ))
 }
 
-impl sealed::Sealed for SignalWorkflow {}
+impl crate::core::operation_form::sealed::Sealed for SignalWorkflow {}
 
 impl NoWaitOperation for SignalWorkflow {}
 

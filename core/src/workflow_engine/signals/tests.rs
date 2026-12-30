@@ -11,22 +11,23 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::WorkflowRunState;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::operations::reads::ExpectedForm;
-use crate::workflow_engine::change_waiters::{
-    run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
-};
-use crate::workflow_engine::durable::expected_run::{ExpectedWorkflowRun, RefDefinition};
-use crate::workflow_engine::durable::waits::{
+use crate::core::declarations::WorkflowForm;
+use crate::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
     WaitFirstAnswer, WaitMember, WaitUntil,
 };
-use crate::workflow_engine::durable::{
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::change_waiters::{
+    run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
+};
+use crate::workflow_engine::expected_run::ExpectedForm;
+use crate::workflow_engine::expected_run::{ExpectedWorkflowRun, RefDefinition};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
@@ -34,9 +35,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
-};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 pub(super) type BodyFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
@@ -66,7 +65,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -95,7 +94,7 @@ pub(super) fn request(
 ) -> SignalSendRequest {
     SignalSendRequest {
         target: at(h, run),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: name.to_owned(),
@@ -118,7 +117,7 @@ pub(super) async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -507,7 +506,7 @@ async fn the_end_window_ends_a_run_that_never_takes_its_end_request_cancelled() 
     tokio::time::sleep(Duration::from_millis(20)).await;
     let report = turn(&h, |ctx| {
         Box::pin(async move {
-            ctx.sleep(crate::workflow_engine::durable::DurableSleepRequest::after(
+            ctx.sleep(crate::durable::DurableSleepRequest::after(
                 Duration::from_secs(60),
             ))
             .await?;
@@ -877,7 +876,7 @@ async fn wait_first_answers_an_ended_step_in_the_same_wake_up_and_wait_all_gives
     };
     assert_eq!(members.len(), 2);
     assert!(
-        matches!(&members[0], WaitAllMemberAnswer::Step(crate::workflow_engine::durable::DurableStepOutcome::Succeeded(v)) if v.as_slice() == b"1")
+        matches!(&members[0], WaitAllMemberAnswer::Step(crate::durable::DurableStepOutcome::Succeeded(v)) if v.as_slice() == b"1")
     );
     assert!(matches!(
         *first.lock().expect("first"),
@@ -1164,7 +1163,7 @@ async fn sender_asks(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: peer_at,
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.peer".to_owned(),
         ),
         signal_name: "ask".to_owned(),
@@ -1174,9 +1173,7 @@ async fn sender_asks(
         request_id: mint_workflow_id().expect("request id"),
     };
     let recorded = ctx.signal(ask).await?;
-    let crate::workflow_engine::durable::recorded_calls::RecordedSignal::Accepted { sent, .. } =
-        recorded
-    else {
+    let crate::durable::recorded_calls::RecordedSignal::Accepted { sent, .. } = recorded else {
         panic!("expected an accepted signal, got {recorded:?}");
     };
     let answer = ctx
@@ -1204,11 +1201,11 @@ async fn requests_end_of(
         .await?;
     assert!(matches!(
         recorded,
-        crate::workflow_engine::durable::recorded_calls::RecordedEndRequest::Answered(
+        crate::durable::recorded_calls::RecordedEndRequest::Answered(
             EndRequestAnswer::Recorded { .. }
         )
     ));
-    ctx.sleep(crate::workflow_engine::durable::DurableSleepRequest::after(
+    ctx.sleep(crate::durable::DurableSleepRequest::after(
         Duration::from_secs(3600),
     ))
     .await?;
@@ -1251,7 +1248,7 @@ async fn waits_on_member(
 
 #[test]
 fn a_match_key_rule_keeps_its_stored_code_and_another_code_is_no_rule() {
-    use crate::workflow_engine::signals::MatchKeyRule;
+    use crate::core::keys::MatchKeyRule;
 
     for rule in [MatchKeyRule::NotTaken, MatchKeyRule::Required] {
         assert_eq!(MatchKeyRule::of_stored_code(rule.stored_code()), Ok(rule));

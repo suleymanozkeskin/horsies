@@ -22,13 +22,12 @@ use uuid::Uuid;
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, declared, durable, until_hour, GO};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowRunDeadline;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::core::declarations::WorkflowRunDeadline;
+use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::signals::{
-    request_end, EndRequestAnswer, EndRequestCommand, EndRequestIssuer,
-};
+use crate::workflow_engine::signals::{request_end, EndRequestAnswer, EndRequestCommand};
 
 /// A durable function with the signal [`GO`] and a run deadline of one day.
 const DEADLINED: &str = "dur.deadlined";

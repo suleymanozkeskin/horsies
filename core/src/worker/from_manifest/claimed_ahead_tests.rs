@@ -26,21 +26,21 @@ use super::fresh_child_tests::{
 };
 use super::serve_tests::RunningWorker;
 use super::tests::{
-    definitions, ended_run, one_isolated_child, parsed, registered_class, worker_document_on,
-    TASK_NAME,
+    definitions, ended_run, one_isolated_child, registered_class, worker_document_on, TASK_NAME,
 };
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::{RunEndKind, TaskRunStateCode};
-use crate::core::history::reads::detail::{TaskReadOutcome, TaskRunLifecycleState};
+use crate::core::child_command::ChildCommand;
 use crate::db::CorePool;
+use crate::history::reads::detail::{TaskReadOutcome, TaskRunLifecycleState};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run_after, child_holding_its_first_run, process_ended, TestDir,
 };
-use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker_manifest::tests::parsed;
 
 /// How long the child of the timing test holds each run, in seconds.
 const HOLD_SECONDS: u32 = 2;

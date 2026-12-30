@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
+use crate::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
 
 const LIMIT_ID: i32 = 7;
 const LIMIT_NAME: &str = "per_tenant";

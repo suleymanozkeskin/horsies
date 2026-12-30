@@ -1929,7 +1929,7 @@ mod tests {
     /// cannot confirm while the test runs.
     #[tokio::test]
     async fn a_subscribe_dropped_before_its_listen_confirms_leaves_no_subscriber() {
-        use crate::db::connect::DEFAULT_SOCKET_SETTINGS;
+        use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
         use crate::db::environment::ConnectionEnvironment;
         use crate::db::url::parse_connection_url;
 

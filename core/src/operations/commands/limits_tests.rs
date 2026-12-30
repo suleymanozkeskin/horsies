@@ -18,8 +18,8 @@ use super::test_kit::{
 };
 use super::types::{CommandEffect, CommandId, MaxOpen, OperatorReason};
 use crate::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRunsRequest};
-use crate::broker::registries::RunLimitWhenFull;
 use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::core::declarations::RunLimitWhenFull;
 use crate::operations::{CallName, CoreOperation};
 use crate::refusal::{
     CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,

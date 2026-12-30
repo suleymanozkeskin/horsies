@@ -44,8 +44,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::reported_work::STUCK_REPORT_DELAY;
 use super::run_work::{Alive, InlineAttemptScope, LeftWorkTime, RoundsEnd, RunScope};
+use crate::core::reported_work::STUCK_REPORT_DELAY;
 use crate::core::task::TaskAttempt;
 
 /// The time between the last cancel round of stopped work and the moment at which

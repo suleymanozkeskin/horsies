@@ -45,9 +45,6 @@ use crate::broker::output_chunks::{
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::{
-    CodeScheduleDeclaration, ExecutionMode, RetentionKind, ScheduleTargetSpec,
-};
 use crate::broker::repeat::{
     repeat_task_send, repeat_task_send_batch, OptionsOfLostSend, OutcomeUnknownTaskSend,
     OutcomeUnknownTaskSendBatch, RepeatOutcome, RepeatWrite,
@@ -66,15 +63,17 @@ use crate::broker::terminalization::{
 use crate::catalog::{BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
+use crate::core::declarations::{CodeScheduleDeclaration, RetentionKind, ScheduleTargetSpec};
 use crate::core::defaults::END_BATCH_MAXIMUM;
-use crate::core::history::enqueue::{
+use crate::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::SendOnce;
+use crate::db::{CorePool, IsolationLevel, StatementFailure};
+use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
     PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
-use crate::core::task::SendOnce;
-use crate::db::{CorePool, IsolationLevel, StatementFailure};
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{server_address, TestDatabase};
@@ -720,7 +719,7 @@ async fn send_and_claim_begin(
                 queue_priority: 50,
                 execution_mode: mode,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(16),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(16),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -823,7 +822,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -992,7 +991,7 @@ async fn claim_one_live_and_one_expired_attempt(
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1115,7 +1114,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
         run_lease_expiry_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+            crate::core::config::bounded::PassBatchSize::from_constant(64)
         )
         .await
         .expect("lease expiry pass"),
@@ -1134,7 +1133,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1275,7 +1274,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         }
     }
     let (first, second) = (sent_ids[0], sent_ids[1]);
-    let wf_run_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let wf_run_id = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
         "UPDATE perennial.perennial_attempt_queue \
          SET origin = 4, workflow_run_id = $1, step_seq = 1 \
@@ -1299,7 +1298,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1426,7 +1425,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 30,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1478,7 +1477,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     let now_micros = now.timestamp_millis();
     let mut plain_batch_items = Vec::with_capacity(62);
     for i in 0..62 {
-        let id = crate::core::history::identity::uuid7::mint_task_id_at(now_micros).unwrap();
+        let id = crate::history::identity::uuid7::mint_task_id_at(now_micros).unwrap();
         plain_batch_items.push(TaskSendItem {
             task_run_id: Some(id),
             task_name: "plain_task".to_owned(),
@@ -1525,7 +1524,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(64),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(64),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1876,7 +1875,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -2019,7 +2018,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -2420,7 +2419,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -3147,7 +3146,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let now_batch = fx.db_now().await;
     let now_micros = now_batch.timestamp_millis();
     let batch_ids: Vec<Uuid> = (0..4)
-        .map(|_| crate::core::history::identity::uuid7::mint_task_id_at(now_micros).unwrap())
+        .map(|_| crate::history::identity::uuid7::mint_task_id_at(now_micros).unwrap())
         .collect();
     let batch_items: Vec<TaskSendItem> = (0..4)
         .map(|i| TaskSendItem {
@@ -3348,7 +3347,7 @@ fn held_end_coordinator(
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
             segment_limits: std::collections::HashMap::new(),
             wake_up_policy: None,
-            claim_limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            claim_limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             claim_lease: Duration::from_secs(60),
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: std::num::NonZeroUsize::MIN,

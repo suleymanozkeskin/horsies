@@ -16,8 +16,9 @@ use serde_json::json;
 use super::test_child::loss_bodies::SHOWS_ITS_STOP_TASK;
 use super::tests::{ended_run, registered_class, send_named_when_open};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
 use crate::catalog::{RunEndKind, SeatEndCode};
+use crate::core::declarations::TaskOptionsSpec;
+use crate::core::task::execution::ExecutionMode;
 use crate::worker::executor::slots::scripted::TestDir;
 
 /// The stored options of an isolated task with a timeout of one second and a

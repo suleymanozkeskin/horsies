@@ -89,7 +89,7 @@ class SelectionTests(unittest.TestCase):
         for path in (
             "core/src/host/running_body/run_work.rs",
             "core/src/worker/executor/slots/shared_slot.rs",
-            "core/src/workflow_engine/durable/inline_step.rs",
+            "core/src/durable/inline_step.rs",
             "core/src/host/context_handle.rs",
             "core/tests/fixtures/body_ends/cases.toml",
         ):
@@ -140,8 +140,8 @@ class SelectionTests(unittest.TestCase):
             "clients/rust/perennial/src/refusal_map.rs",
             "clients/rust/perennial/src/blocking_forms.rs",
             "core/src/catalog/closed_codes.rs",
-            "core/src/check/problem_code.rs",
-            "core/src/operations/call_name.rs",
+            "core/src/check_words/problem_code.rs",
+            "core/src/core/call_name.rs",
             "core/src/refusal/code.rs",
             "spec/model/catalog.toml",
         )

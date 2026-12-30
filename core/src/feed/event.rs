@@ -30,9 +30,9 @@ use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowStateChangeCause,
 };
+use crate::events::feed_codes::HookNotStartedCause;
 use crate::events::{HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice};
 use crate::refusal::RunId;
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 /// An event of the feed.
 #[derive(Debug, Clone, PartialEq, Eq)]

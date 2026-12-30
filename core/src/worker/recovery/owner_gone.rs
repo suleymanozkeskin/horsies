@@ -37,15 +37,16 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    column, count_column, execute_in, first_row, one_row, query_in, RowDecodeError, StatementLog,
+    column, count_column, execute_in, first_row, one_row, query_in, StatementLog,
 };
 use crate::broker::BrokerError;
 use crate::core::defaults::END_BATCH_MAXIMUM;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
+use crate::workflow_engine::unbegun_wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
 
 #[cfg(test)]
 mod tests;

@@ -20,18 +20,14 @@ use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartItem,
-};
 use crate::catalog::WorkflowRunState;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::declarations::WorkflowForm;
 use crate::db::{CheckoutClass, CorePool};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
@@ -42,6 +38,12 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalSender,
+};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
 
 /// A durable function with the signal [`ASK`].
@@ -130,7 +132,7 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     lost_replies(&proxy, 1);
     let text = OutcomeUnknownWorkflowStart {
         start: prepared.clone(),
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: crate::core::declarations::WorkflowForm::Graph,
         class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
@@ -180,7 +182,7 @@ async fn a_signal_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_rep
                 workflow_run_id: run,
                 retention_class_id: h.workflow_class_id,
             },
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 DURABLE.to_owned(),
             ),
             signal_name: ASK.to_owned(),

@@ -15,14 +15,15 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::connected::Connected;
 use crate::broker::pools::OpenPools;
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::{CallName, CallOrigin, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::database::defect;
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, NonEmptyRunIds,
-    PerennialDefect, RefusalKind, RefusalOf, RunId, RunsToReconcile,
+    PerennialDefect, RefusalKind, RunId, RunsToReconcile,
 };
 use crate::workflow_engine::lifecycle::CommandIssuer;
 
@@ -121,10 +122,8 @@ pub(crate) async fn no_op_time(
 }
 
 /// The argument that a page refusal names: the size, or the cursor. Pure.
-pub(crate) fn page_field(
-    error: &crate::core::history::reads::pages::PageRequestError,
-) -> CallField {
-    use crate::core::history::reads::pages::PageRequestError;
+pub(crate) fn page_field(error: &crate::history::reads::pages::PageRequestError) -> CallField {
+    use crate::history::reads::pages::PageRequestError;
     match error {
         PageRequestError::SizeOutOfRange { .. } => CallField::PageSize,
         PageRequestError::InvalidCursor(_) | PageRequestError::CursorOfAnotherList => {

@@ -41,10 +41,10 @@ use crate::db::CorePool;
 
 mod change;
 
+use crate::core::id_texts::{ChangeToken, ChangeTokenRefused};
 pub use change::{
-    wait_workflow_run_change, ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused,
-    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, NotedReads,
-    CHANGE_TOKEN_BYTES,
+    wait_workflow_run_change, ChangeAfter, ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest,
+    ChangeWaitedFact, NotedReads,
 };
 
 /// The slice of a wait between two reads when no notice arrives.

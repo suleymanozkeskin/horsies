@@ -65,16 +65,19 @@ use super::dispatch::{
     AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, ReportedEnd, SecondCancelAfterSignal,
     TimeoutCancel, TimeoutSeen,
 };
-use super::pool::{MemoryLimit, TaskLimit};
+use super::pool::TaskLimit;
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
 use super::shared_stop::{BlockedLoop, DeadlineState, LoopHolder};
+use crate::core::child_start::MemoryLimit;
+use crate::core::reported_work::{DispatchNumber, RssReading, STUCK_REPORT_DELAY};
 use crate::events::{AttemptStart, LostClaimEnd};
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
-    HostSeatReport, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
-    RssReading, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMicros,
-    HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
+    CancelGraceMicros, CancelledBody, EndProgressFrame, FailureDetail, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, SharedWork, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
 

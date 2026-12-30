@@ -23,11 +23,12 @@ pub use crate::broker::schedules::{
     FireCursorEntry, FireIssuer, FiredRun, FiredRunState, FiredRunTarget, ScheduleDeadline,
     ScheduleDeadlineRefused, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFireTime,
     ScheduleFireTimeRefused, ScheduleFiresCursor, ScheduleFiresPage, ScheduleFiresPageRequest,
-    ScheduleFiringState, ScheduleOwner, ScheduleRefusalCause, ScheduleTarget,
+    ScheduleFiringState, ScheduleOwner, ScheduleTarget,
 };
 pub use crate::broker::task_run_cancel::CancelScope;
+pub use crate::events::feed_codes::ScheduleRefusalCause;
 // The failure of the mint of a command id.
-pub use crate::core::history::identity::uuid7::Uuid7Error;
+pub use crate::history::identity::uuid7::Uuid7Error;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]

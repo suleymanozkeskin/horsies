@@ -25,25 +25,25 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::caller_transaction::runner::CallerRun;
 use crate::broker::outbox::held_signal_calls::{read_values, write_values, HeldSignalValues};
 use crate::broker::outbox::{
     write_outbox_row_in_caller, AppOutbox, CallerCommandKind, DeferredCallRecord, DeferredRunEntry,
     DeferredVerb, HeldWrite, HeldWriteError, OutboxError, RunDefinition,
     CALLER_COMMAND_PAYLOAD_MAXIMUM,
 };
-use crate::broker::registries::{RetentionKind, WorkflowForm};
 use crate::broker::repeat::{
-    read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed,
-    write_trace, BinaryReader, TextFormKind,
+    read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed, write_trace,
 };
+use crate::core::declarations::{RetentionKind, WorkflowForm};
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PreparedOnceKey, RunLimitKeying, TaskSendDeadline, TaskSendDue,
-    TaskSendTrace,
-};
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::id_texts::{BinaryReader, TextFormKind};
+use crate::core::keys::PreparedOnceKey;
 use crate::db::WorkDeadline;
-use crate::operations::caller::runner::CallerRun;
+use crate::history::enqueue::{
+    DeclaredRunLimitBinding, RunLimitKeying, TaskSendDeadline, TaskSendDue, TaskSendTrace,
+};
+use crate::history::rerun::CallerTransaction;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace};
 
 /// The first byte of a names-form outbox payload. The relay reads the first
@@ -412,18 +412,18 @@ fn read_opt_limit(
             let scope = reader
                 .read_i16()
                 .map_err(|_| malformed("bad limit scope"))?;
-            let keying = match crate::broker::registries::RunLimitScope::from_i16(scope)
+            let keying = match crate::core::declarations::RunLimitScope::from_i16(scope)
                 .map_err(|_| malformed("bad limit scope"))?
             {
-                crate::broker::registries::RunLimitScope::WholeLimit => RunLimitKeying::WholeLimit,
-                crate::broker::registries::RunLimitScope::InputField => {
+                crate::core::declarations::RunLimitScope::WholeLimit => RunLimitKeying::WholeLimit,
+                crate::core::declarations::RunLimitScope::InputField => {
                     RunLimitKeying::InputField {
                         key_field: reader
                             .read_string()
                             .map_err(|_| malformed("bad limit key field"))?,
                     }
                 }
-                crate::broker::registries::RunLimitScope::CreatingRun => {
+                crate::core::declarations::RunLimitScope::CreatingRun => {
                     RunLimitKeying::CreatingRun
                 }
             };
@@ -1018,7 +1018,7 @@ mod call_names_alloc_tests {
 
     use super::*;
     use crate::broker::outbox::held_signal_calls::HeldMatchKey;
-    use crate::core::history::enqueue::TaskSendDue;
+    use crate::history::enqueue::TaskSendDue;
     use crate::test_support::allocator::alloc_count_of_this_thread;
 
     #[test]

@@ -6,9 +6,10 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::packed::{
-    decode_group, encode_event, FeedEventKind, PackedDecodeError, PackedEncodeError, PackedEvent,
+    decode_group, encode_event, PackedDecodeError, PackedEncodeError, PackedEvent,
     FIXED_EVENT_BYTES,
 };
+use crate::events::feed_codes::FeedEventKind;
 
 fn at() -> DateTime<Utc> {
     Utc.timestamp_micros(1_796_000_000_123_456)

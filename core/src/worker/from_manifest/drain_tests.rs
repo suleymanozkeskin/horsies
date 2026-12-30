@@ -27,17 +27,19 @@ use super::test_child::loss_bodies::{BLOCKING_TASK, NEIGHBOUR_BLOCKING_TASK};
 use super::test_child::{
     core_test_child_command, fail_the_next_boot, next_boot_still_fails, recorded_child_pids,
 };
-use super::tests::{ended_run, parsed, registered_class, until};
+use super::tests::{ended_run, registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
 use super::wake_up_tests::assert_nothing_left;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
+use crate::broker::worker_state::ChildState;
 use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::history::reads::detail::TaskRunEndRecord;
+use crate::core::declarations::TaskOptionsSpec;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::reads::detail::TaskRunEndRecord;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker::worker_state::ChildState;
+use crate::worker_manifest::tests::parsed;
 
 /// The stored options of the task that gets stuck: a thread seat cannot
 /// stop a body, so a body past its one-second timeout is stuck, and its

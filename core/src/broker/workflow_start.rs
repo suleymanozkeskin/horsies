@@ -4,14 +4,14 @@
 //! admission, idempotency key resolution, and packed feed event writing to
 //! [`crate::workflow_engine::start_statement`].
 
-pub use crate::workflow_engine::start::{
+use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
-    PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartDeadline,
-    WorkflowStartDue, WorkflowStartItem, WorkflowStartTrace, WorkflowStartValidationError,
+    WorkflowStartBatch, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem,
+    WorkflowStartValidationError,
 };
-pub use crate::workflow_engine::start_statement::{
-    start_workflow, start_workflow_batch, StartLimitDisposition, StartMode, StartWorkflowAnswer,
-    StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
+use crate::workflow_engine::start_statement::{
+    start_workflow, start_workflow_batch, StartLimitDisposition, StartMode, StartWorkflowError,
+    StartWorkflowItemOutcome,
 };
 
 #[cfg(test)]
@@ -30,12 +30,8 @@ mod tests {
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::core_pool_for_test_url;
     use crate::broker::registries::{
-        register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-        RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
-        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-        SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-        WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-        TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
+        register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+        TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
     use crate::broker::repeat::{
         repeat_workflow_start, repeat_workflow_start_batch, LeftOutOptions, NotCommittedCause,
@@ -47,17 +43,24 @@ mod tests {
         read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
     };
     use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
+    use crate::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+        SignalDeclaration, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    };
     use crate::core::defaults::{
         DEFAULT_MAX_STEPS_PER_SEGMENT, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
     };
-    use crate::core::history::commands::CoverageOptions;
-    use crate::core::history::enqueue::DeclaredRunLimitBinding;
-    use crate::core::history::reads::DecodedValue;
+    use crate::core::task::execution::ExecutionMode;
     use crate::core::task::SendOnce;
     use crate::core::value_codec::{CodecContext, ValueCodec};
     use crate::core::workflow::{
         WorkflowDefinitionDecl, WorkflowVersionNumber, WorkflowWakeUpPolicy,
     };
+    use crate::history::commands::CoverageOptions;
+    use crate::history::enqueue::DeclaredRunLimitBinding;
+    use crate::history::reads::DecodedValue;
     use crate::test_support::partitions::covered_workflow_range;
     use crate::test_support::TestDatabase;
 
@@ -148,7 +151,7 @@ mod tests {
                     signals: vec![SignalDeclaration {
                         name: "approved".to_owned(),
                         buffer_limit: 16,
-                        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     }],
                     published_value_names: vec!["status".to_owned()],
                 },
@@ -174,7 +177,7 @@ mod tests {
                     wake_up_priority: 40,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -192,7 +195,7 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -210,7 +213,7 @@ mod tests {
                     wake_up_priority: 55,
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
-                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -231,7 +234,7 @@ mod tests {
                         limit_name: "wf.wait_limit".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
-                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -248,14 +251,14 @@ mod tests {
                         limit_name: "wf.refuse_limit".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
-                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
                     retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
-            code_schedules: crate::CodeSchedules::NoSet,
+            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1511,7 +1514,7 @@ mod tests {
 
         let tok = OutcomeUnknownWorkflowStart {
             start: prep.clone(),
-            form: crate::broker::registries::WorkflowForm::Graph,
+            form: crate::core::declarations::WorkflowForm::Graph,
             class: LeftOutOptions::AsTheCallReadThem,
         };
         let tok_text = tok.to_text().unwrap();
@@ -1587,7 +1590,7 @@ mod tests {
             b"{\"past\":true}".to_vec(),
         );
         // Mint a valid UUIDv7 inside the covered past range.
-        let mut gen = crate::core::history::identity::uuid7::MonotonicUuid7Generator::new(
+        let mut gen = crate::history::identity::uuid7::MonotonicUuid7Generator::new(
             move || past_day.timestamp_millis(),
             || 42,
         );
@@ -1597,7 +1600,7 @@ mod tests {
 
         let batch_tok = OutcomeUnknownWorkflowStartBatch {
             batch: past_batch.clone(),
-            form: crate::broker::registries::WorkflowForm::Graph,
+            form: crate::core::declarations::WorkflowForm::Graph,
         };
         let batch_text = batch_tok.to_text().unwrap();
         assert_eq!(
@@ -1680,7 +1683,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             wf_rc,
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(3),
             DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
@@ -1733,7 +1736,7 @@ mod tests {
             tasks: vec![],
             workflows: vec![tree_decl.to_workflow_declaration().unwrap()],
             workflow_versions: vec![tree_decl.to_workflow_version_declaration().unwrap()],
-            code_schedules: crate::CodeSchedules::NoSet,
+            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1789,7 +1792,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             wf_rc,
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(3),
             DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
@@ -1963,7 +1966,7 @@ mod tests {
     /// only a table that a later write needs has no partition. The next coverage pass opens the class.
     #[tokio::test]
     async fn a_start_before_the_partitions_of_a_class_kept_for_ever_exist_is_refused_as_not_open() {
-        use crate::operations::caller::runner::CallerRun;
+        use crate::broker::caller_transaction::runner::CallerRun;
         use crate::operations::caller::test_adapter::TestCallerTransaction;
         use crate::workflow_engine::start_statement::inline::{
             apply_start_inline_in_caller, InlineStartError,

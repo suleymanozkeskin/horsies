@@ -23,7 +23,7 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -33,7 +33,7 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     });
     let encoded = encode_parent_frame(&init).unwrap().to_bytes();
     assert_eq!(decode_parent_bytes(&encoded), Ok(init));

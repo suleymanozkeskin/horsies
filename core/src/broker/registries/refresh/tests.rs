@@ -30,13 +30,17 @@ use crate::broker::registries::tests::{
     empty_request, queued_task, simple_workflow, uncapped_queue,
 };
 use crate::broker::registries::{
-    register_worker, CodeScheduleDeclaration, CodeSchedules, ExecutionMode, QueueDeclaration,
-    RegistrationError, RegistrationRequest, RetentionKind, RunLimitBinding, RunLimitDeclaration,
-    RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SignalDeclaration,
-    WorkflowForm, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2,
+    register_worker, RegistrationError, RegistrationRequest, REGISTRY_ORDER_LOCK_KEY1,
+    REGISTRY_ORDER_LOCK_KEY2,
 };
 use crate::broker::schedules::{pause_schedule, PauseScheduleRequest};
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::core::declarations::{
+    CodeScheduleDeclaration, CodeSchedules, QueueDeclaration, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
+    ScheduleTargetSpec, SignalDeclaration, WorkflowForm,
+};
+use crate::core::task::execution::ExecutionMode;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 
 const PAYMENTS: &str = "payments";
@@ -81,7 +85,7 @@ fn build(
     workflow.signals.push(SignalDeclaration {
         name: "paid".to_owned(),
         buffer_limit: signal_bound,
-        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
     });
     request.workflows.push(workflow);
     request

@@ -19,19 +19,19 @@ use chrono::{DateTime, Utc};
 use crate::broker::enqueue_task::{
     ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
 };
-use crate::broker::registries::WorkflowForm;
 use crate::catalog::RunEndKind;
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+use crate::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
 use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::operations::wire::scalars::{Decimal, Int, Items};
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, TaskRunId,
     WorkflowRunId,
 };
+use crate::wire::read::{ReadFailure, ReadWire, Reader};
+use crate::wire::scalars::{Decimal, Int, Items};
+use crate::wire::shape::{WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::signals::{
     SentSignalRef, SignalDelivery, SignalOrStartAnswer, SignalSendAnswer,
 };

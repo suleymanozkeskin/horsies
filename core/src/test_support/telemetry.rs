@@ -10,7 +10,7 @@ use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
-use crate::telemetry::worker::{EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry};
+use crate::worker::telemetry::{EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry};
 
 /// The most events that a test reads at once.
 const MOST_TEST_EVENTS: NonZeroUsize = match NonZeroUsize::new(4_096) {
@@ -84,8 +84,8 @@ impl WatchedTelemetry {
     pub(crate) fn with(registry: Arc<Registry>) -> Self {
         let (on, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
-            crate::telemetry::worker::EVENT_QUEUE_CAPACITY,
-            crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
+            crate::worker::telemetry::EVENT_QUEUE_CAPACITY,
+            crate::worker::telemetry::EVENT_QUEUE_BYTE_BOUND,
             SentEventTypes::all(),
         )
         .expect("the telemetry of a worker registry");
@@ -101,7 +101,7 @@ impl WatchedTelemetry {
         self.queue
             .take_waiting(MOST_TEST_EVENTS)
             .into_iter()
-            .map(crate::telemetry::worker::EncodedEvent::into_event)
+            .map(crate::worker::telemetry::EncodedEvent::into_event)
             .collect()
     }
 

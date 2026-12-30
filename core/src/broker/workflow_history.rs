@@ -261,7 +261,7 @@ impl Keyset {
 }
 
 fn shape(statement: &'static str, reason: String) -> WorkflowReadError {
-    BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Shape { statement, reason })
+    BrokerError::RowDecode(crate::db::row_decode::RowDecodeError::Shape { statement, reason })
         .into()
 }
 
@@ -271,7 +271,7 @@ fn col<'a, T: tokio_postgres::types::FromSql<'a>>(
     name: &'static str,
 ) -> Result<T, WorkflowReadError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::RowDecode(crate::db::row_decode::RowDecodeError::Column {
             statement,
             column: name,
             cause,

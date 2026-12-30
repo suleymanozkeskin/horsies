@@ -5,7 +5,7 @@
 //! for a while, meets a fire time whose day ended: its range is closed, or no
 //! worker ever made it. Neither says anything about the fire. So the fire gets the
 //! range back, as the relay does for a committed call
-//! ([`crate::core::history::partitions::call_ranges`]): a closed range opens
+//! ([`crate::history::partitions::call_ranges`]): a closed range opens
 //! again, and a missing one is made. A range that retention purges or dropped
 //! stays as it is, because the run of the fire time can have been in it: that
 //! fire time is refused.
@@ -24,11 +24,11 @@
 )]
 
 use super::{BrokerError, ContractBreach, ScheduleError, StatementLog, Transaction, WorkDeadline};
-use crate::core::history::errors::HistoryError;
-use crate::core::history::partitions::call_ranges::{
+use crate::db::CorePool;
+use crate::history::errors::HistoryError;
+use crate::history::partitions::call_ranges::{
     make_ranges_of_runs, open_closed_ranges_in, RunOfCall,
 };
-use crate::db::CorePool;
 
 /// What a fire transaction does with the days that are over.
 #[derive(Debug, Clone, Copy)]

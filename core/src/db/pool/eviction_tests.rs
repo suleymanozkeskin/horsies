@@ -6,9 +6,10 @@
 //! drop of its guard, and so does a connection that another task cancelled.
 
 use super::*;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, ParameterType,
-    TypedStatement, DEFAULT_SOCKET_SETTINGS,
+    TypedStatement,
 };
 use crate::test_support::TestDatabase;
 
@@ -110,7 +111,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
             checkout_wait: CHECKOUT_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::db::IdleClose::Never,
+            idle_close: crate::core::config::idle_close::IdleClose::Never,
             protocol,
         },
         Arc::new(connect),

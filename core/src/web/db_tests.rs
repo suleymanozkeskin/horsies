@@ -16,9 +16,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::empty_definitions;
 use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::families::sends::test_support::{
     client_on, client_with_definitions_and_codec,
 };
@@ -305,7 +305,7 @@ async fn a_sent_task_run_is_listed_and_its_detail_shows_a_size_and_no_value() {
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(
         list["entries"][0]["task_run_id"],
-        crate::text_forms::TaskRunIdText(id)
+        crate::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("the API text")
     );

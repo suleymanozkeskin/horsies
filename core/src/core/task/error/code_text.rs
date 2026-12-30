@@ -11,7 +11,7 @@
 //! error codes refuses any other text.
 //!
 //! Callers: the stored retry policy reader of the worker
-//! (`worker/retry/stored_policy.rs`) and the check of a task's
+//! (`core/task/retry/stored_policy.rs`) and the check of a task's
 //! `retry_for` in the Rust client (`clients/rust/perennial/src/check.rs`).
 
 use super::RESERVED_NON_TASK_CODES;
@@ -573,8 +573,8 @@ mod tests {
     #[test]
     fn every_code_that_the_engine_writes_is_an_error_code_text() {
         let workflow_codes = [
-            crate::workflow_engine::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-            crate::workflow_engine::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+            crate::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+            crate::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
             crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
             crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
         ];

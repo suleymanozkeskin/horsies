@@ -4295,7 +4295,7 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> N
 
     # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
     stmt_src = (REPO_ROOT / 'core/src/db/statement.rs').read_text(encoding='utf-8')
-    fleet_src = (REPO_ROOT / 'core/src/telemetry/fleet.rs').read_text(encoding='utf-8')
+    fleet_src = (REPO_ROOT / 'core/src/cluster_gauges/fleet.rs').read_text(encoding='utf-8')
     assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
     assert (
         f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({int(CANCEL_REQUEST_BOUND_S)});'
@@ -8272,7 +8272,7 @@ def test_end_send_wait_pinned_to_core() -> None:
     from faults.tier1.app import config as cfg
 
     repo_root = Path(__file__).resolve().parents[3]
-    rs = (repo_root / 'core/src/workflow_engine/durable/inline_step.rs').read_text(encoding='utf-8')
+    rs = (repo_root / 'core/src/durable/inline_step.rs').read_text(encoding='utf-8')
     assert (
         f'pub const END_RESEND_FIRST_WAIT: Duration = '
         f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
