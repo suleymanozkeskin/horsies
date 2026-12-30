@@ -15,7 +15,7 @@ tags: [migration, 0.10.0, breaking-changes, database]
 1. Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
 2. Add the new error code where your code lists every built-in code. See [The New Error Code](#the-new-error-code).
 3. Stop every 0.9.0 worker. To drain them, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
-4. Stop every 0.9.0 app: each process that sends, starts, waits or reads.
+4. Stop every 0.9.0 app: each process that sends, starts, waits or reads. The migration does not check this step. See [An App That Still Runs](#an-app-that-still-runs).
 5. Start one 0.10.0 worker. It installs the migration.
 6. Start the other 0.10.0 workers and the apps.
 
@@ -28,6 +28,22 @@ An order that is not kept has these answers:
 | A 0.10.0 app that does not install connects before the migration | It is refused: `DATABASE_SCHEMA_OLDER_THAN_CLIENT`. |
 
 **There is no way back to 0.9.0 on the same database.** Make a backup before step 5. A 0.9.0 process works on the restored backup, which does not have the runs of the time after it.
+
+### An App That Still Runs
+
+The migration refuses to run while a 0.9.0 worker lives. It does not see a 0.9.0 app. An app that is connected when the migration commits is stopped later:
+
+- **A new call** reads the version of the database at its start, at most once in 30 seconds for each app. The first read after the migration refuses that call and each later call: `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. The calls before that read run.
+- **A call that already runs**, such as a long wait, does not read the version again. It runs to its end.
+
+Such a call can meet a run that a 0.10.0 worker ended with the new error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`. 0.9.0 does not know this end:
+
+| Call of the 0.9.0 app | What it gets |
+|------|--------|
+| The state, the attempts or the wait of the task run | A defect: `PerennialDefect` in Python and TypeScript, a panic in Rust. |
+| The read of the step (`step`) | `NotRead` with the code `RUN_ERROR_CODE_UNKNOWN`. |
+
+The run in the database is correct in both cases, and a 0.10.0 app reads it.
 
 ## The New Error Code
 
