@@ -7,11 +7,11 @@ pub mod caller_transaction;
 pub mod claim_plan;
 pub mod claims;
 pub mod class_coverage;
-pub mod cluster_value_limit;
 #[cfg(test)]
 mod class_coverage_read_tests;
 pub mod class_coverage_reads;
 pub mod client_family;
+pub mod cluster_value_limit;
 pub mod connect;
 pub mod connect_inputs;
 pub mod connected;

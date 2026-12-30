@@ -40,9 +40,9 @@ pub use perennial_core_model::check_words::declared::{
     DeclaredNumber, DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse,
     DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet,
-    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStoredValueLimit, DeclaredStripes, DeclaredTargetRetention,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion,
+    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStoredValueLimit,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 pub use perennial_core_model::check_words::defaults::{
     used_defaults, DefaultedOption, DefinitionDefaults, UsedDefault,

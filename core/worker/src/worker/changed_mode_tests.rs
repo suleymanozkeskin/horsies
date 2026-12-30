@@ -153,7 +153,10 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
         workflow_versions: Vec::new(),
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(1_048_576),
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    1_048_576,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,

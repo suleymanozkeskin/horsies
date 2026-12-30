@@ -15,13 +15,13 @@
     clippy::unused_result_ok
 )]
 
-use perennial_core_db::db::row_decode::RowDecodeError;
 use crate::broker::connected::{CallerInstallation, Connected};
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
 use crate::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused,
 };
+use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// Why a statement on the caller's transaction gave no result, or why a call

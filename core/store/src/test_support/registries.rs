@@ -30,7 +30,10 @@ pub(crate) fn cap_of(limit: i32, stripes: Option<i16>) -> ClusterCapDeclaration 
 
 pub(crate) fn default_cluster_settings() -> ClusterSettingsDeclaration {
     ClusterSettingsDeclaration {
-        stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(1_048_576),
+        stored_value_limit:
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                1_048_576,
+            ),
         cluster_cap: None,
         worker_snapshot_days: 30,
         incident_record_days: 30,

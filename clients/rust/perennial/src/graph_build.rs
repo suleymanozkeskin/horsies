@@ -38,7 +38,7 @@ use crate::json_values::{EncodedInput, value_of_json};
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
 use crate::registry::{
-    Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData, CallValueLimit,
+    Bound, CallSpecs, CallValueLimit, EndHookTargetData, RunLimitData, ScopeData,
 };
 use crate::runs::{Origin, RunRef, WorkflowRunId};
 
@@ -1075,12 +1075,7 @@ mod tests {
     }
 
     fn specs_of(tasks: Vec<TaskCallSpec>, workflows: Vec<WorkflowCallSpec>) -> CallSpecs {
-        CallSpecs::new(
-            tasks,
-            Vec::new(),
-            workflows,
-            CallValueLimit::Bytes(1 << 20),
-        )
+        CallSpecs::new(tasks, Vec::new(), workflows, CallValueLimit::Bytes(1 << 20))
     }
 
     fn builder() -> GraphBuilder {

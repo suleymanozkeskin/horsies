@@ -913,8 +913,8 @@ impl DeclaredDefinitions {
 mod widened_for_tests {
     use super::*;
     use crate::core::declarations::{
-        AppDefinitions, ClusterCapDeclaration, StoredValueLimitDeclaration, RetentionKind, ScheduleTargetSpec, TaskPlacement,
-        WorkflowVersionBody,
+        AppDefinitions, ClusterCapDeclaration, RetentionKind, ScheduleTargetSpec,
+        StoredValueLimitDeclaration, TaskPlacement, WorkflowVersionBody,
     };
 
     /// The timeout of a widened task: 30 seconds, below the wake-up time

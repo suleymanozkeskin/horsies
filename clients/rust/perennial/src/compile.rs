@@ -13,17 +13,17 @@ use std::time::Duration;
 use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
-    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredStoredValueLimit,
+    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
     DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
     DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
-    DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, DefinitionSite, DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM,
-    NoSourceCause, ProblemLocation, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
-    SourceLocation,
+    DeclaredSign, DeclaredSignal, DeclaredStoredValueLimit, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
+    DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
+    RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use perennial_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -40,14 +40,15 @@ use perennial_core::refusal::RegisteredName;
 use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{
-    BodyRead, Cap, ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Retention, StoredValueLimit, WhenFull,
+    BodyRead, Cap, ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Retention,
+    StoredValueLimit, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::{InputShape, MemberKind};
 use crate::registry::{
-    CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
-    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry,
-    ScheduleTargetKind, ScopeData, CallValueLimit, TaskEntry, WaitTargetData, WorkflowEntry,
+    CallSpecs, CallValueLimit, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData,
+    EndHookTargetData, ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData,
+    ScheduleSetEntry, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData, WorkflowEntry,
     WorkflowKindEntry,
 };
 
@@ -1916,7 +1917,9 @@ fn task_bodies(
 pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> CallValueLimit {
     let declared_bytes = match cluster.stored_value_limit {
         StoredValueLimit::AtMostBytes(bytes) => bytes,
-        StoredValueLimit::LargestStorable => return CallValueLimit::Bytes(perennial_core::values::STORED_VALUE_MAXIMUM),
+        StoredValueLimit::LargestStorable => {
+            return CallValueLimit::Bytes(perennial_core::values::STORED_VALUE_MAXIMUM);
+        }
     };
     match usize::try_from(declared_bytes) {
         Ok(bytes) => CallValueLimit::Bytes(bytes),

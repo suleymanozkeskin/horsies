@@ -19,7 +19,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::cluster_value_limit::{cluster_value_limit_of, value_limit_columns, ClusterValueLimit};
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit_of, value_limit_columns, ClusterValueLimit,
+};
 use uuid::Uuid;
 
 use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
@@ -35,14 +37,18 @@ use perennial_core_db::db::TypedStatement;
 /// statement gives one row in every state of the database.
 static READ_CALLER_CLOCK: TypedStatement = TypedStatement::new(
     "caller_read_clock",
-    concat!("SELECT \
+    concat!(
+        "SELECT \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS called_at, \
-         ", value_limit_columns!("cs"), ", \
+         ",
+        value_limit_columns!("cs"),
+        ", \
          i.installation_id \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN perennial.perennial_cluster_settings cs ON true \
-     LEFT JOIN perennial.perennial_installation i ON true"),
+     LEFT JOIN perennial.perennial_installation i ON true"
+    ),
     &[],
 );
 

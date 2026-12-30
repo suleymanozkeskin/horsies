@@ -184,7 +184,10 @@ mod tests {
             assert!(
                 matches!(
                     cluster_value_limit_of("read", kind, stored),
-                    Err(RowDecodeError::Shape { statement: "read", .. })
+                    Err(RowDecodeError::Shape {
+                        statement: "read",
+                        ..
+                    })
                 ),
                 "{kind:?} {stored:?} must be refused"
             );

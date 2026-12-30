@@ -28,16 +28,17 @@ use std::collections::BTreeMap;
 use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity,
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
-    DeclaredCancelGrace, DeclaredStoredValueLimit, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
+    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
     DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
     DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
     DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
     DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
-    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation, RecordLiteralField,
-    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
+    DeclaredStoredValueLimit, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation,
+    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
+    ScannedCall,
 };
 use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,

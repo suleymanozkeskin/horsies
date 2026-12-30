@@ -15,16 +15,16 @@ use std::collections::BTreeMap;
 use perennial_core::catalog::BuiltInCode;
 use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
-    ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredStoredValueLimit,
+    ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
     DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
     DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
-    RetryCodeDeclaration, ScannedCall, SourceLocation,
+    DeclaredSignal, DeclaredStoredValueLimit, DeclaredStripes, DeclaredTargetRetention,
+    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionSite, DurableBodyScan, RecordLiteralField,
+    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,

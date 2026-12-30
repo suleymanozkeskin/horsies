@@ -99,7 +99,10 @@ fn queues() -> Vec<QueueDeclaration> {
 /// The cluster settings of the definitions, with a cap of 20.
 fn cluster() -> ClusterSettingsDeclaration {
     ClusterSettingsDeclaration {
-        stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8_388_608),
+        stored_value_limit:
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                8_388_608,
+            ),
         cluster_cap: Some(ClusterCapDeclaration {
             limit: 20,
             stripes: None,

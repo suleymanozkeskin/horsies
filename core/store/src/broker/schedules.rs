@@ -24,7 +24,9 @@
 //!   reads the fired task runs and root workflow runs of both run families
 //!   with leaf-named, `SAVEPOINT`-guarded (`42P01`-safe) queries (`fire_list`).
 
-use crate::broker::cluster_value_limit::{cluster_value_limit, value_limit_columns, ClusterValueLimit};
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use std::sync::Arc;
 use std::time::Duration;
 

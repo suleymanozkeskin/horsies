@@ -1979,7 +1979,10 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
         workflow_versions: Vec::new(),
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8 * 1024 * 1024),
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    8 * 1024 * 1024,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,

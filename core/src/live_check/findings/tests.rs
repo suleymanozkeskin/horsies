@@ -175,7 +175,10 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
 
 fn declared_cluster_settings() -> ClusterSettingsDeclaration {
     ClusterSettingsDeclaration {
-        stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8_388_608),
+        stored_value_limit:
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                8_388_608,
+            ),
         cluster_cap: None,
         worker_snapshot_days: 7,
         incident_record_days: 30,
@@ -3122,7 +3125,10 @@ async fn the_registration_findings_need_one_connection_of_the_pool() {
     // A checkout of the pool of one waits 2 s at most.
     let one = perennial_core_store::broker::pools::core_pool_of_one_for_test_url(h.db.url(), 2);
     let cluster = ClusterSettingsDeclaration {
-        stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8_388_608),
+        stored_value_limit:
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                8_388_608,
+            ),
         cluster_cap: None,
         worker_snapshot_days: 7,
         incident_record_days: 30,

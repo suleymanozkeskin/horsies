@@ -23,11 +23,12 @@ use super::found::Found;
 use super::parse_task::checked_task;
 use crate::check::{CheckProblemCode, DefinitionSite};
 use perennial_core_model::check_words::declared::{
-    DeclaredClusterCap, DeclaredClusterSettings, DeclaredStoredValueLimit, DeclaredCodeSchedule, DeclaredCodeSchedules,
+    DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules,
     DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue,
     DeclaredQueueCap, DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit,
-    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredScheduleTarget, DeclaredSignal, DeclaredStoredValueLimit, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 use perennial_core_model::check_words::defaults::effective_default_retention;
 use perennial_core_model::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};

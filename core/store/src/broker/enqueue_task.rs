@@ -83,7 +83,8 @@ use perennial_core_model::core::defaults::{
 /// settings: a delay counts from the end of the wait. It takes no lock when `$2` is NULL.
 pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
-    concat!("WITH call AS MATERIALIZED ( \
+    concat!(
+        "WITH call AS MATERIALIZED ( \
          SELECT CASE WHEN $2::uuid IS NULL THEN false \
               ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \
          END AS is_locked \
@@ -91,10 +92,13 @@ pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
      SELECT \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS called_at, \
-         ", value_limit_columns!("cs"), ", \
+         ",
+        value_limit_columns!("cs"),
+        ", \
          call.is_locked \
      FROM call \
-     LEFT JOIN perennial.perennial_cluster_settings cs ON true"),
+     LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -1867,8 +1871,8 @@ pub async fn apply_send_items_with_lineage_on_tx(
         called_at: column(&clock_row, &READ_CLOCK_AND_SETTINGS, "called_at")
             .map_err(BrokerError::from)?,
     };
-    let registered = cluster_value_limit(&clock_row, &READ_CLOCK_AND_SETTINGS)
-        .map_err(BrokerError::from)?;
+    let registered =
+        cluster_value_limit(&clock_row, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
     let stored_limit = stored_limit_of(registered)?;
 
     let resolved_times = resolve_item_timings(items, mode, db_now, stored_limit)?;

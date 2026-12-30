@@ -10,9 +10,9 @@
     clippy::unused_result_ok
 )]
 
-use perennial_core_model::check_words::declared::DeclaredStoredValueLimit;
 use super::found::Found;
 use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
+use perennial_core_model::check_words::declared::DeclaredStoredValueLimit;
 use perennial_core_model::check_words::declared::{
     DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget,
 };
@@ -127,9 +127,7 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
             found.add(
                 CheckProblemCode::ScheduleInputTooLarge,
                 &format!("schedule {}", schedule.name),
-                &format!(
-                    "the input has {size} bytes; the cluster stored value limit is {cap}"
-                ),
+                &format!("the input has {size} bytes; the cluster stored value limit is {cap}"),
                 schedule.site.location(),
             );
         }

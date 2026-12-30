@@ -46,7 +46,10 @@ impl OutboxFixture {
 
     async fn with_limit(stored_value_limit: i64) -> Self {
         let mut definitions = outbox_definitions();
-        definitions.cluster_settings.stored_value_limit = perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(stored_value_limit);
+        definitions.cluster_settings.stored_value_limit =
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                stored_value_limit,
+            );
         Self::with_definitions(definitions).await
     }
 

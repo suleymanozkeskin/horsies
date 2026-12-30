@@ -8,7 +8,9 @@
 //! delegate to [`crate::broker::output_chunks`] and
 //! [`crate::broker::published_values`].
 
-use crate::broker::cluster_value_limit::{cluster_value_limit, value_limit_columns, ClusterValueLimit};
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -170,7 +172,10 @@ static CHECKOUT_TAG: TypedStatement =
 
 static RESOLVE_PUBLISHED_VALUE_SLOT: TypedStatement = TypedStatement::new(
     "attempt_writes_resolve_published_value_slot",
-    concat!("SELECT vn.value_name_id AS value_name_id, ", value_limit_columns!("cs"), " \
+    concat!(
+        "SELECT vn.value_name_id AS value_name_id, ",
+        value_limit_columns!("cs"),
+        " \
      FROM perennial.perennial_task_runs tr \
      LEFT JOIN perennial.perennial_cluster_settings cs ON true \
      LEFT JOIN perennial.perennial_value_names vn \
@@ -178,7 +183,8 @@ static RESOLVE_PUBLISHED_VALUE_SLOT: TypedStatement = TypedStatement::new(
            AND vn.workflow_id IS NULL \
            AND vn.task_name_id = tr.task_name_id \
            AND vn.name = $3 \
-     WHERE tr.id = $1 AND tr.retention_class_id = $2"),
+     WHERE tr.id = $1 AND tr.retention_class_id = $2"
+    ),
     &[
         ParameterType::Uuid,
         ParameterType::Int2,

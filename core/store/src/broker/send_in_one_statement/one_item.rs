@@ -25,11 +25,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::cluster_value_limit::within_value_limit;
 use super::{
     send_failure, CallFacts, Doorbells, ItemTimes, OneStatementRequest, StatementRows,
     CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
 };
+use crate::broker::cluster_value_limit::within_value_limit;
 use crate::broker::core_rows::{checkout_batch, query_on, query_with_follower_on, StatementLog};
 use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
