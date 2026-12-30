@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The schema of 0.10.0 is one baseline. It has no migration from an older release. All objects live in the PostgreSQL schema `perennial`.
+The schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
