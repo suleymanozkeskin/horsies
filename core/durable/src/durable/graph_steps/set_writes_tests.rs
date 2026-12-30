@@ -530,18 +530,19 @@ async fn a_later_write_of_an_ended_step_keeps_its_value() {
                 GraphNodeSpec::sleep(1, "past", past, vec![]),
                 GraphNodeSpec::sleep(2, "long", hour, vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(2)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
     let run = h.start_graph(SLEPT_GRAPH, 1, b"{}").await;
-    let _built = logged_wake_up(&h, SLEPT_GRAPH).await;
+    let built = h.pump_one_wake_up(None).await.expect("the build");
     let observer = h.db.connect().await;
     let value = "SELECT envelope FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 1";
     let written: Option<Vec<u8>> = observer
-        .query_one(value, &[&run])
+        .query_opt(value, &[&run])
         .await
         .expect("read the value")
+        .unwrap_or_else(|| panic!("the build wrote no step: {built:?}"))
         .get(0);
     assert_eq!(written, Some(plain_stored(b"null")));
 
