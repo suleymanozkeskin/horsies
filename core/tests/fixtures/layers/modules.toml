@@ -25,6 +25,7 @@
 "check::defaults" = "model"
 "check::exit_code" = "model"
 "check::generated_defaults" = "model"
+"check::idle_timeout" = "operations"
 "check::inputs" = "model"
 "check::merge" = "model"
 "check::origin" = "model"
