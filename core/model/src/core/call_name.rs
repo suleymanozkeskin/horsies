@@ -154,7 +154,7 @@ pub enum CallName {
 
 impl CallName {
     /// Every call name, in the order of the v9 catalog.
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 66] = [
         Self::Send,
         Self::SendBatch,
         Self::Start,

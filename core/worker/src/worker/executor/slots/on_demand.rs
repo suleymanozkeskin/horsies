@@ -123,6 +123,12 @@ impl OnDemandSeat {
         }
     }
 
+    /// Makes the next look due at once: this worker moved an attempt to an
+    /// isolated route itself, so work waits there and no look has to find it.
+    pub fn look_at_the_next_step(&self) {
+        self.lock().next_look = None;
+    }
+
     /// A look found work on an isolated route.
     pub fn work_waits(&self) -> WaitingWork {
         let mut state = self.lock();
@@ -199,7 +205,10 @@ impl OnDemandSeat {
 
     /// What the slot does with no child, while `waiting` occupants wait in its
     /// queue. An offered child that ended is not replaced until work waits
-    /// again, but an occupant that was queued always gets a child.
+    /// again, but an occupant that was queued always gets a child. The end of an
+    /// offered child makes the next look due at once: the child ended after a run,
+    /// and more work can wait. Without it a worker would run one attempt that needs
+    /// a fresh child in each poll interval.
     pub(super) fn slot_without_child(&self, waiting: usize) -> SlotWithoutChild {
         let mut state = self.lock();
         match (state.demand, waiting) {
@@ -210,6 +219,7 @@ impl OnDemandSeat {
             }
             (Demand::Offered, 0) => {
                 state.demand = Demand::NoWork;
+                state.next_look = None;
                 SlotWithoutChild::StaysEmpty
             }
             (Demand::NoWork | Demand::WaitsForSeat, 0) => SlotWithoutChild::StaysEmpty,
@@ -350,5 +360,21 @@ mod tests {
             RouteLook::NotBefore(start + LOOK_EVERY)
         );
         assert_eq!(seat.look_at(start + LOOK_EVERY, LOOK_EVERY), RouteLook::Due);
+    }
+
+    #[test]
+    fn a_look_is_due_at_once_after_a_move_and_after_the_end_of_an_offered_child() {
+        let seat = OnDemandSeat::default();
+        let start = Instant::now();
+        assert_eq!(seat.look_at(start, LOOK_EVERY), RouteLook::Due);
+
+        seat.look_at_the_next_step();
+        assert_eq!(seat.look_at(start, LOOK_EVERY), RouteLook::Due);
+
+        let _new = seat.work_waits();
+        seat.start_in_place_of_a_seat(free(1, 0));
+        seat.offered();
+        assert_eq!(seat.slot_without_child(0), SlotWithoutChild::StaysEmpty);
+        assert_eq!(seat.look_at(start, LOOK_EVERY), RouteLook::Due);
     }
 }
