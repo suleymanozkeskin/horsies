@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions};
-use perennial_core_durable::durable::wake_up::reconcile_worker_claimed_wake_ups;
+use perennial_core_durable::durable::wake_up::release_unheld_wake_ups;
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -29,6 +29,7 @@ use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_store::broker::claims::ClaimWakeUpsRequest;
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::terminalization::LostWorkCause;
 
 const WORKFLOW: &str = "dur.refused";
 
@@ -83,11 +84,12 @@ async fn one_round(
     let reconciled = match reconcile_needed {
         false => None,
         true => Some(
-            match reconcile_worker_claimed_wake_ups(
+            match release_unheld_wake_ups(
                 &h.pool,
                 StatementLog::Off,
                 h.ids.worker_id,
                 held,
+                LostWorkCause::NotHeldByWorker,
             )
             .await
             {

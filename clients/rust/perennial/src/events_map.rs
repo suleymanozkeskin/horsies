@@ -717,6 +717,7 @@ fn wake_up_end_code_of(code: CoreWakeUpEndCode) -> WakeUpEndCode {
         CoreWakeUpEndCode::DatabaseStatementRefused => WakeUpEndCode::DatabaseStatementRefused,
         CoreWakeUpEndCode::RecordUnreadable => WakeUpEndCode::RecordUnreadable,
         CoreWakeUpEndCode::ResultRefusedByValueCodec => WakeUpEndCode::ResultRefusedByValueCodec,
+        CoreWakeUpEndCode::NotHeldByWorker => WakeUpEndCode::NotHeldByWorker,
     }
 }
 

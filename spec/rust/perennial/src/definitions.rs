@@ -12,8 +12,8 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::blocking_forms;
 use crate::client::{CallerTransaction, Cluster};
@@ -273,6 +273,7 @@ pub enum BuiltInCode {
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
@@ -318,6 +319,7 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostWithWorker,
+    BuiltInCode::AttemptLostNotHeldByWorker,
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,

@@ -72,16 +72,18 @@ Runs that had not begun at the cut:
 
 Work that ran at the cut and ended before the primary died:
 
-| Work | Retry policy | While the worker lives | After a restart of the worker |
-|------|--------------|------------------------|-------------------------------|
-| A task | None | Stays open | Ends with `ATTEMPT_LOST_WITH_WORKER` |
-| A task | `PROCESS_LOSS_CODES` | Stays open | The body runs a second time |
-| A durable function in `run_step` | None | Stays open: the step waits like a task | The step ends with `ATTEMPT_LOST_WITH_WORKER` |
-| A durable function in `run_inline_step` | None | The step ends with `ATTEMPT_LOST_WITH_WORKER`, and the function gets this failure | Not needed |
-| A durable function in `run_inline_step` | `PROCESS_LOSS_CODES` | The body of the step runs a second time, and the function continues | Not needed |
-| A durable function that slept or was in `run_database_step` | None | The lost part runs a second time, and the function continues | Not needed |
+| Work | Retry policy | After the worker connects to the new primary |
+|------|--------------|----------------------------------------------|
+| A task | None, or `PROCESS_LOSS_CODES` | Ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER` |
+| A task | Names `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | The body runs a second time |
+| A durable function in `run_step` | None, or `PROCESS_LOSS_CODES` | The step ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, and the function gets this failure |
+| A durable function in `run_inline_step` | None, or `PROCESS_LOSS_CODES` | The step ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, and the function gets this failure |
+| A durable function in `run_step` or `run_inline_step` | Names `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | The body of the step runs a second time, and the function continues |
+| A durable function that slept or was in `run_database_step` | None | The lost part runs a second time, and the function continues |
 
-- **Restart every worker after such a failover.** Before the restart, the timeout of a task that stays open does not end it, and a cancel does not end it. It also keeps its place under the cap of its queue. After the restart, recovery ends the lost attempts. For the time that this takes, see [The Reaper](/perennial/workers/heartbeats-recovery/#the-reaper).
+- **You do not restart the workers.** Each worker compares the attempts that the database gives to it with the attempts that it holds: after its listener connects again, once in each death span, and at its stop. It ends an attempt that two looks find and that it does not hold.
+- **When the worker is lost in the failover too**, the reaper ends its attempts with `ATTEMPT_LOST_WITH_WORKER`. See [The Reaper](/perennial/workers/heartbeats-recovery/#the-reaper).
+- `PROCESS_LOSS_CODES` does not hold `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, because the body has normally run to its end. Name the code in the retry policy only when a second run of finished work is right.
 - **A lost attempt can have done its work.** Its body can have ended with success before the failover. Before a function takes another way, for example a refund, let it ask the other system for the first effect, or give each effect a key.
 - A second run of a body can return another value than the one that a client had read.
 - Write only through `tx.connection` in a database step. Its body can run a second time, also with `Retry.none()`. A write through `tx.connection` is then stored once. An effect outside of that transaction happens twice.

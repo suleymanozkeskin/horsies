@@ -53,6 +53,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::AttemptLostWithSharedChildProcess
         | BuiltInCode::AttemptLostWhenReusedChildProcessDied
         | BuiltInCode::AttemptLostWithWorker
+        | BuiltInCode::AttemptLostNotHeldByWorker
         | BuiltInCode::AttemptLostAtWorkerShutdown
         | BuiltInCode::AttemptLostSeatLeaseExpired
         | BuiltInCode::AttemptLostSeatDefect

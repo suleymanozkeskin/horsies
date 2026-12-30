@@ -1626,6 +1626,7 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
         WakeUpEndCode::CrashedAloneInFreshChildProcess
         | WakeUpEndCode::TimeLimitAloneInOwnCode
         | WakeUpEndCode::WorkerLost
+        | WakeUpEndCode::NotHeldByWorker
         | WakeUpEndCode::LostWithSharedChildProcess
         | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
         | WakeUpEndCode::BlockedSharedEventLoop
@@ -1648,6 +1649,7 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
 pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
     match code {
         WakeUpEndCode::WorkerLost => Some(BuiltInCode::AttemptLostWithWorker),
+        WakeUpEndCode::NotHeldByWorker => Some(BuiltInCode::AttemptLostNotHeldByWorker),
         WakeUpEndCode::LostWithSharedChildProcess => {
             Some(BuiltInCode::AttemptLostWithSharedChildProcess)
         }

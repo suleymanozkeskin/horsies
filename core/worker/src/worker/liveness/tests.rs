@@ -871,8 +871,8 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
-                    (3, 'breaking later', now(), '\\x01'::bytea, 0, 3)",
+             VALUES (3, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
+                    (4, 'breaking later', now(), '\\x01'::bytea, 0, 4)",
             &[],
         )
         .await
@@ -887,8 +887,8 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
         BeatOutcome::Alive {
             drain_requested_at: None,
             schema: SchemaRead {
-                newest_version: 3,
-                newest_minimum: 3,
+                newest_version: 4,
+                newest_minimum: 4,
             },
         }
     );
@@ -975,7 +975,7 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking later', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'breaking later', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -990,9 +990,9 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
     .await
     .expect("recv task joins");
     let expected = SchemaStop {
-        newest_version: 2,
-        own_version: 1,
-        minimum_compatible: 2,
+        newest_version: 3,
+        own_version: 2,
+        minimum_compatible: 3,
     };
     assert_eq!(reason, SelfStopReason::SchemaMinimumAboveBuild(expected));
     tokio::time::timeout(

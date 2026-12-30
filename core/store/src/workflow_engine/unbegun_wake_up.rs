@@ -145,6 +145,7 @@ impl StepsRecorded {
             | SeatEndCode::CrashedAloneInFreshChildProcess
             | SeatEndCode::TimeLimitAloneInOwnCode
             | SeatEndCode::WorkerLost
+            | SeatEndCode::NotHeldByWorker
             | SeatEndCode::LostWithSharedChildProcess
             | SeatEndCode::KilledAsNeighbourOfBlockedLoop
             | SeatEndCode::BlockedSharedEventLoop
@@ -392,7 +393,7 @@ pub async fn release_wake_up_unhosted(
 /// whose outcome is unknown can have given the claim back; else the entry stays
 /// claimed. The claim lease does not end the claim of a worker that gives beats,
 /// so the caller must give it back again; a reconcile
-/// ([`reconcile_worker_claimed_wake_ups`]) releases it too.
+/// ([`release_unheld_wake_ups`]) releases it too.
 pub async fn give_back_unbegun_wake_up(
     pool: &CorePool,
     log: StatementLog,

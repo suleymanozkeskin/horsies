@@ -43,6 +43,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::WorkerOrHostLost,
             "attempt lost with worker host",
         ),
+        BuiltInCode::AttemptLostNotHeldByWorker => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "record of the attempt end lost",
+        ),
         BuiltInCode::AttemptLostAtWorkerShutdown => (
             CrashCauseCategory::WorkerOrHostLost,
             "attempt lost at worker shutdown",
