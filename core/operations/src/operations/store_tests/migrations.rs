@@ -60,10 +60,17 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
         (
             SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions {
-                    versions: within_build(vec![own - 1]),
+                    versions: within_build(vec![0]),
                 },
             }),
             Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::NoUpgradePath {
+                stored: own - 1,
+                own,
+            }),
+            Some(DeployCode::DatabaseSchemaHasNoUpgradePath),
         ),
         (
             SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
@@ -115,6 +122,10 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
         (
             DeployCode::DatabaseSchemaNotOwnChain,
             "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+        ),
+        (
+            DeployCode::DatabaseSchemaHasNoUpgradePath,
+            "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
         ),
         (
             DeployCode::DatabaseSchemaVersionDiffersFromClient,

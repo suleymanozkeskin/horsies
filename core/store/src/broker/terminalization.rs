@@ -502,7 +502,7 @@ impl HeldLocks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndBatchOptions {
     /// Stored byte limit enforced on `result` and `error_data` after codec framing.
-    /// Defaults to [`STORED_VALUE_MAXIMUM`] (256 MiB).
+    /// Defaults to [`STORED_VALUE_MAXIMUM`] (255 MiB).
     pub stored_value_limit: usize,
     /// What a value above `stored_value_limit` gives (defaults to
     /// [`ValueAboveLimit::Refused`]).

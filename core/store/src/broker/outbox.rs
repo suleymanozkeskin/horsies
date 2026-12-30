@@ -1854,7 +1854,7 @@ const OUTBOX_KIND_CHECK: &str = "CHECK (((kind >= 1) AND (kind <= 8)))";
 
 /// The definition of the check of the payload size, as the server prints it.
 const OUTBOX_PAYLOAD_CHECK: &str =
-    "CHECK (((octet_length(payload) >= 1) AND (octet_length(payload) <= 269484032)))";
+    "CHECK (((octet_length(payload) >= 1) AND (octet_length(payload) <= 268435456)))";
 
 /// The columns of the owner table of this build, in order.
 const OUTBOX_OWNER_COLUMNS: &str = "only_row,installation_id";

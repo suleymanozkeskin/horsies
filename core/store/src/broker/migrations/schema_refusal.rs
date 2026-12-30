@@ -96,6 +96,14 @@ pub enum SchemaRefusal {
          database serves builds of schema version {minimum} and newer"
     )]
     SchemaNewer { stored: i64, own: i64, minimum: i64 },
+    /// An older release installed the schema `perennial`: its oldest version,
+    /// `stored`, is below the first version that this build ships, so no
+    /// migration of this build starts there.
+    #[error(
+        "an older release installed the schema perennial of this database (schema version \
+         {stored}), and this release (schema version {own}) cannot upgrade it. Nothing changed"
+    )]
+    NoUpgradePath { stored: i64, own: i64 },
     /// The schema `perennial` exists, and it does not hold this build's chain:
     /// `content` says what it holds instead.
     #[error(
@@ -133,7 +141,7 @@ pub enum SchemaRefusal {
 
 impl SchemaRefusal {
     /// The schema versions that the refusal carries as its refusal target:
-    /// `Some` for a newer-schema refusal and a blocked-migration refusal,
+    /// `Some` for a refusal by the version of the schema or of a live worker,
     /// `None` for any other cause. Pure.
     pub const fn schema_versions(&self) -> Option<SchemaVersions> {
         match self {
@@ -157,6 +165,11 @@ impl SchemaRefusal {
                 build: *build,
                 oldest_served: Some(*minimum),
             }),
+            Self::NoUpgradePath { stored, own } => Some(SchemaVersions {
+                found: *stored,
+                build: *own,
+                oldest_served: None,
+            }),
             Self::NotOwnChain { .. } | Self::MigrationEdited { .. } => None,
         }
     }
@@ -169,6 +182,7 @@ impl SchemaRefusal {
             Self::LiveWorkersBelowMinimum { .. } => {
                 DeployCode::SchemaMigrationBlockedByOlderWorkers
             }
+            Self::NoUpgradePath { .. } => DeployCode::DatabaseSchemaHasNoUpgradePath,
             Self::NotOwnChain { .. } => DeployCode::DatabaseSchemaNotOwnChain,
             Self::MigrationEdited { .. } => DeployCode::DatabaseSchemaVersionDiffersFromClient,
         }

@@ -159,6 +159,7 @@ pub(crate) fn perennial_database_fault(kind: &RefusalKind) -> Option<CallerState
             | DeployCode::DatabaseSchemaNewerThanClient
             | DeployCode::DatabaseSchemaOlderThanClient
             | DeployCode::DatabaseSchemaNotOwnChain
+            | DeployCode::DatabaseSchemaHasNoUpgradePath
             | DeployCode::DatabaseSchemaVersionDiffersFromClient
             | DeployCode::DatabaseOfOtherClientFamily
             | DeployCode::DatabaseReadOnly

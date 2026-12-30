@@ -227,7 +227,7 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
                  CONSTRAINT perennial_app_outbox_pkey PRIMARY KEY (command_id),\n    \
                  CONSTRAINT perennial_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),\n    \
                  CONSTRAINT perennial_app_outbox_payload_length \
-                 CHECK (octet_length(payload) BETWEEN 1 AND 269484032)\n) \
+                 CHECK (octet_length(payload) BETWEEN 1 AND 268435456)\n) \
                  WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, \
                  autovacuum_vacuum_threshold = 1000)"
             ),
