@@ -899,8 +899,7 @@ pub enum UnknownOutcomeCause {
     ///
     /// One statement that writes with no transaction around it has this outcome too:
     /// it can still wait for a lock then. The server ends such a statement at the
-    /// `statement_timeout` that the core sets for the session, at most
-    /// [`WORST_END_AFTER_DEADLINE`](super::deadline::WORST_END_AFTER_DEADLINE) after
+    /// `statement_timeout` that the core sets for the session, 10 s after
     /// the longest unit of work of the pool.
     #[error(
         "no answer to the commit within {bound:?}; it was not cancelled and can still be \
