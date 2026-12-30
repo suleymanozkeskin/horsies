@@ -37,6 +37,7 @@ use crate::broker::range_absence::{
 use crate::broker::registries::RetentionFamily;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
+use crate::broker::run_counters::counters_now_join;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage,
@@ -996,14 +997,18 @@ impl WorkflowReadError {
 
 /// Builds the leaf-named by-id query on `perennial_workflow_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
-pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
+///
+/// The counts of its steps are those of now ([`crate::broker::run_counters`]), from the row and
+/// from the last two steps in `steps_leaf`, the leaf of the same range.
+pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str, steps_leaf: &str) -> String {
+    let counters_now = counters_now_join("w", steps_leaf);
     format!(
         "SELECT \
              w.id, w.root_workflow_run_id, w.parent_workflow_run_id, w.parent_step_seq, \
              w.workflow_version_id, wf.name AS workflow_name, wv.version, w.form, \
              w.retention_class_id, w.origin, w.depth, w.state, \
              w.build_stage, w.shape_id, w.segment, w.segment_first_seq, \
-             w.open_steps, w.failed_steps, w.next_ended_rank, \
+             counters_now.open_steps, w.failed_steps, counters_now.next_ended_rank, \
              w.pause_reason, w.pause_event_seq, \
              w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
              w.intended_end, w.ending_task_policy, w.ending_cause, w.pending_version_id, \
@@ -1020,6 +1025,7 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.wake_up_worker_id, w.wake_up_crash_count, w.wake_up_suspect_count, \
              w.wake_up_placement, w.result_or_error, w.state_change_seq \
          FROM perennial.{leaf_name} w \
+         {counters_now} \
          JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          LEFT JOIN perennial.perennial_workflow_versions pv \
@@ -1246,7 +1252,13 @@ pub(crate) async fn look_up_run_in(
     for (class_id, meta) in &classes {
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
-        let sql = build_workflow_run_by_id_sql(&leaf_name);
+        let steps_leaf = retention_leaf_name(
+            "perennial_workflow_run_steps",
+            workflow_run_id,
+            *class_id,
+            *meta,
+        )?;
+        let sql = build_workflow_run_by_id_sql(&leaf_name, &steps_leaf);
         match query_leaf_with_savepoint(
             tx,
             log,
@@ -1431,7 +1443,7 @@ pub(crate) async fn read_stored_workflow_run_state_in_tx(
     )>,
     BrokerError,
 > {
-    let sql = build_workflow_run_by_id_sql(&leaves.run);
+    let sql = build_workflow_run_by_id_sql(&leaves.run, &leaves.steps);
     let rows = query_unnamed_in(
         tx,
         log,
@@ -5027,6 +5039,15 @@ mod tests {
         .as_str()
         .to_owned();
 
+        let steps_leaf = period_leaf_name(
+            "perennial_workflow_run_steps",
+            fx.period_class_id,
+            lower_date,
+        )
+        .unwrap()
+        .as_str()
+        .to_owned();
+
         let mut gen = MonotonicUuid7Generator::new(move || future_day.timestamp_millis(), || 7);
         let sample_id = gen.mint().unwrap();
 
@@ -5040,7 +5061,12 @@ mod tests {
             (
                 "p_wf_run",
                 runs_leaf.as_str(),
-                build_workflow_run_by_id_sql(&runs_leaf),
+                build_workflow_run_by_id_sql(&runs_leaf, &steps_leaf),
+            ),
+            (
+                "p_wf_run_last_steps",
+                steps_leaf.as_str(),
+                build_workflow_run_by_id_sql(&runs_leaf, &steps_leaf),
             ),
             (
                 "p_wf_input",

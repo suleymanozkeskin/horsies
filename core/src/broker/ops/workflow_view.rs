@@ -25,6 +25,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::published_values::{list_workflow_published_values_in, NamedPublishedValue};
+use crate::broker::run_counters::counters_now_join;
 use crate::broker::workflow_history::{wake_up_row, WakeUpRow};
 use crate::broker::workflow_reads::{
     absence_without_leaf_on, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
@@ -325,14 +326,16 @@ impl ViewedRun<'_> {
                   WHERE r.id = coalesce(s.child_workflow_run_id, s.target_workflow_run_id) \
                   LIMIT 1) other ON true \
              LEFT JOIN LATERAL ( \
-                 SELECT r.state, r.open_steps, r.next_ended_rank, r.failed_steps \
-                   FROM perennial.perennial_workflow_runs r \
+                 SELECT r.state, counters_now.open_steps, counters_now.next_ended_rank, \
+                        r.failed_steps \
+                   FROM perennial.perennial_workflow_runs r {child_counters} \
                   WHERE r.id = s.child_workflow_run_id LIMIT 1) child ON true \
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
              ORDER BY s.step_seq",
             steps = self.leaves.steps,
             outcomes = self.leaves.outcomes,
             publish = DurableStepKind::PublishedValue.to_db_code(),
+            child_counters = counters_now_join("r", "perennial_workflow_run_steps"),
         );
         let rows = query_unnamed_in(
             tx,

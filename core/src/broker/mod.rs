@@ -49,6 +49,7 @@ pub(crate) mod retention_class_cache;
 #[cfg(test)]
 pub(crate) mod round_trip_ceilings;
 pub mod row;
+pub(crate) mod run_counters;
 pub mod run_limits;
 pub mod schedules;
 pub mod schema_admission;
