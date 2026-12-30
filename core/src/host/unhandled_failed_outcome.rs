@@ -117,8 +117,8 @@ impl UnhandledFailedOutcome {
 enum ReturnedCause {
     /// The client gave none.
     NotGiven,
-    /// UTF-8 text of strict JSON, at most [`STORED_VALUE_MAXIMUM`] bytes.
-    Given(Vec<u8>),
+    /// Validated strict JSON text, at most [`STORED_VALUE_MAXIMUM`] bytes.
+    Given(JsonText),
     /// Above [`STORED_VALUE_MAXIMUM`] bytes: Perennial does not store it.
     AboveStoredMaximum,
 }
@@ -167,19 +167,17 @@ impl ReturnedFailedOutcome {
         if error_data.len() > STORED_VALUE_MAXIMUM {
             return Ok(self.with_cause_above_stored_maximum());
         }
-        let text = std::str::from_utf8(&error_data).map_err(|_| {
-            UnhandledFailedOutcomeRefused::ErrorDataNotUtf8 {
-                bytes: error_data.len(),
+        let bytes = error_data.len();
+        let text = String::from_utf8(error_data)
+            .map_err(|_| UnhandledFailedOutcomeRefused::ErrorDataNotUtf8 { bytes })?;
+        let json = JsonText::parse_owned(text).map_err(|error| {
+            UnhandledFailedOutcomeRefused::ErrorDataNotJson {
+                bytes,
+                reason: error.to_string(),
             }
         })?;
-        if let Err(error) = JsonText::parse(text) {
-            return Err(UnhandledFailedOutcomeRefused::ErrorDataNotJson {
-                bytes: error_data.len(),
-                reason: error.to_string(),
-            });
-        }
         Ok(Self {
-            cause: ReturnedCause::Given(error_data),
+            cause: ReturnedCause::Given(json),
             ..self
         })
     }
@@ -205,7 +203,7 @@ impl ReturnedFailedOutcome {
     /// gave none, or when it is not stored.
     pub fn error_data(&self) -> Option<&[u8]> {
         match &self.cause {
-            ReturnedCause::Given(data) => Some(data),
+            ReturnedCause::Given(json) => Some(json.get().as_bytes()),
             ReturnedCause::NotGiven | ReturnedCause::AboveStoredMaximum => None,
         }
     }
@@ -227,25 +225,26 @@ impl ReturnedFailedOutcome {
 
     /// The error that ends a task attempt with this outcome. Pure.
     pub fn into_task_error(self) -> TaskError {
+        let code = self.code();
         let message = self.message();
-        let data = self.error_data().map(|bytes| {
-            let text = std::str::from_utf8(bytes)
-                .expect("a returned failed outcome's error data is UTF-8 after validation");
-            JsonText::parse(text)
-                .expect("a returned failed outcome's error data is strict JSON after validation")
-        });
-        let mut error = TaskError::from_built_in_code(self.code(), message);
+        let data = match self.cause {
+            ReturnedCause::Given(json) => Some(json),
+            ReturnedCause::NotGiven | ReturnedCause::AboveStoredMaximum => None,
+        };
+        let mut error = TaskError::from_built_in_code(code, message);
         error.data = data;
         error
     }
 
     /// The end of a durable body with this outcome. Pure.
     pub fn into_body_result(self) -> DurableBodyResult {
+        let code = self.code();
+        let message = self.message();
         DurableBodyResult::Failed {
-            error_code: self.code().as_str().to_owned(),
-            error_message: Some(self.message()),
+            error_code: code.as_str().to_owned(),
+            error_message: Some(message),
             error_data: match self.cause {
-                ReturnedCause::Given(data) => Some(data),
+                ReturnedCause::Given(json) => Some(json.into_bytes()),
                 ReturnedCause::NotGiven | ReturnedCause::AboveStoredMaximum => None,
             },
         }
@@ -481,6 +480,62 @@ mod tests {
         assert!(matches!(
             decide(r#""FAILED_OUTCOME_RETURNED""#),
             RetryDecision::Retry { .. }
+        ));
+    }
+
+    /// Exact-count test: `with_error_data` keeps the parsed `JsonText`
+    /// without copying the payload buffer, and `into_task_error` /
+    /// `into_body_result` move it without re-parsing or re-copying.
+    #[test]
+    fn returned_failed_outcome_parses_once_and_moves_json_text_without_copy() {
+        use crate::test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+
+        let payload = format!(r#"{{"detail":"{}"}}"#, "x".repeat(64 * 1024)).into_bytes();
+        let expected_len = payload.len();
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let outcome = returned()
+            .with_error_data(payload)
+            .expect("valid strict JSON error data");
+        let with_peak = peak_bytes_of_this_thread() - base_held;
+        assert!(
+            with_peak < 4096,
+            "with_error_data must reuse the owned 64 KiB buffer via parse_owned, peak delta was {with_peak} bytes"
+        );
+
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let task_error = outcome.into_task_error();
+        let task_peak = peak_bytes_of_this_thread() - base_held;
+        assert!(
+            task_peak < 4096,
+            "into_task_error must move the kept JsonText without copying 64 KiB, peak delta was {task_peak} bytes"
+        );
+        assert_eq!(
+            task_error.data.as_ref().map(|t| t.get().len()),
+            Some(expected_len)
+        );
+
+        let payload2 = format!(r#"{{"detail":"{}"}}"#, "y".repeat(64 * 1024)).into_bytes();
+        let outcome2 = returned()
+            .with_error_data(payload2)
+            .expect("valid strict JSON error data");
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let body_result = outcome2.into_body_result();
+        let body_peak = peak_bytes_of_this_thread() - base_held;
+        assert!(
+            body_peak < 4096,
+            "into_body_result must unwrap unique JsonText without copying 64 KiB, peak delta was {body_peak} bytes"
+        );
+        assert!(matches!(
+            body_result,
+            DurableBodyResult::Failed {
+                error_data: Some(ref bytes),
+                ..
+            } if bytes.len() == expected_len
         ));
     }
 }

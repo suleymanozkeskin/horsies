@@ -52,12 +52,21 @@ pub(crate) struct EndedSteps<'a> {
 /// The hooks of the steps that a transaction may end, with their targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StepHookPlan {
-    owner: HookOwnerRun,
+    owner: Option<HookOwnerRun>,
     lists: BTreeMap<i32, EndHookList>,
     targets: HookTargets,
 }
 
 impl StepHookPlan {
+    /// A plan with no step hooks: needs no owner read and takes no locks. Pure.
+    pub(crate) fn empty() -> Self {
+        Self {
+            owner: None,
+            lists: BTreeMap::new(),
+            targets: HookTargets::default(),
+        }
+    }
+
     /// Whether no step of the plan has a hook. Pure.
     pub(crate) fn has_no_hooks(&self) -> bool {
         self.lists.is_empty()
@@ -72,13 +81,16 @@ impl StepHookPlan {
         lists: BTreeMap<i32, EndHookList>,
         deadline: WorkDeadline,
     ) -> Result<Self, BrokerError> {
+        if lists.is_empty() {
+            return Ok(Self::empty());
+        }
         let ids: Vec<_> = lists
             .values()
             .flat_map(|list| list.targets().iter().copied())
             .collect();
         let targets = read_hook_targets_in(tx, log, &ids, deadline).await?;
         Ok(Self {
-            owner,
+            owner: Some(owner),
             lists,
             targets,
         })
@@ -86,7 +98,10 @@ impl StepHookPlan {
 
     /// The `(run_limit_id, key_digest)` locks that the starts need.
     pub(crate) fn limit_keys(&self) -> Vec<(i32, Uuid)> {
-        self.targets.limit_keys(self.owner.run.workflow_run_id)
+        let Some(owner) = self.owner else {
+            return Vec::new();
+        };
+        self.targets.limit_keys(owner.run.workflow_run_id)
     }
 
     /// Takes the limit key locks of the plan, in ascending second key. Only for
@@ -159,8 +174,12 @@ impl StepHookPlan {
                 },
             })
             .collect();
+        let owner = self
+            .owner
+            .as_ref()
+            .expect("StepHookPlan with non-empty hook lists always holds its owner");
         let batch = HookStartBatch {
-            owner: &self.owner,
+            owner,
             ends: &ends,
             targets: &self.targets,
             now,

@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+
 use uuid::Uuid;
 
 use crate::core::{ExecutionMode, ReportedExecution, ResultSlot, TaskInfo, TaskStatus};
@@ -101,64 +101,9 @@ pub fn parse_task_status(s: &str) -> Result<TaskStatus, BrokerError> {
 // Task attempt row types
 // ---------------------------------------------------------------------------
 
-/// Row returned by SELECT_TASK_ATTEMPTS_SQL.
-#[derive(Debug, Clone, Serialize)]
-pub struct TaskAttemptRow {
-    pub task_id: Uuid,
-    pub attempt: i32,
-    pub outcome: String,
-    pub will_retry: bool,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
-    pub error_code: Option<String>,
-    pub error_message: Option<String>,
-    pub failed_reason: Option<String>,
-    pub worker_id: Option<String>,
-    pub worker_hostname: Option<String>,
-    pub worker_pid: Option<i32>,
-    pub worker_process_name: Option<String>,
-}
-
 // ---------------------------------------------------------------------------
 // Monitoring / observability row types
 // ---------------------------------------------------------------------------
-
-/// Row returned by the stale-tasks monitoring query.
-///
-/// Represents a RUNNING task whose worker has not sent a heartbeat within
-/// the configured threshold, indicating the worker may have crashed.
-/// `started_at` is set: the query selects only rows that started before the
-/// threshold. `last_heartbeat_at` is the latest runner beat sent at or after
-/// `started_at`, and `None` for a task with no such beat: the start writes
-/// no beat, and a beat of an earlier attempt does not count.
-#[derive(Debug, Clone, Serialize)]
-pub struct StaleTaskRow {
-    pub task_id: Uuid,
-    pub task_name: String,
-    pub worker_hostname: Option<String>,
-    pub worker_pid: Option<i32>,
-    pub worker_process_name: Option<String>,
-    pub started_at: DateTime<Utc>,
-    pub last_heartbeat_at: Option<DateTime<Utc>>,
-}
-
-/// Row returned by the expired-tasks monitoring query.
-///
-/// Represents a PENDING task whose `good_until` deadline has passed,
-/// meaning it will never be claimed by a worker.
-#[derive(Debug, Clone, Serialize)]
-pub struct ExpiredTaskRow {
-    pub task_id: Uuid,
-    pub task_name: String,
-    pub queue: String,
-    pub priority: i32,
-    pub sent_at: DateTime<Utc>,
-    pub enqueued_at: DateTime<Utc>,
-    pub good_until: DateTime<Utc>,
-    /// How long ago `good_until` passed, on the database clock, exact to the
-    /// microsecond.
-    pub expired_for: std::time::Duration,
-}
 
 #[cfg(test)]
 mod tests {

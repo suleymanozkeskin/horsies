@@ -16,7 +16,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{stored_execution_mode, ExecutionMode, WorkflowForm};
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
@@ -107,12 +107,12 @@ pub async fn read_registered_workflow(
         .value(&text)
         .value(&version)
         .finish();
-    let rows = query_on(&mut conn, log, &read, deadline)
+    let rows = read_on(&mut conn, log, &read, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(first) = rows.first() else {
         let probe = WORKFLOW_EXISTS.bind().value(&text).finish();
-        let exists = query_on(&mut conn, log, &probe, deadline)
+        let exists = read_on(&mut conn, log, &probe, deadline)
             .await
             .map_err(BrokerError::from)?;
         return Ok(match (exists.is_empty(), version) {

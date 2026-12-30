@@ -274,7 +274,7 @@ pub(crate) async fn read_registry_duty(
         .finish();
     log.log(statement);
     let rows = pool
-        .query(
+        .read(
             CheckoutClass::Batch,
             &bound,
             pool.worker_parent_work_deadline(),

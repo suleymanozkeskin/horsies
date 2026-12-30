@@ -21,7 +21,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::PlaceReuse;
 use crate::broker::run_limits::{decode_max_open_detail, stored_place_reuse};
@@ -286,7 +286,7 @@ pub(crate) async fn read_limit_load(
         .value(&drawn_runs)
         .value(&live_rows)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or_else(|| shape("the window has no row"))?;
     let mut read = LimitLoadRead {
         runs: column(first, stmt, "runs")?,

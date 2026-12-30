@@ -1,24 +1,22 @@
-"""Tier 2 Fault Row L27: synchronous standby stopped at commit (``ReplicationWaitCancelled``).
+"""Tier 2 Fault Row L27: synchronous standby stopped at commit (``CommitNotAnswered``).
 
 Proves both matrix cells independently with zero shared verdict coloring:
 - ``L27-task-end`` (``L4/standby-lost``): stopping ``pg-standby`` while
-  ``ISOLATED`` tasks finish causes end writes (initial commit and replay) to block in
-  ``SyncRepWaitForLSN`` and cancel on the server clock within ``[deadline - tolerance, deadline + E]``
-  (recording per-waiter cancel-to-reply times and cancelled-commit count per run). Although
-  PostgreSQL commits locally on ``pg-primary``, the worker never emits ``AttemptRecordCompleted``
-  while the standby is absent, increments ``perennial_finalize_retries_total`` across initial and
-  replay sends for every task (``>= 2 * expected_tasks``), keeps ``perennial_finalize_held_ends >= 2``
-  through the end of the observe window, and completes each task once with exact result once
-  ``pg-standby`` returns inside the derived held span.
-- ``L27-standby-lost`` (``P13/standby-lost``): with ``pg-standby`` stopped,
-  3/3 delayed short-deadline producer ``send_async`` calls and 1 ``ISOLATED`` worker end write
-  commit locally on ``pg-primary`` and cancel in ``SyncRepWaitForLSN`` within
-  ``[deadline - tolerance, deadline + E]`` on the server clock, yet return retryable
-  ``TaskSendEnqueueFailed`` (never ``Ok``) and emit zero ``AttemptRecordCompleted`` before
-  ``pg-primary`` ``SIGKILL`` + fencing and ``pg-standby`` promotion. Fault proof confirms none of
-  the unacknowledged primary-only commits reached the stopped standby (0 commits were acknowledged
-  during the outage; acknowledged-commit durability is exercised by L24), and the surviving worker
-  flushes its held end once on timeline 2 with zero restarts.
+  ``ISOLATED`` tasks finish causes end writes to block in ``SyncRepWaitForLSN``. No such wait ends
+  while the standby is absent, and at least one goes on past ``deadline + E`` on the server clock:
+  the core does not cancel a commit. No end is visible on ``pg-primary``. The worker emits no
+  ``AttemptRecordCompleted``, increments ``perennial_finalize_retries_total`` for every task
+  (``>= 2 * expected_tasks``), keeps ``perennial_finalize_held_ends >= 2`` through the end of the
+  observe window, and completes each task once with exact result once ``pg-standby`` returns inside
+  the derived held span.
+- ``L27-standby-lost`` (``P13/standby-lost``): with ``pg-standby`` stopped, 3/3 delayed
+  short-deadline producer ``send_async`` calls and 1 ``ISOLATED`` worker end write wait in
+  ``SyncRepWaitForLSN`` until ``pg-primary`` is killed. No send and no end is visible on
+  ``pg-primary`` in that time. The sends return retryable ``TaskSendEnqueueFailed`` (never ``Ok``)
+  at their deadline, and zero ``AttemptRecordCompleted`` come before the ``SIGKILL`` + fencing of
+  ``pg-primary`` and the promotion of ``pg-standby``. Fault proof confirms that none of the
+  unacknowledged commits reached the stopped standby (acknowledged-commit durability is exercised by
+  L24), and the surviving worker flushes its held end once on timeline 2 with zero restarts.
 """
 
 from __future__ import annotations
@@ -560,11 +558,13 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                             break
                         await asyncio.sleep(bounds.waiter_poll_s)
 
-                    # Observe across >= 2 full end-write deadline cancellations (initial + replay),
-                    # extending up to stuck_waiter_extension_cap_s only if a waiter stays stuck past deadline.
+                    # Observe until a commit still waits after its deadline + E and each task sent its end
+                    # again. A commit that ends in this window is the fault that the row looks for.
                     if syncrep_wait_observed and t_first_syncrep_mono is not None:
-                        observe_until = t_first_syncrep_mono + bounds.task_end_observe_s
-                        stuck_cap = t_first_syncrep_mono + bounds.stuck_waiter_extension_cap_s
+                        observe_until = t_first_syncrep_mono + max(
+                            bounds.task_end_observe_s,
+                            bounds.stuck_waiter_extension_cap_s,
+                        )
                         while True:
                             ok_w = await asyncio.to_thread(
                                 _sample_waiters_once_on_conn,
@@ -613,27 +613,13 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                                 worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
                             )
                             if (
-                                cur_summary.exceeded_deadline_plus_e_count > 0
+                                cur_summary.cancelled_waiters_count > 0
+                                or now_mono >= observe_until
                                 or (
-                                    cur_summary.bounded_cancelled_waiters_count >= 2
+                                    cur_summary.exceeded_deadline_plus_e_count > 0
                                     and finalize_retries_delta >= 2 * L27_END_TASK_COUNT
-                                    and not end_tracker.has_active_waiter_past_deadline(
-                                        deadline_s=bounds.end_write_deadline_s,
-                                    )
                                 )
                             ):
-                                break
-                            if now_mono >= observe_until:
-                                if (
-                                    end_tracker.has_active_waiter_past_deadline(
-                                        deadline_s=bounds.end_write_deadline_s,
-                                    )
-                                    and now_mono < stuck_cap
-                                ):
-                                    await asyncio.sleep(
-                                        min(bounds.waiter_poll_s, max(ZERO_SECONDS_S, stuck_cap - now_mono)),
-                                    )
-                                    continue
                                 break
                             await asyncio.sleep(min(bounds.waiter_poll_s, observe_until - now_mono))
 
@@ -1328,8 +1314,8 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                             break
                         await asyncio.sleep(bounds.waiter_poll_s)
 
-                    # Observe until at least 1 end waiter cancels within bounds + local commit + retry,
-                    # extending up to stuck_waiter_extension_cap_s only if an active waiter is stuck past deadline.
+                    # Observe until a commit of the end still waits after its deadline + E and the worker sent
+                    # the end again. A commit that ends in this window is the fault that the row looks for.
                     anchor_mono = (
                         t_first_end_syncrep_mono
                         if t_first_end_syncrep_mono is not None
@@ -1338,8 +1324,8 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                     observe_until = anchor_mono + max(
                         bounds.failover_end_observe_s,
                         bounds.primary_local_commit_poll_timeout_s,
+                        bounds.stuck_waiter_extension_cap_s,
                     )
-                    stuck_cap = anchor_mono + bounds.stuck_waiter_extension_cap_s
                     while True:
                         event_sample_count += 1
                         ack_now, ev_err, ev_reason = _count_attempt_completed_events(
@@ -1392,27 +1378,13 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                         )
                         if (
                             end_ack_before_kill
-                            or cur_end_summary.exceeded_deadline_plus_e_count > 0
+                            or cur_end_summary.cancelled_waiters_count > 0
+                            or time.monotonic() >= observe_until
                             or (
-                                syncrep_wait_observed
-                                and end_primary_committed_locally
+                                cur_end_summary.exceeded_deadline_plus_e_count > 0
                                 and finalize_retries_delta >= 1
-                                and cur_end_summary.bounded_cancelled_waiters_count >= 1
                             )
                         ):
-                            break
-                        now_mono = time.monotonic()
-                        if now_mono >= observe_until:
-                            if (
-                                end_tracker.has_active_waiter_past_deadline(
-                                    deadline_s=bounds.end_write_deadline_s,
-                                )
-                                and now_mono < stuck_cap
-                            ):
-                                await asyncio.sleep(
-                                    min(bounds.waiter_poll_s, max(ZERO_SECONDS_S, stuck_cap - now_mono)),
-                                )
-                                continue
                             break
                         await asyncio.sleep(bounds.waiter_poll_s)
                 finally:
@@ -1690,6 +1662,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         end_cancel_to_reply_samples_s=end_summary.cancel_to_reply_samples_s,
         producer_waiter_sample_count=producer_summary.sample_count,
         producer_waiter_sample_failed=(producer_summary.sample_count == 0) or (not final_waiter_sample_ok),
+        producer_waiters_seen_count=producer_summary.total_waiters_seen,
         producer_cancelled_waiters_count=producer_summary.cancelled_waiters_count,
         producer_bounded_cancelled_waiters_count=producer_summary.bounded_cancelled_waiters_count,
         producer_waiters_ended_too_early_count=producer_summary.ended_too_early_count,

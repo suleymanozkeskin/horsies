@@ -35,7 +35,7 @@ use super::worker_facts::{
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::class_coverage_reads::read_class_coverage;
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, non_negative_age_seconds, one_row, query_on, ReadUnit,
+    checkout_batch, column, count_column, non_negative_age_seconds, one_row, read_on, ReadUnit,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -724,7 +724,7 @@ async fn read_schema_facts(pool: &CorePool, log: StatementLog) -> Result<SchemaF
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_MIGRATION_VERSIONS, deadline).await?;
     let limit = CATALOG_ROW_LIMIT;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &READ_MIGRATION_VERSIONS.bind().value(&limit).finish(),
@@ -783,7 +783,7 @@ async fn read_ending_facts(
         .value(&bound)
         .value(&grace)
         .finish();
-    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let rows = read_on(&mut conn, log, &read, deadline).await?;
     let row = one_row(rows, &READ_ENDING_FACTS)?;
     let scanned: i64 = column(&row, &READ_ENDING_FACTS, "scanned")?;
     let ending_runs: i64 = column(&row, &READ_ENDING_FACTS, "ending_runs")?;

@@ -17,12 +17,12 @@ use crate::operations::ops::replay_test::{
     ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM,
 };
 use crate::operations::wire::families::feed_ops::kit::{
-    bounded_text, closed_choice, count, cut_text, StoredVersion, UnsignedCount,
+    bounded_text, count, cut_text, StoredVersion, UnsignedCount,
 };
 use crate::operations::wire::families::feed_ops::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
 use crate::operations::wire::families::sends::answers::u32_of;
 use crate::operations::wire::scalars::{Items, Text};
-use crate::{wire_answer_rw, wire_union_rw};
+use crate::{closed_choice, wire_answer_rw, wire_union_rw};
 
 /// The most groups of a replay report: one for each replayed run.
 const REPLAY_GROUPS_MAXIMUM: usize = REPLAY_RUNS_MAXIMUM as usize;

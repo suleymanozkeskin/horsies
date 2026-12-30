@@ -353,6 +353,7 @@ async fn a_hosted_step_runs_on_a_connection_of_the_step_pool_of_its_wake_up() {
     let rows = only
         .query_unnamed(
             "backend_of_the_steps",
+            crate::db::CommitOfRun::ShowsNothing,
             "SELECT pg_backend_pid()",
             &[],
             &[],

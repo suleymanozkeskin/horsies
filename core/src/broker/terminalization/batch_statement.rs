@@ -11,8 +11,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{
-    EndBatchOptions, EndTaskRunBatchOutcome, EndTaskRunItemOutcome, PreparedEndItem,
-    TerminalizationError,
+    attempt_end_of_row, EndBatchOptions, EndTaskRunBatchOutcome, EndTaskRunItemOutcome,
+    PreparedEndItem, TerminalizationError,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::column;
@@ -327,11 +327,10 @@ fn outcome_of_row(
             leaf_name,
         }));
     }
-    let ended =
-        AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
-            task_run_id: item.task_run_id,
-            source,
-        })?;
+    let ended = attempt_end_of_row(row).map_err(|source| TerminalizationError::Decode {
+        task_run_id: item.task_run_id,
+        source,
+    })?;
     Ok(RowAnswer::Ended(match ended {
         AttemptEndOutcome::Applied {
             ended_at,

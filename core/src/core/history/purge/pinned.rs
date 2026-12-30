@@ -24,7 +24,7 @@
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, count_column, query_on, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{column, count_column, read_on, read_unnamed_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::errors::HistoryError;
@@ -126,7 +126,7 @@ pub async fn read_pinned_ranges(
 ) -> Result<Vec<PinnedRange>, HistoryError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, READ_PINNED_RANGES.name(), deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &READ_PINNED_RANGES.bind().finish(),
@@ -198,10 +198,10 @@ async fn oldest_open_run_of(
     };
     let rows = match family {
         RetentionFamily::Workflow => {
-            query_unnamed_on(conn, log, name, &sql, &[], &[], deadline).await?
+            read_unnamed_on(conn, log, name, &sql, &[], &[], deadline).await?
         }
         RetentionFamily::Task => {
-            query_unnamed_on(
+            read_unnamed_on(
                 conn,
                 log,
                 name,
@@ -241,7 +241,7 @@ pub async fn read_leaf_horizon(
         .value(&task_tables)
         .value(&workflow_tables)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let mut horizon = Vec::with_capacity(rows.len());
     for row in &rows {
         let retention_class_id: i16 = column(row, statement, "retention_class_id")?;

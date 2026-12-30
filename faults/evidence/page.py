@@ -16,6 +16,7 @@ from faults.runner.model import ClientKind, Err, Manifest, Ok, Outcome, RunnerKi
 BLOCK: Final = re.compile(r'<!-- evidence: (?P<name>[^>]+?) -->\n.*?<!-- evidence end -->', re.DOTALL)
 
 CLIENT_NAMES: Final[Mapping[ClientKind, str]] = {
+    ClientKind.CORE: 'Engine (all clients)',
     ClientKind.PYTHON: 'Python',
     ClientKind.TYPESCRIPT: 'TypeScript',
     ClientKind.RUST: 'Rust',
@@ -39,7 +40,9 @@ def _status(claim: Claim) -> str:
     for client in PROOF_CLIENTS:
         proof = claim.proofs.get(client)
         if proof is None:
-            parts.append(f'{CLIENT_NAMES[client]}: no proof.')
+            # The proof of the engine counts for each client.
+            if client is not ClientKind.CORE and ClientKind.CORE not in claim.proofs:
+                parts.append(f'{CLIENT_NAMES[client]}: no proof.')
             continue
         word = 'proven' if proof.not_covered == '' else 'partly proven'
         parts.append(f'{CLIENT_NAMES[client]}: {word}, {len(proof.tests)} {"test" if len(proof.tests) == 1 else "tests"}.')
@@ -47,8 +50,10 @@ def _status(claim: Claim) -> str:
 
 
 def _not_covered(claim: Claim) -> str:
-    texts = [f'{CLIENT_NAMES[client]}: {proof.not_covered}' for client, proof in claim.proofs.items() if proof.not_covered]
-    return '<br>'.join(texts) or 'None'
+    gaps = {client: proof.not_covered for client, proof in claim.proofs.items()}
+    if len(set(gaps.values())) == 1:
+        return next(iter(gaps.values())) or 'None'
+    return '<br>'.join(f'{CLIENT_NAMES[client]}: {gap}' for client, gap in gaps.items() if gap)
 
 
 def _claims_table(claims: tuple[Claim, ...]) -> str:

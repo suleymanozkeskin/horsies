@@ -189,7 +189,7 @@ impl CoreTestRuntime {
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
-                NativeWireReply::from(Box::pin(rt.run_wire(call)).await)
+                NativeWireReply::from(rt.run_wire(call).await)
             },
         )
     }
@@ -350,7 +350,7 @@ impl CoreTestRuntime {
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
-                convert_replay_outcome(Box::pin(rt.replay_test(max_runs)).await)
+                convert_replay_outcome(rt.replay_test(max_runs).await)
             },
         )
     }
@@ -511,7 +511,7 @@ pub fn create_test_runtime<'env>(
                         perennial_core::client::GiveUpAfter::from_micros(micros as u64),
                     );
                 }
-                let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
+                let result = std::future::IntoFuture::into_future(builder).await;
                 convert_create_outcome(result)
             },
         ),

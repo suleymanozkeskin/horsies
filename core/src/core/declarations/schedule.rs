@@ -111,3 +111,24 @@ impl CodeSchedules {
         }
     }
 }
+
+#[cfg(test)]
+impl CodeScheduleDeclaration {
+    /// The schedule `name` of the task `task_name`: no priority and no deadline,
+    /// a retention of 14 days, UTC, a catch-up of 1 and the input `{}`.
+    pub(crate) fn test_of_task(name: &str, task_name: &str, pattern: SchedulePattern) -> Self {
+        Self {
+            name: name.to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: task_name.to_owned(),
+                priority: None,
+                deadline_after: None,
+                retention: RetentionKind::Period { days: 14 },
+            },
+            pattern,
+            time_zone: "UTC".to_owned(),
+            catch_up: 1,
+            input: b"{}".to_vec(),
+        }
+    }
+}

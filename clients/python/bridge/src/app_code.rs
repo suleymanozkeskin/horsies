@@ -698,12 +698,12 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                     done = &mut host_fut => break done,
                     msg = stmt_rx.recv() => match msg {
                         Some(StepTxMsg::Statement { statement, reply }) => {
-                            let outcome = Box::pin(run_step_statement(&mut tx, &statement)).await;
+                            let outcome = run_step_statement(&mut tx, &statement).await;
                             let _ignored = reply.send(outcome);
                         }
                         Some(StepTxMsg::CallerWire { call, reply }) => {
                             let wire_reply =
-                                Box::pin(tx.run_caller_wire(call, ClientFamily::Python)).await;
+                                tx.run_caller_wire(call, ClientFamily::Python).await;
                             let _ignored = reply.send(wire_reply);
                         }
                         None => break host_fut.await,

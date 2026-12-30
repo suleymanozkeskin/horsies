@@ -40,7 +40,7 @@ pub(crate) use caller_tx::{apply_send_in_caller, load_class_kinds, resolve_perio
 use crate::broker::claims::load_classes_in;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, execute_in, one_row, query_in, query_on, roll_back,
+    checkout_batch, column, count_column, execute_in, one_row, query_in, read_on, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -1255,7 +1255,7 @@ async fn wait_for_replication_autocommit(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), SendTaskError> {
-    let _ = query_on(
+    let _ = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
@@ -1427,7 +1427,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_TASK_REGISTRATIONS, deadline).await?;
     let unique_task_names = unique_task_names(items);
-    let task_rows = query_on(
+    let task_rows = read_on(
         &mut conn,
         log,
         &LOAD_TASK_REGISTRATIONS
@@ -1443,7 +1443,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     let queue_by_name = if unique_override_queues.is_empty() {
         HashMap::new()
     } else {
-        let queue_rows = query_on(
+        let queue_rows = read_on(
             &mut conn,
             log,
             &LOAD_QUEUES_BY_NAME
@@ -1460,7 +1460,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
         resolve_route_keys(items, &task_map, &queue_by_name)?;
     let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
     let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
-    let route_rows = query_on(
+    let route_rows = read_on(
         &mut conn,
         log,
         &LOAD_ATTEMPT_ROUTES

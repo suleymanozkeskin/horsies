@@ -183,11 +183,6 @@ impl<'a> PrepareWorkflowStartConfig<'a> {
         self.stored_value_limit = limit_bytes;
         self
     }
-
-    pub fn with_sends_and_starts_enabled(mut self, enabled: bool) -> Self {
-        self.sends_and_starts_enabled = enabled;
-        self
-    }
 }
 
 /// Validated, pre-digested, codec-encoded root workflow start ready for the

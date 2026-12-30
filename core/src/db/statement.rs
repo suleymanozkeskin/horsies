@@ -31,6 +31,7 @@ use futures_core::Stream;
 use tokio_postgres::types::{Format, IsNull, ToSql, Type};
 use tokio_postgres::{Row, RowStream, Statement};
 
+use super::pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 use crate::core::width::u64_of_usize;
 use crate::core::ByteSize;
 use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
@@ -128,6 +129,20 @@ impl ParameterType {
             ParameterType::JsonbArray => "jsonb[]",
         }
     }
+}
+
+/// What the commit at the end of a run shows to others. It decides whether the
+/// core may cancel the run at its deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitOfRun {
+    /// The run is inside an open transaction, or it writes no row. A cancel
+    /// request can end nothing but the work of the run.
+    ShowsNothing,
+    /// The run is a `COMMIT`, or one statement that writes with no transaction
+    /// around it. A cancel request can end the wait of its commit for a
+    /// synchronous standby, and others then read what a failover takes back. So
+    /// the core never cancels it.
+    ShowsItsWrites,
 }
 
 /// One SQL statement with the types of its parameters (`$1` is the first
@@ -798,6 +813,41 @@ impl SqlScript {
     }
 }
 
+/// The text of one schema change: a setting that turns `statement_timeout` off for
+/// the rest of the transaction ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), then the
+/// parts of the change, one after the other with no separator.
+pub(crate) struct SchemaChangeText {
+    name: &'static str,
+    sql: String,
+}
+
+impl SchemaChangeText {
+    /// Joins `parts` into the text of the change. `name` names it in errors and logs.
+    /// It makes one allocation, of the exact length of the text.
+    pub(crate) fn of_parts<'part>(
+        name: &'static str,
+        parts: impl Iterator<Item = &'part str> + Clone,
+    ) -> SchemaChangeText {
+        let parts_bytes: usize = parts.clone().map(str::len).sum();
+        let bytes = SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL.len() + 1 + parts_bytes;
+        let mut sql = String::with_capacity(bytes);
+        sql.push_str(SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL);
+        sql.push('\n');
+        for part in parts {
+            sql.push_str(part);
+        }
+        SchemaChangeText { name, sql }
+    }
+
+    pub(crate) const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub(crate) fn sql(&self) -> &str {
+        &self.sql
+    }
+}
+
 /// How statements reach the server on one pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatementProtocol {
@@ -902,6 +952,11 @@ impl FirstAnswer {
     fn put(&self, answer: Result<Vec<Row>, AttemptError>) {
         let put = self.0.set(answer);
         assert!(put.is_ok(), "the first statement of a pair answered twice");
+    }
+
+    /// Whether the answer of the statement came: its commit has ended then.
+    pub(crate) fn is_there(&self) -> bool {
+        self.0.get().is_some()
     }
 
     /// The answer of the statement, when it came.

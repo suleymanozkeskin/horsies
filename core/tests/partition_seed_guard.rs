@@ -1371,7 +1371,7 @@ fn name_in_the_crate(root: &Path, path: &Path) -> String {
 /// `src/lib.rs` are skipped until re-enabled.
 fn tally_core() -> Tally {
     let mut sources: BTreeMap<PathBuf, (String, SourceFile)> = BTreeMap::new();
-    for CoreCrate { root } in core_crates() {
+    for CoreCrate { root, .. } in core_crates() {
         let mut files = module_tree(&root);
         let tests = root.join("tests");
         let mut test_files = Vec::new();

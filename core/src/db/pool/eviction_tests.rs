@@ -496,7 +496,7 @@ async fn a_connection_that_another_task_cancelled_leaves_its_pool_after_its_tran
     database.drop().await;
 }
 
-/// A run dropped after the driver sent its Bind of one byte more than the
+/// A read dropped after the driver sent its Bind of one byte more than the
 /// limit (the server waits on a lock that the test holds): the connection
 /// is discarded and leaves the pool when its guard drops, with the buffers
 /// of that Bind. Nothing goes back to the idle queue; the next checkout
@@ -519,7 +519,7 @@ async fn a_run_dropped_after_an_oversized_bind_leaves_its_pool_at_once() {
         .value(&HELD_LOCK_KEY)
         .finish();
 
-    let mut run = Box::pin(connection.query(&statement, pool.caller_work_deadline()));
+    let mut run = Box::pin(connection.read(&statement, pool.caller_work_deadline()));
     tokio::select! {
         ended = &mut run => panic!("the run ended while the test held its lock: {ended:?}"),
         () = wait_until_backend_waits_on_a_lock(&database, pid) => {}

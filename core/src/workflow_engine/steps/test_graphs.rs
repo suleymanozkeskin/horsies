@@ -17,7 +17,6 @@ use uuid::Uuid;
 use super::run_steps::{RunSteps, StepEnd};
 use super::slice::RUN_ACTIVE;
 use super::{initial_steps, RegistryLookup, WorkflowRunLeafRow};
-use crate::workflow_engine::durable::origin::RunLineage;
 use crate::workflow_engine::graph_runtime::{
     decode_graph_shape, encode_graph_shape, DecodedGraphShape, GraphBlueprint, GraphEdge,
     GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -95,18 +94,8 @@ fn active_run() -> Box<WorkflowRunLeafRow> {
         intended_end: None,
         ending_task_policy: None,
         ending_cause: None,
-        input: Vec::new(),
         result_or_error: None,
         trace_id: None,
         trace_carrier: None,
-        schedule_name: None,
-        lineage: RunLineage {
-            parent_step_seq: None,
-            started_by_workflow_run_id: None,
-            started_by_step_seq: None,
-            rerun_of_workflow_run_id: None,
-            hook_of_workflow_run_id: None,
-            hook_of_step_seq: None,
-        },
     })
 }

@@ -23,6 +23,7 @@ guarantees = [
   "C1", "C25p", "C5", "D04p", "D15p", "D43p", "D44p", "D45p", "G1", "G7",
   "O04p", "O06p", "O07p", "O16p", "O17p", "O19p", "P8-1", "P8-10", "P8-7", "R07p",
   "R44p", "SC11", "W13", "W2", "W8",
+  "D07p", "D11p", "E1",
 ]
 
 [[entry]]
@@ -200,7 +201,7 @@ runner = "harness-row"
 id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous standby stops while 2 ISOLATED tasks end. Each end write is cancelled at its time limit on the clock of the server and repeated. The worker acknowledges no end while the standby is away, also when the primary has the commit, and stores each result once after the standby is back, with 0 restarts"
+note = "Linux Docker host (Docker socket); the synchronous standby stops while 2 ISOLATED tasks end. The core does not cancel their commits: no wait ends while the standby is away, at least one goes on past the time limit of the end write, and no end is visible on the primary. The worker tries each end again, acknowledges none, and stores each result once after the standby is back, with 0 restarts"
 
 [[entry]]
 cell = "L4/failover-under-load"
@@ -3657,7 +3658,27 @@ id = "L26"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
-note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A call on the paused primary ends within its time limit and a margin, with a refusal or an unknown outcome, and its dead connection is not used again; the same client then reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
+note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A send on the paused primary ends at its time limit with an unknown outcome and no cancel; its connection keeps its place in the pool and is not used again, so the next send opens no connection. A read ends within its time limit and a margin, and its connection leaves the pool. The move of the endpoint closes the old connections, and then the same client reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
+
+[[entry]]
+cell = "P13/frozen-old-primary"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L53"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Linux Docker host (Docker socket); the primary is paused with its TCP connections open, the standby is promoted, and the endpoint leads new connections to it and closes no old one. A client with one connection, whose send has no answer from the old primary, gives the place of that connection back and reaches the new primary within 30 s"
+
+[[entry]]
+cell = "P13/frozen-old-primary"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L53-control"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Linux Docker host (Docker socket); the control of L53: the endpoint still leads to the paused primary. For the same time no send gets a place, although the client looks at the server of its URL"
 
 [[entry]]
 cell = "P13/standby-lost"
@@ -3668,7 +3689,29 @@ id = "L27-standby-lost"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["held_ends_not_proven"]
-note = "Linux Docker host (Docker socket); the synchronous standby stops, 3 sends and one end write wait for it, and then the primary is killed and the standby promoted. The waits end at their time limit. None of the 3 sends answers that it was sent, although the primary had their commits, and the new primary does not have them. The worker stores its held end once there, with 0 restarts. A send waits up to 30 s, longer than self_stop_after of the fast profile (25 s), so the row needs default-bounds"
+note = "Linux Docker host (Docker socket); the synchronous standby stops, 3 sends and one end write wait for it, and then the primary is killed and the standby promoted. The core does not cancel the waits: they go on until the primary is killed, and no write is visible on the primary before that. None of the 3 sends answers that it was sent, and the new primary does not have them. The worker stores its held end once there, with 0 restarts. A send waits up to 30 s, longer than self_stop_after of the fast profile (25 s), so the row needs default-bounds"
+
+[[entry]]
+cell = "P13/standby-lost"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "B21"
+requires = ["docker-tier2", "profile=default-bounds"]
+kind = "ROW"
+fast_inconclusive_reasons = ["outage_window_not_in_bounds", "waiter_sample_not_proven"]
+note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 95 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
+
+[[entry]]
+cell = "P13/standby-lost"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "B21-control"
+requires = ["docker-tier2", "profile=default-bounds"]
+kind = "ROW"
+fast_inconclusive_reasons = ["primary_local_commit_not_proven", "waiter_sample_not_proven"]
+note = "Linux Docker host (Docker socket); the control of B21: an operator cancels the wait of the end write with pg_cancel_backend. app.wait then gives Completed, and the promoted standby does not have the end, so the result is taken back. GREEN means that the method of B21 sees this fault"
 
 [[entry]]
 cell = "P13/under-load"
@@ -3679,7 +3722,7 @@ id = "B1"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["producer_waiters_not_proven"]
-note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves every tracked worker end-write and producer SyncRep waiter cancels within [stated deadline - tolerance, deadline + E] on the server clock (worker end-write deadline from profile; producer call bound 30 s), producer and worker calls return typed outcomes after the standby returns, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
+note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves that no SyncRep wait of a worker end write or a producer ends while the standby is away, and that one of each goes on past its deadline + E on the server clock (worker end-write deadline from profile; producer call bound 30 s), producer calls return typed outcomes inside their deadline, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
 
 [[entry]]
 cell = "P13/async-control"
@@ -3783,7 +3826,7 @@ runner = "harness-row"
 id = "L28-peered"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); statement cancel through two peered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter cleared while locked, retryable CoreServerError(sqlstate=57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], 0 rows committed, and connection discard on follow-up (preventing any late cancel from affecting the next statement)"
+note = "Linux Docker host (Docker socket); statement cancel through two peered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: a read that waits for a lock reuses the warm connection, leaves the lock queue while the table is locked, gives a transient refusal (57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], and its connection is not used again. A send that waits for the same lock gets no cancel: it answers MaybeSent at P, and it commits once when the lock is free"
 
 [[entry]]
 cell = "P12/cancel"
@@ -3793,7 +3836,7 @@ runner = "harness-row"
 id = "L28-unpeered"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); statement cancel through two unpeered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter persists after cancel, retryable CoreConnectionError (OutcomeUnknown) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], and connection discard on follow-up"
+note = "Linux Docker host (Docker socket); statement cancel through two unpeered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: a read that waits for a lock reuses the warm connection, stays in the lock queue after the cancel, and gives a transient refusal (no reply) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], and connection discard on follow-up"
 
 [[entry]]
 cell = "L5/exhaust"
@@ -6040,3 +6083,143 @@ runner = "ts-unit"
 id = "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands"
 requires = ["postgres-createdb"]
 kind = "LINK"
+
+[[entry]]
+cell = "D11p/lost-with-its-child"
+guarantee = "D11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D07p/code-not-in-the-policy"
+guarantee = "D07p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D11p/worker-stop"
+guarantee = "D11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D11p/worker-stop"
+guarantee = "D11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "E1/stale-claim"
+guarantee = "E1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact broker::end_kind_tests::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/late-calls"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_retry_replaced_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/late-calls"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact workflow_engine::durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact workflow_engine::durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact workflow_engine::durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "E1/end-and-reap"
+guarantee = "E1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::explore::pairs::end_reap::a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "L1/death-span"
+guarantee = "L1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "L1/death-span"
+guarantee = "L1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"

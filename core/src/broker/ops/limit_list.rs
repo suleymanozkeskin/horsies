@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{PlaceReuse, RunLimitWhenFull};
 use crate::broker::run_limits::stored_place_reuse;
@@ -111,7 +111,7 @@ pub(crate) async fn list_limits(
         .value(&rows_asked)
         .value(&counted_keys)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     rows.iter().map(listed_limit).collect()
 }
 

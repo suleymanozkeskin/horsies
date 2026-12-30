@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, first_row, read_on, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::output_chunks::{
@@ -33,22 +33,6 @@ use crate::catalog::SeatEndCode;
 use crate::core::lifecycle::{AttemptFence, ExitFacts};
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{CorePool, ParameterType, TypedStatement};
-
-/// Where a retried task attempt executes next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RetryPlacement {
-    /// Keep the task's current claim route.
-    SameClass,
-    /// Move the next attempt onto the queue's `ISOLATED` route (solo probation).
-    Isolated,
-}
-
-impl RetryPlacement {
-    /// Whether this placement requires the queue's `ISOLATED` execution route.
-    pub const fn is_isolated(self) -> bool {
-        matches!(self, Self::Isolated)
-    }
-}
 
 /// Request to finish a running attempt as succeeded (`RunEndKind::Completed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,7 +207,7 @@ pub async fn resolve_published_value_slot(
         .value(&retention_class_id)
         .value(&name)
         .finish();
-    let rows = query_on(&mut conn, log, &statement, deadline).await?;
+    let rows = read_on(&mut conn, log, &statement, deadline).await?;
     let Some(row) = first_row(rows) else {
         return Ok(PublishedValueSlot::RunMissing);
     };

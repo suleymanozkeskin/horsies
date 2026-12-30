@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::app::WebState;
 use super::closed_values::value_by_name;
 use super::common::{ApiError, QueryValues};
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::BrokerError;
 use crate::core::defaults::PAGE_MAXIMUM;
 use crate::db::{CorePool, ParameterType, TypedStatement};
@@ -73,7 +73,7 @@ async fn list_names(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
     let bound = statement.bind().value(&NAMES_READ).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let mut names = rows
         .iter()
         .map(|row| column(row, statement, "name"))

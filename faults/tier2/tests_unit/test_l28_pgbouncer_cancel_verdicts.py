@@ -52,10 +52,10 @@ from faults.tier2.harness.verdicts import (
     L28_CANCEL_REQUEST_BOUND_S,
     L28_CANCELLED_WRITE_END_S,
     L28PeeredObservation,
-    L28SendErrorKind,
+    L28ErrorKind,
     L28UnpeeredObservation,
     Tier2VerdictReason,
-    classify_l28_send_outcome,
+    classify_l28_outcome,
     decide_l28_peered_verdict,
     decide_l28_unpeered_verdict,
     derive_l28_cancel_bounds,
@@ -74,17 +74,21 @@ def _clean_peered() -> L28PeeredObservation:
         pgbouncer_config_verified=True,
         warmup_send_ok=True,
         lock_waiter_observed=True,
-        blocked_send_new_connections=0,
+        blocked_read_new_connections=0,
         cancel_packets_routed_to_peer2=1,
         lock_waiter_cleared_while_locked=True,
-        send_timed_out_past_safety=False,
-        send_returned_error=True,
+        read_timed_out_past_safety=False,
+        read_returned_error=True,
         error_retryable=True,
-        send_error_kind=L28SendErrorKind.SERVER_57014,
+        read_error_kind=L28ErrorKind.SERVER_57014,
         cause_class='CoreServerError',
         cause_sqlstate='57014',
         elapsed_s=bounds.send_deadline_s + 0.05,
-        committed_rows_for_cancelled_task=0,
+        blocked_send_maybe_sent=True,
+        blocked_send_cancel_packets=0,
+        blocked_send_elapsed_s=bounds.send_deadline_s + 0.05,
+        blocked_send_waiter_persisted=True,
+        blocked_send_committed_rows=1,
         followup_send_ok=True,
         followup_task_completed_ok=True,
         followup_new_connections=1,
@@ -102,13 +106,13 @@ def _clean_unpeered() -> L28UnpeeredObservation:
         pgbouncer_config_verified=True,
         warmup_send_ok=True,
         lock_waiter_observed=True,
-        blocked_send_new_connections=0,
+        blocked_read_new_connections=0,
         cancel_packets_routed_to_peer2=1,
         lock_waiter_persisted_after_cancel=True,
-        send_timed_out_past_safety=False,
-        send_returned_error=True,
+        read_timed_out_past_safety=False,
+        read_returned_error=True,
         error_retryable=True,
-        send_error_kind=L28SendErrorKind.CONNECTION_ERROR,
+        read_error_kind=L28ErrorKind.CONNECTION_ERROR,
         cause_class='CoreConnectionError',
         cause_sqlstate=None,
         elapsed_s=bounds.send_deadline_s + L28_CANCEL_GRACE_S + 0.05,
@@ -133,9 +137,9 @@ def test_derive_l28_cancel_bounds_from_pinned_core_constants() -> None:
     assert bounds.peered_upper_s < bounds.unpeered_lower_s < bounds.unpeered_upper_s
 
 
-def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
+def test_classify_l28_outcome_uses_typed_core_causes() -> None:
     subject = ReasonSubject(call=CallName.SEND, target=None)
-    c_57014 = classify_l28_send_outcome(
+    c_57014 = classify_l28_outcome(
         NotSent(
             TransientError(
                 code=TransientCode.DATABASE_STATEMENT_TIMED_OUT,
@@ -144,11 +148,11 @@ def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
             ),
         ),
     )
-    assert c_57014.kind is L28SendErrorKind.SERVER_57014
+    assert c_57014.kind is L28ErrorKind.SERVER_57014
     assert c_57014.retryable is True
     assert c_57014.cause_sqlstate == '57014'
 
-    c_other_sql = classify_l28_send_outcome(
+    c_other_sql = classify_l28_outcome(
         NotSent(
             TransientError(
                 code=TransientCode.DATABASE_UNREACHABLE,
@@ -157,10 +161,10 @@ def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
             ),
         ),
     )
-    assert c_other_sql.kind is L28SendErrorKind.OTHER_SERVER_ERROR
+    assert c_other_sql.kind is L28ErrorKind.OTHER_SERVER_ERROR
     assert c_other_sql.retryable is True
 
-    c_conn = classify_l28_send_outcome(
+    c_conn = classify_l28_outcome(
         NotSent(
             TransientError(
                 code=TransientCode.DATABASE_CONNECTION_LOST,
@@ -169,10 +173,10 @@ def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
             ),
         ),
     )
-    assert c_conn.kind is L28SendErrorKind.CONNECTION_ERROR
+    assert c_conn.kind is L28ErrorKind.CONNECTION_ERROR
     assert c_conn.retryable is True
 
-    c_lost = classify_l28_send_outcome(
+    c_lost = classify_l28_outcome(
         MaybeSent(
             LostReply(
                 retry=RetryCondition.ONLY_AS_REPEAT,
@@ -183,11 +187,11 @@ def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
             None,  # type: ignore[arg-type]
         ),
     )
-    assert c_lost.kind is L28SendErrorKind.CONNECTION_ERROR
+    assert c_lost.kind is L28ErrorKind.CONNECTION_ERROR
     assert c_lost.retryable is True
 
-    c_other_send = classify_l28_send_outcome('not-an-outcome')
-    assert c_other_send.kind is L28SendErrorKind.NOT_AN_ERROR
+    c_other_send = classify_l28_outcome('not-an-outcome')
+    assert c_other_send.kind is L28ErrorKind.NOT_AN_ERROR
 
 
 def test_decide_l28_peered_green_and_setup_failed() -> None:
@@ -210,8 +214,8 @@ def test_decide_l28_peered_green_and_setup_failed() -> None:
         ('config_unverified', {'pgbouncer_config_verified': False}, Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN),
         ('warmup_failed', {'warmup_send_ok': False}, Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN),
         ('no_lock_waiter', {'lock_waiter_observed': False}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
-        ('did_not_reuse_warm_conn', {'blocked_send_new_connections': 1}, Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN),
-        ('succeeded_while_locked', {'send_returned_error': False}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
+        ('did_not_reuse_warm_conn', {'blocked_read_new_connections': 1}, Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN),
+        ('succeeded_while_locked', {'read_returned_error': False}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
         ('ended_before_deadline_minus_slack', {'elapsed_s': 0.5}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
         ('elapsed_none', {'elapsed_s': None}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
         ('no_cancel_to_peer2', {'cancel_packets_routed_to_peer2': 0}, Tier2VerdictReason.CANCEL_ROUTING_NOT_PROVEN),
@@ -222,7 +226,7 @@ def test_decide_l28_peered_inconclusive_before_red(
     overrides: dict[str, Any],
     expected_reason: Tier2VerdictReason,
 ) -> None:
-    obs = replace(_clean_peered(), committed_rows_for_cancelled_task=1, worker_alive_zero_restarts=False, **overrides)
+    obs = replace(_clean_peered(), blocked_send_committed_rows=0, worker_alive_zero_restarts=False, **overrides)
     out = decide_l28_peered_verdict(obs)
     assert out.verdict is Verdict.INCONCLUSIVE, case_name
     assert out.reason == expected_reason.value, case_name
@@ -232,12 +236,16 @@ def test_decide_l28_peered_inconclusive_before_red(
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('send_hung_past_safety', {'send_timed_out_past_safety': True, 'send_returned_error': False, 'cancel_packets_routed_to_peer2': 0, 'elapsed_s': 24.0}),
+        ('read_hung_past_safety', {'read_timed_out_past_safety': True, 'read_returned_error': False, 'cancel_packets_routed_to_peer2': 0, 'elapsed_s': 24.0}),
         ('waiter_not_cleared', {'lock_waiter_cleared_while_locked': False}),
         ('not_retryable', {'error_retryable': False}),
-        ('wrong_error_kind', {'send_error_kind': L28SendErrorKind.CONNECTION_ERROR}),
+        ('wrong_error_kind', {'read_error_kind': L28ErrorKind.CONNECTION_ERROR}),
         ('elapsed_too_slow', {'elapsed_s': 35.0}),
-        ('committed_row', {'committed_rows_for_cancelled_task': 1}),
+        ('blocked_send_not_maybe_sent', {'blocked_send_maybe_sent': False}),
+        ('blocked_send_was_cancelled', {'blocked_send_cancel_packets': 1}),
+        ('blocked_send_returned_late', {'blocked_send_elapsed_s': 60.0}),
+        ('blocked_send_left_the_lock_queue', {'blocked_send_waiter_persisted': False}),
+        ('blocked_send_not_committed', {'blocked_send_committed_rows': 0}),
         ('followup_send_failed', {'followup_send_ok': False}),
         ('followup_task_failed', {'followup_task_completed_ok': False}),
         ('connection_not_discarded', {'followup_new_connections': 0}),
@@ -250,7 +258,7 @@ def test_decide_l28_peered_red_paths(case_name: str, overrides: dict[str, Any]) 
     assert out.verdict is Verdict.RED, case_name
     assert out.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
     assert out.fault_proof is not None and len(out.fault_proof) > 0
-    if case_name == 'send_hung_past_safety':
+    if case_name == 'read_hung_past_safety':
         assert 'hung=True' in out.fault_proof and 'elapsed=24.0s' in out.fault_proof
 
 
@@ -274,8 +282,8 @@ def test_decide_l28_unpeered_green_and_setup_failed() -> None:
         ('config_unverified', {'pgbouncer_config_verified': False}, Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN),
         ('warmup_failed', {'warmup_send_ok': False}, Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN),
         ('no_lock_waiter', {'lock_waiter_observed': False}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
-        ('did_not_reuse_warm_conn', {'blocked_send_new_connections': 1}, Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN),
-        ('succeeded_while_locked', {'send_returned_error': False}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
+        ('did_not_reuse_warm_conn', {'blocked_read_new_connections': 1}, Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN),
+        ('succeeded_while_locked', {'read_returned_error': False}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
         ('ended_before_deadline_minus_slack', {'elapsed_s': 0.5}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
         ('elapsed_none', {'elapsed_s': None}, Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN),
         ('no_cancel_to_peer2', {'cancel_packets_routed_to_peer2': 0}, Tier2VerdictReason.CANCEL_ROUTING_NOT_PROVEN),
@@ -297,9 +305,9 @@ def test_decide_l28_unpeered_inconclusive_before_red(
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('send_hung_past_safety', {'send_timed_out_past_safety': True, 'send_returned_error': False, 'cancel_packets_routed_to_peer2': 0, 'lock_waiter_persisted_after_cancel': False, 'elapsed_s': 24.0}),
+        ('read_hung_past_safety', {'read_timed_out_past_safety': True, 'read_returned_error': False, 'cancel_packets_routed_to_peer2': 0, 'lock_waiter_persisted_after_cancel': False, 'elapsed_s': 24.0}),
         ('not_retryable', {'error_retryable': False}),
-        ('wrong_error_kind', {'send_error_kind': L28SendErrorKind.SERVER_57014}),
+        ('wrong_error_kind', {'read_error_kind': L28ErrorKind.SERVER_57014}),
         ('elapsed_too_fast_in_peered_band', {'elapsed_s': 30.1}),
         ('elapsed_too_slow', {'elapsed_s': 43.0}),
         ('connection_not_discarded', {'followup_new_connections': 0}),
@@ -314,7 +322,7 @@ def test_decide_l28_unpeered_red_paths(case_name: str, overrides: dict[str, Any]
     assert out.verdict is Verdict.RED, case_name
     assert out.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
     assert out.fault_proof is not None and len(out.fault_proof) > 0
-    if case_name == 'send_hung_past_safety':
+    if case_name == 'read_hung_past_safety':
         assert 'hung=True' in out.fault_proof and 'elapsed=24.0s' in out.fault_proof
 
 

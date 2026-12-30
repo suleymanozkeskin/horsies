@@ -11,6 +11,8 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use chrono::{DateTime, Utc};
 
@@ -113,8 +115,8 @@ enum OtherRunsAtCall {
     /// It read each fact under the lock of its target.
     Read {
         /// A wait for all: the members whose fact was past their token at the
-        /// registration (their answers are stored).
-        answered: Vec<(usize, StoredChangeAnswer)>,
+        /// registration (their already-encoded stored answers are written).
+        answered: Vec<(usize, Vec<u8>)>,
         waiting: Vec<(usize, SeenToken)>,
     },
     /// It read none: the wake-ups after it do ([`OtherRunReads::ByTheWakeUps`]).
@@ -241,7 +243,7 @@ impl DurableContext {
     async fn wait_step_row(
         &mut self,
         plan: &WaitPlan,
-    ) -> Result<RecordedStepRow, DurableBodyError> {
+    ) -> Result<Arc<RecordedStepRow>, DurableBodyError> {
         self.validate_step_members(plan)?;
         let op = match plan.kind {
             StoredWaitKind::First => DurableReplayOp::WaitFirst {
@@ -252,7 +254,7 @@ impl DurableContext {
             },
         };
         match self.advance_cursor(&op).await? {
-            ReplayDecision::Replayed(row) => Ok(*row),
+            ReplayDecision::Replayed(row) => Ok(row),
             ReplayDecision::NewStep { step_seq } => self.record_new_wait(plan, step_seq).await,
         }
     }
@@ -261,7 +263,7 @@ impl DurableContext {
         &mut self,
         plan: &WaitPlan,
         step_seq: i32,
-    ) -> Result<RecordedStepRow, DurableBodyError> {
+    ) -> Result<Arc<RecordedStepRow>, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
@@ -275,9 +277,10 @@ impl DurableContext {
         tx.commit(deadline).await.map_err(BrokerError::from)?;
         self.open_steps = recorded.open_steps;
         self.next_ended_rank = recorded.next_ended_rank;
+        let row = Arc::new(recorded.row);
         self.cursor
-            .register_persisted_step(recorded.row.clone(), recorded.outcome);
-        Ok(recorded.row)
+            .register_persisted_step_shared(Arc::clone(&row), recorded.outcome);
+        Ok(row)
     }
 
     pub(in crate::workflow_engine::durable) fn own_location(&self) -> WorkflowRunLocation {
@@ -464,7 +467,7 @@ impl DurableContext {
                     .await
             }
             None => {
-                self.finish_open_wait(tx, &recorded, &at_call.other_runs, deadline)
+                self.finish_open_wait(tx, &recorded, at_call.other_runs, deadline)
                     .await
             }
         }
@@ -586,18 +589,18 @@ impl DurableContext {
         let other_runs = stored.members.iter().filter_map(StoredMember::other_run_id);
         let room = RecordRoom::of(other_runs.count(), STORED_WRAPPER_MAXIMUM);
         let mut sizes = AnswerSizes::default();
-        let mut answered: Vec<(usize, StoredChangeAnswer)> = Vec::new();
+        let mut answered: Vec<(usize, StoredChangeAnswer, Option<Vec<u8>>)> = Vec::new();
         let mut waiting: Vec<(usize, SeenToken)> = Vec::new();
         hold_task_runs_of_members_in(tx, self.log, stored.members.iter(), deadline).await?;
         for (index, member) in stored.members.iter().enumerate() {
             match read_change_member_in_tx(tx, self.log, member, deadline).await? {
-                Some(ChangeMemberRead::Answered(answer)) => {
-                    let answer = match stored.kind {
-                        StoredWaitKind::First => answer,
-                        StoredWaitKind::All => sizes.take(index, answer, room)?,
-                    };
-                    answered.push((index, answer));
-                }
+                Some(ChangeMemberRead::Answered(answer)) => match stored.kind {
+                    StoredWaitKind::First => answered.push((index, answer, None)),
+                    StoredWaitKind::All => {
+                        let (answer, encoded) = sizes.take_encoded(index, answer, room)?;
+                        answered.push((index, answer, Some(encoded)));
+                    }
+                },
                 Some(ChangeMemberRead::Waiting(token)) => waiting.push((index, token)),
                 None => {}
             }
@@ -608,14 +611,25 @@ impl DurableContext {
                 answered
                     .into_iter()
                     .next()
-                    .map(|(member, answer)| RecordedWaitAnswer::Changed { member, answer }),
+                    .map(|(member, answer, _)| RecordedWaitAnswer::Changed { member, answer }),
                 Vec::new(),
             ),
             StoredWaitKind::All if remaining_members == 0 => (
-                Some(RecordedWaitAnswer::AllEnded { changes: answered }),
+                Some(RecordedWaitAnswer::AllEnded {
+                    changes: answered
+                        .into_iter()
+                        .map(|(index, answer, _)| (index, answer))
+                        .collect(),
+                }),
                 Vec::new(),
             ),
-            StoredWaitKind::All => (None, answered),
+            StoredWaitKind::All => (
+                None,
+                answered
+                    .into_iter()
+                    .filter_map(|(index, _answer, encoded)| encoded.map(|bytes| (index, bytes)))
+                    .collect(),
+            ),
         };
         Ok(AnswerAtCall {
             answer,
@@ -747,10 +761,10 @@ impl DurableContext {
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)
             .await?;
-        let signal = taken.map(|signal| OutcomeSignal::Read(Box::new(signal)));
+        let signal = taken.map(|signal| OutcomeSignal::Read(std::sync::Arc::new(signal)));
         let envelope = match answer {
             WaitOutcomeValue::TakenSignal { .. } => None,
-            WaitOutcomeValue::Framed(envelope) => Some(envelope),
+            WaitOutcomeValue::Framed(envelope) => Some(envelope.into()),
         };
         let mut row = wait_step_row(facts);
         row.state = DurableStepState::Succeeded;
@@ -781,7 +795,7 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         facts: &WaitRecordFacts<'_>,
-        other_runs: &OtherRunsAtCall,
+        other_runs: OtherRunsAtCall,
         deadline: WorkDeadline,
     ) -> Result<RecordedWait, DurableBodyError> {
         let open = facts.open;
@@ -792,14 +806,14 @@ impl DurableContext {
                     step_seq: open.step_seq,
                     answered_at: facts.db_now,
                 });
-                for (index, answer) in answered {
-                    let member = MemberPosition::of_index(*index)?;
+                for (index, encoded) in answered {
+                    let member = MemberPosition::of_index(index)?;
                     let _bytes = inserts
-                        .add_in(tx, self.log, member, answer, deadline)
+                        .add_encoded_in(tx, self.log, member, encoded, deadline)
                         .await?;
                 }
                 inserts.finish_in(tx, self.log, deadline).await?;
-                registrations_of_waiting(open, waiting)
+                registrations_of_waiting(open, &waiting)
             }
             OtherRunsAtCall::NotRead => {
                 let run_id = open.run.workflow_run_id;

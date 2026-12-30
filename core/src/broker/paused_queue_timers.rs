@@ -28,15 +28,17 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_reserved, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_reserved, column, first_row, query_in, query_unnamed_in, read_on, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
+use crate::broker::pass_scan::{reads_on, MissingPartitions, PartitionOutlook, ScanStart};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::workflow_engine::run_ending::EnterEndingAnswer;
 
@@ -53,7 +55,7 @@ const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
 /// of the claim index.
 static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
     "paused_queue_timers_scan",
-    "SELECT e.workflow_run_id, e.retention_class_id \
+    "SELECT e.workflow_run_id, e.retention_class_id, e.due_at \
      FROM perennial.perennial_queue_pauses qp \
      JOIN perennial.perennial_claim_routes cr ON cr.queue_id = qp.queue_id \
      CROSS JOIN LATERAL ( \
@@ -64,6 +66,10 @@ static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
            AND q.parked_at IS NULL \
            AND q.state = 1 \
            AND q.due_at <= perennial.perennial_now() \
+           AND (q.due_at, q.workflow_run_id) > ( \
+                 coalesce($2, '-infinity'::timestamptz), \
+                 coalesce($3, '00000000-0000-0000-0000-000000000000'::uuid) \
+           ) \
          OFFSET 0 \
      ) e \
      CROSS JOIN LATERAL ( \
@@ -77,7 +83,11 @@ static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
      ) passed \
      ORDER BY e.due_at, e.workflow_run_id \
      LIMIT $1",
-    &[ParameterType::Int4],
+    &[
+        ParameterType::Int4,
+        ParameterType::Timestamptz,
+        ParameterType::Uuid,
+    ],
 );
 
 static ACQUIRE_WORKFLOW_RUN_LOCK: TypedStatement = TypedStatement::new(
@@ -125,6 +135,9 @@ pub struct PausedQueueTimerReport {
     /// Scanned candidates that no longer qualified when locked: the queue
     /// resumed, the run changed state, or the wake-up left its entry.
     pub skipped: usize,
+    /// Runs that did not enter ending, because the partition of their run row is
+    /// missing. They wait, and a pass enters them after the partition is there.
+    pub not_entered_partition_missing: usize,
 }
 
 /// The timer of a run that passed, and so the cause of its ending.
@@ -177,10 +190,18 @@ struct LockedRunTimers {
 enum CandidateOutcome {
     Entered(PassedTimer),
     Skipped,
+    /// The partition of the run row is missing: nothing was written.
+    PartitionMissing {
+        leaf_name: String,
+    },
 }
 
-/// Enters the ending of up to `batch_size` runs whose timer passed while their
-/// due wake-up waited on a paused queue.
+/// Enters the ending of the runs whose timer passed while their due wake-up waited on
+/// a paused queue, the earliest due wake-ups first.
+///
+/// The pass reads at most `batch_size` runs at a time. A run that cannot be settled
+/// holds back no other run: after a full batch with such a run, the pass reads the
+/// next batch behind it. The due wake-ups on paused queues bound the count of the batches.
 ///
 /// Each run is settled in its own transaction, in the lock order of the
 /// engine: the run row, the workflow run lock, the wake-up entry. The pass
@@ -196,51 +217,145 @@ pub async fn run_paused_queue_timer_pass(
     log: StatementLog,
     batch_size: i32,
 ) -> Result<PausedQueueTimerReport, BrokerError> {
-    if batch_size <= 0 {
+    let Ok(batch_rows @ 1..) = usize::try_from(batch_size) else {
         return Ok(PausedQueueTimerReport::default());
-    }
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_reserved(pool, &SCAN_PAUSED_QUEUE_TIMERS, deadline).await?;
-    let scan = SCAN_PAUSED_QUEUE_TIMERS.bind().value(&batch_size).finish();
-    let scanned = query_on(&mut conn, log, &scan, deadline).await?;
-    let mut candidates: Vec<(Uuid, i16)> = Vec::with_capacity(scanned.len());
-    for row in &scanned {
-        let run: Uuid = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "workflow_run_id")?;
-        let class: i16 = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "retention_class_id")?;
-        candidates.push((run, class));
-    }
-
-    let mut report = PausedQueueTimerReport::default();
-    let mut failed = FailedRows::default();
-    for (run, class) in candidates {
-        match settle_candidate(pool, &mut conn, log, run, class).await {
-            Ok(CandidateOutcome::Entered(PassedTimer::EndWindow)) => {
-                report.entered_ending_by_end_window += 1;
+    };
+    let mut conn = checkout_reserved(
+        pool,
+        &SCAN_PAUSED_QUEUE_TIMERS,
+        pool.worker_parent_work_deadline(),
+    )
+    .await?;
+    let mut pass = TimerPass::default();
+    let mut start = ScanStart::Oldest;
+    let ended = loop {
+        let deadline = pool.worker_parent_work_deadline();
+        let scanned = match scan_passed_timers(&mut conn, log, start, batch_size, deadline).await {
+            Ok(scanned) => scanned,
+            Err(failure) => break Err(failure),
+        };
+        match pass.settle(pool, &mut conn, log, &scanned).await {
+            Ok(staying) if reads_on(scanned.candidates.len(), batch_rows, staying) => {
+                start = scanned.behind;
             }
-            Ok(CandidateOutcome::Entered(PassedTimer::Deadline)) => {
-                report.entered_ending_by_deadline += 1;
-            }
-            Ok(CandidateOutcome::Skipped) => report.skipped += 1,
-            Err(failure) => {
-                failed.record("timer pass of paused queues", run, failure)?;
-            }
+            Ok(_) => break Ok(()),
+            Err(failure) => break Err(failure),
         }
-    }
-    failed.finish(report)
+    };
+    pass.missing.log(TIMER_PASS);
+    ended?;
+    pass.failed.finish(pass.report)
 }
 
-/// The run row of `run` locked `FOR UPDATE` in its leaf, or `None` when the
-/// run or its leaf is gone.
+/// The name of the pass in the log.
+const TIMER_PASS: &str = "timer pass of paused queues";
+
+/// The rows of one scan of [`SCAN_PAUSED_QUEUE_TIMERS`].
+struct ScannedTimers {
+    /// The run and its retention class.
+    candidates: Vec<(Uuid, i16)>,
+    /// Behind the last row; the start of the scan when it gave no row.
+    behind: ScanStart,
+}
+
+/// Reads at most `batch_size` runs whose timer passed, from `start` on.
+async fn scan_passed_timers(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    start: ScanStart,
+    batch_size: i32,
+    deadline: WorkDeadline,
+) -> Result<ScannedTimers, BrokerError> {
+    let (at, run) = start.bound();
+    let scan = SCAN_PAUSED_QUEUE_TIMERS
+        .bind()
+        .value(&batch_size)
+        .value(&at)
+        .value(&run)
+        .finish();
+    let rows = read_on(conn, log, &scan, deadline).await?;
+    let mut scanned = ScannedTimers {
+        candidates: Vec::with_capacity(rows.len()),
+        behind: start,
+    };
+    for row in &rows {
+        let run: Uuid = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "workflow_run_id")?;
+        let class: i16 = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "retention_class_id")?;
+        let at: DateTime<Utc> = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "due_at")?;
+        scanned.candidates.push((run, class));
+        scanned.behind = ScanStart::Behind { at, run };
+    }
+    Ok(scanned)
+}
+
+/// What the batches of one pass did.
+#[derive(Debug, Default)]
+struct TimerPass {
+    report: PausedQueueTimerReport,
+    failed: FailedRows,
+    missing: MissingPartitions,
+}
+
+impl TimerPass {
+    /// Settles each run of `scanned` in a transaction of its own. Gives how many of them
+    /// stay as they are: their partition is missing, or their settle failed.
+    ///
+    /// Errors: a failure that ends the pass ([`FailedRows::record`]).
+    async fn settle(
+        &mut self,
+        pool: &CorePool,
+        conn: &mut PooledConnection,
+        log: StatementLog,
+        scanned: &ScannedTimers,
+    ) -> Result<usize, BrokerError> {
+        let mut staying = 0;
+        for &(run, class) in &scanned.candidates {
+            match settle_candidate(pool, conn, log, run, class).await {
+                Ok(CandidateOutcome::Entered(PassedTimer::EndWindow)) => {
+                    self.report.entered_ending_by_end_window += 1;
+                }
+                Ok(CandidateOutcome::Entered(PassedTimer::Deadline)) => {
+                    self.report.entered_ending_by_deadline += 1;
+                }
+                Ok(CandidateOutcome::Skipped) => self.report.skipped += 1,
+                Ok(CandidateOutcome::PartitionMissing { leaf_name }) => {
+                    self.report.not_entered_partition_missing += 1;
+                    self.missing
+                        .count(leaf_name, run, PartitionOutlook::NotRead);
+                    staying += 1;
+                }
+                Err(failure) => {
+                    self.failed.record(TIMER_PASS, run, failure)?;
+                    staying += 1;
+                }
+            }
+        }
+        Ok(staying)
+    }
+}
+
+/// What the lock of the run row of one candidate found.
+enum LockedRun {
+    Locked(LockedRunTimers),
+    /// The run or its class is gone.
+    Gone,
+    /// The partition of the row is missing. The transaction is aborted.
+    PartitionMissing {
+        leaf_name: String,
+    },
+}
+
+/// Locks the run row of `run` `FOR UPDATE` in its leaf and reads its timers.
 async fn lock_run_timers(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: Uuid,
     class: i16,
     deadline: WorkDeadline,
-) -> Result<Option<LockedRunTimers>, BrokerError> {
+) -> Result<LockedRun, BrokerError> {
     let classes = load_retention_classes_in(tx, log, &[class], deadline).await?;
     let Some(&meta) = classes.get(&class) else {
-        return Ok(None);
+        return Ok(LockedRun::Gone);
     };
     let leaf = retention_leaf_name("perennial_workflow_runs", run, class, meta)?;
     let leaf_sql = format!(
@@ -263,12 +378,14 @@ async fn lock_run_timers(
     .await
     {
         Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => return Ok(None),
+        Err(failure) if is_undefined_table(&failure) => {
+            return Ok(LockedRun::PartitionMissing { leaf_name: leaf });
+        }
         Err(failure) => return Err(BrokerError::Statement(failure)),
     };
     match first_row(rows) {
-        Some(row) => Ok(Some(decode_locked_run(&row)?)),
-        None => Ok(None),
+        Some(row) => Ok(LockedRun::Locked(decode_locked_run(&row)?)),
+        None => Ok(LockedRun::Gone),
     }
 }
 
@@ -276,7 +393,7 @@ async fn lock_run_timers(
 /// rolls back.
 async fn settle_candidate(
     pool: &CorePool,
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut PooledConnection,
     log: StatementLog,
     run: Uuid,
     class: i16,
@@ -291,6 +408,10 @@ async fn settle_candidate(
         Ok(CandidateOutcome::Skipped) => {
             roll_back(tx, deadline).await?;
             Ok(CandidateOutcome::Skipped)
+        }
+        Ok(CandidateOutcome::PartitionMissing { leaf_name }) => {
+            roll_back(tx, deadline).await?;
+            Ok(CandidateOutcome::PartitionMissing { leaf_name })
         }
         Err(failure) => {
             // The failure is the answer; a refused rollback discards the connection.
@@ -309,8 +430,12 @@ async fn enter_ending_of_candidate_in(
     class: i16,
     deadline: WorkDeadline,
 ) -> Result<CandidateOutcome, BrokerError> {
-    let Some(timers) = lock_run_timers(tx, log, run, class, deadline).await? else {
-        return Ok(CandidateOutcome::Skipped);
+    let timers = match lock_run_timers(tx, log, run, class, deadline).await? {
+        LockedRun::Locked(timers) => timers,
+        LockedRun::Gone => return Ok(CandidateOutcome::Skipped),
+        LockedRun::PartitionMissing { leaf_name } => {
+            return Ok(CandidateOutcome::PartitionMissing { leaf_name });
+        }
     };
     let ns = LOCK_NS_WORKFLOW_RUN;
     let lock = ACQUIRE_WORKFLOW_RUN_LOCK

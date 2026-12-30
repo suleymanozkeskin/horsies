@@ -178,9 +178,6 @@ pub const END_BATCH_MAXIMUM: usize = 64;
 /// Maximum open entries scanned per `live_task_runs` page.
 pub const LIVE_SCAN_MAXIMUM: usize = 10_000;
 
-/// Saturation cap on `perennial_attempt_queue.claims` (`int2` max).
-pub const ATTEMPT_CLAIMS_CAP: i16 = 32_767;
-
 /// Delay in seconds before releasing a claimed entry whose task body is absent on the worker.
 pub const NO_BODY_RELEASE_DELAY_SECS: u64 = 5;
 
@@ -296,17 +293,11 @@ pub const CHANGE_WAITER_BATCH: usize = 64;
 /// Maximum entries in one workflow version's role definition list.
 pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
 
-/// Maximum entries in an application-wide definitions list (tasks, workflows, schedules).
-pub const APP_DEFINITIONS_LIST_MAXIMUM: usize = 10_000;
-
 /// Maximum node ids listed in an `EndJoinNotMet` diagnostic.
 pub const END_JOIN_NOT_MET_CAP: usize = 100;
 
 /// Maximum byte length of one live task output chunk (64 KiB).
 pub const OUTPUT_CHUNK_BYTES_MAXIMUM: usize = 65_536;
-
-/// Maximum buffering interval before flushing live output chunks in milliseconds.
-pub const OUTPUT_FLUSH_INTERVAL_MS: u64 = 250;
 
 /// Maximum chunks returned by a single `wait_output` call.
 pub const OUTPUT_READ_CHUNKS_MAXIMUM: usize = 1_000;
@@ -506,6 +497,10 @@ pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
 /// Two ids with one hash share a lock: then a copy waits for the end of another call, or a
 /// refused repeat cannot tell for a moment. Both answers stay right.
 pub const LOCK_NS_CALL: i32 = 1_213_354_836;
+
+/// The most rows that one count of the fleet reads. A count that finds more
+/// stops at this value: a gauge never grows with the rows of a table.
+pub const FLEET_COUNT_LIMIT: i64 = 100_000;
 
 #[cfg(test)]
 mod tests {
