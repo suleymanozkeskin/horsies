@@ -169,7 +169,6 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     child_kill_lower_bound_s = child_stop_floor_s(
         fail_closed_window_s=fault_env.timing.fail_closed_window_s,
         runner_heartbeat_s=fault_env.timing.runner_heartbeat_s,
-        liveness_regain_bound_s=fault_env.timing.liveness_regain_bound_s,
     )
     child_kill_upper_bound_s = fault_env.timing.fail_closed_window_s + CHILD_KILL_WINDOW_MARGIN_S
 

@@ -18,7 +18,7 @@ use napi_derive::napi;
 use perennial_core::host::{
     child_mode as core_child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs,
     ChildHostFacts, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreState, HostCoreWatch, CHILD_MODE_ARGUMENT,
+    HostCoreState, HostCoreWatch, LeaseEndLog, CHILD_MODE_ARGUMENT,
 };
 
 use crate::app_code::{
@@ -34,6 +34,7 @@ use crate::child::exit::{child_process_exit, hold_socket, spawn_host_thread, Flu
 use crate::child::loop_watch::make_host_loop;
 use crate::client::CoreClient;
 use crate::logging::bridge::{child_log_setup, started_log};
+use crate::logging::format::current_format;
 use crate::process_core::panic_rule::{fix_panic_rule, install_panic_hook};
 use crate::process_core::runtime::task_child_core_state;
 
@@ -181,6 +182,7 @@ pub fn serve_child<'env>(
         let facts = ChildHostFacts {
             hostname: hostname.unwrap_or_else(default_hostname),
             log_setup: child_log_setup(),
+            lease_end_log: LeaseEndLog::StandardError(current_format().log_format()),
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: notice_set,

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use chrono::{DateTime, Utc};
 use napi_derive::napi;
+use perennial_core::client::LogFormat;
 use perennial_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
 
 use super::bridge::CoreLogRecord;
@@ -45,6 +46,14 @@ impl LogFormatKind {
         match self {
             Self::TextLogs => TEXT_LOGS_CODE,
             Self::JsonLogs => JSON_LOGS_CODE,
+        }
+    }
+
+    /// The same format in the words of the core. Pure.
+    pub const fn log_format(self) -> LogFormat {
+        match self {
+            Self::TextLogs => LogFormat::Text,
+            Self::JsonLogs => LogFormat::Json,
         }
     }
 

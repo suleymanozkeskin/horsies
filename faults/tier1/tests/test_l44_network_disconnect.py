@@ -13,30 +13,24 @@ Row ``L44-net-cut`` (cell ``L17/net-cut``) and row
      ``DEFAULT_TCP_USER_TIMEOUT_MS``), so "keepalive off" applies strictly to
      the PostgreSQL server side; worker fail-closed exit in OFF is driven by
      client-side timeouts and runner heartbeats. On the server side, the dead
-     session and advisory liveness lock stay held past recovery, so the reaper
-     falls back to ``running_stale_threshold_ms`` (exact documented window
-     ``[running_stale_s - runner_heartbeat_s, running_stale_s + check_interval_s]``,
-     ``website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops``).
+     session stays connected past recovery.
   2. ``server_keepalive_on``: PostgreSQL server keepalives configured via
      ``ALTER SYSTEM`` + ``pg_reload_conf()`` (``SERVER_KA_ON_IDLE_S``,
      ``SERVER_KA_ON_INTERVAL_S``, ``SERVER_KA_ON_COUNT``,
      ``SERVER_KA_ON_USER_TIMEOUT_MS``). PostgreSQL tears down the dead worker
-     session and releases the advisory liveness lock within the derived bound
-     ``SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S``; when ``running_stale_s`` exceeds
-     ``owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S``
-     (``default-bounds``), this triggers earlier owner-gone recovery than OFF.
+     session within the derived bound ``SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S``.
+  The recovery time has the same window in both: a peer judges the worker by its beats, so the running attempt
+  ends ``death_span + settle_span`` after the last beat, with or without the server session.
 - ``L44-net-cut`` evaluates strictly no-overlap and fail-closed safety: real
   ``/proc/<pid>/status`` (and container PID-namespace exit) observation of the
   held child stopping while the worker is still disconnected, at least
   ``STOP_BEFORE_START_MIN_MARGIN_S`` before ``detail.attempts[1].started_at``,
   fail-closed worker exit within bound, and a single fenced commit.
 - ``L44-silent-peer`` evaluates strictly server-side detection and recovery
-  timing: advisory-lock retention (OFF) vs release (ON), recovery time
+  timing: session retention (OFF) vs release (ON), and recovery time
   (``detail.attempts[0].finished_at - t_fault_db_s``) against the documented
   window (with separate named operational slack -> ``AMBER`` +
-  ``L44_DOC_LIMIT_REF``), and ON < OFF ordering when the timing profile permits
-  it (``INCONCLUSIVE`` on ``fast`` when ON < OFF cannot be exercised, unless a
-  real recovery or window failure occurs -> ``RED``).
+  ``L44_DOC_LIMIT_REF``) in both.
 
 Row ``L44-socket`` (cell ``P15/silent-socket``):
 - Runs two direct-connected ``Perennial`` clients inside ``client-direct`` with
@@ -163,8 +157,7 @@ ATTEMPT1_MARGIN_S: Final = 60.0
 INITIAL_TICKS_MIN: Final = 3
 INITIAL_TICKS_TIMEOUT_S: Final = 30.0
 CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
-WORKER_EXIT_MARGIN_FAST_S: Final = 20.0
-WORKER_EXIT_MARGIN_DEFAULT_S: Final = 30.0
+WORKER_EXIT_MARGIN_S: Final = 30.0
 STOP_BEFORE_START_MIN_MARGIN_S: Final = 0.5
 RECOVERY_WINDOW_SLACK_LOWER_S: Final = 5.0
 RECOVERY_WINDOW_SLACK_UPPER_S: Final = 10.0
@@ -262,7 +255,6 @@ def _make_failed_subcase_obs(
     *,
     case_id: str,
     server_keepalive_enabled: bool,
-    liveness_path_reachable: bool,
     child_kill_upper_bound_s: float,
     worker_exit_upper_bound_s: float,
     doc_recovery_lower_bound_s: float,
@@ -281,7 +273,6 @@ def _make_failed_subcase_obs(
         server_keepalive_config_proven=server_keepalive_config_proven,
         client_tcp_config_proven=client_tcp_config_proven,
         worker_row_live_before_cut=worker_row_live_before_cut,
-        liveness_path_reachable=liveness_path_reachable,
         worker_exited_during_fault=False,
         worker_exit_code=None,
         time_to_worker_exit_s=None,
@@ -382,12 +373,9 @@ def _compute_l44_bounds(
     self_stop_s = env.timing.self_stop_after_s
     lost_attempt_end_span_s = env.timing.lost_attempt_end_span_s
     tick_s = env.timing.recovery_tick_s
-    liveness_path_reachable = env.timing.liveness_fail_closed_isolated
 
     child_kill_upper_bound_s = self_stop_s + CHILD_KILL_UPPER_MARGIN_S
-    worker_exit_upper_bound_s = self_stop_s + (
-        WORKER_EXIT_MARGIN_DEFAULT_S if liveness_path_reachable else WORKER_EXIT_MARGIN_FAST_S
-    )
+    worker_exit_upper_bound_s = self_stop_s + WORKER_EXIT_MARGIN_S
 
     # The declaration waits for an unchanged beat_count across death_span, the running
     # attempts end settle_span later, and the death watch wakes every recovery tick:
@@ -423,7 +411,6 @@ async def _run_l44_subcase(
     """Run one direct-worker disconnect subcase, converting operational errors into observations."""
     env.clear_fault_injected()
     run_id = env.new_run_id(f'l44_{case_id}')
-    liveness_path_reachable = env.timing.liveness_fail_closed_isolated
     (
         child_kill_upper_bound_s,
         worker_exit_upper_bound_s,
@@ -503,7 +490,6 @@ async def _run_l44_subcase(
         obs = _make_failed_subcase_obs(
             case_id=case_id,
             server_keepalive_enabled=server_keepalive_enabled,
-            liveness_path_reachable=liveness_path_reachable,
             child_kill_upper_bound_s=child_kill_upper_bound_s,
             worker_exit_upper_bound_s=worker_exit_upper_bound_s,
             doc_recovery_lower_bound_s=doc_recovery_lower_bound_s,
@@ -742,7 +728,6 @@ async def _run_l44_subcase(
         obs = _make_failed_subcase_obs(
             case_id=case_id,
             server_keepalive_enabled=server_keepalive_enabled,
-            liveness_path_reachable=liveness_path_reachable,
             child_kill_upper_bound_s=child_kill_upper_bound_s,
             worker_exit_upper_bound_s=worker_exit_upper_bound_s,
             doc_recovery_lower_bound_s=doc_recovery_lower_bound_s,
@@ -833,7 +818,6 @@ async def _run_l44_subcase(
         'network_disconnected_proven': network_disconnected_proven,
         'task_id': task_id,
         'child_pid': child_pid,
-        'liveness_path_reachable': liveness_path_reachable,
         'child_seen_running_during_fault': child_seen_running_during_fault,
         'child_state_during_fault': child_state_during_fault.value,
         'child_gone_before_reconnect': child_gone_before_reconnect,
@@ -874,7 +858,6 @@ async def _run_l44_subcase(
         server_keepalive_config_proven=ka_config_proven,
         client_tcp_config_proven=client_tcp_config_proven,
         worker_row_live_before_cut=worker_row_live_before_cut,
-        liveness_path_reachable=liveness_path_reachable,
         worker_exited_during_fault=worker_exited_during_fault,
         worker_exit_code=exit_code_final,
         time_to_worker_exit_s=time_to_worker_exit_s,
@@ -889,8 +872,7 @@ async def _run_l44_subcase(
         child_kill_lower_bound_s=child_stop_floor_s(
             fail_closed_window_s=env.timing.fail_closed_window_s,
             runner_heartbeat_s=env.timing.runner_heartbeat_s,
-            liveness_regain_bound_s=env.timing.liveness_regain_bound_s,
-            ),
+        ),
         child_kill_upper_bound_s=child_kill_upper_bound_s,
         reaper_running_after_fault=reaper_running_after_fault,
         recovered=recovered,
@@ -978,10 +960,6 @@ def _format_l44_case_summary(profile_name: str, cases: list[dict[str, Any]], cle
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l44_net_cut(fault_env: FaultEnv) -> None:
     started = time.monotonic()
-    require_keepalive_contrast = (
-        fault_env.timing.running_stale_s
-        > fault_env.timing.owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
-    )
     fault_label = (
         'docker network disconnect of direct-connected worker '
         '(server keepalive off and on; client defaults kept)'
@@ -1018,7 +996,6 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
     decision = decide_l44_net_cut_verdict(
         L44Observation(
             subcases=tuple(sub_obs),
-            require_keepalive_contrast=require_keepalive_contrast,
         ),
     )
 
@@ -1037,7 +1014,6 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': fault_env.timing.name,
-            'require_keepalive_contrast': require_keepalive_contrast,
             'stop_before_start_min_margin_s': STOP_BEFORE_START_MIN_MARGIN_S,
             'cases': cases,
             'cleanup_errors': cleanup_errors,
@@ -1056,10 +1032,6 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
     started = time.monotonic()
-    require_keepalive_contrast = (
-        fault_env.timing.running_stale_s
-        > fault_env.timing.owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
-    )
     fault_label = (
         'docker network disconnect of direct-connected worker '
         '(server keepalive off vs on; client defaults kept)'
@@ -1073,8 +1045,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         f'Linux host and worker-direct container connected directly to postgres:5432; '
         f'profile={fault_env.timing.name} '
         f'(self_stop_after={fault_env.timing.self_stop_after_s:g}s, '
-        f'death_span={fault_env.timing.death_span_s:g}s, '
-        f'contrast_exercised={require_keepalive_contrast}); '
+        f'death_span={fault_env.timing.death_span_s:g}s); '
         'website/src/content/docs/workers/heartbeats-recovery.md'
     )
 
@@ -1098,15 +1069,9 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
     decision = decide_l44_silent_peer_verdict(
         L44Observation(
             subcases=tuple(sub_obs),
-            require_keepalive_contrast=require_keepalive_contrast,
         ),
     )
 
-    clause_note = (
-        ''
-        if require_keepalive_contrast
-        else '; keepalive_contrast=NOT_EXERCISED(profile=fast)'
-    )
     record = RowRecord(
         row='L44-silent-peer',
         fault=fault_label,
@@ -1115,7 +1080,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         precondition=precondition,
         verdict=decision.verdict,
         calibrated=fault_env.timing.name == 'default-bounds',
-        summary=_format_l44_case_summary(fault_env.timing.name, cases, cleanup_errors) + clause_note,
+        summary=_format_l44_case_summary(fault_env.timing.name, cases, cleanup_errors),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
         fault_proof=decision.fault_proof,
@@ -1123,7 +1088,6 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         metrics={
             'profile': fault_env.timing.name,
             'verdict_reason': decision.reason,
-            'require_keepalive_contrast': require_keepalive_contrast,
             'self_stop_after_s': fault_env.timing.self_stop_after_s,
             'death_span_s': fault_env.timing.death_span_s,
             'worker_backend_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
