@@ -92,8 +92,7 @@ pub use perennial_core_model::client_settings::defaults::{
     SchedulerDefaults, WorkerDefaults, WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
 };
 pub use perennial_core_model::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
-    TestFaultHooks,
+    CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
