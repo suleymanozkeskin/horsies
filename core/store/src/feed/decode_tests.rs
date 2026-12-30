@@ -493,7 +493,8 @@ fn decoded_call(refused: &PackedEvent) -> HeldCallRefused {
         other @ (FeedEvent::TaskRun(_)
         | FeedEvent::WorkflowRun(_)
         | FeedEvent::ChildProcessIncident(_)
-        | FeedEvent::ScheduleFireRefused(_)) => panic!("not a refused held call: {other:?}"),
+        | FeedEvent::ScheduleFireRefused(_)
+        | FeedEvent::TaskPlacementChanged(_)) => panic!("not a refused held call: {other:?}"),
     }
 }
 
@@ -585,7 +586,8 @@ fn a_refused_held_call_reads_the_code_of_every_stored_refusal_and_refuses_an_unk
             other @ (FeedEvent::TaskRun(_)
             | FeedEvent::WorkflowRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_)) => panic!("not a refused held call: {other:?}"),
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::TaskPlacementChanged(_)) => panic!("not a refused held call: {other:?}"),
         })
     };
     for (tag, text, code) in [
