@@ -14,7 +14,14 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 25 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 26 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 25, and adds `statement_log` to the `connection` of the init frame:
+//! `info` when the child logs each statement that it runs, or `off`. It is the
+//! setting of the worker.
+//!
+//! A peer of version 25 is refused at boot.
+//!
+//! Version 25 ([`PROTOCOL_VERSION`] before version 26) keeps the framing and the content of
 //! version 24, and adds the child frame `host_seat`: `report` is `starting`
 //! when a run waits for the start of a seat of the host, and `ready` when its
 //! body begins. It names the run as `attempt_call` does, by `dispatch` or by
@@ -382,4 +389,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 25;
+pub const PROTOCOL_VERSION: u32 = 26;
