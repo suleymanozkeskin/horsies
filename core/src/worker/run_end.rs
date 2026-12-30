@@ -393,9 +393,9 @@ mod tests {
             ),
             (
                 WorkerError::Registration(RegistrationError::Statement(
-                    crate::db::StatementFailure::NotSent {
+                    perennial_core_db::db::StatementFailure::NotSent {
                         statement: "registry transaction",
-                        cause: crate::db::NotSentCause::ConnectionClosed,
+                        cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
                     },
                 )),
                 WorkerBootCause::DatabaseUnavailable,

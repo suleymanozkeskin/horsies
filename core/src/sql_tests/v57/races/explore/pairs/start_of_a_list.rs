@@ -34,7 +34,6 @@ use super::walk_plan;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::db::step_gate::SessionIndex;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch,
     DurableTaskBatchItem, DurableTurnOutcome,
@@ -42,6 +41,7 @@ use crate::durable::{
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,

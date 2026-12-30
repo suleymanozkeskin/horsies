@@ -33,8 +33,8 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::terminalization::stored_error_message;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
@@ -380,8 +380,11 @@ mod tests {
             ("42501", FailedRead::OtherCause),
             ("40001", FailedRead::OtherCause),
         ] {
-            let raised =
-                crate::db_test_support::errors::raised_server_error(sqlstate, "test refusal").await;
+            let raised = perennial_core_db::db_test_support::errors::raised_server_error(
+                sqlstate,
+                "test refusal",
+            )
+            .await;
             let refused = BrokerError::Statement(StatementFailure::StatementRefused {
                 statement: "test_statement",
                 cause: RefusalCause::Server(Box::new(raised)),

@@ -18,11 +18,11 @@ use uuid::Uuid;
 use super::read_task_run_end;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{read_output_chunks, ReadOutputChunksRequest};
-use crate::db_test_support::lock_waits::wait_for_a_lock_wait_on;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_db::db_test_support::lock_waits::wait_for_a_lock_wait_on;
 
 /// The leaf of `table` that holds the rows of the task run `run` of `class`.
 async fn leaf_of(client: &Client, table: &str, class: i16, run: Uuid) -> String {

@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::connect::{connect_process, ConnectingProcess};
-use crate::db::LoopWork;
 use crate::test_support::TestDatabase;
 use crate::worker::connection_fit::{worker_connection_need_for_workload, BootLogLevel};
+use perennial_core_db::db::LoopWork;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::bounded::BoundedU32;
 use perennial_core_model::core::config::worker_profile::{

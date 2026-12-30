@@ -27,7 +27,9 @@ use tokio_postgres::Row;
 
 use super::clock::TEST_SCHEMA_MARKER;
 use super::connection::DirectConnection;
-use crate::db::{ConnectPlan, LockSession, LockStatement, SessionLockFailure, PERENNIAL_SCHEMA};
+use perennial_core_db::db::{
+    ConnectPlan, LockSession, LockStatement, SessionLockFailure, PERENNIAL_SCHEMA,
+};
 
 /// The statement that tries the runtime lock of a database. The key is
 /// the hash of a fixed text, so it never meets the keys of the engine.

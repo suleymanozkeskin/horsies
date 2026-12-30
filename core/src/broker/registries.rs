@@ -18,7 +18,6 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
-use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
 use crate::workflow_engine::hooks::target_ids::{
     HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
     READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
@@ -29,6 +28,9 @@ use conflicts::{
     compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
     refuse_hook_target_rows_above_maximum, RunLimitDefinition, TaskRunLimitBinding,
     VersionDefinition,
+};
+use perennial_core_db::db::{
+    error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause,
 };
 use perennial_core_model::check_words::problem_code::CheckProblemCode;
 use perennial_core_model::core::keys::MatchKeyRule;

@@ -13,9 +13,9 @@ use super::{
     MAX_REQUEST_BODY_BYTES,
 };
 use crate::client::{FaultSeam, GiveUpAfter};
-use crate::db_test_support::own_process::OwnProcess;
 use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::test_support::TestDatabase;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 
 /// The module runs in a process of its own: a client call is refused in a process that an in-process child host

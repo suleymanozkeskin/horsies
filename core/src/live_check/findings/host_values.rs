@@ -26,8 +26,6 @@ use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader}
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::history::identity::fingerprint::schedule_codec_root;
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, WorkflowCodeKey};
 use crate::workflow_engine::graph_runtime::GraphBuilder;
@@ -36,6 +34,8 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::run_origin::{OriginFacts, RunLineage};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::declarations::{
     TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
@@ -585,7 +585,7 @@ fn children_with_no_version(blueprint: &GraphBlueprint) -> BTreeSet<i32> {
 /// Resolves the typed root origin from the joined root columns of
 /// `PENDING_CHILD_RUNS`.
 fn root_origin_of_row(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     root: Uuid,
     run_id: Uuid,
     typed_origin: &crate::workflow_engine::run_origin::WorkflowRunOrigin,
@@ -628,7 +628,7 @@ fn root_origin_of_row(
 /// for one open run. `None`: the run cannot be judged (an origin that is not a
 /// value input, or an input that does not decode).
 async fn run_shape_changed(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     version: &perennial_core_model::core::declarations::WorkflowVersionDeclaration,
     builder: &dyn GraphBuilder,
     codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,

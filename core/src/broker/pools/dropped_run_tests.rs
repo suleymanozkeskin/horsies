@@ -1,6 +1,6 @@
 //! A statement whose caller goes away.
 
-use crate::db::{CheckoutClass, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
+use perennial_core_db::db::{CheckoutClass, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
 use std::time::Duration;
 use tokio::time::Instant;
 

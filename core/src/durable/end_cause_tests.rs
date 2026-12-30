@@ -27,7 +27,6 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{CheckoutClass, IsolationLevel};
 use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -46,6 +45,7 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, QuarantineReason, RunEndKind,
     WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,

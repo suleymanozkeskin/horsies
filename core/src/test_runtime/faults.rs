@@ -22,8 +22,8 @@ use super::engine::Worker;
 use crate::client::{
     AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
-use crate::db::ConnectPlan;
 use crate::operations::{CallName, OperationFuture};
+use perennial_core_db::db::ConnectPlan;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::crash_points::{run_with_plan, CrashPlan, CrashPoint};
 use perennial_core_model::core::declarations::AppDefinitions;

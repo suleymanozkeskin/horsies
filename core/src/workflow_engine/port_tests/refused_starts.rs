@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::db::BEGIN_STATEMENT_NAME;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
@@ -32,6 +31,7 @@ use crate::workflow_engine::port_tests::run_end_support::{send_test_signal, step
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_db::db::BEGIN_STATEMENT_NAME;
 use perennial_core_model::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::id_texts::QuarantineId;
 

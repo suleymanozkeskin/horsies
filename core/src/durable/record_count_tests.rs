@@ -26,9 +26,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
-use crate::db::CorePool;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::LogCapture;
+use perennial_core_db::db::CorePool;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("workflow_engine::durable::record_count_tests", "vr_");

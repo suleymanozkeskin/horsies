@@ -40,14 +40,14 @@ pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
 pub(crate) mod wire_recorder;
 
-pub(crate) use crate::db_test_support::databases::{
+pub(crate) use installed_database::{
+    database_of_this_test, installed_database, set_death_spans, set_settle_spans, PreparedDatabase,
+};
+pub(crate) use perennial_core_db::db_test_support::databases::{
     close_sessions_of, connect, copy_database, database_name_prefix, drop_database_now,
     is_generated_name, is_valid_prefix, proxied_url, resolve_server_url, server_address,
     server_url, with_database, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
     SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
-};
-pub(crate) use installed_database::{
-    database_of_this_test, installed_database, set_death_spans, set_settle_spans, PreparedDatabase,
 };
 pub(crate) use perennial_core_model::model_test_support::log_capture::{CapturedEvent, LogCapture};
 
@@ -70,7 +70,7 @@ use tokio_postgres::AsyncMessage;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::{install_schema_on, InstallLockPlan, InstallRan};
 use crate::broker::pools::{CoreHandle, PoolProfile};
-use crate::db::{
+use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
 };
 use perennial_core_model::core::client_family::ClientFamily;

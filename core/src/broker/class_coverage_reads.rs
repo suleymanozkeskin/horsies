@@ -17,8 +17,10 @@ use crate::broker::class_coverage::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, read_on, ReadUnit, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
+};
 use perennial_core_model::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use perennial_core_model::core::task::ExecutionMode;
 
@@ -228,7 +230,13 @@ async fn checkout_for_unit(
     pool: &CorePool,
     stmt: &TypedStatement,
     unit: ReadUnit,
-) -> Result<(crate::db::PooledConnection, crate::db::WorkDeadline), BrokerError> {
+) -> Result<
+    (
+        perennial_core_db::db::PooledConnection,
+        perennial_core_db::db::WorkDeadline,
+    ),
+    BrokerError,
+> {
     let deadline = unit.deadline(pool);
     let conn = pool
         .checkout_before(unit.checkout_class(), deadline)

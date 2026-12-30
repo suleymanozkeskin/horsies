@@ -22,11 +22,11 @@ use super::many_runs_tests::{
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{IsolationLevel, TypedStatement};
-use crate::db_test_support::errors::test_deadline;
 use crate::durable::journal_state::StoredChangeAnswer;
 use crate::test_support::partitions::covered_workflow_range;
 use crate::workflow_engine::port_tests::support::{plain_stored, GraphTestHarness};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_db::db_test_support::errors::test_deadline;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("many_replies_tests_checkout", "SELECT 1", &[]);

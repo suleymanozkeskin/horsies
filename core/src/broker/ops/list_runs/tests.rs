@@ -28,7 +28,6 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
-use crate::db::{ParameterType, TypedStatement};
 use crate::durable::recorded_calls::RecordedTaskRunCancel;
 use crate::durable::{
     DatabaseStepConfig, DatabaseStepTarget, DurableBodyError, DurableBodyResult,
@@ -46,6 +45,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::lifecycle::{CommandIssuer, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::catalog::{
     EndingTaskPolicy, PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode,
     WorkflowRunStateCode,
@@ -109,7 +109,11 @@ fn open_runs_of(target: WorkflowTarget) -> RunFilter {
     }
 }
 
-async fn page_of(pool: &crate::db::CorePool, filter: RunFilter, size: usize) -> RunPage {
+async fn page_of(
+    pool: &perennial_core_db::db::CorePool,
+    filter: RunFilter,
+    size: usize,
+) -> RunPage {
     list_runs(pool, StatementLog::Off, &request(filter, size))
         .await
         .expect("list the runs")
@@ -583,7 +587,7 @@ fn each_workflow_form_lists_as_its_own_run_form() {
 }
 
 /// Every run of the list of `filter`, read in pages of one run.
-async fn ids_page_by_page(pool: &crate::db::CorePool, filter: &RunFilter) -> Vec<Uuid> {
+async fn ids_page_by_page(pool: &perennial_core_db::db::CorePool, filter: &RunFilter) -> Vec<Uuid> {
     /// More pages than a list of these tests has.
     const PAGES_AT_MOST: usize = 20;
     let mut found = Vec::new();

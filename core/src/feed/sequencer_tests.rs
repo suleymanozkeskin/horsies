@@ -13,10 +13,10 @@ use super::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, sequenced_groups, write_group,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::history::ddl::runtime_names::feed_leaf_name;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::queue_plans::PLANNERS;
+use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 
 async fn write_n_groups(client: &tokio_postgres::Client, count: usize) {

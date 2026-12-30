@@ -19,7 +19,7 @@ use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::worker_state::ChildState;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::declarations::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, TaskDeclaration,
 };

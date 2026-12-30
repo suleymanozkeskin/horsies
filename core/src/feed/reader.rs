@@ -37,12 +37,12 @@ use crate::broker::core_rows::{
 };
 use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
-use crate::db::{
+use crate::feed::packed::{decode_group, PackedDecodeError, PackedEvent};
+use crate::feed::position::{FeedPosition, NegativePosition};
+use perennial_core_db::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, NotSentCause, ParameterType,
     PayloadFilter, StatementFailure, TypedStatement, WakeEvent, WakeSubscription,
 };
-use crate::feed::packed::{decode_group, PackedDecodeError, PackedEvent};
-use crate::feed::position::{FeedPosition, NegativePosition};
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use perennial_core_model::core::defaults::{
@@ -200,7 +200,7 @@ pub(crate) enum FeedRegisterError {
     #[error("the commit of the feed registration has an unknown outcome: {0}")]
     OutcomeUnknown(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
+    Unreadable(#[from] perennial_core_db::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -334,11 +334,11 @@ fn out_of_range(
 /// The start position of a registration, checked against the groups that
 /// exist. An event position is in range when its group holds a later event.
 async fn checked_start_position(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     start: FeedStart,
     counter: CounterFacts,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<FeedPosition, FeedRegisterError> {
     let position = start_position(start, counter)?;
     match check_start(position, counter) {
@@ -442,8 +442,8 @@ pub(crate) async fn register_reader(
 }
 
 async fn commit_registration(
-    tx: crate::db::Transaction<'_>,
-    deadline: crate::db::WorkDeadline,
+    tx: perennial_core_db::db::Transaction<'_>,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<(), FeedRegisterError> {
     tx.commit(deadline)
         .await
@@ -507,7 +507,7 @@ pub(crate) enum FeedFactsError {
     #[error("the feed read failed: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
+    Unreadable(#[from] perennial_core_db::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -606,7 +606,7 @@ pub(crate) enum FeedReadError {
     #[error("the feed read failed: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
+    Unreadable(#[from] perennial_core_db::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }
@@ -859,7 +859,7 @@ async fn read_window_rows(
         .map_err(FeedReadError::Statement)?;
     let first = rows
         .first()
-        .ok_or(crate::db::row_decode::RowDecodeError::NoRow {
+        .ok_or(perennial_core_db::db::row_decode::RowDecodeError::NoRow {
             statement: READ_WINDOW.name(),
         })?;
     let next_position: Option<i64> = column(first, &READ_WINDOW, "next_position")?;

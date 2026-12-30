@@ -96,11 +96,11 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
-    use crate::db::KeptOpen;
     use crate::worker::executor::protocol::{
         ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
         DatabaseUrl as InitUrl, IsolatedChild, PoolMaxSize, PoolMinSize, SharedThreadChild,
     };
+    use perennial_core_db::db::KeptOpen;
     use perennial_core_model::core::child_start::{MemoryLimit, ThreadSeats};
     use perennial_core_model::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 

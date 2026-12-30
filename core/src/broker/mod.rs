@@ -87,8 +87,8 @@ pub mod workflow_start;
 mod workflow_start_bounds_tests;
 pub mod workflow_waits;
 
-use crate::db::row_decode::RowDecodeError;
 pub use error::{is_retryable_statement_failure, BrokerError};
+use perennial_core_db::db::row_decode::RowDecodeError;
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,

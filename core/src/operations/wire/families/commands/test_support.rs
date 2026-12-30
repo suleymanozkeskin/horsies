@@ -21,7 +21,6 @@ use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::ClientCore;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::config::CheckedWorker;
-use crate::db::IsolationLevel;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::workflow_engine::graph_runtime::{
@@ -34,6 +33,7 @@ use crate::workflow_engine::quarantine::{
     quarantine_run_in, CodePlace, QuarantineDetail, QuarantineRequest, QuarantineWrite,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
@@ -194,7 +194,7 @@ pub(crate) async fn quarantine(harness: &GraphTestHarness, run: Uuid) -> Quarant
     let deadline = harness.pool.caller_work_deadline();
     let mut connection = harness
         .pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("checkout");
     let mut transaction = connection

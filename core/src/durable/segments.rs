@@ -41,11 +41,11 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use crate::durable::frontier::{held_run_state, HeldRunState};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
-use crate::durable::frontier::{held_run_state, HeldRunState};
 use perennial_core_model::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
@@ -285,7 +285,7 @@ struct SegmentLeaves<'a> {
 /// Panics (a defect): the run is not active any more under the lock that the
 /// caller holds.
 async fn stop_refused_segment_in(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     req: &NewSegmentRequest,
     detail: &QuarantineDetail,
@@ -312,7 +312,7 @@ async fn stop_refused_segment_in(
 }
 
 async fn commit_new_segment_in_tx(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     leaves: &SegmentLeaves<'_>,
     req: &NewSegmentRequest,

@@ -31,7 +31,6 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
 };
-use crate::db::CorePool;
 use crate::history::commands::{CloseOptions, CoverageOptions, DropOptions};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::outcomes::{CoveragePassReport, RangeDropOutcome};
@@ -39,6 +38,7 @@ use crate::history::reads::detail::{TaskAbsenceReason, TaskReadOutcome};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::defaults::LEAF_LEAD_TIME_REQUIRED_LEAVES;
 
 const DAY: Duration = Duration::from_secs(86_400);

@@ -32,7 +32,6 @@ use crate::broker::outbox::{
 use crate::broker::pools::{
     session_core_pool_for_test_url, session_core_pool_for_test_url_with_timeout,
 };
-use crate::db::CorePool;
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
@@ -41,6 +40,7 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,

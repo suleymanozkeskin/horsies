@@ -1,4 +1,4 @@
-//! The reads of phase 1 that go to the server together ([`crate::db::read_ahead`]).
+//! The reads of phase 1 that go to the server together ([`perennial_core_db::db::read_ahead`]).
 //!
 //! Phase 1 begins with reads that need no answer of one another. They go in two groups, each
 //! in one round trip: the reads up to the lock of the run ([`read_up_to_the_lock_in`]), and
@@ -23,9 +23,9 @@
 
 use super::*;
 use crate::broker::core_rows::read_ahead_in;
-use crate::db::read_ahead::AheadRead;
 use crate::durable::waits::open_wait_read;
 use crate::workflow_engine::engine_clock::clock_and_stored_value_limit_read;
+use perennial_core_db::db::read_ahead::AheadRead;
 
 /// The most change items of an inbox that one transaction reads, as the claim read counts
 /// them. Pure.

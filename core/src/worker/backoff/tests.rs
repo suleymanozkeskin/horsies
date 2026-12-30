@@ -10,8 +10,8 @@ use super::*;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::{install_lock_key, SchemaInstallError};
 use crate::broker::PoolProfile;
-use crate::db::LoopWork;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::LoopWork;
 use perennial_core_model::core::PostgresConfig;
 
 /// The longest a live start of these tests takes: three refused connects

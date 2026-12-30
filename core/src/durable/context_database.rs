@@ -28,14 +28,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::broker::core_rows::{checkout_batch, read_leaf_on, read_on, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{
-    BoundStatement, CorePool, IsolationLevel, ParameterType, PooledConnection, Row,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::durable::frontier::PendingStepEnd;
 use crate::durable::step_definitions::{listed_task_on, ListedTask, STEP_TASK};
 use crate::durable::{DurableBodyError, DurableTurnOutcome};
 use crate::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_db::db::{
+    BoundStatement, CorePool, IsolationLevel, ParameterType, PooledConnection, Row,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
 
 /// The database access of one durable context.
 #[derive(Clone)]
@@ -163,7 +163,7 @@ pub(super) struct LeafRead<'a> {
     pub(super) label: &'static str,
     pub(super) sql: &'a str,
     pub(super) types: &'a [ParameterType],
-    pub(super) values: &'a [&'a dyn crate::db::SizedValue],
+    pub(super) values: &'a [&'a dyn perennial_core_db::db::SizedValue],
 }
 
 impl ContextDatabase {

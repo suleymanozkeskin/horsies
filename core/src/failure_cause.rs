@@ -25,8 +25,8 @@
 
 use crate::broker::process_listener::ListenError;
 use crate::broker::BrokerError;
-use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
 use crate::history::errors::HistoryError;
+use perennial_core_db::db::failure_cause::{FailureCause, ServerErrorFacts};
 
 impl ListenError {
     /// The cause of a refused subscription on the broker's listener. A
@@ -101,7 +101,7 @@ mod tests {
 
     use super::*;
     use crate::broker::contract_breach::ContractBreach;
-    use crate::db::{
+    use perennial_core_db::db::{
         AbortedBy, CancelRequestOutcome, NotSentCause, StatementFailure, UnknownOutcomeCause,
     };
 

@@ -973,7 +973,7 @@ jobs:
         run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       # The core's tests create one database per test on the server of
-      # PERENNIAL_TEST_DATABASE_URL (core/src/db_test_support/databases.rs).
+      # PERENNIAL_TEST_DATABASE_URL (core/db/src/db_test_support/databases.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
 

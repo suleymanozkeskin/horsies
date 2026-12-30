@@ -43,11 +43,11 @@ use tokio_postgres::error::SqlState;
 
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
-use crate::db::{
+use crate::history::errors::HistoryError;
+use perennial_core_db::db::{
     ParameterType, PartitionDdlBound, PooledConnection, StatementFailure, Transaction,
     TypedStatement, WorkDeadline,
 };
-use crate::history::errors::HistoryError;
 use perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL;
 use perennial_core_model::core::length::postgres_millis_setting;
 
@@ -96,7 +96,7 @@ static RELEASE_PARTITION_DDL_SESSION_LOCK: TypedStatement = TypedStatement::new(
 
 /// Reads the answer of a try statement from its one row.
 fn answer_of_row(
-    rows: Vec<crate::db::Row>,
+    rows: Vec<perennial_core_db::db::Row>,
     statement: &TypedStatement,
 ) -> Result<DdlLockAnswer, HistoryError> {
     let row = one_row(rows, statement)?;

@@ -15,7 +15,6 @@ use super::run_table::{Does, OwnStep};
 use super::run_world::{AWAITED_SIGNAL, A_WHILE, SIGNAL_LIMIT};
 use crate::broker::core_rows::StatementLog;
 use crate::client::IdClock;
-use crate::db::CorePool;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{
     database_step_app_database, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
@@ -26,6 +25,7 @@ use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::{run_workflow_run_command, WorkflowRunCommand};
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::SignalMatchKey;
+use perennial_core_db::db::CorePool;
 
 /// The task of the queued step. Its policy retries `RETRIED_CODE`.
 pub(super) const STEP_TASK: &str = "t.a";

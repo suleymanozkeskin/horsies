@@ -1099,7 +1099,7 @@ jobs:
 
       # The core's tests create one database per test, copied from a
       # template that each test process installs, on the server of
-      # PERENNIAL_TEST_DATABASE_URL (core/src/db_test_support/databases.rs).
+      # PERENNIAL_TEST_DATABASE_URL (core/db/src/db_test_support/databases.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
 

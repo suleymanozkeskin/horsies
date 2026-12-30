@@ -627,11 +627,11 @@ unit = "count"
 kind = "RESOURCE"
 status = "open"
 question = "The most connections of one pool: 1,000 in the worker profile, 10,000 in the manifest, 262,143 (`POSTGRES_MAX_BACKENDS`, the PostgreSQL limit) in the pool. Only the last is a limit of the server. Decide the guard of each layer."
-conflict = "core/model/src/core/config/worker_profile.rs:87 is 1,000; core/model/src/manifest.rs:35 is 10,000; core/src/db/pool.rs:85 is 262,143."
+conflict = "core/model/src/core/config/worker_profile.rs:87 is 1,000; core/model/src/manifest.rs:35 is 10,000; core/db/src/db/pool.rs:85 is 262,143."
 uses = [
   { language = "core", file = "core/model/src/core/config/worker_profile.rs", name = "MAX_CHILD_POOL_CONNECTIONS", expr = "1000" },
   { language = "core", file = "core/model/src/manifest.rs", name = "MAX_POOL_CONNECTIONS", expr = "10_000" },
-  { language = "core", file = "core/src/db/pool.rs", name = "POSTGRES_MAX_BACKENDS", expr = "262_143" },
+  { language = "core", file = "core/db/src/db/pool.rs", name = "POSTGRES_MAX_BACKENDS", expr = "262_143" },
 ]
 
 [[bound]]
@@ -641,9 +641,9 @@ unit = "seconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "How long a commit with no answer waits before each look at the server that the URL of its pool leads to. It is the time that a cancelled statement has to end (the cancel request and its grace), so after a failover a place is free about as soon as when the core cancelled commits. A shorter one opens more connections while a standby is away, one for each pool and interval; a longer one keeps a client longer from the new server. No answer depends on it."
-reason_source = "core/src/db/pool/server_look.rs `LOOK_INTERVAL`; core/src/db/deadline.rs `WORST_END_AFTER_DEADLINE`"
+reason_source = "core/db/src/db/pool/server_look.rs `LOOK_INTERVAL`; core/db/src/db/deadline.rs `WORST_END_AFTER_DEADLINE`"
 uses = [
-  { language = "core", file = "core/src/db/pool/server_look.rs", name = "LOOK_INTERVAL", expr = "crate::db::deadline::WORST_END_AFTER_DEADLINE" },
+  { language = "core", file = "core/db/src/db/pool/server_look.rs", name = "LOOK_INTERVAL", expr = "crate::db::deadline::WORST_END_AFTER_DEADLINE" },
 ]
 
 [[bound]]
@@ -653,9 +653,9 @@ unit = "milliseconds"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "PostgreSQL counts `statement_timeout` in whole milliseconds and reads 0 as no limit. A commit command whose deadline has less time left than that asks for this value, so the return of its permits always has a limit."
-reason_source = "PostgreSQL documentation, Client Connection Defaults, `statement_timeout`; core/src/db/transaction.rs `SHORTEST_STATEMENT_LIMIT`"
+reason_source = "PostgreSQL documentation, Client Connection Defaults, `statement_timeout`; core/db/src/db/transaction.rs `SHORTEST_STATEMENT_LIMIT`"
 uses = [
-  { language = "core", file = "core/src/db/transaction.rs", name = "SHORTEST_STATEMENT_LIMIT", expr = "Duration::from_millis(1)" },
+  { language = "core", file = "core/db/src/db/transaction.rs", name = "SHORTEST_STATEMENT_LIMIT", expr = "Duration::from_millis(1)" },
 ]
 
 [[bound]]
@@ -666,7 +666,7 @@ kind = "RESOURCE"
 status = "open"
 question = "The most blocking threads of the async runtime in the core and in both bridges: 16 in each place. The TypeScript bridge comment says the bridge does not use the pool. Give the constraint (one connection per worker) or mark it `chosen; no constraint`."
 uses = [
-  { language = "core", file = "core/src/process_runtime.rs", name = "PRODUCER_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
+  { language = "core", file = "core/db/src/process_runtime.rs", name = "PRODUCER_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
   { language = "core", file = "clients/python/bridge/src/process_core.rs", name = "MAX_BLOCKING_THREADS", expr = "16" },
   { language = "core", file = "clients/typescript/bridge/src/process_core/runtime.rs", name = "RUNTIME_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
 ]

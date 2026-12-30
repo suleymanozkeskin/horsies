@@ -63,9 +63,9 @@ use uuid::Uuid;
 use crate::broker::terminalization::{
     EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
 };
-use crate::db::failure_cause::FailureCause;
-use crate::db::{Transience, WorkDeadline, WORST_END_AFTER_DEADLINE};
 use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
+use perennial_core_db::db::failure_cause::FailureCause;
+use perennial_core_db::db::{Transience, WorkDeadline, WORST_END_AFTER_DEADLINE};
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
 use perennial_core_model::core::config::ByteSize;

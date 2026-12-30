@@ -48,13 +48,13 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::{app_outbox_relay_pool, OpenPools, PoolSettingsError};
-use crate::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
 use crate::history::periods::uuid_utc_datetime;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::connection_fit::{
     connections_by_server, log_server_connection_fit, server_connection_fit_on,
     AppDatabaseRelayConnections, ServerAddress, ServerConnectionCount, WorkerConnectionNeed,
 };
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, AppDatabases, SeparateAppDatabase,
 };
@@ -930,7 +930,7 @@ mod tests {
                 Err(AppOutboxRelayRefused {
                     database,
                     cause: AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::Url {
-                        role: crate::db::PoolRole::AppOutboxRelay,
+                        role: perennial_core_db::db::PoolRole::AppOutboxRelay,
                         ..
                     }),
                 }) if database.as_str() == "orders"

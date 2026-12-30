@@ -17,10 +17,10 @@ use crate::broker::outbox::{
     AppOutbox, CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, OutboxError,
     TaskRerunCommandPayload,
 };
-use crate::db::{Transaction, WorkDeadline};
 use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch};
 use crate::history::rerun::caller::OwnTransaction;
 use crate::history::rerun::CallerCommit;
+use perennial_core_db::db::{Transaction, WorkDeadline};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 /// The outbox error of a failed call: a refusal of the call as it is, a

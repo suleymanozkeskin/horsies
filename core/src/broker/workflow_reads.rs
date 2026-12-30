@@ -33,12 +33,6 @@ use crate::broker::range_absence::{
     absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
 };
 use crate::broker::schedules::ScheduleFiredBy;
-use crate::db::retention_class_cache::RetentionClassMeta;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
-    TypedStatement, WorkDeadline,
-};
 use crate::feed::event::DeclaredErrorCode;
 use crate::history::identity::keys::workflow_key_digest;
 use crate::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
@@ -65,6 +59,12 @@ use crate::workflow_engine::signals::{
     end_request_dedup_digest, workflow_run_leaves_in, WorkflowRunLeaves,
 };
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
+    TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage,
     LimitPlace, PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
@@ -2896,7 +2896,7 @@ struct LeafQuery<'a> {
     label: &'static str,
     sql: &'a str,
     types: &'a [ParameterType],
-    values: &'a [&'a dyn crate::db::SizedValue],
+    values: &'a [&'a dyn perennial_core_db::db::SizedValue],
 }
 
 /// The rows of a run in one class: [`query_leaf_probe`] with the run and the class
@@ -4703,7 +4703,7 @@ mod tests {
 
     struct ReadsFixture {
         db: TestDatabase,
-        pool: Arc<crate::db::CorePool>,
+        pool: Arc<perennial_core_db::db::CorePool>,
         period_class_id: i16,
         forever_class_id: i16,
     }

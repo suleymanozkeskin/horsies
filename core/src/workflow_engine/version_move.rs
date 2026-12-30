@@ -41,8 +41,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::lifecycle::{
     insert_command_event_in, insert_command_row_in, insert_inbox_follow_up_in, CommandAnswer,
@@ -53,6 +51,8 @@ use crate::workflow_engine::quarantine::{DetailText, QuarantineDetail};
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, reroute_waiting_entry_in_tx, RunWake, TargetRunFacts,
 };
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::WorkflowEventKind;
 
 static READ_TARGET_VERSION: TypedStatement = TypedStatement::new(
@@ -554,7 +554,7 @@ fn swap_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
+        BrokerError::from(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement: "version_move_swap_pending_version",
             column: name,
             cause,

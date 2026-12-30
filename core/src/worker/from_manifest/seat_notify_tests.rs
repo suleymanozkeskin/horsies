@@ -368,7 +368,7 @@ async fn a_retry_that_the_end_write_committed_is_not_claimed_while_the_worker_ke
 /// on its `ISOLATED` route with seat end 16.
 async fn leave_a_run_lost_in_a_reused_child(
     database: &TestDatabase,
-) -> (crate::db::CorePool, uuid::Uuid) {
+) -> (perennial_core_db::db::CorePool, uuid::Uuid) {
     let first_pids = TestDir::new();
     let first_command = core_test_child_command(first_pids.path());
     let shared_only = Children {

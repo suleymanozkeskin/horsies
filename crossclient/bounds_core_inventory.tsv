@@ -105,6 +105,85 @@ clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	Non
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
+core/db/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
+core/db/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOST_SQLSTATE	&str	"22H03"	no
+core/db/src/db/connect.rs	CONNECTIONS_OPENED	std::sync::atomic::AtomicU64	std::sync::atomic::AtomicU64::new(0)	no
+core/db/src/db/ddl.rs	MAX_IDENTIFIER_BYTES	usize	63	no
+core/db/src/db/deadline.rs	CHILD_STATEMENT_BOUND	Duration	Duration::from_secs(10)	no
+core/db/src/db/deadline.rs	CHILD_WRITE_CHECKOUT_WAIT	Duration	Duration::from_secs(30)	no
+core/db/src/db/deadline.rs	FINALIZING_MARKER_BOUND	Duration	Duration::from_secs(10)	no
+core/db/src/db/environment.rs	FIELD_COUNT	usize	5	no
+core/db/src/db/environment.rs	MAX_PASSWORD_FILE_BYTES	u64	1024 * 1024	no
+core/db/src/db/environment.rs	MAX_PASSWORD_FILE_LINES	usize	10_000	no
+core/db/src/db/failure.rs	INTERNAL_ERROR_SQLSTATE	&str	"XX000"	no
+core/db/src/db/failure.rs	IN_FAILED_SQL_TRANSACTION	&str	"25P02"	no
+core/db/src/db/failure.rs	MAX_ERROR_CHAIN_DEPTH	usize	8	no
+core/db/src/db/failure.rs	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
+core/db/src/db/failure.rs	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
+core/db/src/db/failure.rs	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53", "55", "57"]	no
+core/db/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
+core/db/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
+core/db/src/db/leaf_statements.rs	CLASSES_HELD	usize	2	no
+core/db/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
+core/db/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
+core/db/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
+core/db/src/db/listener.rs	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no
+core/db/src/db/listener.rs	MAX_CHANNEL_NAME_BYTES	usize	63	no
+core/db/src/db/listener.rs	MAX_PAYLOAD_QUEUE_CAPACITY	usize	65_536	no
+core/db/src/db/listener.rs	MAX_SUBSCRIPTIONS	usize	4096	no
+core/db/src/db/listener.rs	PROBE_AFTER_ACTIVITY	Duration	Duration::from_secs(1)	no
+core/db/src/db/listener.rs	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	no
+core/db/src/db/listener.rs	RECONNECT_BACKOFF_FIRST	Duration	Duration::from_millis(200)	no
+core/db/src/db/listener.rs	RECONNECT_BACKOFF_LIMIT	Duration	Duration::from_secs(5)	no
+core/db/src/db/payload.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
+core/db/src/db/pool.rs	DEFAULT_IDLE_PING_AFTER	Duration	Duration::from_secs(1)	no
+core/db/src/db/pool.rs	IDLE_PING_BOUND	Duration	Duration::from_secs(5)	no
+core/db/src/db/pool.rs	KEPT_OPEN_CHECK_INTERVAL	Duration	Duration::from_secs(1)	no
+core/db/src/db/pool.rs	PING_SQL	&str	"SELECT 1"	no
+core/db/src/db/pool.rs	POSTGRES_MAX_BACKENDS	u32	262_143	yes
+core/db/src/db/pool.rs	SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL	&str	"SET LOCAL statement_timeout = 0;"	no
+core/db/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
+core/db/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
+core/db/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
+core/db/src/db/pooling_check.rs	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no
+core/db/src/db/read_ahead.rs	NULL_LENGTH	i32	-1	no
+core/db/src/db/session_lock.rs	PROBE_SQL	&str	"SELECT 1"	no
+core/db/src/db/sized_value.rs	ARRAY_HEADER_BYTES	usize	20	no
+core/db/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
+core/db/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
+core/db/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
+core/db/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
+core/db/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	5	no
+core/db/src/db/statement.rs	UNUSED_PARAM	i32	0	no
+core/db/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
+core/db/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
+core/db/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no
+core/db/src/db/transaction.rs	SHORTEST_STATEMENT_LIMIT	Duration	Duration::from_millis(1)	yes
+core/db/src/db/url.rs	DEFAULT_CONNECT_TIMEOUT	Duration	Duration::from_secs(10)	no
+core/db/src/db/url.rs	DEFAULT_PORT	u16	5432	no
+core/db/src/db/url.rs	MAX_CONNECT_TIMEOUT_SECONDS	u64	3600	no
+core/db/src/db/url.rs	MAX_HOSTS	usize	16	no
+core/db/src/db/url.rs	MAX_QUERY_PARAMETERS	usize	32	no
+core/db/src/db/url.rs	MAX_URL_BYTES	usize	8192	no
+core/db/src/db_test_support/databases.rs	DROP_AT_SHUTDOWN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
+core/db/src/db_test_support/databases.rs	MAX_PREFIX_BYTES	usize	24	no
+core/db/src/db_test_support/databases.rs	TERMINATE_WAIT_MS	i64	10_000	no
+core/db/src/db_test_support/errors.rs	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
+core/db/src/db_test_support/large_rows.rs	COLUMN_LENGTH_BYTES	u64	4	no
+core/db/src/db_test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
+core/db/src/db_test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
+core/db/src/db_test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
+core/db/src/db_test_support/lock_waits.rs	SEEN_WITHIN	Duration	Duration::from_secs(10)	no
+core/db/src/db_test_support/overtaken.rs	READER	SessionIndex	SessionIndex(0)	no
+core/db/src/db_test_support/own_process.rs	OWN_PROCESS_TEST_THREADS	&str	"--test-threads=4"	no
+core/db/src/db_test_support/reply_relay.rs	FRAME_HEAD	usize	5	no
+core/db/src/db_test_support/reply_relay.rs	READ_BYTES	usize	8 * 1024	no
+core/db/src/db_test_support/silent_server.rs	DROPPED_AFTER	Duration	Duration::from_millis(500)	no
+core/db/src/db_test_support/silent_server.rs	WAITING_CONNECTIONS	u32	1	no
+core/db/src/db_test_support/stack.rs	HALF_RUNTIME_STACK_BYTES	usize	crate::process_runtime::RUNTIME_THREAD_STACK_BYTES / 2	no
+core/db/src/process_runtime.rs	PRODUCER_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
+core/db/src/process_runtime.rs	PRODUCER_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
+core/db/src/process_runtime.rs	RUNTIME_THREAD_STACK_BYTES	usize	8 * 1024 * 1024	no
 core/model/src/check_words/declared.rs	WIDENED_TIMEOUT_MICROS	i64	30_000_000	no
 core/model/src/check_words/generated_defaults.rs	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	yes
 core/model/src/check_words/inputs.rs	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
@@ -648,81 +727,6 @@ core/src/client_calls/give_up.rs	RETRY_PAUSE_INITIAL	Duration	Duration::from_mil
 core/src/client_calls/refusal_of/database.rs	STATEMENT_COMPLETION_UNKNOWN	&str	"40003"	no
 core/src/client_calls/refusal_of/database.rs	TRANSACTION_RESOLUTION_UNKNOWN	&str	"08007"	no
 core/src/cluster_gauges/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
-core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
-core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOST_SQLSTATE	&str	"22H03"	no
-core/src/db/connect.rs	CONNECTIONS_OPENED	std::sync::atomic::AtomicU64	std::sync::atomic::AtomicU64::new(0)	no
-core/src/db/ddl.rs	MAX_IDENTIFIER_BYTES	usize	63	no
-core/src/db/deadline.rs	CHILD_STATEMENT_BOUND	Duration	Duration::from_secs(10)	no
-core/src/db/deadline.rs	CHILD_WRITE_CHECKOUT_WAIT	Duration	Duration::from_secs(30)	no
-core/src/db/deadline.rs	FINALIZING_MARKER_BOUND	Duration	Duration::from_secs(10)	no
-core/src/db/environment.rs	FIELD_COUNT	usize	5	no
-core/src/db/environment.rs	MAX_PASSWORD_FILE_BYTES	u64	1024 * 1024	no
-core/src/db/environment.rs	MAX_PASSWORD_FILE_LINES	usize	10_000	no
-core/src/db/failure.rs	INTERNAL_ERROR_SQLSTATE	&str	"XX000"	no
-core/src/db/failure.rs	IN_FAILED_SQL_TRANSACTION	&str	"25P02"	no
-core/src/db/failure.rs	MAX_ERROR_CHAIN_DEPTH	usize	8	no
-core/src/db/failure.rs	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
-core/src/db/failure.rs	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
-core/src/db/failure.rs	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53", "55", "57"]	no
-core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
-core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
-core/src/db/leaf_statements.rs	CLASSES_HELD	usize	2	no
-core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
-core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
-core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
-core/src/db/listener.rs	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no
-core/src/db/listener.rs	MAX_CHANNEL_NAME_BYTES	usize	63	no
-core/src/db/listener.rs	MAX_PAYLOAD_QUEUE_CAPACITY	usize	65_536	no
-core/src/db/listener.rs	MAX_SUBSCRIPTIONS	usize	4096	no
-core/src/db/listener.rs	PROBE_AFTER_ACTIVITY	Duration	Duration::from_secs(1)	no
-core/src/db/listener.rs	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	no
-core/src/db/listener.rs	RECONNECT_BACKOFF_FIRST	Duration	Duration::from_millis(200)	no
-core/src/db/listener.rs	RECONNECT_BACKOFF_LIMIT	Duration	Duration::from_secs(5)	no
-core/src/db/payload.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
-core/src/db/pool.rs	DEFAULT_IDLE_PING_AFTER	Duration	Duration::from_secs(1)	no
-core/src/db/pool.rs	IDLE_PING_BOUND	Duration	Duration::from_secs(5)	no
-core/src/db/pool.rs	KEPT_OPEN_CHECK_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/db/pool.rs	PING_SQL	&str	"SELECT 1"	no
-core/src/db/pool.rs	POSTGRES_MAX_BACKENDS	u32	262_143	yes
-core/src/db/pool.rs	SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL	&str	"SET LOCAL statement_timeout = 0;"	no
-core/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
-core/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
-core/src/db/pooling_check.rs	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no
-core/src/db/read_ahead.rs	NULL_LENGTH	i32	-1	no
-core/src/db/session_lock.rs	PROBE_SQL	&str	"SELECT 1"	no
-core/src/db/sized_value.rs	ARRAY_HEADER_BYTES	usize	20	no
-core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
-core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
-core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
-core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
-core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	5	no
-core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
-core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
-core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
-core/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no
-core/src/db/transaction.rs	SHORTEST_STATEMENT_LIMIT	Duration	Duration::from_millis(1)	yes
-core/src/db/url.rs	DEFAULT_CONNECT_TIMEOUT	Duration	Duration::from_secs(10)	no
-core/src/db/url.rs	DEFAULT_PORT	u16	5432	no
-core/src/db/url.rs	MAX_CONNECT_TIMEOUT_SECONDS	u64	3600	no
-core/src/db/url.rs	MAX_HOSTS	usize	16	no
-core/src/db/url.rs	MAX_QUERY_PARAMETERS	usize	32	no
-core/src/db/url.rs	MAX_URL_BYTES	usize	8192	no
-core/src/db_test_support/databases.rs	DROP_AT_SHUTDOWN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
-core/src/db_test_support/databases.rs	MAX_PREFIX_BYTES	usize	24	no
-core/src/db_test_support/databases.rs	TERMINATE_WAIT_MS	i64	10_000	no
-core/src/db_test_support/errors.rs	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
-core/src/db_test_support/large_rows.rs	COLUMN_LENGTH_BYTES	u64	4	no
-core/src/db_test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
-core/src/db_test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
-core/src/db_test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
-core/src/db_test_support/lock_waits.rs	SEEN_WITHIN	Duration	Duration::from_secs(10)	no
-core/src/db_test_support/overtaken.rs	READER	SessionIndex	SessionIndex(0)	no
-core/src/db_test_support/own_process.rs	OWN_PROCESS_TEST_THREADS	&str	"--test-threads=4"	no
-core/src/db_test_support/reply_relay.rs	FRAME_HEAD	usize	5	no
-core/src/db_test_support/reply_relay.rs	READ_BYTES	usize	8 * 1024	no
-core/src/db_test_support/silent_server.rs	DROPPED_AFTER	Duration	Duration::from_millis(500)	no
-core/src/db_test_support/silent_server.rs	WAITING_CONNECTIONS	u32	1	no
 core/src/durable/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
 core/src/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/durable/graph_steps.rs	DEFAULT_WAKE_UP_STARTS	usize	64	no
@@ -866,9 +870,6 @@ core/src/operations/wire/families/reads/arguments.rs	FIRST_STEP_NUMBER	i32	1	no
 core/src/operations/wire/families/sends/requests.rs	TASK_PRIORITY_HIGHEST	i64	1	no
 core/src/operations/wire/families/sends/requests.rs	TASK_PRIORITY_LOWEST	i64	100	no
 core/src/operations/wire/schema.rs	FRAME_BYTES	usize	17	no
-core/src/process_runtime.rs	PRODUCER_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
-core/src/process_runtime.rs	PRODUCER_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
-core/src/process_runtime.rs	RUNTIME_THREAD_STACK_BYTES	usize	8 * 1024 * 1024	no
 core/src/test_runtime/attempts.rs	ENDING_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
 core/src/test_runtime/clock.rs	ADVANCE_MAXIMUM_MICROS	u128	i64::MAX as u128	no
 core/src/test_runtime/day_ranges.rs	PLANNED_AT_ONCE	usize	10_000	no

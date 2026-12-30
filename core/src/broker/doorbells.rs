@@ -55,7 +55,7 @@ use std::task::Poll;
 
 use crate::broker::process_listener::{fixed_channel, ChannelSubscriptionRefused, ProcessListener};
 use crate::broker::queue_pauses::QUEUE_PAUSE_NOTICE_CHANNEL;
-use crate::db::{ChannelName, PayloadFilter, PendingWake, WakeEvent, WakeSubscription};
+use perennial_core_db::db::{ChannelName, PayloadFilter, PendingWake, WakeEvent, WakeSubscription};
 use perennial_core_model::core::task::execution::ExecutionMode;
 
 #[cfg(test)]

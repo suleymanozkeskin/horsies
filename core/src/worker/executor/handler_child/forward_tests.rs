@@ -100,7 +100,7 @@ async fn until_stats(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_committed_group_becomes_one_feed_notice_with_the_names_of_its_registries() {
     let fx = feed_fixture().await;
-    let tap = Arc::new(crate::db::FeedTap::new());
+    let tap = Arc::new(perennial_core_db::db::FeedTap::new());
     let _tapped = fx.core.tap_feed(Arc::clone(&tap));
     let run = send_plain(&fx, "one").await;
     let group = tap.take().remove(0);
@@ -163,7 +163,7 @@ async fn a_batch_that_does_not_decode_forwards_nothing_and_is_counted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_with_no_event_queue_builds_no_event() {
     let fx = feed_fixture().await;
-    let tap = Arc::new(crate::db::FeedTap::new());
+    let tap = Arc::new(perennial_core_db::db::FeedTap::new());
     let _tapped = fx.core.tap_feed(Arc::clone(&tap));
     let _run = send_plain(&fx, "one").await;
     let group = tap.take().remove(0);
@@ -234,7 +234,7 @@ async fn a_group_that_does_not_decode_counts_its_events_as_undecodable_group() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_group_whose_names_are_not_read_counts_its_events_as_name_read_failed() {
     let fx = feed_fixture().await;
-    let tap = Arc::new(crate::db::FeedTap::new());
+    let tap = Arc::new(perennial_core_db::db::FeedTap::new());
     let _tapped = fx.core.tap_feed(Arc::clone(&tap));
     let _run = send_plain(&fx, "one").await;
     let group = tap.take().remove(0);

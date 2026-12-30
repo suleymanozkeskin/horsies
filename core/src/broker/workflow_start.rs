@@ -80,7 +80,7 @@ mod tests {
 
     struct WorkflowFixture {
         db: TestDatabase,
-        pool: Arc<crate::db::CorePool>,
+        pool: Arc<perennial_core_db::db::CorePool>,
         period_class_id: i16,
         forever_class_id: i16,
         wait_limit_id: i32,

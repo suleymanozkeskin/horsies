@@ -24,7 +24,6 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_unnamed_in, StatementLog};
-use crate::db::{CorePool, IsolationLevel, ParameterType};
 use crate::history::errors::HistoryError;
 use crate::history::names::WORKFLOW_RUNS_TABLE;
 use crate::history::outcomes::RangeState;
@@ -33,6 +32,7 @@ use crate::history::partitions::retirement::try_id_range_lock_in;
 use crate::history::periods::sql_days;
 use crate::history::purge::range::{PurgeRange, RangeLeaves};
 use crate::history::purge::report::SealOutcome;
+use perennial_core_db::db::{CorePool, IsolationLevel, ParameterType};
 use perennial_core_model::core::declarations::RetentionFamily;
 
 const SEAL_STATEMENT_NAME: &str = "purge_seal_range";

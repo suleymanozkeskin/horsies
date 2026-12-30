@@ -1544,8 +1544,8 @@ async fn a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stac
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let run = start_flow(&runtime, NESTED_GRAPH_FLOW).await;
-    let steps = crate::db_test_support::stack::block_on_with_stack(
-        crate::db_test_support::stack::HALF_RUNTIME_STACK_BYTES,
+    let steps = perennial_core_db::db_test_support::stack::block_on_with_stack(
+        perennial_core_db::db_test_support::stack::HALF_RUNTIME_STACK_BYTES,
         idle(&runtime),
     );
     assert!(steps > 0, "the graph took steps");

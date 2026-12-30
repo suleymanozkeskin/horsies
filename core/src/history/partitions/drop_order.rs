@@ -19,14 +19,14 @@
 //! `core/tests/leaf_lock_order.rs` reads every statement text for the order, and accepts a
 //! statement that starts with this part.
 
-use crate::db::LEAVES_IN_DROP_ORDER;
 use crate::history::names::ALL_FACT_TABLES;
+use perennial_core_db::db::LEAVES_IN_DROP_ORDER;
 
 /// The `WITH` part that names `leaves`, each with its fact table, in the order of the drop.
 /// It stands at the start of a statement that has no `WITH` part of its own, and that runs
-/// unnamed ([`crate::db::PooledConnection::query_unnamed`]): PostgreSQL reads the text of a
+/// unnamed ([`perennial_core_db::db::PooledConnection::query_unnamed`]): PostgreSQL reads the text of a
 /// prepared statement once, and each later run takes the locks of the main part first.
-/// [`crate::db::PooledConnection::query_leaf`] refuses such a text. Pure.
+/// [`perennial_core_db::db::PooledConnection::query_leaf`] refuses such a text. Pure.
 ///
 /// Panics (a defect of the caller): a table that is no fact table.
 pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
@@ -55,8 +55,8 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::db_test_support::lock_waits::wait_for_a_lock_wait_on;
     use crate::test_support::TestDatabase;
+    use perennial_core_db::db_test_support::lock_waits::wait_for_a_lock_wait_on;
 
     #[test]
     fn the_leaves_stand_in_the_order_of_the_drop_whatever_the_order_of_the_call() {

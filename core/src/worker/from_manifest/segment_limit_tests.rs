@@ -24,12 +24,12 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
-use crate::db::CorePool;
 use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::declarations::{
     SegmentStepLimit, WorkflowForm, WorkflowVersionBody,

@@ -15,16 +15,16 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::terminalization::{EndTaskRunBatchOutcome, EndTaskRunKind};
-use crate::db::failure_cause::FailureCause;
-use crate::db::{
-    CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
-    WorkDeadline,
-};
-use crate::db_test_support::errors::raised_server_error;
 use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
+use perennial_core_db::db::failure_cause::FailureCause;
+use perennial_core_db::db::{
+    CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
+    WorkDeadline,
+};
+use perennial_core_db::db_test_support::errors::raised_server_error;
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::lifecycle::AttemptFence;

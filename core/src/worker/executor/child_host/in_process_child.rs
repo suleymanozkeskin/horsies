@@ -51,12 +51,12 @@ use super::seats::{
 use super::wake_up_seat::WakeUpDatabase;
 use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 use crate::host::AppCode;
-use crate::process_runtime::{build_runtime, ProcessRuntimeRefusal};
 use crate::worker::executor::protocol::{AttemptReplyFrame, ChildFrame, ParentFrame};
 use crate::worker::executor::supervisor::relay::{Accepted, ChannelRelay, ReplyLine, ReplyNotSent};
 use crate::worker::executor::supervisor::{
     Admissions, AttemptRoute, MailboxBound, CHILD_STOP_TIMEOUT,
 };
+use perennial_core_db::process_runtime::{build_runtime, ProcessRuntimeRefusal};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::process_exit::ProcessExit;
 

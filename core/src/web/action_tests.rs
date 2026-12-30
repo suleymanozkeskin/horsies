@@ -14,13 +14,13 @@ use super::handler::GrantedAccess;
 use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
 use crate::client::Connected;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::WhyUnknown;
@@ -590,8 +590,8 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
         return;
     }
     use crate::client_calls::refusal_of::database::database_failure;
-    use crate::db::{RefusalCause, StatementFailure};
     use crate::operations::{CallSite, StatementAccess};
+    use perennial_core_db::db::{RefusalCause, StatementFailure};
 
     let database = crate::test_support::installed_database().await;
     let state = state_with_one_try(database.url());
@@ -657,8 +657,11 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
                 ApiCode::ReadFailed,
             ),
         ] {
-            let server =
-                crate::db_test_support::errors::raised_server_error(sqlstate, "test refusal").await;
+            let server = perennial_core_db::db_test_support::errors::raised_server_error(
+                sqlstate,
+                "test refusal",
+            )
+            .await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {
                     statement: "web_command",
@@ -677,8 +680,11 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
             assert_eq!(error.code(), expected_code, "{call:?} {sqlstate}");
         }
         for sqlstate in ["23514", "22023"] {
-            let server =
-                crate::db_test_support::errors::raised_server_error(sqlstate, "test defect").await;
+            let server = perennial_core_db::db_test_support::errors::raised_server_error(
+                sqlstate,
+                "test defect",
+            )
+            .await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {
                     statement: "web_command",

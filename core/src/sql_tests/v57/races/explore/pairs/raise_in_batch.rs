@@ -34,11 +34,11 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::run_limits::{
     set_max_open, RunLimitError, SetMaxOpenOutcome, SetMaxOpenRequest,
 };
-use crate::db::step_gate::SessionIndex;
 use crate::history::enqueue::{prepare_task_send_batch, PrepareSendConfig, TaskSendBatch};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::step_gate::SessionIndex;
 
 const SESSIONS: &[&str] = &["send batch", "raise"];
 const BATCH_SESSION: SessionIndex = SessionIndex(0);

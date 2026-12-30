@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::pools::PoolSettingsError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{StatementFailure, Transience};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{StatementFailure, Transience};
 use perennial_core_model::core::value_codec::ValueCodecError;
 
 #[derive(Debug, thiserror::Error)]
@@ -133,7 +133,7 @@ pub enum BrokerError {
     /// process that started the runtime is not. A client's blocking form
     /// produces it before it calls the core.
     #[error("{0}")]
-    ProcessRuntime(crate::process_runtime::ProcessRuntimeRefusal),
+    ProcessRuntime(perennial_core_db::process_runtime::ProcessRuntimeRefusal),
 }
 
 impl BrokerError {
@@ -191,8 +191,12 @@ impl BrokerError {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
             Self::ConnectionFailed(_) | Self::ListenerClosed | Self::EndNotEncoded(_) => true,
             Self::ProcessRuntime(refusal) => match refusal {
-                crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
-                crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,
+                perennial_core_db::process_runtime::ProcessRuntimeRefusal::StartFailed {
+                    ..
+                } => true,
+                perennial_core_db::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart {
+                    ..
+                } => false,
             },
             Self::InstallLock(failure) => failure.is_retryable(),
             Self::SchemaRefused(_)
@@ -215,9 +219,9 @@ impl BrokerError {
 /// Whether a failed core statement can be retried: its cause may clear.
 ///
 /// The rule is the statement layer's [`Transience`]: SQLSTATE classes 08,
-/// 40, 53, 55 and 57 ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]), the
+/// 40, 53, 55 and 57 ([`perennial_core_db::db::TRANSIENT_SQLSTATE_CLASSES`]), the
 /// answers of a server for its own state (25006, 25P03, 58030;
-/// [`crate::db::sqlstate_code_transience`]) and lost connections are
+/// [`perennial_core_db::db::sqlstate_code_transience`]) and lost connections are
 /// transient; a closed pool and a statement-pooled URL are not. For
 /// `OutcomeUnknown` the flag says nothing about whether a replay is safe.
 pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {
@@ -259,8 +263,11 @@ impl InstallLockFailure {
 
 impl BrokerError {
     /// Classify this broker error's underlying PostgreSQL SQLSTATE (or
-    /// transport failure) into [`crate::db::SqlStateClassification`].
-    pub fn classify_sqlstate(&self, is_read_only: bool) -> crate::db::SqlStateClassification {
+    /// transport failure) into [`perennial_core_db::db::SqlStateClassification`].
+    pub fn classify_sqlstate(
+        &self,
+        is_read_only: bool,
+    ) -> perennial_core_db::db::SqlStateClassification {
         self.failure_cause().classify_sqlstate(is_read_only)
     }
 }
@@ -270,11 +277,11 @@ mod tests {
     use tokio_postgres::error::DbError;
 
     use super::*;
-    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+    use perennial_core_db::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
 
     /// The server error of a statement that raises SQLSTATE `code`.
     async fn server_error(code: &str) -> DbError {
-        crate::db_test_support::errors::raised_server_error(code, "test refusal").await
+        perennial_core_db::db_test_support::errors::raised_server_error(code, "test refusal").await
     }
 
     fn refused(error: DbError) -> BrokerError {
@@ -378,7 +385,7 @@ mod tests {
     /// A closed pool and a statement-pooled URL meet the same refusal again.
     #[test]
     fn a_closed_core_pool_and_a_statement_pooled_url_are_not_retryable() {
-        use crate::db::MaskedUrl;
+        use perennial_core_db::db::MaskedUrl;
         assert!(
             !not_sent(NotSentCause::Checkout(CheckoutFailure::PoolClosed {
                 role: PoolRole::Main,

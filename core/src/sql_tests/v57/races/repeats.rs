@@ -31,7 +31,6 @@ use crate::broker::repeat::{
     RepeatStartError, RepeatWrite,
 };
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::db::IsolationLevel;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::enqueue::{
@@ -54,6 +53,7 @@ use crate::workflow_engine::start_statement::{
     apply_start_items_on_tx, start_workflow_batch, StartMode, StartWorkflowBatchAnswer,
     StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,

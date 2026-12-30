@@ -65,7 +65,7 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ListenProbeFailure, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
-use crate::db::{
+use perennial_core_db::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
     TypedStatement, UrlError,
 };

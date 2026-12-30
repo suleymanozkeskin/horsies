@@ -24,9 +24,9 @@ use super::tests::plain_rows_of;
 use super::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces, RangePurgeOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::history::errors::HistoryError;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::CorePool;
 
 /// The longest time that a test waits for a state of the server.
 const STATE_WAIT_LIMIT: Duration = Duration::from_secs(30);

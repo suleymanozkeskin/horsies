@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowRunState};
 use perennial_core_model::core::task::error::ErrorCodeText;
 
@@ -167,7 +167,7 @@ pub(crate) async fn insert_durable_workflow_event_in(
         .into());
     };
     row.try_get("seq").map_err(|cause| {
-        BrokerError::RowDecode(crate::db::row_decode::RowDecodeError::Column {
+        BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement: "durable_insert_workflow_event_with_feed",
             column: "seq",
             cause,

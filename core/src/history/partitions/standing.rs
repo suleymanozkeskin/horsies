@@ -11,7 +11,6 @@ use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, read_on, StatementLog};
-use crate::db::{CorePool, ParameterType, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA};
 use crate::history::ddl::classes::{class_partition_name, ClassPartitionPlan};
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::errors::HistoryError;
@@ -21,6 +20,9 @@ use crate::history::partitions::catalog::{
     checkout_maintenance, decode_partition_range_row, RetentionClassRow,
 };
 use crate::history::periods::boundary_uuid;
+use perennial_core_db::db::{
+    CorePool, ParameterType, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
+};
 
 static READ_ATTACHED_PARTITIONS: TypedStatement = TypedStatement::new(
     "partition_read_attached_partitions",

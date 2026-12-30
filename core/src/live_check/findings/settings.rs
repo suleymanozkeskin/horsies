@@ -18,7 +18,7 @@ use crate::broker::ops::server_settings::{read_server_settings, ServerSettings};
 use crate::broker::ops::server_settings::{DefaultIsolation, SynchronousCommit};
 use crate::broker::ops::server_settings::{IdleTimeoutFinding, StatementLimit};
 use crate::broker::ops::value_compression::{read_value_compression, ValueCompression};
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 
 /// Why a commit does not wait for a synchronous standby, or none when it

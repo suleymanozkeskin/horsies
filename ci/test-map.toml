@@ -339,13 +339,13 @@ paths = ["core/model/src/events/**"]
 groups = ["core-events", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 [[rules]]
-paths = ["core/src/db/commit_spans.rs"]
+paths = ["core/db/src/db/commit_spans.rs"]
 groups = ["core-contracts", "core-db", "core-telemetry"]
 
 # The contract tests read the list of the permit-returning functions and the settings of
 # the owed returns in the source of the transaction, and test the statement layer.
 [[rules]]
-paths = ["core/src/db/**"]
+paths = ["core/db/src/db/**"]
 groups = ["core-db", "core-contracts"]
 
 # The scope of a running body and the start hooks of a child: the tests of the child host run this code.
@@ -1007,7 +1007,7 @@ lane = "live"
 targets = ["events::"]
 
 [groups.core-db]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib db:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-db --lib db:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"

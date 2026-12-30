@@ -22,13 +22,13 @@ use uuid::Uuid;
 
 use crate::broker::enqueue_task::{SendMode, SendTaskError, ADMIT_ID_RANGES};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
 use crate::history::enqueue::{
     PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
 use crate::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
+use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::core::width::item_index_i32;
 use perennial_core_model::wire::scalars::{every_client_reads, latest_readable_time};

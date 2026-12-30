@@ -16,11 +16,11 @@
 )]
 
 use crate::broker::core_rows::{execute_in, StatementLog};
-use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::history::commands::CloseOptions;
 use crate::history::errors::HistoryError;
 use crate::history::partitions::catalog::checkout_maintenance;
 use crate::history::partitions::retirement::try_id_range_lock_in;
+use perennial_core_db::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 
 /// The condition on the end is the opposite of the condition of the close pass,
 /// so this statement never opens a range that closed after its end. The relay

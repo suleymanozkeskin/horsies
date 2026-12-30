@@ -43,12 +43,6 @@ use crate::broker::round_trip_ceilings::{RING_DOORBELL_STATEMENT, SEND_ONE_ITEM_
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
-use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, LoopWork, ParameterType, PoolPlan,
-    PoolRole, PoolSizing, PooledConnection, Reserve, StatementProtocol, TypedStatement,
-    WorkDeadline,
-};
 use crate::history::commands::CoverageOptions;
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
@@ -58,6 +52,12 @@ use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{proxied_url, server_address, TestDatabase};
+use perennial_core_db::db::{
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, LoopWork, ParameterType, PoolPlan,
+    PoolRole, PoolSizing, PooledConnection, Reserve, StatementProtocol, TypedStatement,
+    WorkDeadline,
+};
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::config::PostgresConfig;
@@ -108,7 +108,7 @@ async fn backend_pid(session: &mut PooledConnection) -> i32 {
     let rows = session
         .query(
             &BACKEND_PID.bind().finish(),
-            crate::db_test_support::errors::test_deadline(),
+            perennial_core_db::db_test_support::errors::test_deadline(),
         )
         .await
         .expect("read the backend");
@@ -374,7 +374,7 @@ async fn session_lock_holds_one_backend(connection: &ProcessConnection) {
     let _locked = session
         .query(
             &SESSION_LOCK.bind().value(&SESSION_LOCK_KEY).finish(),
-            crate::db_test_support::errors::test_deadline(),
+            perennial_core_db::db_test_support::errors::test_deadline(),
         )
         .await
         .expect("take the session lock");
@@ -385,7 +385,7 @@ async fn session_lock_holds_one_backend(connection: &ProcessConnection) {
     let unlocked = session
         .query(
             &SESSION_UNLOCK.bind().value(&SESSION_LOCK_KEY).finish(),
-            crate::db_test_support::errors::test_deadline(),
+            perennial_core_db::db_test_support::errors::test_deadline(),
         )
         .await
         .expect("release the session lock");

@@ -19,7 +19,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{ParameterType, TypedStatement};
 use crate::durable::recorded_calls::{
     RecordedReadTargetRequest, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedStart, TaskRunOfRef,
@@ -57,6 +56,7 @@ use crate::operations::wire::run::encode_answer;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
 use crate::workflow_engine::signals::SentSignalRef;
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;

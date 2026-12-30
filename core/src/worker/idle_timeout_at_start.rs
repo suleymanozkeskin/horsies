@@ -16,7 +16,7 @@
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::server_settings::{read_server_settings, IdleTimeoutFinding};
 use crate::client_calls::idle_timeout::idle_timeout_problem;
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::check_words::report::format_warning_line;
 

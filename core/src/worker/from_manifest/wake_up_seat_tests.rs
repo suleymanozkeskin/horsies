@@ -269,7 +269,7 @@ pub(super) struct TestWorker {
     pub(super) pid_directory: TestDir,
     pub(super) worker: RunningWorker,
     pub(super) class: i16,
-    pub(super) pool: crate::db::CorePool,
+    pub(super) pool: perennial_core_db::db::CorePool,
 }
 
 impl TestWorker {

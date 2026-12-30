@@ -19,7 +19,7 @@
 use std::time::Duration;
 
 use crate::broker::core_rows::{read_on, StatementLog};
-use crate::db::{
+use perennial_core_db::db::{
     ParameterType, PartitionDdlBound, PooledConnection, SessionSetup, SqlScript, StatementFailure,
     TypedStatement, WorkDeadline,
 };

@@ -35,7 +35,6 @@ use crate::broker::partition_maintenance::{
     close_eligible_ranges, ensure_partition_coverage, lookup_range_for_id,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend, TaskSendBatch,
@@ -52,6 +51,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
     WorkflowStartBatch, WorkflowStartItem,
 };
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::core::config::app_databases::OutboxSchema;
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::task::send_types::SendOnce;

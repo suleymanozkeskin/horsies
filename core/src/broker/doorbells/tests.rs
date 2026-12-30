@@ -19,8 +19,8 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::*;
-use crate::db::{ConnectPurpose, MAX_CHANNEL_NAME_BYTES};
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{ConnectPurpose, MAX_CHANNEL_NAME_BYTES};
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The longest wait for a notice.

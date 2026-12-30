@@ -11,8 +11,8 @@ use crate::broker::migrations::{
     BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
-use crate::db::{PayloadFilter, PoolSizingError};
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{PayloadFilter, PoolSizingError};
 use perennial_core_model::catalog::DeployCode;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -1165,7 +1165,7 @@ fn a_pool_settings_error_is_unreadable_settings_a_refused_variable_or_a_defect_o
 #[test]
 fn the_connection_handles_of_a_process_are_send_and_sync() {
     fn assert_send_and_sync<T: Send + Sync>() {}
-    assert_send_and_sync::<crate::db::CorePool>();
+    assert_send_and_sync::<perennial_core_db::db::CorePool>();
     assert_send_and_sync::<crate::broker::pools::OpenPools>();
     assert_send_and_sync::<crate::broker::pools::CoreHandle>();
     assert_send_and_sync::<crate::broker::process_listener::ProcessListener>();

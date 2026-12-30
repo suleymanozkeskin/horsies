@@ -38,7 +38,6 @@ use super::{isolated, shared_slot};
 use crate::broker::claim_plan::ClaimPlan;
 use crate::host::running_body::wake_up_host::SeatThreadRefused;
 use crate::host::AppCode;
-use crate::process_runtime::ProcessRuntimeRefusal;
 use crate::worker::cancel_router::{
     reconcile_held_dispatches, AttemptFenceKey, AttemptStopPoller, CancelBell, HeldDispatch,
     LiveDispatches, StopCause, StopTake,
@@ -55,6 +54,7 @@ use crate::worker::executor::supervisor::{
     admit_run, Admissions, AttemptCalls, AttemptRoute, ChildExit, ChildLost, LossCause,
     RunFenceFacts,
 };
+use perennial_core_db::process_runtime::ProcessRuntimeRefusal;
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::core::task::execution::ExecutionMode;

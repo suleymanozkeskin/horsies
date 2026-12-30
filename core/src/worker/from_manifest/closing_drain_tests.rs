@@ -153,7 +153,7 @@ async fn has_ended(database: &TestDatabase, run: Uuid) -> bool {
 /// Waits until the worker health report lists a child in `state`, with the
 /// stuck occupants `stuck` at least, and gives its occupant and stuck counts.
 pub(super) async fn until_health_child(
-    pool: &crate::db::CorePool,
+    pool: &perennial_core_db::db::CorePool,
     state: ChildState,
     stuck: i16,
 ) -> (i16, i16) {

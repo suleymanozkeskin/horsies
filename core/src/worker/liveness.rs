@@ -43,13 +43,13 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::core_rows::{column, first_row, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::schema_admission::{SchemaRead, SchemaStop};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
-};
 #[cfg(test)]
 use crate::worker::executor::protocol::{RunLeaseMicros, MAX_RUN_LEASE_MICROS};
 use crate::worker::held_ends::EndSubject;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::worker_liveness::{
     recovery_turn_interval, LivenessTimingError, LostWorkerTimes, WorkerLivenessTiming,

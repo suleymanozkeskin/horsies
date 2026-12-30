@@ -24,7 +24,7 @@ use super::{AppOutbox, OutboxError};
 use crate::broker::core_rows::{checkout_batch, column, query_on, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{read_installation_on, InstallationId, RecordedInstallation};
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
 
 /// Which installation an outbox table belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

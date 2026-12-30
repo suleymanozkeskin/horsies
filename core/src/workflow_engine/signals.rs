@@ -58,11 +58,11 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
-};
 use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
+use perennial_core_db::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
+};
 use perennial_core_model::catalog::{InvalidCallCode, RunEndKind};
 use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 use perennial_core_model::core::defaults::{DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
@@ -621,8 +621,8 @@ pub enum SignalSendError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::db::row_decode::RowDecodeError> for SignalSendError {
-    fn from(error: crate::db::row_decode::RowDecodeError) -> Self {
+impl From<perennial_core_db::db::row_decode::RowDecodeError> for SignalSendError {
+    fn from(error: perennial_core_db::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }
@@ -731,7 +731,7 @@ pub async fn send_signal(
 
 /// Commits a signal transaction; a lost commit reply is [`SignalSendError::OutcomeUnknown`].
 pub(crate) async fn commit_signal_tx(
-    tx: crate::db::Transaction<'_>,
+    tx: perennial_core_db::db::Transaction<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), SignalSendError> {
     match tx.commit(deadline).await {

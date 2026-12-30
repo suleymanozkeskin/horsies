@@ -23,7 +23,6 @@ use crate::broker::repeat::{
     repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{CheckoutClass, CorePool};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::{
@@ -43,6 +42,7 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::WorkflowForm;
 

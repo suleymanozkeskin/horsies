@@ -27,12 +27,12 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::process_runtime::RUNTIME_THREAD_STACK_BYTES;
 use crate::test_support::TestDatabase;
 use crate::worker::error::WorkerError;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
 use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::worker::EndsAtStop;
+use perennial_core_db::process_runtime::RUNTIME_THREAD_STACK_BYTES;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;

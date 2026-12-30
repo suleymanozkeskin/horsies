@@ -438,7 +438,7 @@ async fn an_ending_parent_whose_started_child_step_names_no_child_fails_loud() {
         matches!(
             &turn,
             Err(crate::broker::error::BrokerError::RowDecode(
-                crate::db::row_decode::RowDecodeError::Shape {
+                perennial_core_db::db::row_decode::RowDecodeError::Shape {
                     statement: "graph_steps_load_all_steps",
                     ..
                 }

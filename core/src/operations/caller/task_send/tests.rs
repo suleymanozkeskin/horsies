@@ -27,7 +27,6 @@ use crate::broker::outbox::{
     CallerBatchOutcome, CallerCommandKind, CallerSendOutcome, HeldCallOrigin,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::db::IsolationLevel;
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendDue,
     TaskSendItem,
@@ -43,6 +42,7 @@ use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch}
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::{

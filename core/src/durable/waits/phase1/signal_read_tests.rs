@@ -18,8 +18,6 @@ use super::{signals_of_wait, Phase1Wait};
 use crate::broker::claims::load_retention_classes_on;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_in, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement};
-use crate::db_test_support::errors::test_deadline;
 use crate::durable::frontier::LeafNames;
 use crate::durable::waits::store::tests::leaves_of;
 use crate::durable::waits::EarlyLook;
@@ -36,6 +34,8 @@ use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
     SignalSender,
 };
+use perennial_core_db::db::{IsolationLevel, ParameterType, Transaction, TypedStatement};
+use perennial_core_db::db_test_support::errors::test_deadline;
 
 /// The durable function that receives the signals, and the signals that it takes.
 const RECEIVER: &str = "dur.receiver";

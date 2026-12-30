@@ -26,7 +26,6 @@ use super::waits::{SignalArrival, WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::CorePool;
 use crate::history::enqueue::TaskSendItem;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
@@ -36,6 +35,7 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};

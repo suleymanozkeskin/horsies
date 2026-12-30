@@ -24,7 +24,7 @@
 //!    a thread that outlives its attempt can wait for it, and the child drops a
 //!    reply that nobody waits for. A reply for a child that exited is dropped and
 //!    logged. A write call commits or not as one transaction, and it commits only
-//!    while the attempt holds its claim ([`crate::db::claim_of_call`]): after the
+//!    while the attempt holds its claim ([`perennial_core_db::db::claim_of_call`]): after the
 //!    end of the attempt it answers `ATTEMPT_LOST_CLAIM`.
 //! 5. The answer: each call that a child sent gets one reply, or its child ends.
 //!    The child waits for it with no time limit of its own: only the parent knows

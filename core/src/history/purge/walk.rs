@@ -25,13 +25,13 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-use crate::db::StatementFailure;
 use crate::history::errors::HistoryError;
 use crate::history::outcomes::{contain_unit, PartitionUnit, PartitionUnitFailure};
 use crate::history::purge::deletes::RowLimit;
 use crate::history::purge::places::{PageCursor, PurgePlaces};
 use crate::history::purge::range::RangeJob;
 use crate::history::purge::report::{PurgeEnd, PurgedCounts};
+use perennial_core_db::db::StatementFailure;
 
 /// One ended run of a page: a root workflow run, or a plain task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,8 +374,12 @@ mod tests {
         ] {
             let failure = StatementFailure::StatementRefused {
                 statement: "purge_delete_rows",
-                cause: crate::db::RefusalCause::Server(Box::new(
-                    crate::db_test_support::errors::raised_server_error(code, "a refusal").await,
+                cause: perennial_core_db::db::RefusalCause::Server(Box::new(
+                    perennial_core_db::db_test_support::errors::raised_server_error(
+                        code,
+                        "a refusal",
+                    )
+                    .await,
                 )),
             };
             assert_eq!(

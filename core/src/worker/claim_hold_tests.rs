@@ -42,7 +42,6 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::terminalization::EndBatchOptions;
-use crate::db::{CheckoutClass, CorePool};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::sql;
@@ -69,6 +68,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::config::bounded::PassBatchSize;

@@ -32,14 +32,14 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::schedules::ScheduleFiringState;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CheckoutClass, CorePool, TypedStatement};
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::errors::HistoryError;
 use crate::history::outcomes::PartitionUnitFailure;
 use crate::history::partitions::call_ranges::{make_ranges_of_runs, RunOfCall};
 use crate::history::partitions::retirement::{close_ranges, RangesToClose};
 use crate::history::periods::boundary_uuid;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CheckoutClass, CorePool, TypedStatement};
 use perennial_core_model::core::schedule_times::{compute_due_slots, parse_schedule_pattern};
 use perennial_core_model::core::SchedulePattern;
 

@@ -4,13 +4,13 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crate::broker::core_rows::StatementLog;
-use crate::db::CorePool;
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::errors::HistoryError;
 #[cfg(test)]
 use crate::history::outcomes::AnalyzePassReport;
 use crate::history::outcomes::{CoveragePassReport, MaintenancePassReport, SubStepOutcome};
 use crate::history::partitions::{manager, retirement};
+use perennial_core_db::db::CorePool;
 
 /// Lock wait per lock step during leaf creation; paired with
 /// [`LEAF_CREATE_LOCK_STEPS`] to bound a leaf-creation work unit.

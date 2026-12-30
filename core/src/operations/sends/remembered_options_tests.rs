@@ -29,7 +29,6 @@ use crate::broker::enqueue_task::SendItemOutcome;
 use crate::client::ClientCore;
 use crate::client_calls::give_up::GiveUpAfter;
 use crate::client_calls::give_up::RepairCounts;
-use crate::db::send_defaults_cache::TaskSendDefaults;
 use crate::history::enqueue::{OptionSource, PrepareSendConfig, TaskSendBatch, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id_at;
 use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
@@ -51,6 +50,7 @@ use crate::operations::{dispatch, CallMode, CallName, CoreOperation, LostReplyRe
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
+use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;

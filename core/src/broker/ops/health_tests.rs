@@ -660,7 +660,7 @@ fn longest_ending_of_refuses_non_finite_values_and_clamps_finite_negative_to_zer
         assert!(
             matches!(
                 longest_ending_of(bad),
-                Err(crate::db::row_decode::RowDecodeError::Shape { .. })
+                Err(perennial_core_db::db::row_decode::RowDecodeError::Shape { .. })
             ),
             "{bad}"
         );

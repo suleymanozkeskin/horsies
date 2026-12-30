@@ -16,12 +16,12 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{input_value, register_test_durable, succeeded, FLOW_OUTPUT};
-use crate::db::ParameterType;
 use crate::host::{
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
     DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
     DurableContextHandle, WorkflowCode,
 };
+use perennial_core_db::db::ParameterType;
 use perennial_core_model::refusal::RegisteredName;
 
 /// The database step that waits for the advisory lock that its input names

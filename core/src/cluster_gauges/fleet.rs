@@ -50,8 +50,8 @@ use crate::broker::ops::worker_facts::{
 };
 use crate::broker::worker_state::{ChildState, TelemetryState};
 use crate::broker::workflow_reads::WorkflowStepKind;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, Row, TypedStatement};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
 use perennial_core_model::core::lifecycle::AttemptQueueState;
 use perennial_core_telemetry::telemetry::catalog::{MetricId, Recorder};
@@ -560,7 +560,7 @@ async fn rows_of(
     pool: &CorePool,
     statement: &'static TypedStatement,
     parameter: Option<i64>,
-) -> Result<Vec<crate::db::Row>, QueryFailed> {
+) -> Result<Vec<perennial_core_db::db::Row>, QueryFailed> {
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout_batch(pool, statement, deadline).await?;
     let rows = match parameter {

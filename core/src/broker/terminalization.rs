@@ -52,12 +52,12 @@ use crate::broker::core_rows::{column, query_in, query_leaf_in, query_on, read_o
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
     PooledConnection, SizedValue, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode,
 };
@@ -1824,13 +1824,13 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::db::IsolationLevel;
     use crate::history::enqueue::{
         prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
     };
     use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_db::db::IsolationLevel;
     use perennial_core_model::catalog::ChildProcessExitKind;
     use perennial_core_model::core::task::{DeadlineScope, SendOnce};
     use perennial_core_model::core::value_codec::decode_stored_bytes;
@@ -3614,7 +3614,7 @@ mod tests {
     fn a_failed_end_write_keeps_the_class_of_its_cause() {
         let lost = StatementFailure::NotSent {
             statement: "end",
-            cause: crate::db::NotSentCause::ConnectionClosed,
+            cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
         };
         assert!(BrokerError::from(TerminalizationError::from(lost)).is_retryable());
 

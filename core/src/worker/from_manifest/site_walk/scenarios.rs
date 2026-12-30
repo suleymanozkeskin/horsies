@@ -7,7 +7,6 @@ use std::pin::Pin;
 use super::run::{Bench, TaskEnd};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
-use crate::db::statement_sites::outside_the_worker;
 use crate::worker::from_manifest::serve_tests::{operator_cancel, send_owed_notices};
 use crate::worker::from_manifest::test_child::step_bodies::LOCK_STEP;
 use crate::worker::from_manifest::test_child::walk_bodies::{
@@ -17,6 +16,7 @@ use crate::worker::from_manifest::test_child::{
     DURABLE_FLOW, ECHO_TASK, GRAPH_FLOW, LEAF_FLOW, PAUSE_TASK,
 };
 use crate::worker::from_manifest::wake_up_seat_tests::{app_definitions, Children, Workflow};
+use perennial_core_db::db::statement_sites::outside_the_worker;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{
     ClusterCapDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,

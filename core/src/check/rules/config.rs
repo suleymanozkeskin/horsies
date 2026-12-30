@@ -21,8 +21,8 @@ use crate::client::{
     SchedulerSettings, WorkerChoice,
 };
 use crate::client_calls::config::{CheckedWorker, DurationSettingRefused};
-use crate::db::{parse_connection_url, ConnectionEnvironment};
 use crate::worker::otlp::check_endpoint;
+use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment};
 use perennial_core_model::check_words::declared::{DeclaredCodeSchedules, DeclaredDefinitions};
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,

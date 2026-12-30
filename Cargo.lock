@@ -1660,6 +1660,7 @@ dependencies = [
  "owo-colors",
  "percent-encoding",
  "perennial-check-rules",
+ "perennial-core-db",
  "perennial-core-derive",
  "perennial-core-model",
  "perennial-core-telemetry",
@@ -1686,6 +1687,35 @@ dependencies = [
  "uuid",
  "whoami",
  "zmij",
+]
+
+[[package]]
+name = "perennial-core-db"
+version = "0.9.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "deadpool",
+ "deadpool-postgres",
+ "futures",
+ "futures-core",
+ "itoa",
+ "opentelemetry",
+ "perennial-core-model",
+ "perennial-core-telemetry",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
+ "whoami",
 ]
 
 [[package]]

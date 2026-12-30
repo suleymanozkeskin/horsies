@@ -333,7 +333,7 @@ async fn admit_ranges<T: CallerTransaction>(
 /// The caller statements of the inline workflow start, for the
 /// declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
-    let build = |statement: &crate::db::TypedStatement,
+    let build = |statement: &perennial_core_db::db::TypedStatement,
                  columns: &'static [CallerColumn],
                  shape: RowShape| {
         crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)

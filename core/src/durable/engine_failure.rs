@@ -49,10 +49,6 @@ use tokio_postgres::error::{DbError, SqlState};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
-use crate::db::{
-    sqlstate_transience, AbortedBy, CorePool, IsolationLevel, NotSentCause, StatementFailure,
-    Transience, IN_FAILED_SQL_TRANSACTION,
-};
 use crate::durable::wake_up::EngineStopCause;
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::workflow_engine::quarantine::{
@@ -60,6 +56,10 @@ use crate::workflow_engine::quarantine::{
     QuarantineAtCrashLimit, QuarantineDetail, UnreadableRecord,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_db::db::{
+    sqlstate_transience, AbortedBy, CorePool, IsolationLevel, NotSentCause, StatementFailure,
+    Transience, IN_FAILED_SQL_TRANSACTION,
+};
 use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 
 /// What an error that stopped an engine means for the run of its wake-up.
@@ -327,8 +327,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::db::row_decode::RowDecodeError;
-    use crate::db::{
+    use perennial_core_db::db::row_decode::RowDecodeError;
+    use perennial_core_db::db::{
         CancelRequestOutcome, CheckoutFailure, PoolRole, RefusalCause, UnknownOutcomeCause,
     };
     use perennial_core_model::catalog::QuarantineReason;
@@ -355,8 +355,11 @@ mod tests {
         for code in [
             "23514", "23505", "42501", "42P01", "22001", "P0001", "XX001",
         ] {
-            let server =
-                crate::db_test_support::errors::raised_server_error(code, "no such luck").await;
+            let server = perennial_core_db::db_test_support::errors::raised_server_error(
+                code,
+                "no such luck",
+            )
+            .await;
             assert_eq!(
                 EngineFailure::of(&refused_with(server)),
                 EngineFailure::StatementRefused(QuarantineDetail::statement_refused(
@@ -370,7 +373,8 @@ mod tests {
         for code in [
             "40001", "40P01", "55P03", "57014", "57P01", "53300", "25006", "XX000",
         ] {
-            let server = crate::db_test_support::errors::raised_server_error(code, "busy").await;
+            let server =
+                perennial_core_db::db_test_support::errors::raised_server_error(code, "busy").await;
             assert_eq!(
                 EngineFailure::of(&refused_with(server)),
                 EngineFailure::DatabaseFailed,

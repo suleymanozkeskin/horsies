@@ -22,7 +22,6 @@ use uuid::Uuid;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::CorePool;
 use crate::durable::recorded_calls::RecordedWorkflowCommand;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{
@@ -44,6 +43,7 @@ use crate::workflow_engine::signals::{
     SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState,
 };

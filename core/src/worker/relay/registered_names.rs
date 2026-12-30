@@ -23,8 +23,8 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::call_names::{OutboxRetention, OutboxStartItem, OutboxTaskItem};
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
 
 /// The registered tasks among the names `$1`, each with its stored options and

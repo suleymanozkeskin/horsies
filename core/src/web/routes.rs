@@ -226,7 +226,7 @@ async fn list_tasks(
 
 /// The attempts of the task run `task_run_id`, and what the database holds of its live output.
 async fn attempts_and_output(
-    pool: &crate::db::CorePool,
+    pool: &perennial_core_db::db::CorePool,
     task_run_id: Uuid,
     class: i16,
     codec: &RunDetailCodec,
@@ -361,7 +361,7 @@ async fn list_workflows(
 /// The child run of the first open child step of `steps` whose child run is
 /// quarantined: one read for all of them.
 async fn quarantined_child(
-    pool: &crate::db::CorePool,
+    pool: &perennial_core_db::db::CorePool,
     steps: &[StepFacts],
 ) -> Result<Option<Uuid>, ApiError> {
     let open_children: Vec<Uuid> = steps

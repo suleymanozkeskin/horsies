@@ -1,8 +1,8 @@
 //! The lock of an install.
 
 use crate::broker::pools::core_pool_for_test_url;
-use crate::db::{CheckoutClass, InstallLockTry, InstallLockTryFailure, WorkDeadline};
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{CheckoutClass, InstallLockTry, InstallLockTryFailure, WorkDeadline};
 use rand::RngExt;
 use std::time::Duration;
 

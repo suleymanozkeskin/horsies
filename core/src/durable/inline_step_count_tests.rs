@@ -34,14 +34,14 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
-use crate::db::{CheckoutClass, CorePool};
-use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of,
 };
 use crate::test_support::LogCapture;
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{CheckoutClass, CorePool};
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");
@@ -694,7 +694,7 @@ async fn assert_each_run_used_the_held_statement(
         let answer = connection
             .query_unnamed(
                 "test_runs_of_a_held_statement",
-                crate::db::CommitOfRun::ShowsNothing,
+                perennial_core_db::db::CommitOfRun::ShowsNothing,
                 "SELECT coalesce(sum(generic_plans + custom_plans), 0)::int8 \
                  FROM pg_prepared_statements WHERE statement = $1",
                 &[ParameterType::Text],

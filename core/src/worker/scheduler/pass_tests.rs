@@ -26,7 +26,6 @@ use crate::broker::pools::{
 use crate::broker::schedules::{
     create_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest, ScheduleTarget,
 };
-use crate::db::CorePool;
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
@@ -36,6 +35,7 @@ use crate::test_support::LogCapture;
 use crate::worker::scheduler::service::{
     run_scheduler_tick, SchedulerConfig, SchedulerService, SchedulerStop,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;

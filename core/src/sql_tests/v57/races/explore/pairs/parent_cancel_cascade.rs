@@ -38,7 +38,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::step_gate::SessionIndex;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
@@ -52,6 +51,7 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::WaitTarget;

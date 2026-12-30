@@ -24,13 +24,13 @@ use super::tests::{
     one_task_graph, owner_of, step_hook_target, task_target, workflow_target,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::db::{IsolationLevel, TypedStatement};
 use crate::test_support::LogCapture;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,

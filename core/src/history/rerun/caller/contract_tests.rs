@@ -14,7 +14,7 @@
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::pools::core_pool_for_test_url;
-use crate::db::{IsolationLevel, ParameterType, TypedStatement};
+use perennial_core_db::db::{IsolationLevel, ParameterType, TypedStatement};
 
 static CHECKOUT: TypedStatement = TypedStatement::new("caller_contract_checkout", "SELECT 1", &[]);
 
@@ -62,7 +62,7 @@ async fn run_in_rolled_back_transaction(
 ) -> Vec<Result<CallerResult, OwnTransactionError>> {
     let url = crate::test_support::migrated_database_url().await;
     let pool = core_pool_for_test_url(&url);
-    let deadline = crate::db_test_support::errors::test_deadline();
+    let deadline = perennial_core_db::db_test_support::errors::test_deadline();
     let mut connection = checkout_batch(&pool, &CHECKOUT, deadline)
         .await
         .expect("checkout");

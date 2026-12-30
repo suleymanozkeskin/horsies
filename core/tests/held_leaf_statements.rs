@@ -45,7 +45,7 @@ const LIST: &str = "HELD_LEAF_STATEMENT_TEXTS";
 
 /// What a failed scan tells its reader.
 const RULE: &str = "A statement that a connection holds prepared for a leaf has one entry for \
-     each form of its text in HELD_LEAF_STATEMENT_TEXTS (core/src/db/leaf_statements.rs): the \
+     each form of its text in HELD_LEAF_STATEMENT_TEXTS (core/db/src/db/leaf_statements.rs): the \
      bound of the held statements of a connection is a multiple of the length of that list. \
      Give a new held statement its entries there, and take away the entries of a statement \
      that is gone. The test beside the list and the docs page internals/performance.md state \

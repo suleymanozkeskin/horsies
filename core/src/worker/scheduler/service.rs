@@ -25,13 +25,13 @@ use crate::broker::schedules::{
     fire_schedule_slot_with_codec, FireDeferral, FireScheduleSlotOutcome, FireSlotOutcome,
     ScheduleError, DEFAULT_SCHEDULE_FIRE_BATCH, MAX_SCHEDULE_FIRE_BATCH,
 };
-use crate::db::CorePool;
 use crate::worker::scheduler::refusals::{count_refused_fires, RefusedFire};
 use crate::worker::scheduler::state::{
     read_due_schedules, DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH,
     MAX_DUE_SCAN_BATCH,
 };
 use crate::worker::telemetry::WorkerTelemetry;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::schedule::DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::scheduler_manifest::{

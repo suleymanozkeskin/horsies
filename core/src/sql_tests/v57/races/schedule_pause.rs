@@ -24,8 +24,8 @@ use crate::broker::schedules::{
     CreateDataScheduleOutcome, CreateDataScheduleRequest, FireScheduleSlotOutcome, FireSlotOutcome,
     PauseScheduleOutcome, PauseScheduleRequest, ScheduleFiringState, ScheduleTarget,
 };
-use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 
 /// The schedule of the race.

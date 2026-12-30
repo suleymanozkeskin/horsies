@@ -41,9 +41,6 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
-};
 use crate::workflow_engine::signals::apply::{
     apply_signal_locked_in_tx, apply_signal_with_target_in_tx, probe_dedup_row,
     wait_for_replication, LockedSignalTarget, SignalApplyOutcome,
@@ -61,6 +58,9 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::{
     apply_locked_start_items_on_tx, lock_start_items_on_tx, LockedStarts, StartLimitDisposition,
     StartLineage, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
@@ -210,14 +210,14 @@ pub enum SignalOrStartError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::db::row_decode::RowDecodeError> for SignalOrStartError {
-    fn from(error: crate::db::row_decode::RowDecodeError) -> Self {
+impl From<perennial_core_db::db::row_decode::RowDecodeError> for SignalOrStartError {
+    fn from(error: perennial_core_db::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }
 
-impl From<crate::db::StatementFailure> for SignalOrStartError {
-    fn from(failure: crate::db::StatementFailure) -> Self {
+impl From<perennial_core_db::db::StatementFailure> for SignalOrStartError {
+    fn from(failure: perennial_core_db::db::StatementFailure) -> Self {
         Self::Broker(BrokerError::from(failure))
     }
 }

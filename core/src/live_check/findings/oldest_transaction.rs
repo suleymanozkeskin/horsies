@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, TypedStatement};
+use perennial_core_db::db::{CorePool, TypedStatement};
 
 /// The oldest open transaction of a client of the server, beside the one of the
 /// reader. A role that is no member of `pg_read_all_stats` sees no start time of the
