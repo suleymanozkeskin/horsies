@@ -169,7 +169,6 @@ impl DeclaredOptionRefusal {
 /// database step has no queue, no execution class and no cancel grace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredDatabaseStepOptions {
-    pub task_name: String,
     /// The timeout, in microseconds: at least [`MIN_TASK_TIMEOUT_MICROS`].
     pub timeout_micros: u64,
     pub retry: DeclaredRetry,
@@ -194,7 +193,6 @@ pub fn check_declared_database_step_options(
                 CheckedRetry::Policy { policy, codes } => (Some(policy), Some(codes)),
             };
             Ok(DatabaseStepOptions {
-                task_name: declared.task_name,
                 retry_for,
                 retry_policy,
                 timeout_micros,
@@ -788,7 +786,6 @@ mod tests {
     #[test]
     fn a_database_step_declares_no_execution_and_no_grace() {
         let options = check_declared_database_step_options(DeclaredDatabaseStepOptions {
-            task_name: "reconcile".to_owned(),
             timeout_micros: 10_000_000,
             retry: DeclaredRetry::NoRetry,
             retry_codes: RetryCodeScope::AnyCustomCode,
@@ -806,7 +803,6 @@ mod tests {
     #[test]
     fn a_database_step_refuses_a_timeout_below_the_minimum_and_a_policy_with_no_code() {
         let refused = check_declared_database_step_options(DeclaredDatabaseStepOptions {
-            task_name: "reconcile".to_owned(),
             timeout_micros: 1,
             retry: DeclaredRetry::Fixed {
                 intervals: vec![Duration::from_secs(60)],

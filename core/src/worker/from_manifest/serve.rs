@@ -97,6 +97,7 @@ use super::seat_places::{PlacesHeld, SeatPlaces, WakeUpsWait};
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
 use super::step_rest::{AfterStep, ChosenTurns, ClaimTurn, ClusterPermits, StepRest};
+use super::stop_report::log_unfinished_parts;
 use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     SettleTasks, Supervision,
@@ -258,7 +259,7 @@ pub(super) async fn serve_until_stopped(
     // A settle task can panic while the worker stops.
     let death = deaths.first();
     match (schema_stop, children, death) {
-        (Some(stop), _, _) => WorkerRunEnd::SchemaStopped { stop, stopped },
+        (Some(stop), _, _) => WorkerRunEnd::SchemaStopped { stop },
         (None, ChildrenAtServeStop::Failed(failure), _) => {
             WorkerRunEnd::ChildrenFailed { failure, stopped }
         }
@@ -2168,8 +2169,7 @@ async fn stop_serving(
     };
     drop(coordinator);
     let pools = connection.close().await;
-    crate::telemetry::hierarchy::flush();
-    WorkerStopped {
+    let stopped = WorkerStopped {
         wake_ups,
         app_outbox_relays: services.app_outbox_relays,
         held_command_relay: services.held_command_relay,
@@ -2181,7 +2181,10 @@ async fn stop_serving(
         spawner,
         pools,
         own_stop,
-    }
+    };
+    log_unfinished_parts(&stopped);
+    crate::telemetry::hierarchy::flush();
+    stopped
 }
 
 /// Reconciles the wake-ups that an error of a claim pass, a begin or an end

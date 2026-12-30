@@ -106,6 +106,7 @@ pub struct RecordFieldDesc {
     pub name: String,
     pub node: NodeId,
     pub required: bool,
+    /// Says that `node` is a literal. The check reads the node itself.
     #[serde(default)]
     pub is_literal: bool,
 }
@@ -138,6 +139,7 @@ pub struct RecordUnionMemberDesc {
 pub struct UnionMemberDesc {
     pub node: NodeId,
     pub repr: String,
+    /// Says that `node` is a record. The check tries each member in order.
     #[serde(default)]
     pub is_record: bool,
 }
@@ -346,7 +348,6 @@ pub(crate) struct CompiledRecordField {
     pub(crate) name: String,
     pub(crate) node: NodeId,
     pub(crate) required: bool,
-    pub(crate) is_literal: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -381,7 +382,6 @@ pub(crate) struct CompiledUnionMember {
 pub(crate) struct CompiledGeneralUnionMember {
     pub(crate) node: NodeId,
     pub(crate) repr: String,
-    pub(crate) is_record: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -569,7 +569,6 @@ impl CompiledTypePlan {
                             name: f.name,
                             node: f.node,
                             required: f.required,
-                            is_literal: f.is_literal,
                         });
                     }
                     CompiledNode::Record(CompiledRecord {
@@ -625,7 +624,6 @@ impl CompiledTypePlan {
                         out_members.push(CompiledGeneralUnionMember {
                             node: m.node,
                             repr: m.repr,
-                            is_record: m.is_record,
                         });
                     }
                     CompiledNode::Union {

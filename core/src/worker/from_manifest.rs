@@ -168,6 +168,7 @@ mod step_stop_tests;
 #[cfg(all(test, feature = "metrics-endpoint"))]
 mod steps_metric_tests;
 mod stop_grace;
+mod stop_report;
 mod supervision;
 #[cfg(test)]
 mod supervision_tests;
@@ -490,10 +491,7 @@ pub enum WorkerRunEnd {
     /// one: the claim gate closed, the watchdog killed the held children, and
     /// the worker stopped with no drain. `stop` states the versions. The
     /// answer of `serve` is the schema refusal.
-    SchemaStopped {
-        stop: SchemaStop,
-        stopped: WorkerStopped,
-    },
+    SchemaStopped { stop: SchemaStop },
 }
 
 /// Boots the worker of `start`, serves until `stop` is cancelled (or an

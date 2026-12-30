@@ -37,6 +37,7 @@ use crate::core::lifecycle::ExitFacts;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
+use crate::test_support::LogCapture;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
@@ -110,6 +111,22 @@ pub(in crate::worker::worker) fn coordinator_claiming(
 ) -> WorkerCoordinator {
     let versions = h.ids.workflow_versions.values();
     let served = versions.map(|id| (*id, ExecutionMode::SharedAsync));
+    coordinator_serving(
+        h,
+        held_ends,
+        claim_limit,
+        RegisteredWorkflowVersions::from_ids(served),
+    )
+}
+
+/// [`coordinator_claiming`] that claims on every wake-up route and serves only
+/// the versions `served`.
+fn coordinator_serving(
+    h: &GraphTestHarness,
+    held_ends: HeldEnds,
+    claim_limit: ClaimLimit,
+    served: RegisteredWorkflowVersions,
+) -> WorkerCoordinator {
     WorkerCoordinator::new(
         Arc::clone(&h.pool),
         Arc::new(session_core_pool_for_test_url(h.db.url(), 2)),
@@ -123,7 +140,7 @@ pub(in crate::worker::worker) fn coordinator_claiming(
             isolated_routes: HashMap::new(),
             registered_bodies: RegisteredTaskBodies::default(),
             wake_up_routes: h.all_wake_up_routes(),
-            registered_workflow_versions: RegisteredWorkflowVersions::from_ids(served),
+            registered_workflow_versions: served,
             segment_limits: HashMap::new(),
             wake_up_policy: Some(WakeUpPolicy::with_crash_limit(CRASH_LIMIT).expect("a policy")),
             claim_limit,
@@ -386,6 +403,39 @@ async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metri
     assert_eq!(
         watched.series(MetricId::WorkflowStepsRecorded),
         vec![(Vec::new(), SampleValue::Counter(2))]
+    );
+    stop(worker, h).await;
+}
+
+/// A claim turn that gives back a wake-up of a version that the worker does
+/// not serve logs one line with the version, and begins nothing.
+#[tokio::test]
+async fn a_released_wake_up_of_a_version_that_the_worker_does_not_serve_is_logged() {
+    let h = fixture().await;
+    let run = start_with_its_own_priority(&h).await;
+    let version_id = h.read_run(run, None).await.run.workflow_version_id;
+    let other_version = (i32::MAX, ExecutionMode::SharedAsync);
+    let worker = coordinator_serving(
+        &h,
+        test_held_ends(),
+        ClaimLimit::from_constant(1),
+        RegisteredWorkflowVersions::from_ids([other_version]),
+    );
+    let capture = LogCapture::new();
+    let logged = {
+        let _default = capture.set_default();
+        assert!(next_wake_up(&worker).await.is_none());
+        capture.lines_starting(
+            tracing::Level::INFO,
+            "the worker gave back wake-ups of workflow versions that it does not serve",
+        )
+    };
+    let [line] = logged.as_slice() else {
+        panic!("expected one line, got {logged:?}");
+    };
+    assert_eq!(
+        line.field("version_ids"),
+        Some(format!("[{version_id}]").as_str())
     );
     stop(worker, h).await;
 }

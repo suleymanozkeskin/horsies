@@ -2375,6 +2375,8 @@ pub struct WakeUpClaimPassOutcome {
     /// A begin failed after others began: it and the entries after it stay
     /// claimed, and the worker reconciles them.
     pub left_claimed: bool,
+    /// The workflow versions, each once, whose wake-ups the pass gave back
+    /// because this worker does not serve them.
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     /// The claims whose begin left nothing to run and nothing that is due again
@@ -2387,7 +2389,6 @@ pub struct WakeUpClaimPassOutcome {
     /// What the claim of the pass left in its routes.
     pub left: LeftInRoutes,
     pub claimed_count: usize,
-    pub cut_at_stop: bool,
 }
 
 /// Runs one wake-up claim -> version check -> probe of the replaced wake-up
@@ -2426,7 +2427,6 @@ pub async fn run_wake_up_claim_and_begin_pass(
     if stop.is_cancelled() {
         return Ok(WakeUpClaimPassOutcome {
             worker_live: true,
-            cut_at_stop: true,
             ..Default::default()
         });
     }
@@ -2447,7 +2447,6 @@ pub async fn run_wake_up_claim_and_begin_pass(
         return Ok(outcome);
     }
     if stop.is_cancelled() {
-        outcome.cut_at_stop = true;
         outcome.unbegun = claim.claimed;
         return Ok(outcome);
     }
@@ -2472,7 +2471,6 @@ pub async fn run_wake_up_claim_and_begin_pass(
     let mut entries = claim.claimed.into_iter();
     while let Some(entry) = entries.next() {
         if stop.is_cancelled() {
-            outcome.cut_at_stop = true;
             outcome.unbegun.push(entry);
             outcome.unbegun.extend(entries);
             break;

@@ -167,7 +167,6 @@ fn database_step_options(
     retry: DeclaredRetry,
 ) -> DeclaredDatabaseStepOptions {
     DeclaredDatabaseStepOptions {
-        task_name: task.name.clone(),
         timeout_micros,
         retry,
         retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
