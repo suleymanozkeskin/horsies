@@ -267,6 +267,7 @@ pub(super) mod tests {
                     queue_stripe: None,
                     cluster_stripe: None,
                 },
+                options_id: 0,
                 options_encoded: Vec::new(),
                 max_attempts: 1,
                 deadline_scope: None,

@@ -165,6 +165,113 @@ pub struct TypedStatement {
     parameter_types: &'static [ParameterType],
 }
 
+/// Parameters up to this count stay inline on the stack without allocating a
+/// `Vec` during bind, metering, or type marshalling.
+const INLINE_PARAM_SLOTS: usize = 5;
+
+/// Sentinel value filling unused slots of [`BoundValues::Inline`].
+static UNUSED_PARAM: i32 = 0;
+
+/// Storage for bound parameter references: inline on the stack for common
+/// statements (`<= 5` parameters), spilling to a heap `Vec` for wider ones.
+enum BoundValues<'a> {
+    Inline {
+        items: [&'a dyn SizedValue; INLINE_PARAM_SLOTS],
+        len: usize,
+    },
+    Spilled(Vec<&'a dyn SizedValue>),
+}
+
+impl<'a> BoundValues<'a> {
+    fn with_capacity(capacity: usize) -> Self {
+        if capacity <= INLINE_PARAM_SLOTS {
+            Self::Inline {
+                items: [&UNUSED_PARAM; INLINE_PARAM_SLOTS],
+                len: 0,
+            }
+        } else {
+            Self::Spilled(Vec::with_capacity(capacity))
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Spilled(vec) => vec.len(),
+        }
+    }
+
+    fn push(&mut self, value: &'a dyn SizedValue) {
+        match self {
+            Self::Inline { items, len } if *len < INLINE_PARAM_SLOTS => {
+                items[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { items, len } => {
+                let mut vec = Vec::with_capacity(*len + 1);
+                vec.extend_from_slice(&items[..*len]);
+                vec.push(value);
+                *self = Self::Spilled(vec);
+            }
+            Self::Spilled(vec) => vec.push(value),
+        }
+    }
+
+    fn as_slice(&self) -> &[&'a dyn SizedValue] {
+        match self {
+            Self::Inline { items, len } => &items[..*len],
+            Self::Spilled(vec) => vec.as_slice(),
+        }
+    }
+}
+
+/// Inline buffer of PostgreSQL [`Type`] values for `prepare_typed_cached` and
+/// `prepare_typed` without heap allocation up to [`INLINE_PARAM_SLOTS`].
+enum InlineTypes {
+    Inline {
+        items: [Type; INLINE_PARAM_SLOTS],
+        len: usize,
+    },
+    Spilled(Vec<Type>),
+}
+
+impl InlineTypes {
+    fn from_parameter_types(parameter_types: &[ParameterType]) -> Self {
+        let len = parameter_types.len();
+        if len <= INLINE_PARAM_SLOTS {
+            let items = std::array::from_fn(|index| {
+                parameter_types
+                    .get(index)
+                    .copied()
+                    .map_or(Type::BOOL, ParameterType::postgres_type)
+            });
+            Self::Inline { items, len }
+        } else {
+            Self::Spilled(
+                parameter_types
+                    .iter()
+                    .map(|parameter_type| parameter_type.postgres_type())
+                    .collect(),
+            )
+        }
+    }
+
+    fn as_slice(&self) -> &[Type] {
+        match self {
+            Self::Inline { items, len } => &items[..*len],
+            Self::Spilled(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl std::ops::Deref for InlineTypes {
+    type Target = [Type];
+
+    fn deref(&self) -> &[Type] {
+        self.as_slice()
+    }
+}
+
 impl TypedStatement {
     /// `name` names the statement in errors and logs.
     pub const fn new(
@@ -210,7 +317,7 @@ impl TypedStatement {
     pub fn bind(&self) -> ParameterBinder<'_> {
         ParameterBinder {
             statement: self,
-            values: Vec::with_capacity(self.parameter_types.len()),
+            values: BoundValues::with_capacity(self.parameter_types.len()),
         }
     }
 }
@@ -222,7 +329,7 @@ impl TypedStatement {
 /// binder panics with the statement name, the position and both types.
 pub struct ParameterBinder<'a> {
     statement: &'a TypedStatement,
-    values: Vec<&'a dyn SizedValue>,
+    values: BoundValues<'a>,
 }
 
 impl<'a> ParameterBinder<'a> {
@@ -274,7 +381,7 @@ impl<'a> ParameterBinder<'a> {
 /// A statement with one value per declared parameter.
 pub struct BoundStatement<'a> {
     statement: &'a TypedStatement,
-    values: Vec<&'a dyn SizedValue>,
+    values: BoundValues<'a>,
 }
 
 impl<'a> BoundStatement<'a> {
@@ -285,21 +392,19 @@ impl<'a> BoundStatement<'a> {
     /// The values, one for each declared parameter, in order: for a longer
     /// statement whose first part is the text of this one.
     pub(crate) fn values(&self) -> &[&'a dyn SizedValue] {
-        &self.values
+        self.values.as_slice()
     }
 
-    /// The values, in order, each adding the bytes of its encoding to
-    /// `meter` when the driver encodes it.
-    fn metered_values<'m>(&'m self, meter: &'m ParameterBytes) -> Vec<MeteredValue<'m>> {
-        metered(self.values.iter().copied(), meter)
+    /// Lazy iterator of metered parameter values (zero heap allocations).
+    fn metered_iter<'m>(
+        &'m self,
+        meter: &'m ParameterBytes,
+    ) -> MeteredIter<'m, std::iter::Copied<std::slice::Iter<'m, &'m dyn SizedValue>>> {
+        metered_iter(self.values.as_slice().iter().copied(), meter)
     }
 
-    fn postgres_types(&self) -> Vec<Type> {
-        self.statement
-            .parameter_types
-            .iter()
-            .map(|parameter_type| parameter_type.postgres_type())
-            .collect()
+    fn postgres_types(&self) -> InlineTypes {
+        InlineTypes::from_parameter_types(self.statement.parameter_types)
     }
 }
 
@@ -339,30 +444,77 @@ enum RoomFirst {
     MadeByTheFirstValue,
 }
 
+/// Lazy iterator of [`MeteredValue`]s with zero heap allocation. The first
+/// yielded value reserves buffer room for the full statement.
+struct MeteredIter<'v, I> {
+    values: I,
+    meter: &'v ParameterBytes,
+    first_room: Option<usize>,
+}
+
+impl<'v, I> Iterator for MeteredIter<'v, I>
+where
+    I: ExactSizeIterator<Item = &'v dyn SizedValue>,
+{
+    type Item = MeteredValue<'v>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let value = self.values.next()?;
+        let room = match self.first_room.take() {
+            Some(bytes) => RoomFirst::Bytes(bytes),
+            None => RoomFirst::MadeByTheFirstValue,
+        };
+        Some(MeteredValue {
+            value,
+            meter: self.meter,
+            room,
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.values.size_hint()
+    }
+}
+
+impl<'v, I> ExactSizeIterator for MeteredIter<'v, I>
+where
+    I: ExactSizeIterator<Item = &'v dyn SizedValue>,
+{
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+}
+
 /// The values of one statement for the driver, each adding its encoded bytes to
 /// `meter`. The first one makes the room for all of them, so the buffer of the
 /// connection grows at most once, and keeps the bytes of the statement and not
-/// twice that. Reads the size of each value once.
-fn metered<'v>(
-    values: impl ExactSizeIterator<Item = &'v dyn SizedValue>,
-    meter: &'v ParameterBytes,
-) -> Vec<MeteredValue<'v>> {
+/// twice that. Reads the size of each value once without allocating a `Vec`.
+fn metered_iter<'v, I>(values: I, meter: &'v ParameterBytes) -> MeteredIter<'v, I>
+where
+    I: ExactSizeIterator<Item = &'v dyn SizedValue> + Clone,
+{
     let mut bytes = BYTES_AFTER_THE_VALUES;
-    let mut metered: Vec<MeteredValue<'v>> = values
-        .map(|value| {
-            bytes += VALUE_LENGTH_BYTES + value.encoded_bytes();
-            MeteredValue {
-                value,
-                meter,
-                room: RoomFirst::MadeByTheFirstValue,
-            }
-        })
-        .collect();
-    if let Some(first) = metered.first_mut() {
-        // The driver has written the length of the first value already.
-        first.room = RoomFirst::Bytes(bytes - VALUE_LENGTH_BYTES);
+    for value in values.clone() {
+        bytes += VALUE_LENGTH_BYTES + value.encoded_bytes();
     }
-    metered
+    let first_room = if values.len() > 0 {
+        Some(bytes - VALUE_LENGTH_BYTES)
+    } else {
+        None
+    };
+    MeteredIter {
+        values,
+        meter,
+        first_room,
+    }
+}
+
+fn total_first_room(values: &[&dyn SizedValue]) -> usize {
+    let mut bytes = BYTES_AFTER_THE_VALUES;
+    for value in values {
+        bytes += VALUE_LENGTH_BYTES + value.encoded_bytes();
+    }
+    bytes.saturating_sub(VALUE_LENGTH_BYTES)
 }
 
 /// One parameter value of a run, whose encoding adds its bytes to `meter`.
@@ -695,15 +847,17 @@ pub(crate) async fn query_rows(
     read: &LargestRow,
 ) -> Result<Vec<Row>, AttemptError> {
     let sql = statement.statement().sql();
-    let metered = statement.metered_values(sent);
     let rows = match protocol {
         StatementProtocol::UnnamedOnly => client
             .query_typed_raw(
                 sql,
-                metered
-                    .iter()
-                    .map(as_parameter)
-                    .zip(statement.postgres_types()),
+                statement.metered_iter(sent).zip(
+                    statement
+                        .statement()
+                        .parameter_types()
+                        .iter()
+                        .map(|parameter_type| parameter_type.postgres_type()),
+                ),
             )
             .await
             .map_err(at(Stage::Run))?,
@@ -713,7 +867,7 @@ pub(crate) async fn query_rows(
                 .await
                 .map_err(at(Stage::Prepare))?;
             client
-                .query_raw(&prepared, metered.iter().map(as_parameter))
+                .query_raw(&prepared, statement.metered_iter(sent))
                 .await
                 .map_err(at(Stage::Run))?
         }
@@ -822,9 +976,8 @@ async fn run_prepared(
     sent: &ParameterBytes,
     read: &LargestRow,
 ) -> Result<Vec<Row>, AttemptError> {
-    let metered = statement.metered_values(sent);
     let rows = client
-        .query_raw(prepared, metered.iter().map(as_parameter))
+        .query_raw(prepared, statement.metered_iter(sent))
         .await
         .map_err(at(Stage::Run))?;
     read_rows(rows, statement.statement().sql(), read)
@@ -866,13 +1019,12 @@ pub(crate) async fn query_rows_unnamed(
         parameter_types.len(),
         values.len(),
     );
-    let metered = metered(values.iter().copied(), sent);
-    let postgres_types: Vec<Type> = parameter_types
-        .iter()
-        .map(|parameter_type| parameter_type.postgres_type())
-        .collect();
     let rows = client
-        .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .query_typed_raw(
+            sql,
+            metered_iter(values.iter().copied(), sent)
+                .zip(parameter_types.iter().map(|kind| kind.postgres_type())),
+        )
         .await
         .map_err(at(Stage::Run))?;
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
@@ -919,10 +1071,7 @@ pub(crate) async fn query_rows_leaf(
     let statement = match leaf.held {
         Some(held) => held,
         None => {
-            let postgres_types: Vec<Type> = parameter_types
-                .iter()
-                .map(|parameter_type| parameter_type.postgres_type())
-                .collect();
+            let postgres_types = InlineTypes::from_parameter_types(parameter_types);
             let prepared = client
                 .prepare_typed(sql, &postgres_types)
                 .await
@@ -932,9 +1081,8 @@ pub(crate) async fn query_rows_leaf(
             prepared
         }
     };
-    let metered = metered(values.iter().copied(), sent);
     let rows = client
-        .query_raw(&statement, metered.iter().map(as_parameter))
+        .query_raw(&statement, metered_iter(values.iter().copied(), sent))
         .await
         .map_err(at(Stage::Run))?;
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
@@ -963,10 +1111,9 @@ pub(crate) async fn begin_and_query_rows_leaf(
         parameter_types.len(),
         values.len(),
     );
-    let metered = metered(values.iter().copied(), sent);
     let run_query = async {
         let rows = client
-            .query_raw(prepared, metered.iter().map(as_parameter))
+            .query_raw(prepared, metered_iter(values.iter().copied(), sent))
             .await
             .map_err(at(Stage::Run))?;
         read_rows(rows, sql, read).await.map_err(at(Stage::Run))
@@ -992,12 +1139,14 @@ pub(crate) async fn query_first_rows_unnamed(
     sent: &ParameterBytes,
     read: &LargestRow,
 ) -> Result<CountedFirstRows, AttemptError> {
-    let metered = metered(parameters.iter().map(|(_type, value)| *value), sent);
     let postgres_types = parameters
         .iter()
         .map(|(parameter_type, _value)| parameter_type.postgres_type());
     let rows = client
-        .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .query_typed_raw(
+            sql,
+            metered_iter(parameters.iter().map(|(_type, value)| *value), sent).zip(postgres_types),
+        )
         .await
         .map_err(at(Stage::Run))?;
     let mut rows = std::pin::pin!(rows);
@@ -1006,6 +1155,53 @@ pub(crate) async fn query_first_rows_unnamed(
         .map_err(at(Stage::Run))?;
     let count = CommandCount::of_command(sql, rows.rows_affected());
     Ok(CountedFirstRows { first, count })
+}
+
+async fn execute_typed_values(
+    client: &ClientWrapper,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&dyn SizedValue],
+    sent: &ParameterBytes,
+) -> Result<u64, AttemptError> {
+    if values.len() <= INLINE_PARAM_SLOTS {
+        let first_room = total_first_room(values);
+        let metered: [MeteredValue<'_>; INLINE_PARAM_SLOTS] = std::array::from_fn(|index| {
+            let value = values.get(index).copied().unwrap_or(&UNUSED_PARAM);
+            let room = if index == 0 {
+                RoomFirst::Bytes(first_room)
+            } else {
+                RoomFirst::MadeByTheFirstValue
+            };
+            MeteredValue {
+                value,
+                meter: sent,
+                room,
+            }
+        });
+        let typed: [(&(dyn ToSql + Sync), Type); INLINE_PARAM_SLOTS] =
+            std::array::from_fn(|index| {
+                let ty = parameter_types
+                    .get(index)
+                    .copied()
+                    .map_or(Type::BOOL, ParameterType::postgres_type);
+                (as_parameter(&metered[index]), ty)
+            });
+        return client
+            .execute_typed(sql, &typed[..values.len()])
+            .await
+            .map_err(at(Stage::Run));
+    }
+    let metered: Vec<MeteredValue<'_>> = metered_iter(values.iter().copied(), sent).collect();
+    let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
+        .iter()
+        .map(as_parameter)
+        .zip(parameter_types.iter().map(|kind| kind.postgres_type()))
+        .collect();
+    client
+        .execute_typed(sql, &typed)
+        .await
+        .map_err(at(Stage::Run))
 }
 
 /// Runs a dynamically constructed statement using the unnamed statement
@@ -1025,16 +1221,7 @@ pub(crate) async fn execute_count_unnamed(
         parameter_types.len(),
         values.len(),
     );
-    let metered = metered(values.iter().copied(), sent);
-    let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
-        .iter()
-        .map(as_parameter)
-        .zip(parameter_types.iter().map(|kind| kind.postgres_type()))
-        .collect();
-    client
-        .execute_typed(sql, &typed)
-        .await
-        .map_err(at(Stage::Run))
+    execute_typed_values(client, sql, parameter_types, values, sent).await
 }
 
 /// Runs a statement and reads the count of affected rows. The bytes that the
@@ -1046,27 +1233,24 @@ pub(crate) async fn execute_count(
     sent: &ParameterBytes,
 ) -> Result<u64, AttemptError> {
     let sql = statement.statement().sql();
-    let metered = statement.metered_values(sent);
     match protocol {
         StatementProtocol::UnnamedOnly => {
-            let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
-                .iter()
-                .map(as_parameter)
-                .zip(statement.postgres_types())
-                .collect();
-            client
-                .execute_typed(sql, &typed)
-                .await
-                .map_err(at(Stage::Run))
+            execute_typed_values(
+                client,
+                sql,
+                statement.statement().parameter_types(),
+                statement.values(),
+                sent,
+            )
+            .await
         }
         StatementProtocol::PreparedPerConnection => {
             let prepared = client
                 .prepare_typed_cached(sql, &statement.postgres_types())
                 .await
                 .map_err(at(Stage::Prepare))?;
-            let values: Vec<&(dyn ToSql + Sync)> = metered.iter().map(as_parameter).collect();
             client
-                .execute(&prepared, &values)
+                .execute_raw(&prepared, statement.metered_iter(sent))
                 .await
                 .map_err(at(Stage::Run))
         }
@@ -1212,10 +1396,75 @@ mod tests {
         let name = "queue".to_owned();
         let count: i64 = 3;
         let bound = TWO_PARAMETERS.bind().value(&name).value(&count).finish();
-        assert_eq!(bound.postgres_types(), vec![Type::TEXT, Type::INT8]);
+        assert_eq!(&*bound.postgres_types(), &[Type::TEXT, Type::INT8]);
         let meter = ParameterBytes::default();
-        assert_eq!(bound.metered_values(&meter).len(), 2);
+        assert_eq!(bound.metered_iter(&meter).len(), 2);
         assert_eq!(bound.statement().name(), "two_parameters");
+    }
+
+    #[test]
+    fn bind_metered_iter_and_postgres_types_make_zero_heap_allocs_up_to_inline_limit() {
+        static FIVE_PARAMETERS: TypedStatement = TypedStatement::new(
+            "five_parameters",
+            "SELECT $1::text, $2::int8, $3::int4, $4::bool, $5::text",
+            &[
+                ParameterType::Text,
+                ParameterType::Int8,
+                ParameterType::Int4,
+                ParameterType::Bool,
+                ParameterType::Text,
+            ],
+        );
+        let a = "alpha";
+        let b: i64 = 10;
+        let c: i32 = 20;
+        let d = true;
+        let e = "beta";
+        let meter = ParameterBytes::default();
+
+        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let bound = FIVE_PARAMETERS
+            .bind()
+            .value(&a)
+            .value(&b)
+            .value(&c)
+            .value(&d)
+            .value(&e)
+            .finish();
+        let types = bound.postgres_types();
+        assert_eq!(types.len(), 5);
+        let mut count = 0usize;
+        for item in bound.metered_iter(&meter) {
+            let _ = std::hint::black_box(item);
+            count += 1;
+        }
+        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(count, 5);
+        assert_eq!(
+            after - before,
+            0,
+            "DB-02: binding, metering, and type marshalling for 5 params allocated {} heap blocks (expected 0)",
+            after - before,
+        );
+    }
+
+    #[test]
+    fn wide_statement_past_inline_limit_spills_cleanly() {
+        static FOURTEEN_PARAMETERS: TypedStatement = TypedStatement::new(
+            "fourteen_parameters",
+            "SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14",
+            &[ParameterType::Int4; 14],
+        );
+        let v: i32 = 7;
+        let mut binder = FOURTEEN_PARAMETERS.bind();
+        for _ in 0..14 {
+            binder = binder.value(&v);
+        }
+        let bound = binder.finish();
+        assert_eq!(bound.values().len(), 14);
+        assert_eq!(bound.postgres_types().len(), 14);
+        let meter = ParameterBytes::default();
+        assert_eq!(bound.metered_iter(&meter).count(), 14);
     }
 
     /// Each metered value adds the bytes of its encoding, as the driver
@@ -1244,12 +1493,11 @@ mod tests {
         let meter = ParameterBytes::default();
         let mut out = BytesMut::new();
         for (value, ty) in bound
-            .metered_values(&meter)
-            .iter()
-            .zip(bound.postgres_types())
+            .metered_iter(&meter)
+            .zip(bound.postgres_types().iter())
         {
             let _is_null = value
-                .to_sql_checked(&ty, &mut out)
+                .to_sql_checked(ty, &mut out)
                 .expect("each value encodes as its declared type");
         }
         assert_eq!(meter.encoded().size_bytes(), 1_008);
@@ -1266,11 +1514,11 @@ mod tests {
         let types = [Type::BYTEA, Type::INT4, Type::TEXT];
         let values: [&dyn SizedValue; 3] = [&large, &small, &text];
         let meter = ParameterBytes::default();
-        let metered = metered(values.into_iter(), &meter);
+        let metered = metered_iter(values.into_iter(), &meter);
 
         let mut out = BytesMut::new();
         let mut after_the_first = None;
-        for (value, ty) in metered.iter().zip(&types) {
+        for (value, ty) in metered.zip(&types) {
             out.extend_from_slice(&[0; VALUE_LENGTH_BYTES]);
             let _null = value.to_sql_checked(ty, &mut out).expect("it encodes");
             let _capacity = after_the_first.get_or_insert(out.capacity());

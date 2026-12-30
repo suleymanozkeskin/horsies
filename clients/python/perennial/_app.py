@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, LiteralString, Protocol, cast, final
 from uuid import UUID
 
 import perennial._core as _core
@@ -76,9 +76,38 @@ _MAX_NOTICE_HANDLERS: Final[int] = 32
 
 
 @final
+class IdleClose:
+    """When a pool closes a connection that no call takes: `IdleClose.NEVER` or `IdleClose.after(wait)`."""
+
+    __slots__ = ('_wait',)
+    _wait: timedelta | None
+    NEVER: ClassVar[IdleClose]
+
+    def __init__(self, _wait: timedelta | None) -> None:
+        self._wait = _wait
+
+    @staticmethod
+    def after(wait: timedelta) -> IdleClose:
+        """Close a pooled connection that waited this long for a call."""
+        return IdleClose(wait)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, IdleClose) and self._wait == other._wait
+
+    def __hash__(self) -> int:
+        return hash(('IdleClose', self._wait))
+
+    def __repr__(self) -> str:
+        return 'IdleClose.NEVER' if self._wait is None else f'IdleClose.after({self._wait!r})'
+
+
+IdleClose.NEVER = IdleClose(None)
+
+
+@final
 class Database:
     """The Perennial PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
-    30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
+    30 min; `close_idle_after` 10 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `perennial.sql`
     logger.
     """
@@ -88,6 +117,7 @@ class Database:
         '_pool_size',
         '_acquire_timeout',
         '_recycle_after',
+        '_close_idle_after',
         '_tcp_user_timeout',
         '_pooler_session_url',
         '_log_statements',
@@ -97,6 +127,7 @@ class Database:
     _pool_size: int
     _acquire_timeout: timedelta
     _recycle_after: timedelta
+    _close_idle_after: IdleClose
     _tcp_user_timeout: timedelta
     _pooler_session_url: str | None
     _log_statements: bool
@@ -109,6 +140,7 @@ class Database:
         pool_size: int = _defaults.DATABASE_POOL_SIZE,
         acquire_timeout: timedelta = _defaults.DATABASE_ACQUIRE_TIMEOUT,
         recycle_after: timedelta = _defaults.DATABASE_RECYCLE_AFTER,
+        close_idle_after: IdleClose = IdleClose.after(_defaults.DATABASE_CLOSE_IDLE_AFTER),
         tcp_user_timeout: timedelta = _defaults.DATABASE_TCP_USER_TIMEOUT,
         pooler_session_url: str | None = None,
         log_statements: bool = False,
@@ -117,6 +149,7 @@ class Database:
         self._pool_size = pool_size
         self._acquire_timeout = acquire_timeout
         self._recycle_after = recycle_after
+        self._close_idle_after = close_idle_after
         self._tcp_user_timeout = tcp_user_timeout
         self._pooler_session_url = pooler_session_url
         self._log_statements = log_statements

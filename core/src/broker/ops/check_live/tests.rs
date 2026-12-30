@@ -3128,3 +3128,75 @@ async fn the_whole_live_check_needs_one_connection_of_the_pool() {
     harness.teardown().await;
     assert!(answer.is_ok(), "{report}");
 }
+
+#[tokio::test]
+async fn check_live_deduplicates_worker_facts_and_run_limits_and_batches_hook_targets() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut reg = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    reg.run_limits.push(RunLimitDeclaration {
+        name: "lim.count_check".to_owned(),
+        initial_max_open: 4,
+        when_full: RunLimitWhenFull::Wait,
+        scope: RunLimitScope::WholeLimit,
+        key_field: None,
+        place_reuse: None,
+    });
+    if let Some(version) = reg.workflow_versions.first_mut() {
+        version.run_hooks = vec![
+            HookTargetSpec::Task {
+                task_name: ALL_TASKS[0].to_owned(),
+                deadline: EndHookDeadline::NoDeadline,
+            },
+            HookTargetSpec::Task {
+                task_name: ALL_TASKS[0].to_owned(),
+                deadline: EndHookDeadline::AfterEnd(Duration::from_secs(30)),
+            },
+            HookTargetSpec::Task {
+                task_name: ALL_TASKS[0].to_owned(),
+                deadline: EndHookDeadline::AfterEnd(Duration::from_secs(60)),
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name: ALL_WORKFLOWS[0].0.to_owned(),
+                version: 1,
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name: ALL_WORKFLOWS[0].0.to_owned(),
+                version: 2,
+            },
+        ];
+    }
+    let inputs = LiveCheckInputs {
+        declared: &reg,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+
+    let capture = crate::test_support::LogCapture::new();
+    let answer = {
+        let _installed = capture.set_default();
+        check_live(&harness.pool, StatementLog::Info, &inputs)
+            .await
+            .expect("check_live succeeds")
+    };
+    let _ = answer;
+
+    let count = |stmt: &str| {
+        capture
+            .events()
+            .into_iter()
+            .filter(|rec| rec.field("statement") == Some(stmt))
+            .count()
+    };
+    assert_eq!(count("ops_read_worker_facts"), 1);
+    assert_eq!(count("check_live_run_limit_rows"), 1);
+    assert_eq!(count("check_live_task_hook_targets_batch"), 1);
+    assert_eq!(count("check_live_workflow_hook_targets_batch"), 1);
+
+    harness.teardown().await;
+}

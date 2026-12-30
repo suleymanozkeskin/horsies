@@ -90,6 +90,7 @@ impl Stepper<'_> {
             task: task.clone(),
         });
         let child_dies = crash_pending(CrashPoint::ChildProcessDiesInBody);
+        // On the heap: the run of a body is the largest part of this future.
         let of_body = Box::pin(self.end_of_body(&attempt, claimed)).await?;
         // The body ran to its end first: a child that dies takes back no effect of
         // its body, and the next attempt makes each one again.

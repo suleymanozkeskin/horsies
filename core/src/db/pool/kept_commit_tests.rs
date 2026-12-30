@@ -89,6 +89,7 @@ impl HeldCommits {
             checkout_wait: LONG_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
+            idle_close: crate::db::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         };
         CorePool::new(plan, Arc::new(connect))

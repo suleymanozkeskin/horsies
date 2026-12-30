@@ -344,22 +344,22 @@ fn a_refused_timeout_keeps_a_valid_retry_policy() {
 fn a_valid_policy_reads_as_a_rule() {
     let rule = rule_of(&fixed_policy("[60000000, 300000000, 900000000]", 3, 25));
     assert_eq!(
-        rule.intervals_micros,
-        vec![60_000_000, 300_000_000, 900_000_000]
+        &*rule.intervals_micros,
+        &[60_000_000, 300_000_000, 900_000_000]
     );
     assert_eq!(rule.backoff, Backoff::Fixed);
     assert_eq!(rule.jitter_percent, 25);
     assert_eq!(rule.delay_cap, DelayCap::Uncapped);
-    assert_eq!(rule.retry_for, vec!["TRANSIENT".to_owned()]);
+    assert_eq!(&*rule.retry_for, &["TRANSIENT".to_owned()]);
 
     // Single constant delay for fixed policy with >1 retries, sub-second, and >1 day.
     let constant = rule_of(&fixed_policy("[1500000]", 5, 10));
     assert_eq!(constant.max_retries, 5);
-    assert_eq!(constant.intervals_micros, vec![1_500_000]);
+    assert_eq!(&*constant.intervals_micros, &[1_500_000]);
     assert_eq!(constant.jitter_percent, 10);
 
     let two_days = rule_of(&fixed_policy("[172800000000]", 2, 0));
-    assert_eq!(two_days.intervals_micros, vec![172_800_000_000]);
+    assert_eq!(&*two_days.intervals_micros, &[172_800_000_000]);
 }
 
 #[test]
@@ -431,8 +431,8 @@ fn a_key_the_policy_leaves_out_takes_the_field_default() {
     let defaults = rule_of(r#"{"retry_for": ["X"]}"#);
     assert_eq!(defaults.max_retries, 3);
     assert_eq!(
-        defaults.intervals_micros,
-        vec![60_000_000, 300_000_000, 900_000_000]
+        &*defaults.intervals_micros,
+        &[60_000_000, 300_000_000, 900_000_000]
     );
     assert_eq!(defaults.backoff, Backoff::Fixed);
     assert_eq!(defaults.jitter_percent, 0);
@@ -441,7 +441,7 @@ fn a_key_the_policy_leaves_out_takes_the_field_default() {
     let partial =
         rule_of(r#"{"max_retries": 1, "intervals_micros": [5000000], "retry_for": ["X"]}"#);
     assert_eq!(partial.max_retries, 1);
-    assert_eq!(partial.intervals_micros, vec![5_000_000]);
+    assert_eq!(&*partial.intervals_micros, &[5_000_000]);
     assert_eq!(partial.backoff, Backoff::Fixed);
     assert_eq!(partial.jitter_percent, 0);
 }
@@ -498,8 +498,8 @@ fn each_retry_for_code_must_be_an_error_code_text() {
     }
     for accepted in ["A", "RATE_LIMITED", "E2E_42", "TASK_TIMEOUT", "MY_ERROR"] {
         assert_eq!(
-            rule_of(&policy(accepted)).retry_for,
-            vec!["X".to_owned(), accepted.to_owned()]
+            &*rule_of(&policy(accepted)).retry_for,
+            &["X".to_owned(), accepted.to_owned()]
         );
     }
 }
@@ -1096,4 +1096,85 @@ fn a_stored_output_limit_that_no_declaration_has_is_unreadable() {
             "{text}: {options:?}"
         );
     }
+}
+
+/// Reading stored options with no retry policy runs one top-level scan and zero
+/// secondary `RawMembers::parse` calls.
+#[test]
+fn read_stored_options_without_retry_policy_parses_outer_object_once() {
+    reset_top_level_parse_count();
+    stored_policy::reset_raw_members_parse_count();
+
+    let options = read_stored_options(Some(
+        r#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#,
+    ));
+    assert!(matches!(options, StoredOptions::Readable { .. }));
+    assert_eq!(
+        top_level_parse_count(),
+        1,
+        "outer options JSON must be scanned once"
+    );
+    assert_eq!(
+        stored_policy::raw_members_parse_count(),
+        0,
+        "outer options must not be re-parsed by RawMembers::parse"
+    );
+}
+
+/// Reading stored options or `stored_max_retries` with a retry policy runs one
+/// top-level scan and one inner `retry_policy` parse (never re-parsing the outer
+/// options object).
+#[test]
+fn read_stored_options_and_max_retries_with_policy_parse_outer_object_once() {
+    let text = r#"{"timeout_micros": 5000000, "retry_policy": {"max_retries": 2, "intervals_micros": [1000000], "backoff_strategy": "fixed", "jitter_percent": 0, "retry_for": ["TRANSIENT_FAILURE"]}}"#;
+
+    reset_top_level_parse_count();
+    stored_policy::reset_raw_members_parse_count();
+    let options = read_stored_options(Some(text));
+    assert!(matches!(
+        options,
+        StoredOptions::Readable {
+            retry: StoredRetry::Policy(_),
+            ..
+        }
+    ));
+    assert_eq!(top_level_parse_count(), 1);
+    assert_eq!(
+        stored_policy::raw_members_parse_count(),
+        1,
+        "only the inner retry_policy object should be parsed by RawMembers::parse"
+    );
+
+    reset_top_level_parse_count();
+    stored_policy::reset_raw_members_parse_count();
+    assert_eq!(stored_max_retries(Some(text)), Ok(2));
+    assert_eq!(top_level_parse_count(), 1);
+    assert_eq!(
+        stored_policy::raw_members_parse_count(),
+        1,
+        "stored_max_retries must not re-parse the outer options object"
+    );
+}
+
+/// `StoredOptionsCache` parses an `options_id` once across 100 lookups and
+/// returns the same `Arc<StoredOptions>` allocation.
+#[test]
+fn stored_options_cache_parses_each_options_id_once() {
+    let cache = StoredOptionsCache::default();
+    let encoded = br#"{"timeout_micros": 5000000, "retry_policy": {"max_retries": 3, "intervals_micros": [1000000], "backoff_strategy": "exponential", "jitter_percent": 10, "retry_for": ["TRANSIENT_FAILURE"]}}"#;
+
+    reset_top_level_parse_count();
+    stored_policy::reset_raw_members_parse_count();
+    let first = cache.get_or_read(42, encoded);
+    for _ in 0..99 {
+        let again = cache.get_or_read(42, encoded);
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "cache hits must share the same Arc<StoredOptions>"
+        );
+    }
+
+    assert_eq!(cache.parse_count(), 1);
+    assert_eq!(top_level_parse_count(), 1);
+    assert_eq!(stored_policy::raw_members_parse_count(), 1);
 }

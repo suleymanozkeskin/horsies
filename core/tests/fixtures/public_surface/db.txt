@@ -55,6 +55,7 @@ use HomeDirectory
 use HostAddress
 use HostOrder
 use IDLE_PING_BOUND
+use IdleClose
 use IdlePing
 use IsolationLevel
 use KEPT_OPEN_CHECK_INTERVAL

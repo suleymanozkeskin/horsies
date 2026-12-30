@@ -31,6 +31,16 @@ and there is no migration contract between pre-1.0 versions.
   default settings).
 
 ### Changed
+- **A connection pool closes its idle connections.** A connection that waited
+  for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
+  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
+  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
+  part of the database settings of the three clients, and it holds for the
+  pools of a worker and of its child processes.
+- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
+  trip.** The server, not the adapter, refuses a parameter text that does not
+  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
+  transaction is then aborted. The `sqlx` adapter does not change.
 - **`perennial-core`: the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any

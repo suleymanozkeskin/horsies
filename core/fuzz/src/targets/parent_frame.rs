@@ -32,6 +32,7 @@ pub const TARGET: Target = Target {
         b"\"pool\":{\"min_size\":0,\"max_size\":1,\"check\":true}",
         b"\"tcp_keepalives\":{\"kind\":\"off\"}",
         b"\"tcp_user_timeout\":{\"kind\":\"system_default\"}",
+        b"\"pool_idle_close\":{\"kind\":\"never\"}",
         b"\"server_sessions\":{\"kind\":\"kept\"}",
         b"\"statement_log\":\"info\"",
         b"\"start_hook\":{\"kind\":\"no_start_hook\"}",

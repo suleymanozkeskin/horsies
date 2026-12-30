@@ -72,14 +72,22 @@ from ._transaction_outcomes import (
 # --- Configuration
 
 @final
+class IdleClose:
+    """When a pool closes a connection that no call takes: `IdleClose.NEVER` or `IdleClose.after(wait)`."""
+    NEVER: Final[IdleClose] = ...
+    @staticmethod
+    def after(wait: timedelta) -> IdleClose:
+        """Close a pooled connection that waited this long for a call."""
+
+@final
 class Database:
     """The Perennial PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
-    30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
+    30 min; `close_idle_after` 10 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `perennial.sql`
     logger."""
     def __init__(
         self, *, url: str, pool_size: int = 15, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
-        tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
+        close_idle_after: IdleClose = ..., tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
     ) -> None: ...
 
 @final

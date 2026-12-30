@@ -4,6 +4,7 @@ pub mod bounded;
 pub mod broker;
 pub mod byte_size;
 pub mod child_sizing;
+pub(crate) mod idle_close;
 pub mod payload;
 pub mod queue;
 pub mod recovery;

@@ -2,7 +2,9 @@
 //! ([`perennial_core::operations::caller::CallerTransaction`]): statements go out as text with `$n` parameters, rows come
 //! back as cells of text and are read by the column types that the core states.
 
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use std::borrow::Cow;
+
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use perennial_core::operations::caller::{
     BoundedRows, CallerResult, CallerRow, CallerStatement,
     CallerTransaction as CoreCallerTransaction, CallerType, RowShape, SqlStateCode, SqlStateOf,
@@ -30,7 +32,7 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
 
     async fn run(&mut self, statement: &CallerStatement) -> Result<CallerResult, Self::Error> {
         let (sql, owned_params) = prepare_sql_and_params(statement);
-        let param_refs: Vec<&str> = owned_params.iter().map(String::as_str).collect();
+        let param_refs: Vec<&str> = owned_params.iter().map(|text| &**text).collect();
         match statement.shape() {
             RowShape::NoRows => {
                 let count = self
@@ -88,11 +90,12 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
 
 /// Rewrites any `StatementValue::Null` placeholders `$k` in `statement.sql()`
 /// into `NULL` (outside quoted literals and identifiers), renumbers remaining
-/// placeholders, and formats non-null parameter values as PostgreSQL text.
-fn prepare_sql_and_params(statement: &CallerStatement) -> (String, Vec<String>) {
+/// placeholders, and formats non-null parameter values as PostgreSQL text. A
+/// statement with no null value, and a text value, are borrowed.
+fn prepare_sql_and_params(statement: &CallerStatement) -> (Cow<'_, str>, Vec<Cow<'_, str>>) {
     let params = statement.parameters();
     let mut new_index: Vec<Option<usize>> = Vec::with_capacity(params.len());
-    let mut owned: Vec<String> = Vec::with_capacity(params.len());
+    let mut owned: Vec<Cow<'_, str>> = Vec::with_capacity(params.len());
     for value in params {
         if matches!(value, StatementValue::Null(_)) {
             new_index.push(None);
@@ -102,10 +105,10 @@ fn prepare_sql_and_params(statement: &CallerStatement) -> (String, Vec<String>) 
         }
     }
     if new_index.iter().all(Option::is_some) {
-        return (statement.sql().to_owned(), owned);
+        return (Cow::Borrowed(statement.sql()), owned);
     }
     let sql = rewrite_sql_placeholders(statement.sql(), &new_index);
-    (sql, owned)
+    (Cow::Owned(sql), owned)
 }
 
 fn rewrite_sql_placeholders(sql: &str, new_index: &[Option<usize>]) -> String {
@@ -190,14 +193,52 @@ pub(crate) fn server_error_text(message: &str, detail: Option<&str>, hint: Optio
     text
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+/// Writes the lowercase hex digits of `bytes` at the end of `out`.
+fn push_hex(out: &mut String, bytes: &[u8]) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
+}
+
+/// The PostgreSQL text of the `bytea` value `bytes`, in one allocation.
+pub(crate) fn pg_bytea_text(bytes: &[u8]) -> String {
+    const PREFIX: &str = "\\x";
+    let mut out = String::with_capacity(PREFIX.len() + bytes.len() * 2);
+    out.push_str(PREFIX);
+    push_hex(&mut out, bytes);
     out
+}
+
+/// The PostgreSQL text of the `bytea[]` value `items`, in one allocation.
+pub(crate) fn pg_bytea_array_text<B: AsRef<[u8]>>(items: &[B]) -> String {
+    // An element is quoted, so the backslash of its prefix is escaped.
+    const ITEM_START: &str = "\"\\\\x";
+    const ITEM_END: &str = "\"";
+    let braces_and_commas = 2 + items.len().saturating_sub(1);
+    let of_items: usize = items
+        .iter()
+        .map(|item| ITEM_START.len() + item.as_ref().len() * 2 + ITEM_END.len())
+        .sum();
+    let mut out = String::with_capacity(braces_and_commas + of_items);
+    out.push('{');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(ITEM_START);
+        push_hex(&mut out, item.as_ref());
+        out.push_str(ITEM_END);
+    }
+    out.push('}');
+    out
+}
+
+/// The PostgreSQL text of the instant `at`, cut to the microseconds that the server stores: the server rounds a text
+/// with more digits.
+fn pg_timestamptz_text(at: &DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Micros, false)
 }
 
 pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
@@ -239,16 +280,16 @@ pub(crate) fn format_pg_array_text_elem(s: &str) -> String {
     out
 }
 
-fn format_pg_param(value: &StatementValue) -> String {
-    match value {
+fn format_pg_param(value: &StatementValue) -> Cow<'_, str> {
+    let text = match value {
+        StatementValue::Text(s) => return Cow::Borrowed(s),
         StatementValue::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
         StatementValue::Int2(v) => v.to_string(),
         StatementValue::Int4(v) => v.to_string(),
         StatementValue::Int8(v) => v.to_string(),
-        StatementValue::Text(s) => s.clone(),
-        StatementValue::Bytea(b) => format!("\\x{}", hex_encode(b)),
+        StatementValue::Bytea(b) => pg_bytea_text(b),
         StatementValue::Uuid(u) => u.hyphenated().to_string(),
-        StatementValue::Timestamptz(t) => t.to_rfc3339(),
+        StatementValue::Timestamptz(t) => pg_timestamptz_text(t),
         StatementValue::Int2Array(vs) => format_plain_array(vs.iter().map(i16::to_string)),
         StatementValue::Int4Array(vs) => format_plain_array(vs.iter().map(i32::to_string)),
         StatementValue::Int8Array(vs) => format_plain_array(vs.iter().map(i64::to_string)),
@@ -258,16 +299,14 @@ fn format_pg_param(value: &StatementValue) -> String {
         StatementValue::TextArray(vs) => {
             format_plain_array(vs.iter().map(|s| format_pg_array_text_elem(s)))
         }
-        StatementValue::ByteaArray(vs) => format_plain_array(
-            vs.iter()
-                .map(|b| format_pg_array_text_elem(&format!("\\x{}", hex_encode(b)))),
-        ),
+        StatementValue::ByteaArray(vs) => pg_bytea_array_text(vs),
         StatementValue::TimestamptzArray(vs) => format_plain_array(
             vs.iter()
-                .map(|t| format_pg_array_text_elem(&t.to_rfc3339())),
+                .map(|t| format_pg_array_text_elem(&pg_timestamptz_text(t))),
         ),
         StatementValue::Null(_) => String::new(),
-    }
+    };
+    Cow::Owned(text)
 }
 
 fn format_plain_array(items: impl Iterator<Item = String>) -> String {
@@ -513,5 +552,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod cost_tests;
 #[cfg(test)]
 mod row_shape_tests;

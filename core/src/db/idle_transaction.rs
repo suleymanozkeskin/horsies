@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use crate::core::length::postgres_millis_setting;
+use crate::core::length::{duration_millis_rounded_up, postgres_millis_setting};
 
 /// The bound of an idle transaction that the server, the database, the role or the
 /// URL gives.
@@ -56,24 +56,39 @@ pub(crate) enum IdleBoundAtBegin {
 }
 
 impl IdleBoundAtBegin {
-    /// The statement that follows `BEGIN` in the same message, to set the bound to
-    /// `bound` up to the end of the transaction. `None`: the session has it, or the
-    /// shorter value of the server holds, and no statement of the transaction can be
-    /// longer than the limit of the session. `SET LOCAL` takes no snapshot, so the first
-    /// statement of a transaction at `REPEATABLE READ` still does. Pure.
-    pub(crate) fn statement_after_begin(self, bound: Duration) -> Option<String> {
+    /// Whether a `BEGIN` for a unit with the idle bound `bound` needs a `SET LOCAL`
+    /// after it. No: the session or the shorter value of the server holds, and no
+    /// statement of the transaction can be longer than the limit of the session. Pure.
+    pub(crate) fn needs_statement_after_begin(self, bound: Duration) -> bool {
         match self {
-            Self::HeldBySession { statement_limit } if bound <= statement_limit => None,
-            Self::HeldBySession { .. } => Some("SET LOCAL statement_timeout TO DEFAULT".to_owned()),
-            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) if limit <= bound => None,
-            Self::SetForEachTransaction(ServerIdleLimit::After(_) | ServerIdleLimit::NoLimit) => {
-                Some(format!(
-                    "SET LOCAL idle_in_transaction_session_timeout = '{}'",
-                    postgres_millis_setting(bound)
-                ))
+            Self::HeldBySession { statement_limit } => statement_limit < bound,
+            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) => bound < limit,
+            Self::SetForEachTransaction(ServerIdleLimit::NoLimit) => true,
+        }
+    }
+
+    /// Appends the `SET LOCAL` of [`Self::needs_statement_after_begin`] to `out`, with
+    /// no allocation of its own. It holds up to the end of the transaction. It takes no
+    /// snapshot, so the first statement of a transaction at `REPEATABLE READ` still
+    /// does. Pure.
+    pub(crate) fn push_statement_after_begin(self, bound: Duration, out: &mut String) {
+        match self {
+            Self::HeldBySession { .. } => out.push_str("SET LOCAL statement_timeout TO DEFAULT"),
+            Self::SetForEachTransaction(_) => {
+                out.push_str("SET LOCAL idle_in_transaction_session_timeout = '");
+                push_postgres_millis(bound, out);
+                out.push('\'');
             }
         }
     }
+}
+
+/// Appends the value of a PostgreSQL time setting for `duration`, as
+/// [`postgres_millis_setting`] writes it, with no allocation of its own. Pure.
+pub(super) fn push_postgres_millis(duration: Duration, out: &mut String) {
+    let mut number = itoa::Buffer::new();
+    out.push_str(number.format(duration_millis_rounded_up(duration)));
+    out.push_str("ms");
 }
 
 /// The read of [`ServerIdleLimit`] in milliseconds, for a connection that keeps no
