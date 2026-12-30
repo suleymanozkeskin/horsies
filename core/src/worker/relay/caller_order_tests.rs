@@ -30,8 +30,8 @@ use crate::broker::outbox::{
     start_batch_in_caller_tx, start_in_caller_tx, AppOutbox, OutboxError, FIXTURE_RETENTION,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{
     prepare_signal, prepare_signal_or_start, PreparedSignal, PreparedSignalOrStart, SignalDedup,
     SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalSender,

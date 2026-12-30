@@ -16,11 +16,11 @@ use super::run_world::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The number of the one node.

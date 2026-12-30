@@ -33,6 +33,7 @@ use super::support::{signals_fixture, DURABLE};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::expiry_and_orphans::run_deadline_pass;
+use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
 use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
@@ -44,7 +45,6 @@ use crate::workflow_engine::change_waiters::{
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::defaults::{
     CHANGE_WAITER_BATCH, RUN_CHANGED_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,

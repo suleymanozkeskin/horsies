@@ -24,7 +24,7 @@ use super::support::{
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, request_end,
     request_end_locked_in_tx, send_signal, EndRequestAnswer, EndRequestError, EndRequestOutcome,

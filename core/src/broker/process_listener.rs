@@ -708,7 +708,7 @@ pub async fn probe_session_listen_capability(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ProcessListener {
     /// Closes the process listener of this listener's key, as its owner
     /// does: every subscription on it reads `Stopped`.

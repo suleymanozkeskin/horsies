@@ -100,12 +100,12 @@ use crate::history::reads::TaskAbsenceReason;
 use crate::operations::CallName;
 use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::row_decode::RowDecodeError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_db::db::{
     CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
 use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
@@ -115,8 +115,7 @@ mod call_time;
 #[cfg(test)]
 mod caller_order_tests;
 mod outbox_names;
-#[cfg(test)]
-mod outbox_names_tests;
+
 mod pass;
 #[cfg(test)]
 mod pass_bound_tests;
@@ -143,10 +142,10 @@ mod worker_pass_tests;
 mod workflow_apply;
 
 pub(crate) use app_databases::{log_relay_failures, RelayLoopInputs, RelaySource};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use app_databases::{AppDatabaseRelayOutcome, AppDatabaseRelayReport};
 pub use app_databases::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use pass::{
     apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
 };
@@ -157,7 +156,7 @@ pub use pass::{
 pub(crate) use wake::APP_DATABASE_START_WAIT;
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 pub use walk::NextRelayPass;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use walk::PassPosition;
 pub(crate) use walk::RelayWalk;
 

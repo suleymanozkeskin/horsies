@@ -1501,7 +1501,7 @@ impl StoredRecordedWaitAnswer {
 
 /// Checks whether `bytes` starts with an empty-payload marker (`{}`). Used by
 /// tests only to assert no pre-change JSON record passes decoding.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn sample_legacy_json() -> Vec<u8> {
     serde_json::to_vec(&json!({"WorkflowState": {"state": "Active"}})).expect("json")
 }

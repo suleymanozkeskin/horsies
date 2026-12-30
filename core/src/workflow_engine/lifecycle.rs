@@ -441,5 +441,3 @@ fn issued_by_target(command: &WorkflowRunCommand) -> bool {
 
 #[cfg(test)]
 mod pure_tests;
-#[cfg(test)]
-pub(crate) mod tests;

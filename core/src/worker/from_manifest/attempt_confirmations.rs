@@ -297,7 +297,7 @@ async fn settle_confirmation(
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
     let id = read.claimed.task_run_id;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::seat_notify_probe::before_end_write(
         super::seat_notify_probe::SettlePath::Confirmation,
         &read.claimed.task_name,

@@ -11,18 +11,11 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Instant;
-
 use super::*;
 use crate::durable::graph_steps::test_graphs::{built_run_of, run_step, shape_of, task, test_time};
-use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
+
 use crate::workflow_engine::graph_runtime::{GraphEdge, GraphJoinRule, GraphNodeSpec};
 use crate::workflow_engine::join_tree::GraphJoinTree;
-
-/// Each side of the wide graph: every node of the second side waits for every
-/// node of the first one. A walk of each join for each end reads this many steps
-/// to the power of three.
-const WIDE_GRAPH_SIDE: i32 = 500;
 
 /// The states of the steps of `steps`, in their order.
 fn states(steps: &RunSteps) -> Vec<Option<WorkflowStepState>> {
@@ -97,29 +90,5 @@ fn an_end_makes_nodes_ready_and_skips_the_nodes_that_can_not_start_any_more() {
         counters[5],
         (0, 1, 0),
         "a skipped member that may fail holds"
-    );
-}
-
-/// The ends of one slice are one poll of the wake-up, and a poll that is longer
-/// than [`LOOP_BLOCK_LIMIT`] ends the process of a shared child.
-#[test]
-fn the_ends_of_a_wide_graph_propagate_inside_the_time_of_one_poll() {
-    let members: Vec<GraphEdge> = (1..=WIDE_GRAPH_SIDE).map(GraphEdge::succeeded).collect();
-    let first = (1..=WIDE_GRAPH_SIDE).map(|step| task(step, vec![]));
-    let second = (1..=WIDE_GRAPH_SIDE).map(|step| task(WIDE_GRAPH_SIDE + step, members.clone()));
-    let end = GraphJoinTree::all_of(vec![GraphEdge::succeeded(2 * WIDE_GRAPH_SIDE)]);
-    let shape = shape_of(first.chain(second).collect(), end);
-    let mut steps = built_run_of(&shape);
-    for step in 1..=WIDE_GRAPH_SIDE {
-        run_step(&mut steps, step, StepEnd::Succeeded);
-    }
-    let started = Instant::now();
-    steps.propagate(&shape, test_time());
-    let elapsed = started.elapsed();
-    let second_side: BTreeSet<i32> = (WIDE_GRAPH_SIDE + 1..=2 * WIDE_GRAPH_SIDE).collect();
-    assert_eq!(steps.ready, second_side);
-    assert!(
-        elapsed < LOOP_BLOCK_LIMIT,
-        "{WIDE_GRAPH_SIDE} ends in {WIDE_GRAPH_SIDE} nodes took {elapsed:?}"
     );
 }

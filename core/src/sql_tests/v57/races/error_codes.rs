@@ -18,7 +18,7 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::lookup_engine_error_code_id_in;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::BuiltInCode;
 

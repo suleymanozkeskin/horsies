@@ -183,7 +183,7 @@ pub(super) fn error_envelope(error: TaskError) -> RunEnd {
 /// The end of a run of task `task_name` whose stored options the worker
 /// cannot use: no task code runs, and the task fails with
 /// `TASK_RUN_RECORD_UNREADABLE`.
-pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> RunEnd {
+pub(crate) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> RunEnd {
     let (reason, data) = match refusal {
         StoredOptionsRefusal::OptionsUnreadable(reason) => (
             reason,
@@ -234,7 +234,7 @@ pub(super) enum Prepared {
 ///
 /// The bytes of `input` go on: no copy. A text whose values all fit the rules is
 /// read once.
-pub(super) fn build_task_input(input: String) -> Result<Vec<u8>, TaskError> {
+pub(crate) fn build_task_input(input: String) -> Result<Vec<u8>, TaskError> {
     let shape = text_shape(&input).map_err(|error| unreadable_input(&error))?;
     if !every_value_fits(&shape, MAX_STORED_INPUT_VALUE_DEPTH) {
         let no_engine_members = HashSet::new();
@@ -313,7 +313,7 @@ fn error_end(task_name: &str, error: TaskError) -> RunEnd {
 /// The end of a body's task error: its envelope. An envelope above
 /// `bound_bytes` is the over-bound error for an error, which keeps the code of
 /// `error` in its data (`refused_error_code`).
-pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u64) -> RunEnd {
+pub(crate) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u64) -> RunEnd {
     let code = error.error_code.to_string();
     let end = error_envelope(error);
     match &end {
@@ -327,7 +327,7 @@ pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u6
 /// The end of a body's result of task `task_name`: the envelope, or for a
 /// body that returned at a worker drain ([`checked_stop_return`] has checked
 /// that the drain signal fired), the end that releases its attempt.
-pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
+pub(crate) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
     match result {
         RawTaskResult::Ok(blocks) => ok_value_end(task_name, blocks),
         RawTaskResult::OverBound(_over) => result_over_bound_end(task_name, &RefusedOutcome::Value),

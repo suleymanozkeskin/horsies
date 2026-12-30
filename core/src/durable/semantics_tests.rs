@@ -1661,7 +1661,7 @@ async fn a_recorded_forward_reaches_the_child() {
 /// Creates the hourly data schedule `hourly.durable` of the durable function
 /// `dur.sched` on `h` and fires it by hand; gives its fire time.
 async fn fire_hourly_durable_schedule(
-    h: &crate::workflow_engine::port_tests::support::GraphTestHarness,
+    h: &crate::durable_test_support::graph_harness::GraphTestHarness,
 ) -> DateTime<Utc> {
     use crate::broker::schedules::{
         create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome,
@@ -1719,7 +1719,7 @@ async fn fire_hourly_durable_schedule(
 /// the fire time from its origin; its root origin is its own.
 #[tokio::test]
 async fn a_scheduled_durable_run_reads_its_schedule_name_and_fire_time_from_its_origin() {
-    use crate::workflow_engine::port_tests::support::{
+    use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
     use perennial_core_model::core::declarations::WorkflowForm;

@@ -18,10 +18,10 @@ use crate::broker::outbox::start_in_caller_tx;
 use crate::broker::partition_maintenance::{
     close_eligible_ranges, ensure_partition_coverage, lookup_range_for_id,
 };
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::outcomes::{PartitionRangeRow, RangeState};
 use crate::worker::relay::{relay_same_db_commands, RelayPassReport};
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem,
 };

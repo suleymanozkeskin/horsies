@@ -591,8 +591,8 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         };
         let result = result.map_err(lift_refusal);
         self.end_refused_call(&result);
-        #[cfg(test)]
-        crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::operations_test_support::code_sets::refusal_must_be_in_the_model(op, &result);
         reply_of(result, family)
     }
 
@@ -2972,7 +2972,7 @@ where
 /// The scripts with a fixed text that a database step sends around the SQL of its body: for
 /// a test of what a transaction owes across that SQL. [`run_script_after_a_body`] sends the
 /// script after the body, whose text follows the session of the connection.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct ScriptsAroundABody {
     /// Before the SQL of the body: the owed returns, the settings of the server, the savepoint.
     pub(crate) before: &'static SqlScript,
@@ -2982,7 +2982,7 @@ pub(crate) struct ScriptsAroundABody {
 }
 
 /// The scripts of a database step around the SQL of its body.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn scripts_around_a_body() -> ScriptsAroundABody {
     ScriptsAroundABody {
         before: &OPEN_BODY_SCOPE_SCRIPT,
@@ -2996,7 +2996,7 @@ pub(crate) fn scripts_around_a_body() -> ScriptsAroundABody {
 /// SQL of a body.
 ///
 /// Errors: those of [`Transaction::run_script_text`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn run_script_after_a_body(
     tx: &mut Transaction<'_>,
     deadline: WorkDeadline,

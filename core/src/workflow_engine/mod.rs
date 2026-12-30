@@ -1,8 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod args_merge;
-#[cfg(test)]
-mod broken_row_tests;
 pub(crate) mod call_candidates;
 pub mod change_waiters;
 
@@ -24,7 +22,7 @@ pub(crate) mod join_tree;
 pub(crate) mod leaf_answer;
 pub mod lifecycle;
 pub(crate) mod limit_keying;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod port_tests;
 pub mod quarantine;
 pub(crate) mod refused_wake_up;

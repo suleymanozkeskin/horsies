@@ -478,7 +478,7 @@ pub(crate) async fn relay_held_commands(
 /// The first pass of a new walk over the held commands, which tries at most
 /// `batch_limit` commands and has no stop: the relay of the tests that read the
 /// report of one pass. Errors: as [`relay_held_commands`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn relay_same_db_commands(
     perennial_pool: &CorePool,
     log: StatementLog,
@@ -899,7 +899,7 @@ pub(crate) async fn relay_outbox(
 /// The first pass of a new walk over the outbox, which tries at most
 /// `batch_limit` commands and has no stop: the relay of the tests that read the
 /// report of one pass. Errors: as [`relay_outbox`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn relay_app_outbox(
     perennial_pool: &CorePool,
     app_pool: &CorePool,
@@ -1004,7 +1004,7 @@ pub(crate) enum PageOwner {
     NotRead,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl OutboxPage {
     /// The rows of the page; none when it is empty.
     pub(crate) fn into_rows(self) -> Vec<AppOutboxRow> {

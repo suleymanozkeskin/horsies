@@ -60,16 +60,16 @@ mod largest_event_tests;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use forward::NoticeStatsSnapshot;
 pub use forward::{start_notice_forwarder, NoticeDecoder, NoticeForwarder, ParentTap};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use span_sender::{worker_ended_span_frame, SpanSent};
 pub use span_sender::{WorkerDecidedEnd, WorkerEndedSpans};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use spans::{no_spans, SpanLink, SpanOffer};
 pub use spans::{span_link, SpanQueue};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use state::{AfterDown, HandlerChildDown, HandlerDownCause};
 pub use state::{HandlerChildState, HandlerChildView};
 

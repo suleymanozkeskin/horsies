@@ -886,7 +886,7 @@ pub struct DurableRunOptions {
     pub(crate) kept_front: KeptFront,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DurableRunOptions {
     /// The options of a test wake-up on the database of `url`: the engine
     /// defaults and the pools of that database as the notice pump.

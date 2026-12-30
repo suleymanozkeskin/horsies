@@ -54,7 +54,7 @@ use crate::history::partitions::ddl_lock::{
 };
 use crate::history::partitions::reopen::{reopen_range_before_its_end, RangeReopening};
 use crate::history::partitions::standing::{ClassWindowStart, StandingPartitions};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::periods::aligned_range_for_date;
 use crate::history::periods::{
     aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, first_day_of_range,
@@ -63,7 +63,7 @@ use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
     TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::length::postgres_millis_setting;
 
@@ -175,7 +175,7 @@ static FIND_UNANALYZED_GROWN_LEAVES: TypedStatement = TypedStatement::new(
     ],
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Result of ensuring one specific aligned range is physically covered and
 /// cataloged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,16 +576,16 @@ async fn cover_window(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// How many times an explicit coverage call tries again while another worker
 /// holds the lock of a DDL that it needs.
 const EXPLICIT_COVERAGE_ATTEMPTS: usize = 100;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The wait between two tries of an explicit coverage call.
 const EXPLICIT_COVERAGE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Ensures the single aligned period range covering `target_date` exists across
 /// all fact tables of `family` and is recorded in `perennial_partition_ranges`.
 ///

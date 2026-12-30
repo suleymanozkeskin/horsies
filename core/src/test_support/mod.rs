@@ -17,27 +17,46 @@ pub(crate) mod broken_rows;
 pub(crate) mod classes_database;
 pub(crate) mod commit_waits;
 
+#[cfg(test)]
 mod database_drop_tests;
 
 pub(crate) mod failed_run;
 pub(crate) mod fault_proxy;
-mod installed_database;
+pub(crate) mod installed_database;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod isolation;
-
-pub(crate) mod notices;
 
 pub(crate) mod owed_notices;
 
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod route_doorbells;
 pub(crate) mod schema_rules;
 
 pub(crate) mod sql;
 
 pub(crate) mod task_send_fixture;
-pub(crate) mod telemetry;
+
+pub(crate) mod child_exits;
+pub(crate) mod list_runs;
+pub(crate) mod output_chunks;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod purge;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod purge_pass;
+pub(crate) mod purge_ranges;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod quarantine_detail;
+pub(crate) mod registries;
+pub(crate) mod round_trip_ceilings;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod schedules_id_range;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod signals_held_calls;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod terminalization_batch_statement;
 pub(crate) mod wire_recorder;
 
 pub(crate) use installed_database::{

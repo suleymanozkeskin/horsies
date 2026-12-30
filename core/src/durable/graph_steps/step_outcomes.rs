@@ -45,7 +45,7 @@ pub(super) struct StepOutcomes {
 impl StepOutcomes {
     /// The outcomes of a slice that read the one of step `step_seq` and found no
     /// row.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn that_found_no_row_of(step_seq: i32) -> Self {
         Self {
             held: HashMap::from([(step_seq, HeldOutcome::NoRow)]),

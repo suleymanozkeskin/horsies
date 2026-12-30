@@ -64,8 +64,12 @@ pub mod telemetry {
     pub use crate::worker::telemetry as worker;
     pub use perennial_core_telemetry::telemetry::*;
 }
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod durable_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod operations_test_support;
 pub(crate) mod test_runtime;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_support;
 pub mod testing;
 pub mod text_forms;
@@ -73,6 +77,8 @@ pub mod values;
 #[cfg(feature = "web")]
 pub mod web;
 pub(crate) mod worker;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod worker_test_support;
 pub use perennial_core_model::worker_manifest;
 pub(crate) mod workflow_engine;
 

@@ -344,7 +344,7 @@ async fn change_wait(
 /// run is read after the wake, and the run can have changed again since. So
 /// the state, the token and the skipped count are of that one read: a next
 /// wait with the token never gives the same state change again.
-pub(super) async fn state_answer(
+pub(crate) async fn state_answer(
     on: &Connected,
     ctx: &ReadContext,
     call: CallName,

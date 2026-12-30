@@ -20,21 +20,21 @@ use crate::broker::core_rows::StatementLog;
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::errors::HistoryError;
 use crate::history::maintenance::coverage;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::maintenance::pruning;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::outcomes::{
     AnalyzePassReport, ClosePassReport, DropPassReport, FeedLeafDropOutcome, PartitionRangeRow,
     RangeAbsenceReason,
 };
 use crate::history::outcomes::{CoveragePassReport, MaintenancePassReport};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::partitions::catalog;
 use perennial_core_db::db::CorePool;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_db::db::{Transaction, WorkDeadline};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -64,7 +64,7 @@ pub async fn ensure_partition_coverage_at_boot(
     coverage::ensure_partition_coverage_at_boot(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Admits one or more `range_id` values inside `tx` via
 /// `perennial_id_range_admit($1::integer[])`, returning any ranges not in
 /// `state = 1`.
@@ -77,7 +77,7 @@ pub async fn admit_id_ranges(
     catalog::admit_id_ranges(tx, log, range_ids, deadline).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Looks up the `perennial_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
@@ -89,7 +89,7 @@ pub async fn lookup_range_for_id(
     catalog::lookup_range_for_id(pool, log, retention_class_id, id, deadline).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Resolves the retention absence reason for `(retention_class_id, id)`.
 pub async fn range_absence_reason(
     pool: &CorePool,
@@ -101,7 +101,7 @@ pub async fn range_absence_reason(
     catalog::range_absence_reason(pool, log, retention_class_id, id, deadline).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Runs one non-blocking range close pass on `pool`.
 pub async fn close_eligible_ranges(
     pool: &CorePool,
@@ -111,7 +111,7 @@ pub async fn close_eligible_ranges(
     pruning::close_eligible_ranges(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Drops expired fact ranges and expired feed leaves on `pool`, finalizing
 /// pending concurrent detaches first.
 pub async fn drop_expired_ranges(
@@ -122,7 +122,7 @@ pub async fn drop_expired_ranges(
     pruning::drop_expired_ranges(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Drops expired event feed leaves alone on `pool`.
 pub async fn drop_expired_feed_leaves(
     pool: &CorePool,
@@ -132,7 +132,7 @@ pub async fn drop_expired_feed_leaves(
     pruning::drop_expired_feed_leaves(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Analyzes attached open and forever leaves that have grown to at least
 /// `options.min_heap_pages` heap pages and have never been analyzed.
 pub async fn analyze_grown_open_leaves(

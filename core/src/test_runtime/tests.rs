@@ -21,6 +21,10 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
+use crate::client::operation_tests::wire_sends_test_support::{
+    key, run_of, task as task_json, task_item, whole, workflow_item,
+};
+use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::durable::database_step::DatabaseStepConfig;
 use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
@@ -30,10 +34,6 @@ use crate::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
     DurableBody, DurableContextHandle, InlineStepCall,
 };
-use crate::operations::wire::families::sends::test_support::{
-    key, run_of, task as task_json, task_item, whole, workflow_item,
-};
-use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::change_waiters::TaskRunLocation;

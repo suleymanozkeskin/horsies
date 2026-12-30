@@ -329,7 +329,7 @@ async fn admit_ranges<T: CallerTransaction>(
     closed_range_refusal(items, ranges, &not_open).map_err(InlineStartError::from)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The caller statements of the inline workflow start, for the
 /// declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

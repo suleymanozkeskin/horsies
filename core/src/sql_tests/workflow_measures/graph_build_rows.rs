@@ -33,12 +33,12 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_db::db::StatementFailure;
 

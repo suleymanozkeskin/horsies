@@ -130,7 +130,7 @@ impl Connected {
 
     /// Moves the last read of the schema chain `by` into the past (a test of
     /// the interval needs no wait).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn age_schema_check(&self, by: std::time::Duration) {
         self.schema_watch.aged_by(by);
     }
@@ -333,7 +333,7 @@ pub(crate) enum OwnPoolsClosed {
     NoneOwned,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Connected {
     /// A client scope on the migrated test database at `url`, with plain
     /// values.

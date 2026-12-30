@@ -5,6 +5,17 @@
 //! [`task_caller`](super::task_caller); these helpers wrap a core
 //! [`Transaction`] as a caller's transaction ([`OwnTransaction`]) and give the
 //! result as an [`OutboxError`].
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use uuid::Uuid;
 

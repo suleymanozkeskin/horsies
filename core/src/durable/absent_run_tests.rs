@@ -24,12 +24,12 @@ use std::sync::{Arc, Mutex};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::step_attempt_tests::{
-    flaky_inline_failure, long_wake_up, pass_a_minute, retry_in_a_minute, turn,
-};
 use super::stop_in_the_begin_tests::ACCEPT_A_STOP;
 use super::tests::DurableFixture;
 use super::*;
+use crate::durable_test_support::step_attempts::{
+    flaky_inline_failure, long_wake_up, pass_a_minute, retry_in_a_minute, turn,
+};
 use crate::workflow_engine::port_tests::dropped_leaf::leaf_of;
 
 /// A wake-up reads its run, and then the leaf of the run is dropped. An

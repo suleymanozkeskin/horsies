@@ -36,10 +36,10 @@ use crate::broker::error::BrokerError;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
+use crate::durable_test_support::graph_harness::DurableBodyFuture;
+use crate::durable_test_support::run_end::refuse_end_writes;
 use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::workflow_engine::port_tests::run_end_support::refuse_end_writes;
-use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;

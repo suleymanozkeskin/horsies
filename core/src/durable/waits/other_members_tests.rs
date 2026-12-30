@@ -13,11 +13,11 @@ use crate::durable::{
     DurableHandle, DurableRunOptions, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
     DurableTurnOutcome, DurableWakeUpReport,
 };
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::{CancelCause, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;

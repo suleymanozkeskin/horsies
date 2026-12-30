@@ -481,7 +481,7 @@ async fn write_schedule_state_in_tx(
 /// Writes `schedules` as the set `test-set` of the registered worker `worker_id`,
 /// as its start writes them, with a connection of its own. Gives the schedule
 /// name ids by name.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn declare_code_schedules(
     url: &str,
     worker_id: i32,

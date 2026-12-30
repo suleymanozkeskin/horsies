@@ -30,7 +30,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::held_workflow_calls::test_definition_of;
 use super::held_workflow_calls::{
     admit_and_hold_starts, check_items_at_clock, insert_held_row, read_clock_and_limit,
@@ -612,7 +612,7 @@ pub(crate) async fn signal_in_caller_tx(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Holds one signal-or-start in the caller's open transaction on the Perennial
 /// database through the core's own transaction: the one implementation of the
 /// call is
@@ -690,7 +690,7 @@ pub(crate) async fn outbox_signal_in_tx(
         .map_err(OutboxError::from)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The outbox row of kind 5 of `prepared` on `outbox`, in the one form of an
 /// outbox signal-or-start: the names form (`encode_outbox_signal_or_start`)
 /// with the start item of `prepared`, the retention `retention` (an outbox
@@ -736,7 +736,7 @@ pub(crate) fn outbox_signal_or_start_row(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Writes the outbox row of kind 5 of `prepared` ([`outbox_signal_or_start_row`])
 /// in the open transaction on a separate app database, under the shared call
 /// lock, through the core's own transaction (see [`signal_or_start_in_caller_tx`]).
@@ -757,7 +757,7 @@ pub(crate) async fn outbox_signal_or_start_in_tx(
         .map_err(|error| outbox_error_of(SignalOrStartHeldError::Write(error)))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The retention that an outbox row names for the retention class
 /// `retention_class_id` of the database at `url`: its period in days, or
 /// forever.
@@ -792,18 +792,29 @@ pub(crate) async fn outbox_retention_of_class(
     }
 }
 
-#[cfg(test)]
-mod pure_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod pure_tests {
+    #![cfg_attr(
+        not(test),
+        allow(
+            clippy::unwrap_used,
+            clippy::wildcard_enum_match_arm,
+            clippy::large_futures,
+            clippy::large_stack_frames,
+            unused_macros,
+            reason = "test helpers, open to the tests of another crate"
+        )
+    )]
+
     use super::*;
-    use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+
     use crate::workflow_engine::expected_run::ExpectedForm;
     use crate::workflow_engine::expected_run::RefDefinition;
     use crate::workflow_engine::signals::{
         prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
     };
-    use perennial_core_model::core::call_name::CallName;
 
-    fn prepared_signal(match_key: SignalMatchKey) -> PreparedSignal {
+    pub(crate) fn prepared_signal(match_key: SignalMatchKey) -> PreparedSignal {
         let request_id = crate::history::identity::uuid7::mint_workflow_id().expect("id");
         prepare_signal(
             SignalSendRequest {
@@ -986,42 +997,6 @@ mod pure_tests {
         assert_eq!(
             target.retention_class_id, 9,
             "the class that holds the call"
-        );
-    }
-
-    #[test]
-    fn a_payload_over_its_bound_is_refused_by_the_bound_that_the_call_can_read() {
-        let prepared = prepared_signal(SignalMatchKey::NoKey);
-        let command_id = prepared.request_id;
-        let registered = PayloadBound::Registered { limit_bytes: 3 };
-        assert!(matches!(
-            encode_held_values(None, &prepared, command_id, registered),
-            Err(HeldSignalCallError::PayloadOverRegisteredLimit {
-                stored_bytes: 6,
-                limit_bytes: 3
-            })
-        ));
-        assert_eq!(
-            stored_code_in_test(
-                HeldSignalCallError::PayloadOverRegisteredLimit {
-                    stored_bytes: 6,
-                    limit_bytes: 3
-                },
-                CallName::Signal
-            ),
-            Some(StoredRefusalCode::Deploy(
-                DeployCode::ValueOverRegisteredLimit
-            ))
-        );
-        let over_maximum = HeldSignalCallError::PayloadOverStoredMaximum {
-            stored_bytes: STORED_VALUE_MAXIMUM + 1,
-            limit_bytes: STORED_VALUE_MAXIMUM,
-        };
-        assert_eq!(
-            stored_code_in_test(over_maximum, CallName::Signal),
-            Some(StoredRefusalCode::InvalidCall(
-                InvalidCallCode::ValueTooLarge
-            ))
         );
     }
 }

@@ -24,17 +24,6 @@ mod run_commands;
 mod schedules;
 mod values;
 
-#[cfg(test)]
-mod every_call_tests;
-#[cfg(test)]
-mod queue_limit_tests;
-#[cfg(test)]
-mod run_command_tests;
-#[cfg(test)]
-mod schedule_tests;
-#[cfg(test)]
-pub(crate) mod test_support;
-
 // The requests of the commands: a typed client builds them and passes them
 // to `ClientCore::run_request`.
 pub use fires::FiresArgs;

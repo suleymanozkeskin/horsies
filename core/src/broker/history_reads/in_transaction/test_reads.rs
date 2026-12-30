@@ -1,6 +1,16 @@
 //! The comparison of the reads in a transaction with the reads of a pool, for
 //! the tests that have a run in the state that they want to read.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

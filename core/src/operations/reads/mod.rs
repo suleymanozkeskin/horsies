@@ -33,7 +33,7 @@
 
 pub mod answers;
 pub mod attempts;
-mod context;
+pub(crate) mod context;
 mod convert;
 pub mod definition;
 pub mod history;
@@ -51,8 +51,8 @@ pub mod target;
 pub mod task_wait;
 pub mod workflow_wait;
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 
 pub use crate::broker::public_state::{
     OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicRunOrigin,

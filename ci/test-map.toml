@@ -717,11 +717,11 @@ lane = "live"
 targets = ["worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates"]
 
 [groups.core-claims]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::claims::tests -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker::claims::tests durable::store_call_tests::claims_batch_plans:: durable::store_call_tests::claims_left_in_routes:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["broker::claims::tests"]
+targets = ["broker::claims::tests", "durable::store_call_tests::claims_batch_plans::", "durable::store_call_tests::claims_left_in_routes::"]
 
 # Every pair of a state and an event of a task run and of a workflow run. The
 # walks are independent: each one has a database of its own.
@@ -740,32 +740,32 @@ lane = "live"
 targets = ["sql_tests::state_events::"]
 
 [groups.core-broker-outbox]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::outbox:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker::outbox:: durable::store_call_tests::outbox_caller_timing:: operations::store_tests::outbox:: operations::store_tests::outbox_held_signal_calls_pure:: worker::store_tests::outbox_caller_timing:: worker::store_tests::outbox_two_installations:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["broker::outbox::"]
+targets = ["broker::outbox::", "durable::store_call_tests::outbox_caller_timing::", "operations::store_tests::outbox::", "operations::store_tests::outbox_held_signal_calls_pure::", "worker::store_tests::outbox_caller_timing::", "worker::store_tests::outbox_two_installations::"]
 
 [groups.core-broker-ops]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::ops:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker::ops:: client::store_tests::health:: durable::store_call_tests::health:: durable::store_call_tests::list_runs:: durable::store_call_tests::list_runs_ended_runs:: durable::store_call_tests::list_runs_open_runs:: durable::store_call_tests::registered:: durable::store_call_tests::workflow_view:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["broker::ops::"]
+targets = ["broker::ops::", "client::store_tests::health::", "durable::store_call_tests::health::", "durable::store_call_tests::list_runs::", "durable::store_call_tests::list_runs_ended_runs::", "durable::store_call_tests::list_runs_open_runs::", "durable::store_call_tests::registered::", "durable::store_call_tests::workflow_view::"]
 
 [groups.core-broker-migrations]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::migrations:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker::migrations:: operations::store_tests::migrations:: worker::store_tests::migrations_schema_rule:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["broker::migrations::"]
+targets = ["broker::migrations::", "operations::store_tests::migrations::", "worker::store_tests::migrations_schema_rule::"]
 
 [groups.core-broker-schedules]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::schedules:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker::schedules:: durable::store_call_tests::schedules_first_fire:: durable::store_call_tests::schedules_id_range:: durable::store_call_tests::schedules_same_definition:: durable::store_call_tests::schedules_target_change:: durable::store_call_tests::schedules_target_kind:: durable::store_call_tests::schedules_workflow_target:: worker::store_tests::schedules_broken_row:: worker::store_tests::schedules_removed_code_schedule:: worker::store_tests::schedules_workflow_target:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["broker::schedules::"]
+targets = ["broker::schedules::", "durable::store_call_tests::schedules_first_fire::", "durable::store_call_tests::schedules_id_range::", "durable::store_call_tests::schedules_same_definition::", "durable::store_call_tests::schedules_target_change::", "durable::store_call_tests::schedules_target_kind::", "durable::store_call_tests::schedules_workflow_target::", "worker::store_tests::schedules_broken_row::", "worker::store_tests::schedules_removed_code_schedule::", "worker::store_tests::schedules_workflow_target::"]
 
 [groups.core-broker-partitions]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::partition_maintenance:: -- --test-threads 4"
@@ -775,52 +775,52 @@ lane = "live"
 targets = ["broker::partition_maintenance::"]
 
 [groups.core-broker]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker:: client::store_tests::health:: client::store_tests::registries:: client::store_tests::round_trip_ceilings:: durable::store_call_tests:: operations::store_tests::caller_transaction_rollback_only:: operations::store_tests::connect:: operations::store_tests::enqueue_task:: operations::store_tests::migrations:: operations::store_tests::outbox:: operations::store_tests::outbox_held_signal_calls_pure:: operations::store_tests::public_state:: operations::store_tests::public_state_answer:: operations::store_tests::round_trip_ceilings:: operations::store_tests::task_contract:: operations::store_tests::workflow_start:: worker::store_tests::migrations_schema_rule:: worker::store_tests::outbox_caller_timing:: worker::store_tests::outbox_two_installations:: worker::store_tests::registries:: worker::store_tests::registries_permit_pools:: worker::store_tests::schedules_broken_row:: worker::store_tests::schedules_removed_code_schedule:: worker::store_tests::schedules_workflow_target:: worker::store_tests::task_contract:: worker::store_tests::terminalization_batch_statement:: --test-threads 4"
 # The longest green run took 379 s on 16 cores that other builds used too.
 # The bound is about twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 780
 runner = "cargo"
 lane = "live"
-targets = ["broker::"]
+targets = ["broker::", "client::store_tests::health::", "client::store_tests::registries::", "client::store_tests::round_trip_ceilings::", "durable::store_call_tests::", "operations::store_tests::caller_transaction_rollback_only::", "operations::store_tests::connect::", "operations::store_tests::enqueue_task::", "operations::store_tests::migrations::", "operations::store_tests::outbox::", "operations::store_tests::outbox_held_signal_calls_pure::", "operations::store_tests::public_state::", "operations::store_tests::public_state_answer::", "operations::store_tests::round_trip_ceilings::", "operations::store_tests::task_contract::", "operations::store_tests::workflow_start::", "worker::store_tests::migrations_schema_rule::", "worker::store_tests::outbox_caller_timing::", "worker::store_tests::outbox_two_installations::", "worker::store_tests::registries::", "worker::store_tests::registries_permit_pools::", "worker::store_tests::schedules_broken_row::", "worker::store_tests::schedules_removed_code_schedule::", "worker::store_tests::schedules_workflow_target::", "worker::store_tests::task_contract::", "worker::store_tests::terminalization_batch_statement::"]
 
 [groups.core-operations-caller]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib operations::caller:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations::caller:: durable::operation_tests::caller_clock:: durable::operation_tests::caller_signals_held:: durable::operation_tests::caller_signals_signal_or_start:: worker::operation_tests::caller_workflow_start:: worker::operation_tests::caller_workflow_start_inline:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["operations::caller::"]
+targets = ["operations::caller::", "durable::operation_tests::caller_clock::", "durable::operation_tests::caller_signals_held::", "durable::operation_tests::caller_signals_signal_or_start::", "worker::operation_tests::caller_workflow_start::", "worker::operation_tests::caller_workflow_start_inline::"]
 
 [groups.core-operations-sends]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib operations::sends:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations::sends:: client::operation_tests::sends_remembered_class:: client::operation_tests::sends_remembered_options:: client::operation_tests::sends_rerun_input_limit:: client::operation_tests::sends_second_try:: durable::operation_tests::sends_signals:: durable::operation_tests::sends_workflow_start:: worker::operation_tests::sends_signals_signal_or_start:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["operations::sends::"]
+targets = ["operations::sends::", "client::operation_tests::sends_remembered_class::", "client::operation_tests::sends_remembered_options::", "client::operation_tests::sends_rerun_input_limit::", "client::operation_tests::sends_second_try::", "durable::operation_tests::sends_signals::", "durable::operation_tests::sends_workflow_start::", "worker::operation_tests::sends_signals_signal_or_start::"]
 
 [groups.core-operations-commands]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib operations::commands:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations::commands:: durable::operation_tests::commands_run_commands:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["operations::commands::"]
+targets = ["operations::commands::", "durable::operation_tests::commands_run_commands::"]
 
 [groups.core-operations-reads]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib operations::reads:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations::reads:: durable::operation_tests::history_of_a_run:: durable::operation_tests::public_state_answers:: durable::operation_tests::reads_of_a_workflow:: durable::operation_tests::signal_wait_nodes:: durable::operation_tests::typed_workflow_facts:: durable::operation_tests::waits_of_a_workflow:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["operations::reads::"]
+targets = ["operations::reads::", "durable::operation_tests::history_of_a_run::", "durable::operation_tests::public_state_answers::", "durable::operation_tests::reads_of_a_workflow::", "durable::operation_tests::signal_wait_nodes::", "durable::operation_tests::typed_workflow_facts::", "durable::operation_tests::waits_of_a_workflow::"]
 
 [groups.core-operations-wire]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib operations::wire:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations::wire:: client::operation_tests::wire_attempts:: client::operation_tests::wire_attempts_app:: client::operation_tests::wire_caller:: client::operation_tests::wire_caller_outbox:: client::operation_tests::wire_commands_every_call:: client::operation_tests::wire_commands_queue_limit:: client::operation_tests::wire_commands_run_command:: client::operation_tests::wire_commands_schedule:: client::operation_tests::wire_feed_ops:: client::operation_tests::wire_forms:: client::operation_tests::wire_reads_no_raw_codes:: client::operation_tests::wire_reads_slots:: client::operation_tests::wire_reads_task_calls:: client::operation_tests::wire_reads_wait_calls:: client::operation_tests::wire_reads_workflow_calls:: client::operation_tests::wire_repeat:: client::operation_tests::wire_repeat_command:: client::operation_tests::wire_run:: client::operation_tests::wire_sends:: client::operation_tests::wire_sends_workflow:: durable::operation_tests::wire_caller_step_rerun:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["operations::wire::"]
+targets = ["operations::wire::", "client::operation_tests::wire_attempts::", "client::operation_tests::wire_attempts_app::", "client::operation_tests::wire_caller::", "client::operation_tests::wire_caller_outbox::", "client::operation_tests::wire_commands_every_call::", "client::operation_tests::wire_commands_queue_limit::", "client::operation_tests::wire_commands_run_command::", "client::operation_tests::wire_commands_schedule::", "client::operation_tests::wire_feed_ops::", "client::operation_tests::wire_forms::", "client::operation_tests::wire_reads_no_raw_codes::", "client::operation_tests::wire_reads_slots::", "client::operation_tests::wire_reads_task_calls::", "client::operation_tests::wire_reads_wait_calls::", "client::operation_tests::wire_reads_workflow_calls::", "client::operation_tests::wire_repeat::", "client::operation_tests::wire_repeat_command::", "client::operation_tests::wire_run::", "client::operation_tests::wire_sends::", "client::operation_tests::wire_sends_workflow::", "durable::operation_tests::wire_caller_step_rerun::"]
 
 # The record of the answers of the core, one group for the core and one for each client that reads it.
 [groups.answer-record-core]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations::wire::tests::answer_fixtures operations::code_set_pins --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- client::operation_tests::wire_forms::answer_fixtures client::operation_tests::code_set_pins --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
@@ -848,14 +848,14 @@ lane = "live"
 targets = ["golden_vector_tests"]
 
 [groups.core-operations]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib operations:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- operations:: client::operation_tests::attempt_app_entry:: client::operation_tests::attempt_late_calls:: client::operation_tests::code_set_pins::a_refusal_list_has_every_transient_and_every_deployment_code_or_none client::operation_tests::code_set_pins::a_refusal_outside_the_sets_of_its_calls_is_found_by_its_reason_and_by_its_code client::operation_tests::code_set_pins::a_repeat_lists_the_reasons_of_the_call_that_it_repeats client::operation_tests::code_set_pins::every_code_of_the_model_is_in_the_catalog_of_its_class_and_every_member_has_a_call client::operation_tests::code_set_pins::every_operation_names_its_calls_and_every_call_of_the_model_has_its_place client::operation_tests::code_set_pins::the_list_of_the_apply_refusals_is_the_one_of_the_model client::operation_tests::code_set_pins::the_refusal_list_of_every_operation_has_every_code_of_its_calls client::operation_tests::code_set_pins::the_refusal_list_of_every_operation_names_the_reasons_of_its_calls client::operation_tests::code_set_pins::the_refusals_of_every_held_verb_are_the_reasons_of_its_answer client::operation_tests::live_check_and_versions:: client::operation_tests::operation_list:: client::operation_tests::ops_install_outbox:: client::operation_tests::sends_remembered_class:: client::operation_tests::sends_remembered_options:: client::operation_tests::sends_rerun_input_limit:: client::operation_tests::sends_second_try:: client::operation_tests::wire_attempts:: client::operation_tests::wire_attempts_app:: client::operation_tests::wire_caller:: client::operation_tests::wire_caller_outbox:: client::operation_tests::wire_commands_every_call:: client::operation_tests::wire_commands_queue_limit:: client::operation_tests::wire_commands_run_command:: client::operation_tests::wire_commands_schedule:: client::operation_tests::wire_feed_ops:: client::operation_tests::wire_forms:: client::operation_tests::wire_reads_no_raw_codes:: client::operation_tests::wire_reads_slots:: client::operation_tests::wire_reads_task_calls:: client::operation_tests::wire_reads_wait_calls:: client::operation_tests::wire_reads_workflow_calls:: client::operation_tests::wire_repeat:: client::operation_tests::wire_repeat_command:: client::operation_tests::wire_run:: client::operation_tests::wire_sends:: client::operation_tests::wire_sends_workflow:: durable::operation_tests:: worker::operation_tests::caller_workflow_start:: worker::operation_tests::caller_workflow_start_inline:: worker::operation_tests::sends_signals_signal_or_start:: --test-threads 4"
 # 881 tests: 282 s at a load of 40 to 48 on 16 cores; 786 of them took 420 s beside the other rows of a check.
 # With 910 tests the row took 415 s in a check.
 # The bound is more than twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 1200
 runner = "cargo"
 lane = "live"
-targets = ["operations::"]
+targets = ["operations::", "client::operation_tests::attempt_app_entry::", "client::operation_tests::attempt_late_calls::", "client::operation_tests::code_set_pins::a_refusal_list_has_every_transient_and_every_deployment_code_or_none", "client::operation_tests::code_set_pins::a_refusal_outside_the_sets_of_its_calls_is_found_by_its_reason_and_by_its_code", "client::operation_tests::code_set_pins::a_repeat_lists_the_reasons_of_the_call_that_it_repeats", "client::operation_tests::code_set_pins::every_code_of_the_model_is_in_the_catalog_of_its_class_and_every_member_has_a_call", "client::operation_tests::code_set_pins::every_operation_names_its_calls_and_every_call_of_the_model_has_its_place", "client::operation_tests::code_set_pins::the_list_of_the_apply_refusals_is_the_one_of_the_model", "client::operation_tests::code_set_pins::the_refusal_list_of_every_operation_has_every_code_of_its_calls", "client::operation_tests::code_set_pins::the_refusal_list_of_every_operation_names_the_reasons_of_its_calls", "client::operation_tests::code_set_pins::the_refusals_of_every_held_verb_are_the_reasons_of_its_answer", "client::operation_tests::live_check_and_versions::", "client::operation_tests::operation_list::", "client::operation_tests::ops_install_outbox::", "client::operation_tests::sends_remembered_class::", "client::operation_tests::sends_remembered_options::", "client::operation_tests::sends_rerun_input_limit::", "client::operation_tests::sends_second_try::", "client::operation_tests::wire_attempts::", "client::operation_tests::wire_attempts_app::", "client::operation_tests::wire_caller::", "client::operation_tests::wire_caller_outbox::", "client::operation_tests::wire_commands_every_call::", "client::operation_tests::wire_commands_queue_limit::", "client::operation_tests::wire_commands_run_command::", "client::operation_tests::wire_commands_schedule::", "client::operation_tests::wire_feed_ops::", "client::operation_tests::wire_forms::", "client::operation_tests::wire_reads_no_raw_codes::", "client::operation_tests::wire_reads_slots::", "client::operation_tests::wire_reads_task_calls::", "client::operation_tests::wire_reads_wait_calls::", "client::operation_tests::wire_reads_workflow_calls::", "client::operation_tests::wire_repeat::", "client::operation_tests::wire_repeat_command::", "client::operation_tests::wire_run::", "client::operation_tests::wire_sends::", "client::operation_tests::wire_sends_workflow::", "durable::operation_tests::", "worker::operation_tests::caller_workflow_start::", "worker::operation_tests::caller_workflow_start_inline::", "worker::operation_tests::sends_signals_signal_or_start::"]
 
 [groups.core-worker-liveness-faults]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib worker::liveness::fault_tests:: -- --test-threads 1"
@@ -886,20 +886,20 @@ lane = "live"
 targets = ["worker::executor::slots::"]
 
 [groups.core-worker-executor]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib worker::executor:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- worker::executor:: client::worker_tests::child_host_stored_form_vector:: --test-threads 4"
 timeout_seconds = 420
 runner = "cargo"
 lane = "live"
-targets = ["worker::executor::"]
+targets = ["worker::executor::", "client::worker_tests::child_host_stored_form_vector::"]
 
 [groups.core-worker-serve]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib worker::from_manifest:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- worker::from_manifest:: client::worker_tests::late_call:: client::worker_tests::relay:: --test-threads 4"
 # 173 tests: 287 s on 16 cores that other builds used too.
 # The bound is about twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 600
 runner = "cargo"
 lane = "live"
-targets = ["worker::from_manifest::"]
+targets = ["worker::from_manifest::", "client::worker_tests::late_call::", "client::worker_tests::relay::"]
 
 [groups.core-worker-recovery]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib worker::recovery:: -- --test-threads 4"
@@ -937,24 +937,24 @@ lane = "live"
 targets = ["worker::worker::"]
 
 [groups.core-worker]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib worker:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- worker:: client::worker_tests:: --test-threads 4"
 # 2,061 tests: 392 s at a load of 28 to 48 on 16 cores; 1,809 of them took 480 s beside the other rows of a check.
 # With 2,184 tests the row met a bound of 480 s in a check.
 # The bound is more than twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 1200
 runner = "cargo"
 lane = "live"
-targets = ["worker::"]
+targets = ["worker::", "client::worker_tests::"]
 
 [groups.core-workflow-engine]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib workflow_engine:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- workflow_engine:: client::store_tests::hooks_run_by_id:: client::store_tests::join_tree:: client::store_tests::signals_wait_rule:: durable::graph_engine_tests:: durable::hook_tests:: durable::signal_tests:: durable::workflow_state_tests:: operations::store_tests::start:: worker::store_tests::hooks_end_promise:: worker::store_tests::hooks_host_input:: worker::store_tests::hooks_refused_start_input:: worker::store_tests::join_tree:: worker::store_tests::port_tests_error_handling_lost_and_failed_steps:: worker::store_tests::port_tests_graph_shapes:: worker::store_tests::port_tests_stored_values:: worker::store_tests::signals_calls:: worker::store_tests::signals_held_calls:: worker::store_tests::signals_wait_rule:: --test-threads 4"
 # 762 tests: 416 s beside two other parts of the library on 16 cores; 654 of 756 took 420 s in a check.
 # With 924 tests the row took 410 s in a check.
 # The bound is more than twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 1200
 runner = "cargo"
 lane = "live"
-targets = ["workflow_engine::"]
+targets = ["workflow_engine::", "client::store_tests::hooks_run_by_id::", "client::store_tests::join_tree::", "client::store_tests::signals_wait_rule::", "durable::graph_engine_tests::", "durable::hook_tests::", "durable::signal_tests::", "durable::workflow_state_tests::", "operations::store_tests::start::", "worker::store_tests::hooks_end_promise::", "worker::store_tests::hooks_host_input::", "worker::store_tests::hooks_refused_start_input::", "worker::store_tests::join_tree::", "worker::store_tests::port_tests_error_handling_lost_and_failed_steps::", "worker::store_tests::port_tests_graph_shapes::", "worker::store_tests::port_tests_stored_values::", "worker::store_tests::signals_calls::", "worker::store_tests::signals_held_calls::", "worker::store_tests::signals_wait_rule::"]
 
 [groups.core-client]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib client:: -- --test-threads 4"
@@ -1014,11 +1014,11 @@ lane = "live"
 targets = ["db::"]
 
 [groups.core-host]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib host:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- host:: client::worker_tests::child_host_stored_form_vector:: worker::durable_tests::wake_up_frames:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["host::"]
+targets = ["host::", "client::worker_tests::child_host_stored_form_vector::", "worker::durable_tests::wake_up_frames::"]
 
 [groups.core-contracts]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --test core_integration -- --test-threads 4"

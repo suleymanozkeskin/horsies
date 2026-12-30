@@ -30,19 +30,19 @@ use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBloc
 
 /// The async task that calls the relay: its input names the retention class
 /// of its run (`{"class": n, "name": "<published value name>"}`).
-pub(in crate::worker::from_manifest) const RELAY_TASK: &str = "app.tasks.relay";
+pub(crate) const RELAY_TASK: &str = "app.tasks.relay";
 
 /// The blocking task with the script of [`RELAY_TASK`].
-pub(in crate::worker::from_manifest) const RELAY_BLOCKING_TASK: &str = "app.tasks.relay_blocking";
+pub(crate) const RELAY_BLOCKING_TASK: &str = "app.tasks.relay_blocking";
 
 /// The first output chunk that the script writes.
-pub(in crate::worker::from_manifest) const FIRST_CHUNK: &[u8] = b"first chunk";
+pub(crate) const FIRST_CHUNK: &[u8] = b"first chunk";
 
 /// The second output chunk that the script writes.
-pub(in crate::worker::from_manifest) const SECOND_CHUNK: &[u8] = &[0xff, 0x00, b'{', 0xfe];
+pub(crate) const SECOND_CHUNK: &[u8] = &[0xff, 0x00, b'{', 0xfe];
 
 /// The value that the script publishes.
-pub(in crate::worker::from_manifest) const PUBLISHED: &[u8] = br#"{"pct":40}"#;
+pub(crate) const PUBLISHED: &[u8] = br#"{"pct":40}"#;
 
 /// Registers the tasks of this module in the app of the core test child.
 ///

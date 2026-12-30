@@ -79,7 +79,7 @@ pub(crate) enum StatementForm {
     /// The form for one item when there is one item, else the form for a list.
     ByCount,
     /// The form for a list, also for one item: a test compares the forms.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     List,
 }
 
@@ -498,7 +498,7 @@ pub(crate) async fn send_in_one_statement(
     let single = match (request.form, request.items) {
         (StatementForm::ByCount, [item]) => Some(item),
         (StatementForm::ByCount, _) => None,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         (StatementForm::List, _) => None,
     };
     let ((statement, rows), doorbells) = match single {

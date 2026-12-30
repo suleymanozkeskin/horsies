@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions, WakeUpClaimPassOutcome};
 use crate::broker::claims::ClaimWakeUpsRequest;
 use crate::broker::core_rows::StatementLog;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::{give_back_unbegun_wake_up, WakeUpReleaseOutcome};

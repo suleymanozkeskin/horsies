@@ -15,9 +15,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use super::step_attempt_tests::turn;
 use super::tests::DurableFixture;
 use super::*;
+use crate::durable_test_support::step_attempts::turn;
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
 use perennial_core_model::core::value_codec::{CodecContext, CodecRole, ValueCodec};

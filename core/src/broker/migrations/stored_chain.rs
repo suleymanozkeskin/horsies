@@ -179,7 +179,7 @@ fn rows_above_build_of(
 
 /// What the read gives a build that ships `shipped` on a database that stores `rows`
 /// (versions ascending), for the tests of the rule.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn stored_chain_in_test(
     rows: &[StoredMigration],
     shipped: &super::chain::ShippedChain,
@@ -206,7 +206,7 @@ pub(crate) fn stored_chain_in_test(
 
 /// Stores the versions after the newest stored one up to `newest`: each admits every
 /// build, and the last one has the minimum `last_minimum`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn store_versions_up_to(
     client: &tokio_postgres::Client,
     newest: i64,

@@ -39,7 +39,7 @@ const SEAL_STATEMENT_NAME: &str = "purge_seal_range";
 
 /// What the seal step did to a range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SealStep {
+pub(crate) enum SealStep {
     /// The range is ready for deletes.
     Ready(SealOutcome),
     /// Live work was absent: the seal closed the range.
@@ -116,7 +116,7 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
 /// Errors: a statement failed ([`HistoryError::Statement`]); the transaction
 /// rolled back, so the range is unchanged. A range row outside the states of
 /// the candidate read ([`HistoryError::ReadContract`]).
-pub(super) async fn seal_range(
+pub(crate) async fn seal_range(
     pool: &CorePool,
     log: StatementLog,
     range: &PurgeRange,

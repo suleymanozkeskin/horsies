@@ -27,6 +27,9 @@ use crate::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -37,9 +40,6 @@ use crate::worker::connection_fit::{
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_db::db::{CorePool, SessionSetup};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
@@ -2481,7 +2481,7 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
 /// The body of `dur.step`: one queued step `t.a`, then the end.
 fn one_step_body(
     ctx: &mut crate::durable::DurableContext,
-) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
+) -> crate::durable_test_support::graph_harness::DurableBodyFuture<'_> {
     Box::pin(async move {
         let _ = ctx
             .run_task(crate::durable::DurableTaskRequest::new(
@@ -2509,7 +2509,7 @@ async fn durable_step_harness() -> GraphTestHarness {
 /// stored, and the run is open.
 async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
     use crate::durable::DurableTurnOutcome;
-    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
+    use crate::durable_test_support::graph_harness::TaskHandlerOutcome;
     let output = || TaskHandlerOutcome::ok_json(&serde_json::json!({"a": 1}));
     h.on_task("t.a", move |_| output());
     let _run = h.start_graph("dur.step", 1, b"{}").await;
@@ -3107,7 +3107,7 @@ fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook
 /// time: a client whose pool has one connection gets its findings.
 #[tokio::test]
 async fn the_registration_findings_need_one_connection_of_the_pool() {
-    use crate::workflow_engine::port_tests::support::GraphTestHarness as Harness;
+    use crate::durable_test_support::graph_harness::GraphTestHarness as Harness;
     use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 
     let h = Harness::default_harness().await;

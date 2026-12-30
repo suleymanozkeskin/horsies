@@ -27,8 +27,8 @@ mod broken_row_tests;
 mod call_input;
 #[cfg(test)]
 mod changed_input_tests;
-#[cfg(test)]
-mod claim_fence_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod claim_fence_tests;
 mod codec_failure;
 mod context_database;
 #[cfg(test)]
@@ -36,8 +36,7 @@ mod context_wire_not_known_tests;
 #[cfg(test)]
 mod context_wire_tests;
 pub mod database_step;
-#[cfg(test)]
-mod database_step_fault_tests;
+
 #[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]
@@ -51,15 +50,14 @@ pub mod frontier;
 mod frontier_row_read_tests;
 #[cfg(test)]
 mod host_contract_tests;
-#[cfg(test)]
-mod hosted_step_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod hosted_step_tests;
 #[cfg(test)]
 mod inline_attempt_work_tests;
 #[cfg(test)]
 mod inline_end_rules_tests;
 pub mod inline_step;
-#[cfg(test)]
-mod inline_step_app_tests;
+
 #[cfg(test)]
 mod inline_step_count_tests;
 mod input_change;
@@ -88,8 +86,7 @@ pub mod recorded_calls;
 mod refused_calls_tests;
 pub(crate) mod registry_cache;
 pub mod replay;
-#[cfg(test)]
-mod replay_test_op_tests;
+
 mod replay_words;
 #[cfg(test)]
 mod return_encode_count_tests;
@@ -105,16 +102,15 @@ mod run_stop_watch;
 pub mod segments;
 #[cfg(test)]
 mod semantics_tests;
-#[cfg(test)]
-mod started_step_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod started_step_tests;
 #[cfg(test)]
 mod step_attempt_tests;
 #[cfg(test)]
 mod step_batch_count_tests;
 #[cfg(test)]
 mod step_batch_tests;
-#[cfg(test)]
-mod step_cancel_tests;
+
 #[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
@@ -123,7 +119,7 @@ mod step_ends;
 pub(crate) mod step_hooks;
 #[cfg(test)]
 mod step_pool_tests;
-mod step_retry;
+pub(crate) mod step_retry;
 #[cfg(test)]
 mod step_round_trip_tests;
 #[cfg(test)]
@@ -147,7 +143,7 @@ mod stop_in_the_begin_tests;
 #[cfg(test)]
 mod trace_of_the_run_tests;
 pub use step_retry::StepRetry;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
@@ -162,13 +158,29 @@ mod default_priority_tests;
 pub(crate) mod engine_failure;
 #[cfg(test)]
 mod error_code_text_tests;
+#[cfg(test)]
+mod graph_engine_tests;
 pub(crate) mod graph_steps;
+#[cfg(test)]
+mod history_tests;
+#[cfg(test)]
+mod hook_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod operation_tests;
+#[cfg(test)]
+mod purge_tests;
+#[cfg(test)]
+mod signal_tests;
 #[cfg(test)]
 mod span_sink_tests;
 #[cfg(test)]
-mod tests;
+mod store_call_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 pub(crate) mod wake_up;
 pub mod wire_context;
+#[cfg(test)]
+mod workflow_state_tests;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -176,7 +188,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, execute_in, execute_unnamed_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::quarantine::{
     render_quarantine_detail, QuarantineDetail, UnreadableRecord,

@@ -23,7 +23,7 @@ use crate::check::{
     DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
     DefinitionSite,
 };
-use crate::operations::wire::test_support::answered;
+use crate::client::operation_tests::wire_support::answered;
 use crate::test_support::TestDatabase;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};

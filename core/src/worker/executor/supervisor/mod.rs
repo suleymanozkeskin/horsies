@@ -40,21 +40,21 @@ pub use boot::{
     boot_end_of, slot_down_delay, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
     BootReply, CauseKind, LastRecord, PoolAtFailure, CHILD_BOOT_ATTEMPTS, CHILD_READY_TIMEOUT,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use boot::{outside_kill_delay, MismatchSeen};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use channel::test_shared_writer;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use channel::PartialFrame;
 pub use channel::{
     ChildChannel, ChildLost, FrameWait, LeaseRenewal, LossCause, MailboxBound, RunLeaseLine,
     SendFailure, WorkerKillMark, CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
     FRAME_WRITE_BOUND,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use exit::RUN_LEASE_ENDED_TEXT;
 pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]
 pub use exit_watch::POLLED_EXIT_INTERVAL;
@@ -64,10 +64,10 @@ pub use relay::{
     admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,
     AttemptRoute, RelayEnd, RunFenceFacts, WorkerAttemptCalls,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use socket::SOCKET_BUFFER_BYTES;
 pub use source::{ChildSource, SpawnFuture};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use spawner::KillOutcome;
 pub use spawner::{
     wait_for_exit, ChildId, PreloadMode, PreloadPlan, PreloadStart, SpawnError, SpawnedChild,

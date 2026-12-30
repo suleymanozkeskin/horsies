@@ -23,9 +23,9 @@ use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, declared, durable, until_hour, GO};
 use crate::broker::core_rows::StatementLog;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::signals::{request_end, EndRequestAnswer, EndRequestCommand};
 use perennial_core_model::core::declarations::WorkflowRunDeadline;
 

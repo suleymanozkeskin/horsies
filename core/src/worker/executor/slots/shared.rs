@@ -18,11 +18,11 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::board::PoolBoard;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::board::SlotPhase;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::budgets::PoolTaken;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::budgets::SharedSlotService;
 use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, NotRunCause};
@@ -320,7 +320,7 @@ impl Placer {
     /// runs or may still run: the runs of every child, open, closing or
     /// draining, the runs of children whose exit is not seen yet, and the
     /// tasks that wait for a seat.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn taken(&self) -> PoolTaken {
         let taken = self
             .held()
@@ -698,7 +698,7 @@ pub struct SharedPool {
 impl SharedPool {
     /// Start one slot task per slot of the pool's class on `board`. Each
     /// boots its child at once.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start(
         config: SharedPoolConfig,
         board: Arc<PoolBoard>,
@@ -726,7 +726,7 @@ impl SharedPool {
 
     /// Start the pool with its children from `source`, a source over
     /// `spawner` that a test builds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn start_from_source(
         config: SharedPoolConfig,
         board: Arc<PoolBoard>,
@@ -764,7 +764,7 @@ impl SharedPool {
     /// Queue one task for a seat. Its run number is the next of the pool.
     /// The input is dropped once the frame is sent. Work that does not fit
     /// the pool's kind is a defect of the route: it crashes loud.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit(&self, task: &ClaimedTask, input: TaskInputText, work: SharedWork) -> Submitted {
         let (watch, _receipt) = super::pool::test_watched_placement();
         self.submit_watched(task, input, work, watch)
@@ -853,14 +853,14 @@ impl SharedPool {
     /// it or, when the child leaves, until the child's exit is seen; and
     /// each task that waits for a seat. The claim counts these seats as
     /// taken, whatever the database counts, and takes no row of these tasks.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn taken(&self) -> PoolTaken {
         lock(&self.shared.placer).taken()
     }
 
     /// The service of each slot with its seats and the seats of its
     /// draining child, for the claim budget.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn service(&self) -> Vec<SharedSlotService> {
         self.shared
             .board
@@ -875,7 +875,7 @@ impl SharedPool {
     }
 
     /// The state of each slot of the pool, for the worker snapshot.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn slot_states(&self) -> Vec<SlotPhase> {
         self.shared.board.phases_of(self.shared.class)
     }

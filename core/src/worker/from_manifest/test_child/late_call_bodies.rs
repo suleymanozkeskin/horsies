@@ -35,7 +35,7 @@ use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBloc
 /// `{"target": "<task run>", "seen_file": "<path>", "returns_when": "<path>"}`.
 /// The body returns when the file `returns_when` exists, or when its run asks it
 /// to stop.
-pub(in crate::worker::from_manifest) const LATE_CALL_TASK: &str = "app.tasks.late_call";
+pub(crate) const LATE_CALL_TASK: &str = "app.tasks.late_call";
 
 /// The pause between two looks for the file `returns_when`.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);

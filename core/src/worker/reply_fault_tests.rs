@@ -24,6 +24,9 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::graph_runtime::{
@@ -31,9 +34,6 @@ use crate::workflow_engine::graph_runtime::{
     GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::{
     prepare_signal_or_start, request_end, signal_or_start, EndRequestAnswer, EndRequestCommand,
     EndRequestError, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,

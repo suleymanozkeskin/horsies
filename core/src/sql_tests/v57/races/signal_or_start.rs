@@ -27,12 +27,12 @@ use crate::durable::waits::{SignalArrival, WaitMember};
 use crate::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig,
+};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::history::identity::keys::workflow_key_digest;
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig,
-};
 use crate::workflow_engine::signals::{
     commit_signal_tx, prepare_signal_or_start, signal_or_start, signal_or_start_in_tx,
     PreparedSignalOrStart, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,

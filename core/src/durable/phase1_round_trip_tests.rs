@@ -12,12 +12,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::transaction_mode_core_pool_for_test_url;
 use crate::broker::round_trip_ceilings::PHASE_ONE_OF_A_FIRST_WAKE_UP;
+use crate::durable_test_support::step_attempts::long_wake_up;
 use crate::test_support::LogCapture;
 use perennial_core_db::db::CorePool;
 

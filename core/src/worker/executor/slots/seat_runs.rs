@@ -432,7 +432,7 @@ pub enum RunResult<P> {
     SeatDefect { run: RunRef, detail: FailureDetail },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<P> RunResult<P> {
     /// The ended run and its end, for a test whose run ends.
     ///

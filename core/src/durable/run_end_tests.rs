@@ -25,6 +25,12 @@ use super::{
 use crate::broker::connected::Connected;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::run_limits::run_workflow_arrival_pass;
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
+};
+use crate::durable_test_support::run_end::{
+    durable_spec, queue_entry_of, send_test_signal, try_begin_wake_up_of,
+};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::rerun::caller::OwnTransaction;
@@ -37,12 +43,6 @@ use crate::operations::dispatch_caller;
 use crate::workflow_engine::graph_runtime::GraphBuildUserError;
 use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandError, CommandRefusal, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::run_end_support::{
-    durable_spec, queue_entry_of, send_test_signal, try_begin_wake_up_of,
-};
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
 };
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::start::{
@@ -179,7 +179,7 @@ fn limited(
     name: &str,
     limit_name: &str,
     scope: RunLimitScope,
-) -> crate::workflow_engine::port_tests::support::WorkflowSpecConfig {
+) -> crate::durable_test_support::graph_harness::WorkflowSpecConfig {
     durable_spec(name)
         .with_run_limit(bound(limit_name, scope).expect("binding"))
         .with_step_definitions(vec![])
@@ -1349,7 +1349,7 @@ async fn a_pause_or_resume_of_a_quarantined_or_ending_run_is_refused_not_allowed
         Err(GraphBuildUserError::new("simulated builder exception"))
     });
     let quarantined = h.start_graph("wf.main", 1, b"{}").await;
-    let _built = crate::workflow_engine::port_tests::run_end_support::pump_graph_of(&h, "wf.main")
+    let _built = crate::durable_test_support::run_end::pump_graph_of(&h, "wf.main")
         .await
         .expect("the wake-up that quarantines the run");
     assert_eq!(

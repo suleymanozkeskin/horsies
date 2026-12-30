@@ -38,15 +38,15 @@ use perennial_core_model::core::defaults::{
 };
 use perennial_core_model::events::feed_codes::FeedEventKind;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The bytes of one event without its data and its reason.
 pub(crate) const FIXED_EVENT_BYTES: usize = 58;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The bytes of the head: kind, subject, other, code, detail, number, at.
 const HEAD_BYTES: usize = 54;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The bytes of a length field.
 const LENGTH_BYTES: usize = 2;
 
@@ -157,7 +157,7 @@ pub(crate) fn time_of_stored(micros_from_2000: i64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_micros(from_1970)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The stored microseconds of a time. Pure.
 fn micros_of_time(at: DateTime<Utc>) -> i64 {
     at.timestamp_micros() - POSTGRES_EPOCH_OFFSET_MICROS
@@ -257,7 +257,7 @@ pub(crate) fn decode_group(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Why an event cannot be packed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum PackedEncodeError {
@@ -267,7 +267,7 @@ pub(crate) enum PackedEncodeError {
     ReasonTooLong { length: usize },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Packs one event as `perennial_feed_event(...)` does. Pure.
 ///
 /// Errors: [`PackedEncodeError`] for a data element or a reason over its
@@ -303,7 +303,7 @@ pub(crate) fn encode_event(event: &PackedEvent) -> Result<Vec<u8>, PackedEncodeE
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// A length of at most 1,024 as its two stored bytes. Pure.
 fn length_field(length: usize) -> [u8; 2] {
     let bounded = u16::try_from(length).unwrap_or(u16::MAX);

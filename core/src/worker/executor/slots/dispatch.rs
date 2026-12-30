@@ -180,7 +180,7 @@ impl AttemptLog {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl AttemptLog {
     /// The log fields of a first attempt of a task run that is no step and
     /// whose row stores no trace id.
@@ -412,7 +412,7 @@ pub enum ReportedEnd {
     SeatDefect(FailureDetail),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ReportedEnd {
     /// The end of the attempt of a test that reports one.
     ///

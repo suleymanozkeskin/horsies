@@ -571,7 +571,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
         (guard.in_flight_rows, guard.queue.len())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Returns `(steady_running, surge_running)`.
     pub(crate) fn running_flushers(&self) -> (usize, usize) {
         let guard = lock_state(&self.shared.state);

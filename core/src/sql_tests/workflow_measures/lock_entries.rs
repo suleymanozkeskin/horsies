@@ -27,12 +27,12 @@ use crate::broker::run_limits::run_arrival_pass;
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
     TaskSendDue, TaskSendItem,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start_batch, PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem,

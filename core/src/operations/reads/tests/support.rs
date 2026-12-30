@@ -30,7 +30,7 @@ use perennial_core_model::core::value_codec::{CodecContext, NoValueCodec, ValueC
 use perennial_core_model::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
 
 /// A client scope on the migrated database at `url` with the codec `codec`.
-pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connected {
+pub(crate) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connected {
     let mut config = perennial_core_model::core::PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
@@ -46,17 +46,17 @@ pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connec
 }
 
 /// A client scope with plain values.
-pub(super) async fn connect_plain(url: &str) -> Connected {
+pub(crate) async fn connect_plain(url: &str) -> Connected {
     connect_app(url, Arc::new(NoValueCodec)).await
 }
 
 /// Runs `op` through the shared steps of every call, as the app does.
-pub(super) async fn run<O: CoreOperation>(on: &Connected, op: O) -> Result<O::Answer, Refusal> {
+pub(crate) async fn run<O: CoreOperation>(on: &Connected, op: O) -> Result<O::Answer, Refusal> {
     dispatch(on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await
 }
 
 /// The kind of the refusal that `op` answers.
-pub(super) async fn refusal_of<O: CoreOperation>(on: &Connected, op: O) -> RefusalKind
+pub(crate) async fn refusal_of<O: CoreOperation>(on: &Connected, op: O) -> RefusalKind
 where
     O::Answer: std::fmt::Debug,
 {
@@ -67,18 +67,18 @@ where
 }
 
 /// A codec of one key that can erase it.
-pub(super) struct ErasableCodec {
+pub(crate) struct ErasableCodec {
     pub(super) erased: AtomicBool,
 }
 
 impl ErasableCodec {
-    pub(super) fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             erased: AtomicBool::new(false),
         })
     }
 
-    pub(super) fn erase(&self) {
+    pub(crate) fn erase(&self) {
         self.erased.store(true, Ordering::SeqCst);
     }
 }
@@ -97,7 +97,7 @@ impl ValueCodec for ErasableCodec {
 }
 
 /// The defect that a call raised: the panic payload of its future.
-pub(super) fn defect_of_panic_payload(payload: Box<dyn std::any::Any + Send>) -> PerennialDefect {
+pub(crate) fn defect_of_panic_payload(payload: Box<dyn std::any::Any + Send>) -> PerennialDefect {
     match payload.downcast::<PerennialDefect>() {
         Ok(defect) => *defect,
         Err(other) => panic!("a PerennialDefect payload was expected, got {other:?}"),
@@ -105,7 +105,7 @@ pub(super) fn defect_of_panic_payload(payload: Box<dyn std::any::Any + Send>) ->
 }
 
 /// Sends one run of `task` (plain input `{}`) and gives its id.
-pub(super) async fn send_task_run(fx: &TaskSendFixture, task: &str) -> TaskRunId {
+pub(crate) async fn send_task_run(fx: &TaskSendFixture, task: &str) -> TaskRunId {
     send_task_run_with(fx, task, b"{}", None).await
 }
 
@@ -164,7 +164,7 @@ pub(super) async fn send_owed_notices(fx: &TaskSendFixture) {
 pub(super) const SLICE_BEYOND_THE_TEST: Duration = Duration::from_secs(3_600);
 
 /// A bound that no wait of a test reaches unless the test means it to.
-pub(super) const LONG_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const LONG_WAIT: Duration = Duration::from_secs(60);
 
 /// An id that no run has: a nil id is no run id of either kind.
-pub(super) const NO_RUN: Uuid = Uuid::nil();
+pub(crate) const NO_RUN: Uuid = Uuid::nil();

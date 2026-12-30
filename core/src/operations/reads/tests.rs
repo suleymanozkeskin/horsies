@@ -1,6 +1,16 @@
 //! Tests of the reads and the waits: the refusal sets, the conversions and
 //! the pages (no database), and each operation on a database.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -10,19 +20,25 @@
     clippy::unused_result_ok
 )]
 
+#[cfg(test)]
 mod conversions;
-mod history_of_a_run;
+
+#[cfg(test)]
 mod history_states;
+#[cfg(test)]
 mod pages;
-mod public_state_answers;
+
+#[cfg(test)]
 mod reads_of_a_task;
-mod reads_of_a_workflow;
+
+#[cfg(test)]
 mod refusal_sets;
-mod signal_wait_nodes;
-mod support;
+
+pub(crate) mod support;
+#[cfg(any(test, feature = "test-support"))]
 mod task_values;
+#[cfg(test)]
 mod typed_task_facts;
-mod typed_workflow_facts;
+
+#[cfg(test)]
 mod waits_of_a_task;
-mod waits_of_a_workflow;
-mod workflow_world;

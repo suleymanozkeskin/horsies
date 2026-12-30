@@ -45,9 +45,6 @@ pub use perennial_core_model::wire::forms::broker_ops_list_runs_filter::{
     NothingWanted, OpenTaskState, OpenWorkflowState, Wanted,
 };
 
-#[cfg(test)]
-mod tests;
-
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};

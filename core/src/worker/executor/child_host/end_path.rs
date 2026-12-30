@@ -359,7 +359,7 @@ impl SeatLatch for ThreadEndPath {
 pub(super) enum IsolatedReports<'a> {
     /// No parent reads the child (a test of the body scope): nothing is
     /// reported.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     NoParent,
     Parent {
         progress: AsyncProgress,
@@ -387,7 +387,7 @@ impl<'a> IsolatedReports<'a> {
     /// Tells the parent how the start of the seat of the run stands.
     pub(super) fn of_the_host_seat(&self) -> impl Fn(HostSeatReport) + Send + 'static {
         let parent = match self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::NoParent => None,
             Self::Parent {
                 writer, occupant, ..
@@ -405,7 +405,7 @@ impl<'a> IsolatedReports<'a> {
     /// call, so none follows a later frame of the run.
     pub(super) async fn until<T>(&mut self, work: impl std::future::Future<Output = T>) -> T {
         match self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::NoParent => work.await,
             Self::Parent {
                 progress, writer, ..

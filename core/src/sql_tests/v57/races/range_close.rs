@@ -21,6 +21,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::close_eligible_ranges;
 use crate::durable::graph_steps::GraphWakeUpOutcome;
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
 use crate::history::commands::CloseOptions;
 use crate::history::identity::keys::whole_limit_key_digest;
 use crate::history::identity::uuid7::mint_task_id_at;
@@ -28,9 +31,6 @@ use crate::history::outcomes::RangeCloseOutcome;
 use crate::test_support::partitions::{covered_workflow_range, CoveredWorkflowRange};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,

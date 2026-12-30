@@ -43,13 +43,13 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableSleepRequest, DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
 use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::catalog::EndingTaskPolicy;

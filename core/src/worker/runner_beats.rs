@@ -40,7 +40,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::schema_admission::SchemaStop;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
     compute_seat_occupant_lease, write_worker_beat, BeatError, BeatOutcome, EndPathStop,
@@ -154,7 +154,7 @@ static SESSION_PATH_CHECK: TypedStatement =
     TypedStatement::new("worker_session_path_check", "SELECT 1", &[]);
 
 /// Builds a dedicated checkout-runtime beat pool for tests against `url`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_beat_pool(url: &str) -> CorePool {
     let config = PostgresConfig::from_database_url(url);
     worker_beat_pool(&config, &ConnectionEnvironment::isolated())
@@ -176,11 +176,11 @@ impl LeaseSink for NoopLeaseSink {
     fn on_lease_updated(&self, _lease: Option<Duration>) {}
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Adapter turning a closure into a [`LeaseSink`].
 pub struct FnLeaseSink<F>(pub F);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<F> LeaseSink for FnLeaseSink<F>
 where
     F: Fn(Option<Duration>) + Send + Sync,
@@ -289,11 +289,11 @@ impl ChildKillHook for NoopChildKillHook {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Adapter turning a closure into a [`ChildKillHook`].
 pub struct FnChildKillHook<F>(pub F);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<F> ChildKillHook for FnChildKillHook<F>
 where
     F: Fn(&SelfStopReason, Duration) -> ChildKillOutcome + Send + Sync,
@@ -337,12 +337,12 @@ impl SelfStopHook for ProcessExitSelfStopHook {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Adapter turning a closure into a [`SelfStopHook`] (used by tests to record
 /// self-stop triggers without exiting the test binary).
 pub struct FnSelfStopHook<F>(pub F);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<F> SelfStopHook for FnSelfStopHook<F>
 where
     F: Fn(SelfStopTrigger) + Send + Sync,
@@ -610,7 +610,7 @@ impl WorkerBeatRuntime {
     }
 
     /// Returns a lock-free [`LivenessGate`] sharing this runtime's state.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn gate(&self) -> LivenessGate {
         self.liveness.gate()
     }
@@ -621,7 +621,7 @@ impl WorkerBeatRuntime {
     }
 
     /// Wakes the beat writer to send a beat immediately.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn trigger_beat_now(&self) {
         self.writer_wake.notify_one();
     }

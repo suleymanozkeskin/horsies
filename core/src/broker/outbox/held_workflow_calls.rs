@@ -449,7 +449,7 @@ fn read_batch_items(
 // The held write
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Holds one start in the caller's open transaction on the Perennial database
 /// (caller command kind 1; its command id is the new run's id).
 pub(crate) async fn start_in_caller_tx(
@@ -473,7 +473,7 @@ pub(crate) async fn start_in_caller_tx(
     hold_workflow_command(tx, log, app_database, &held, items, deadline).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Holds a start batch of `1..=BATCH_ITEM_MAXIMUM` items in the caller's open
 /// transaction as one row of kind 6 (the relay applies it all or none). The
 /// command id is `explicit_command_id`, else the first item's run id.
@@ -531,7 +531,7 @@ pub(crate) struct HeldWriteOwned {
 
 /// The definition of the starts in a test: graph runs of the version that
 /// the first item names.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_definition_of(items: &[PreparedWorkflowStart]) -> RunDefinition {
     let first = items.first().expect("a test start names an item");
     RunDefinition::Workflow {
@@ -541,7 +541,7 @@ pub(crate) fn test_definition_of(items: &[PreparedWorkflowStart]) -> RunDefiniti
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn hold_workflow_command(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1065,7 +1065,7 @@ fn entry_ranges_of_entries(
 
 /// Admits the ranges and inserts the held row with its relay notice, in one
 /// statement on the caller's transaction.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn insert_held_row_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     held: &HeldWrite<'_>,
@@ -1150,7 +1150,7 @@ pub(crate) async fn write_outbox_row_owned_in_caller<T: CallerTransaction>(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The caller statements of the held workflow start, for the
 /// declared-column check of the test adapter.
 pub(super) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

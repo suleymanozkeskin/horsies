@@ -28,8 +28,6 @@ mod login_refusal_tests;
 #[cfg(test)]
 mod tests;
 pub mod text_form;
-#[cfg(test)]
-mod worker_start_tests;
 
 use crate::operations::CallSite;
 pub use perennial_core_model::refusal::failure::Failure;

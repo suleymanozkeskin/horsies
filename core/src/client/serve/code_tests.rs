@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::tests::{client_from, worker_document_on};
 use crate::broker::registries::register_worker;
-use crate::broker::registries::tests::empty_request;
 use crate::client::client_core::tests::{empty_definitions, small_config};
+use crate::test_support::registries::empty_request;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::idle_child_recording_pid;
 use perennial_core_model::catalog::DeployCode;

@@ -35,9 +35,6 @@ pub(crate) mod app;
 
 pub(crate) mod relayed;
 
-#[cfg(test)]
-mod tests;
-
 use serde_json::Value;
 
 use crate::client_calls::attempt::{AttemptApp, AttemptHandle};
@@ -155,8 +152,8 @@ pub async fn run_attempt_wire(
         }
         None => run_app_operation(op, args, area, handle).await,
     };
-    #[cfg(test)]
-    crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::operations_test_support::code_sets::refusal_must_be_in_the_model(op, &result);
     reply_of(result, family)
 }
 

@@ -491,7 +491,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The caller statements of the held signal, for the declared-column check
 /// of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

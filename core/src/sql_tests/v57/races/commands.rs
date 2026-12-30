@@ -27,12 +27,12 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
@@ -132,7 +132,7 @@ fn cancels(
     answers: &Answers,
 ) -> impl for<'a> FnOnce(
     &'a mut crate::durable::DurableContext,
-) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'a> {
+) -> crate::durable_test_support::graph_harness::DurableBodyFuture<'a> {
     let answers = Arc::clone(answers);
     move |ctx| {
         Box::pin(async move {

@@ -43,7 +43,7 @@ pub(super) const SIGNAL_WAIT_STEP: i16 = WorkflowStepKind::SignalWait as i16;
 
 /// How a step ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StepEnd {
+pub(crate) enum StepEnd {
     Succeeded,
     Failed,
     Skipped,
@@ -67,11 +67,11 @@ impl StepEnd {
 
 /// The steps of one graph run, with the row of the run that counts them.
 #[derive(Debug)]
-pub(super) struct RunSteps {
+pub(crate) struct RunSteps {
     pub(super) run: Box<WorkflowRunLeafRow>,
     pub(super) rows: BTreeMap<i32, StepRow>,
     /// The steps that are ready to start.
-    pub(super) ready: BTreeSet<i32>,
+    pub(crate) ready: BTreeSet<i32>,
     /// The ended steps that the nodes after them have not counted, in the order
     /// of their ends.
     to_propagate: VecDeque<i32>,
@@ -205,7 +205,7 @@ impl RunSteps {
     /// whose join holds is ready, and a `Join` node ends at once. A node whose
     /// join can hold no more is skipped. The ends that this makes are propagated
     /// too.
-    pub(super) fn propagate(&mut self, shape: &DecodedGraphShape, at: DateTime<Utc>) {
+    pub(crate) fn propagate(&mut self, shape: &DecodedGraphShape, at: DateTime<Utc>) {
         while let Some(ended) = self.to_propagate.pop_front() {
             let Some(end_state) = self.rows.get(&ended).map(|step| step.state) else {
                 continue;

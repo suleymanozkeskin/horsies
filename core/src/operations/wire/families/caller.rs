@@ -24,14 +24,8 @@
 pub mod answers;
 pub mod database;
 pub(crate) mod outbox;
-#[cfg(test)]
-mod outbox_tests;
-#[cfg(test)]
-mod step_rerun_tests;
-pub(crate) mod step_tx;
 
-#[cfg(test)]
-mod tests;
+pub(crate) mod step_tx;
 
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::signals::{SignalOrStartWorkflowInCaller, SignalWorkflowInCaller};

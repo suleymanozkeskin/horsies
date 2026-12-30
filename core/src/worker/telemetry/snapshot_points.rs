@@ -143,7 +143,7 @@ impl TelemetryOn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::telemetry::WatchedTelemetry;
+    use crate::worker_test_support::telemetry::WatchedTelemetry;
     use perennial_core_telemetry::telemetry::catalog::MetricId;
     use perennial_core_telemetry::telemetry::registry::SampleValue;
 

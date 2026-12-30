@@ -56,7 +56,7 @@ pub use calls::{
 };
 pub use dispatch::{NewSegmentCall, NEW_SEGMENT_SCHEMA, SEGMENT_STEPS_LEFT_SCHEMA};
 pub use failures::{BodyErrorWire, BodyResultWire, UnansweredReply};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use resolve::{prepare_answer, PreparedAnswer};
 
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;

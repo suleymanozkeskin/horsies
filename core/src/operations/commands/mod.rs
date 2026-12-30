@@ -44,7 +44,7 @@ pub mod schedules;
 #[cfg(test)]
 mod schedules_tests;
 pub(crate) mod support;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_kit;
 pub mod types;
 

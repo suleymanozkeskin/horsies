@@ -79,7 +79,7 @@ mod relay;
 mod result_blocks;
 
 mod rss;
-mod run;
+pub(crate) mod run;
 mod run_lease;
 mod seats;
 mod shared_wake_ups;
@@ -90,7 +90,7 @@ mod workflows;
 mod boot_without_spans_tests;
 #[cfg(test)]
 mod cancel_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod deadline_hold;
 #[cfg(test)]
 mod end_path_latch_tests;
@@ -106,7 +106,7 @@ mod frame_writer_tests;
 mod handler_tests;
 #[cfg(test)]
 mod host_link_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod in_process;
 #[cfg(test)]
 mod isolated_end_path_tests;
@@ -122,8 +122,7 @@ mod run_lease_tests;
 mod seat_panic_tests;
 #[cfg(test)]
 mod stop_return_tests;
-#[cfg(test)]
-mod stored_form_vector_tests;
+
 #[cfg(test)]
 mod stuck_hold_tests;
 #[cfg(test)]

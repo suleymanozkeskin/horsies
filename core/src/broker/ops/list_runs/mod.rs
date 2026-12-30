@@ -21,7 +21,7 @@
 
 mod filter;
 mod read;
-mod statements;
+pub(crate) mod statements;
 pub(in crate::broker::ops) mod summary;
 
 pub use filter::RunListRequestError;

@@ -28,12 +28,12 @@ use super::tests::{
     ECHO,
 };
 use super::*;
+use crate::client::operation_tests::wire_support::answered;
 use crate::host::current_attempt;
 use crate::host::running_body::run_work::{
     run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, CancelCause,
     RunCancelState,
 };
-use crate::operations::wire::test_support::answered;
 use crate::operations::wire::WireCall;
 use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode, TASK_CANCELLED_CODE};

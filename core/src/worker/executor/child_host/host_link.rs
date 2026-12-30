@@ -358,13 +358,13 @@ impl HostFrameLink {
     }
 
     /// The lease that the link recorded last, for tests of the receipt.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn lease_state(&self) -> super::run_lease::LeaseState {
         self.clock.read()
     }
 
     /// The items that wait for the host now, for tests of the bound.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn queued_items(&self) -> usize {
         self.items.queued()
     }

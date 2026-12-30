@@ -39,7 +39,6 @@ use crate::broker::registries::{
 use crate::broker::terminalization::EndBatchOptions;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::held_ends::test_held_ends_watched;
@@ -49,6 +48,7 @@ use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::{
     ClaimedModes, WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
+use crate::worker_test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::declarations::{

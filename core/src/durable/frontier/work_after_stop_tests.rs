@@ -22,7 +22,6 @@ use crate::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
 };
 use crate::durable::pause_new_work_tests::command;
-use crate::durable::step_attempt_tests::turn;
 use crate::durable::stop_in_the_begin_tests::{begin_and_take_the_lock_of, ACCEPT_A_STOP};
 use crate::durable::tests::{flaky_retry_options, DurableFixture};
 use crate::durable::{
@@ -30,11 +29,12 @@ use crate::durable::{
     DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome, InlineStepBodyError,
     InlineStepConfig, StepRetry,
 };
-use crate::test_support::isolation::answer_after_a_lock_wait;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use crate::durable_test_support::step_attempts::turn;
+use crate::test_support::isolation::answer_after_a_lock_wait;
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{

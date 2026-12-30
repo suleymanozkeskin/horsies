@@ -8,7 +8,17 @@
 //! shared child that dies while it holds a wake-up and a task attempt is
 //! settled once for both. Each graceful stop leaves no child process and no
 //! connection of the worker.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -76,17 +86,17 @@ const ABORT_AFTER_MICROS: u64 = 1_000_000;
 
 /// One workflow of a test app: its name, its form, the mode of its
 /// wake-ups, and the targets that its steps may run.
-pub(super) struct Workflow {
-    pub(super) name: &'static str,
-    pub(super) form: WorkflowForm,
-    pub(super) mode: ExecutionMode,
-    pub(super) steps: Vec<WaitTarget>,
+pub(crate) struct Workflow {
+    pub(crate) name: &'static str,
+    pub(crate) form: WorkflowForm,
+    pub(crate) mode: ExecutionMode,
+    pub(crate) steps: Vec<WaitTarget>,
 }
 
 /// The definitions of [`definitions`] with the tasks `tasks` (name and
 /// mode, on the default queue), the workflows `workflows` (version 1 each,
 /// on the default queue) and the workflow class.
-pub(super) fn app_definitions(
+pub(crate) fn app_definitions(
     tasks: &[(&str, ExecutionMode)],
     workflows: Vec<Workflow>,
 ) -> AppDefinitions {
@@ -168,12 +178,12 @@ const fn mode_text(mode: ExecutionMode) -> &'static str {
 }
 
 /// The children of a test profile.
-pub(super) struct Children {
-    pub(super) isolated: u32,
+pub(crate) struct Children {
+    pub(crate) isolated: u32,
     /// Shared async children of two seats each.
-    pub(super) shared_async: u32,
+    pub(crate) shared_async: u32,
     /// Shared thread children of two seats each.
-    pub(super) shared_thread: u32,
+    pub(crate) shared_thread: u32,
 }
 
 /// The manifest of a worker on `database` whose children run `command`,
@@ -264,12 +274,12 @@ enum WakeUpLinger {
 
 /// A worker of the core test child on a new database, with `children`, the
 /// tasks `tasks` and the workflows `workflows`.
-pub(super) struct TestWorker {
-    pub(super) database: TestDatabase,
+pub(crate) struct TestWorker {
+    pub(crate) database: TestDatabase,
     pub(super) pid_directory: TestDir,
     pub(super) worker: RunningWorker,
-    pub(super) class: i16,
-    pub(super) pool: perennial_core_db::db::CorePool,
+    pub(crate) class: i16,
+    pub(crate) pool: perennial_core_db::db::CorePool,
 }
 
 impl TestWorker {
@@ -311,7 +321,7 @@ impl TestWorker {
 
     /// A worker of the core test child on a new database, with `children`,
     /// the tasks `tasks` in its manifest, and `definitions`.
-    pub(super) async fn start_with(
+    pub(crate) async fn start_with(
         children: &Children,
         tasks: &[(&str, ExecutionMode)],
         definitions: AppDefinitions,
@@ -321,7 +331,7 @@ impl TestWorker {
 
     /// [`TestWorker::start_with`] for a worker whose attempts build their
     /// `attempt.app` operations from `app`.
-    pub(super) async fn start_serving_app(
+    pub(crate) async fn start_serving_app(
         children: &Children,
         tasks: &[(&str, ExecutionMode)],
         definitions: AppDefinitions,
@@ -369,7 +379,7 @@ impl TestWorker {
 
     /// Stops the worker cleanly, checks that nothing is left, drops the
     /// database and gives the stop and the count of children that ran.
-    pub(super) async fn stop(self) -> (WorkerStopped, usize) {
+    pub(crate) async fn stop(self) -> (WorkerStopped, usize) {
         self.pool.close();
         let stopped = self.worker.stop().await;
         assert_stopped_clean(&stopped);

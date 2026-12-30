@@ -43,7 +43,7 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::core_rows::{column, first_row, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::schema_admission::{SchemaRead, SchemaStop};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::worker::executor::protocol::{RunLeaseMicros, MAX_RUN_LEASE_MICROS};
 use crate::worker::held_ends::EndSubject;
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -254,7 +254,7 @@ pub fn compute_seat_occupant_lease(
     self_stop_after.checked_sub(now.saturating_duration_since(last_beat_sent))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Converts [`compute_seat_occupant_lease`] into a wire [`RunLeaseMicros`] value,
 /// rounding whole microseconds down and clamping to [`MAX_RUN_LEASE_MICROS`] (0
 /// once expired).
@@ -541,13 +541,13 @@ impl LivenessGate {
     }
 
     /// Returns the observed operator drain request timestamp, if any.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn drain_requested_at(&self) -> Option<DateTime<Utc>> {
         self.0.drain_requested_at()
     }
 
     /// Allocates the next strictly increasing `beat_count` value.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn next_beat_count(&self) -> i64 {
         self.0.next_beat_count()
     }

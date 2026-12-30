@@ -13,10 +13,10 @@ use super::db_tests::{handler_on, post, post_bytes, ACTION_ROUTES, BOTH};
 use super::handler::GrantedAccess;
 use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
+use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::Connected;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::test_kit::sweep_operator_commands;
-use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -397,8 +397,8 @@ async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_4
     if !OWN_PROCESS.runs_here() {
         return;
     }
+    use crate::durable_test_support::graph_harness::GraphTestHarness;
     use crate::history::identity::uuid7::mint_workflow_id;
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
     let h = GraphTestHarness::default_harness().await;
     let handler = handler_on(h.db.url());
@@ -717,11 +717,11 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
+    use crate::durable_test_support::graph_harness::GraphTestHarness;
     use crate::test_support::sql;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
@@ -817,11 +817,11 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     if !OWN_PROCESS.runs_here() {
         return;
     }
+    use crate::durable_test_support::graph_harness::GraphTestHarness;
     use crate::history::identity::uuid7::mint_workflow_id;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.register_builder("wf.main", 1, |_| {
@@ -916,7 +916,7 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use crate::durable_test_support::graph_harness::GraphTestHarness;
 
     let h = GraphTestHarness::default_harness().await;
     let handler = handler_on(h.db.url());

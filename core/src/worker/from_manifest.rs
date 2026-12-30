@@ -87,12 +87,12 @@ mod death_span_tests;
 mod drain_tests;
 #[cfg(test)]
 mod engine_failure_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod exit_tests;
 mod feed_sequencer;
 #[cfg(test)]
 mod feed_sequencer_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod forget_hold;
 mod freed_seats;
 #[cfg(test)]
@@ -107,19 +107,18 @@ mod isolated_timeout_tests;
 mod kept_claim_tests;
 #[cfg(test)]
 mod killed_span_tests;
-#[cfg(test)]
-mod late_call_tests;
+
 #[cfg(test)]
 mod left_call_tests;
 #[cfg(test)]
 mod lingering_wait_tests;
 #[cfg(test)]
 mod locked_run_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod loop_tasks;
-#[cfg(test)]
-mod loss_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod loss_tests;
+#[cfg(any(test, feature = "test-support"))]
 mod metrics_scrape;
 #[cfg(test)]
 mod notice_tests;
@@ -127,15 +126,14 @@ mod notices;
 mod on_demand;
 #[cfg(test)]
 mod ops_drain_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod own_stop_served_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod parity_worker;
 mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;
-#[cfg(test)]
-mod relay_tests;
+
 #[cfg(test)]
 mod retention_served_tests;
 #[cfg(test)]
@@ -143,7 +141,7 @@ mod schema_stop_tests;
 mod seat_filler;
 #[cfg(test)]
 mod seat_filler_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod seat_notify_probe;
 #[cfg(test)]
 mod seat_notify_tests;
@@ -151,7 +149,7 @@ mod seat_places;
 #[cfg(test)]
 mod segment_limit_tests;
 mod serve;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod serve_tests;
 mod services;
 #[cfg(test)]
@@ -174,16 +172,16 @@ mod supervision;
 mod supervision_tests;
 #[cfg(all(test, feature = "metrics-endpoint"))]
 mod telemetry_tests;
-#[cfg(test)]
-mod test_child;
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_child;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 #[cfg(test)]
 mod timer_tests;
-#[cfg(test)]
-mod wake_up_seat_tests;
-#[cfg(test)]
-mod wake_up_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod wake_up_seat_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod wake_up_tests;
 mod wake_ups;
 mod worker_telemetry;
 mod workflows;
@@ -191,13 +189,13 @@ mod workflows;
 pub use notices::HeldCommandRelayEnd;
 use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
 pub(crate) use serve::log_settlement;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::worker) use serve::reconcile_claimed_wake_ups_at_the_stop;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use supervision::LoopFault;
 pub use supervision::{ServiceLoop, ServiceLoopCause, ServiceLoopDeath};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use test_child::parity_app;
 pub use wake_ups::UnhostedWakeUps;
 

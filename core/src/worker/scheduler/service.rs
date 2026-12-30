@@ -224,7 +224,7 @@ struct TickWork<'a> {
     stop: &'a SchedulerStop,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Execute one bounded scheduler tick against `pool`: the start of a pass of
 /// its own.
 ///

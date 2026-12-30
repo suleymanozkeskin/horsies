@@ -31,7 +31,7 @@ impl MadeIds {
     }
 
     /// The ids of a call that has retried for `age`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn ago(age: Duration) -> Self {
         Self(
             Instant::now()

@@ -61,9 +61,9 @@ use crate::worker::executor::slots::board::{
 use crate::worker::executor::slots::on_demand::{OnDemandSeat, WaitingWork};
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::worker::executor::slots::ChildRss;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::worker::executor::slots::DownState;
 use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
@@ -660,20 +660,20 @@ impl ChildrenView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Every slot that is down, with its board index (Python `_down_slots`).
     pub fn down_slots(&self) -> Vec<(usize, DownState)> {
         self.board.down_slots()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The last RSS reading of the child of each slot that has one, in slot
     /// order: the ready frame of the child, then each result frame.
     pub fn child_rss(&self) -> Vec<ChildRss> {
         self.board.child_rss()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The kind of the children of the slot at board index `slot`, an index
     /// of [`ChildrenView::down_slots`].
     pub fn kind_of(&self, slot: usize) -> ExecutionMode {

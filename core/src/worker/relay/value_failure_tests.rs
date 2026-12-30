@@ -41,6 +41,9 @@ use crate::broker::outbox::{
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
 };
@@ -48,9 +51,6 @@ use crate::history::identity::uuid7::mint_task_id;
 use crate::history::rerun::caller::OwnTransaction;
 use crate::operations::caller::runner::CallerRun;
 use crate::test_support::TestDatabase;
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::{
     prepare_signal, prepare_signal_or_start, PreparedSignal, PreparedSignalOrStart, SignalDedup,
     SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalSender,

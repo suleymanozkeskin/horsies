@@ -13,7 +13,6 @@
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::step_attempt_tests::turn;
 use super::tests::DurableFixture;
 use super::{DurableBodyResult, DurableRunOptions, DurableTurnOutcome};
 use crate::broker::core_rows::StatementLog;
@@ -21,6 +20,7 @@ use crate::broker::workflow_reads::{
     build_workflow_steps_by_run_sql, read_workflow_steps_in_range, StepRange, WorkflowStepRecord,
     WorkflowStepsReadOutcome,
 };
+use crate::durable_test_support::step_attempts::turn;
 
 /// The recorded values of the long run.
 const LONG_RUN_STEPS: usize = 300;

@@ -580,10 +580,10 @@ async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_par
 /// that the parent wrote: the value of a direct attempt.
 #[tokio::test]
 async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_parent_wrote() {
-    use crate::broker::public_state::tests::{
+    use crate::operations::reads::{ExpectedDefinition, ReadTaskState};
+    use crate::operations_test_support::public_state::{
         task_facts_with_every_fact, task_state_live_with_every_fact,
     };
-    use crate::operations::reads::{ExpectedDefinition, ReadTaskState};
     let (relay, mut queued) = relay();
     let handle = relay.attempt_of(occupant());
     let request = ReadTaskState {

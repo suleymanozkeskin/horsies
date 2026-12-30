@@ -40,11 +40,11 @@ use crate::durable::wake_up::{
 use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
-use crate::workflow_engine::lifecycle::{CommandAnswer, CommandError, WorkflowRunCommandAction};
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use crate::workflow_engine::lifecycle::{CommandAnswer, CommandError, WorkflowRunCommandAction};
 use crate::workflow_engine::unbegun_wake_up::{
     StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };

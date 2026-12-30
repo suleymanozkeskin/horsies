@@ -27,16 +27,16 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome, DurableWakeUpReport,
 };
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
+use crate::durable_test_support::run_end::send_test_signal;
 use crate::workflow_engine::change_waiters::{
     MemberFactRead, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::stored_run::StoredObservedFact;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;

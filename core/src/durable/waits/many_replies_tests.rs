@@ -23,8 +23,8 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::journal_state::StoredChangeAnswer;
+use crate::durable_test_support::graph_harness::{plain_stored, GraphTestHarness};
 use crate::test_support::partitions::covered_workflow_range;
-use crate::workflow_engine::port_tests::support::{plain_stored, GraphTestHarness};
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_db::db_test_support::errors::test_deadline;
 

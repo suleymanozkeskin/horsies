@@ -35,19 +35,11 @@
     clippy::unused_result_ok
 )]
 
-#[cfg(test)]
-mod broken_row_tests;
 pub mod cycle;
 pub mod end_cause;
 #[cfg(test)]
 mod end_cause_tests;
-#[cfg(test)]
-mod end_cause_text_tests;
-#[cfg(test)]
-mod end_promise_tests;
 mod events;
-#[cfg(test)]
-mod host_input_tests;
 pub(crate) mod ids;
 pub mod input_text;
 #[cfg(test)]
@@ -55,29 +47,16 @@ mod input_text_tests;
 pub mod model;
 pub(crate) mod outcomes;
 #[cfg(test)]
-mod outcomes_tests;
-#[cfg(test)]
 mod pure_tests;
 pub mod read;
 pub mod reference;
-#[cfg(test)]
-mod refused_start_input_tests;
-#[cfg(test)]
-mod refused_start_tests;
 pub mod refused_step;
 pub mod resolve;
-#[cfg(test)]
-pub(crate) mod run_by_id_tests;
 pub(crate) mod run_end;
-#[cfg(test)]
-mod set_start_tests;
 pub(crate) mod start;
 pub(crate) mod steps;
 pub mod target_ids;
 pub(crate) mod targets;
-#[cfg(test)]
-mod tests;
-
 pub use cycle::{find_end_hook_cycle, EndHookCycle, HookGraphEdge, HookGraphEdgeKind};
 pub use end_cause::{FailCommandIssuer, ResolvedEndCause, ResolvedStepEndCause};
 pub use input_text::{

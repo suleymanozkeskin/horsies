@@ -304,7 +304,7 @@ async fn relay_until_answered(
         let (pass_coordinator, pass_stop) = (Arc::clone(coordinator), stop.clone());
         let mut pass_walk = walk;
         let pass = on_own_task(async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::HeldCommandRelay);
             let relayed = pass_coordinator.relay_held_commands(&pass_stop, &mut pass_walk);
             let relayed = Box::pin(relayed).await;
@@ -409,7 +409,7 @@ pub(super) async fn wake_waiting_runs_at_notices(
         }
         let round_coordinator = Arc::clone(coordinator);
         let round = on_own_task(async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::WaitingRunWakes);
             Box::pin(round_coordinator.wake_waiting_runs(waiting)).await
         });

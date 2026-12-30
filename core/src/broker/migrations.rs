@@ -398,7 +398,7 @@ impl InstallLockPlan {
     }
 
     /// Same lock key with a custom wait bound.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn waited_for(self, wait: Duration) -> InstallLockPlan {
         InstallLockPlan {
             key: self.key,
@@ -1064,7 +1064,7 @@ async fn install_with_baseline_at_version_on(
 
 /// [`install_schema_with_form_on`] for a build that ships the baseline and
 /// the migrations `later`: the install of a chain with a later migration.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn install_schema_with_later_on(
     pool: &CorePool,
     own: ClientFamily,
@@ -1078,7 +1078,7 @@ pub(crate) async fn install_schema_with_later_on(
 
 /// The default install with `server_version_num` planted, to test the server
 /// floor without a PostgreSQL server below 16.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn install_schema_with_planted_server_version_on(
     pool: &CorePool,
     own: ClientFamily,
@@ -1713,9 +1713,9 @@ async fn release_lock(
     .map_err(SchemaInstallError::from)
 }
 
-#[cfg(test)]
-mod schema_rule_tests;
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod schema_rule_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 #[cfg(test)]
 mod written_codes_tests;

@@ -138,7 +138,7 @@ impl<T, E> StepOutcome<T, E> {
         matches!(self, Self::Done(_))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn expect_done(&self) -> &T
     where
         T: std::fmt::Debug,

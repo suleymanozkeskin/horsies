@@ -39,7 +39,7 @@ pgbouncer-fixture-tests = []
 sync-standby-fixture-tests = []
 # Test code only: the counters and the fixtures of this crate that the tests of
 # another crate use. No released build turns it on.
-test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support", "perennial-core-db/test-support"]
+test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support", "perennial-core-db/test-support", "dep:futures", "tokio/test-util"]
 # The HTTP server of a metrics endpoint: `perennial metrics` serves the fleet
 # collector's `GET /metrics` with it (`telemetry::endpoint`,
 # the fleet collector of a later step). The server runs each connection
@@ -118,6 +118,8 @@ deadpool-postgres = { version = "=0.14.2", default-features = false, features = 
 bytes = "1"
 # The `Stream` trait of the driver's row stream (the row meter of src/db).
 # tokio-postgres depends on it already.
+# Only the feature `test-support` uses it.
+futures = { version = "0.3", optional = true }
 futures-core = "0.3"
 tokio-postgres-rustls = "=0.14.0"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }

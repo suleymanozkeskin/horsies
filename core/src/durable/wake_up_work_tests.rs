@@ -35,6 +35,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
 };
+use crate::durable_test_support::hooks_run_by_id::hooked_harness;
 use crate::host::running_body::run_work::{current_run, run_task_attempt, HostWork};
 use crate::host::running_body::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
@@ -44,7 +45,6 @@ use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::host::{
     DurableBody, DurableBodyFuture, DurableContextHandle, DurableSuspendToken, HostBodyEnd,
 };
-use crate::workflow_engine::hooks::run_by_id_tests::hooked_harness;
 use crate::workflow_engine::stored_run::DurableStepKind;
 use crate::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,

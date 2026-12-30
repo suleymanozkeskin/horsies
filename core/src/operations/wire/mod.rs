@@ -31,8 +31,7 @@ pub use perennial_core_model::wire::scalars;
 pub mod schema;
 pub use perennial_core_model::wire::shape;
 pub(crate) mod shared;
-#[cfg(test)]
-pub(crate) mod test_support;
+
 pub use perennial_core_model::wire::write;
 
 pub use crate::durable::wire_context as context;
@@ -104,5 +103,3 @@ pub enum WireReply {
 pub(crate) mod forms;
 #[cfg(test)]
 mod scalar_bound_tests;
-#[cfg(test)]
-mod tests;

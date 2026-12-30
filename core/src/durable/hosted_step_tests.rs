@@ -1,6 +1,16 @@
 //! The wire calls that run registered step bodies, on real wake-ups:
 //! `RunInlineStep`, `RunDatabaseStep` and `StepStatement`.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -56,9 +66,9 @@ use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, Ta
 use perennial_core_model::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
 use perennial_core_model::refusal::{CallerStatementCause, RefusalKind, RegisteredName, TaskRunId};
 
-pub(super) const INLINE_TASK: &str = "work.inline";
+pub(crate) const INLINE_TASK: &str = "work.inline";
 pub(super) const DATABASE_TASK: &str = "work.db";
-pub(super) const SENT_TASK: &str = "work.echo";
+pub(crate) const SENT_TASK: &str = "work.echo";
 const INLINE_OUTPUT: &[u8] = b"{\"y\":49}";
 const WAKE_UP_WAIT: Duration = Duration::from_secs(30);
 
@@ -113,7 +123,7 @@ impl AsyncTaskFn for InlineBody {
     }
 }
 
-pub(super) fn app_with(
+pub(crate) fn app_with(
     tasks: TaskRegistry,
     database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>,
 ) -> Arc<AppCode> {
@@ -371,7 +381,7 @@ fn answered_step(reply: ContextReply) -> DurableStepOutcome {
     outcome
 }
 
-pub(super) async fn count_rows(fx: &DurableFixture, sql: &str) -> i64 {
+pub(crate) async fn count_rows(fx: &DurableFixture, sql: &str) -> i64 {
     fx.db
         .client()
         .query_one(sql, &[])
@@ -1016,7 +1026,7 @@ async fn a_wait_all_list_at_its_bound_suspends_and_one_member_over_it_is_refused
     );
 }
 
-pub(super) fn caller_send_request(
+pub(crate) fn caller_send_request(
     task_name: &str,
     input: &str,
     retention_days: i16,

@@ -59,7 +59,7 @@ pub const NOTICE_BATCH_QUEUE: NonZeroUsize = match NonZeroUsize::new(1_024) {
     None => panic!("1,024 is not zero"),
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// What the forwarder did, since it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NoticeStatsSnapshot {
@@ -128,7 +128,7 @@ fn count_forwarder_drop(telemetry: &WorkerTelemetry, cause: ForwarderDrop, event
 }
 
 impl NoticeForwarder {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// What the forwarder did so far.
     pub fn stats(&self) -> NoticeStatsSnapshot {
         let counts = &self.counts;
@@ -142,7 +142,7 @@ impl NoticeForwarder {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl NoticeForwarder {
     /// A forwarder whose batch queue holds `capacity` batches and has no
     /// decoder: the queued batches wait in the returned receiver.

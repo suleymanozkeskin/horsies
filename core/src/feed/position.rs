@@ -49,7 +49,7 @@ pub(crate) struct NegativePosition {
 }
 
 impl FeedPosition {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The position before the first group.
     pub(crate) const BEFORE_THE_FIRST: FeedPosition = FeedPosition {
         group: 0,

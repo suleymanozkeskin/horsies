@@ -12,7 +12,7 @@ use super::{
     AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
-use crate::operations::wire::families::sends::test_support::client_on;
+use crate::client::operation_tests::wire_sends_test_support::client_on;
 use crate::operations::CallName;
 use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};

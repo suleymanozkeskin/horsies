@@ -81,7 +81,7 @@ impl ServiceLoop {
     /// each of them panic. The claim wake listener is no loop of its own: the
     /// claim loop reports its stop. The end settlement is no loop: it has one
     /// task for each end.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) const SUPERVISED: [ServiceLoop; 14] = [
         Self::ClaimLoop,
         Self::RecoveryTurns,
@@ -165,13 +165,13 @@ impl ServiceLoopDeath {
 /// Present in test builds only; a production build has no fault.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LoopFault {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     panic_in: Option<ServiceLoop>,
 }
 
 impl LoopFault {
     /// The fault that makes `service` panic when it starts.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn panicking_in(service: ServiceLoop) -> Self {
         Self {
             panic_in: Some(service),
@@ -179,7 +179,7 @@ impl LoopFault {
     }
 
     /// Panics when `service` is the loop of the fault.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn trip(self, service: ServiceLoop) {
         match self.panic_in {
             Some(target) if target == service => {
@@ -193,7 +193,7 @@ impl LoopFault {
     }
 
     /// A production build plants no fault.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn trip(self, _service: ServiceLoop) {}
 }
 

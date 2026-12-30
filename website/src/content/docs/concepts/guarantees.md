@@ -484,7 +484,7 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/src/durable/exactly_once_tests.rs` |
 | Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/src/durable/host_contract_tests.rs` |
 | Replay | `replay_cursor_classifies_all_divergences_and_bounds` | `core/src/durable/tests.rs` |
-| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/durable/replay_test_op_tests.rs` |
+| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/client/durable_tests/replay_test_op.rs` |
 | Patches | `a_patch_added_after_a_runs_history_answers_false_on_its_replay` | `core/src/durable/semantics_tests.rs` |
 | Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/src/durable/semantics_tests.rs` |
 | Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/durable/semantics_tests.rs` |

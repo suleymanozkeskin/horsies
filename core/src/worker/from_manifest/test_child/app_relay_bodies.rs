@@ -36,16 +36,15 @@ use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, Ta
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 
 /// The async task that calls `attempt.app`.
-pub(in crate::worker::from_manifest) const APP_RELAY_TASK: &str = "app.tasks.app_relay";
+pub(crate) const APP_RELAY_TASK: &str = "app.tasks.app_relay";
 
 /// The blocking task with the script of [`APP_RELAY_TASK`].
-pub(in crate::worker::from_manifest) const APP_RELAY_BLOCKING_TASK: &str =
-    "app.tasks.app_relay_blocking";
+pub(crate) const APP_RELAY_BLOCKING_TASK: &str = "app.tasks.app_relay_blocking";
 
 /// The durable function that runs the task `step` of its input as one inline
 /// step, with its own input (`{"step": name, "target": name}`), and returns
 /// what the body of the step returned.
-pub(in crate::worker::from_manifest) const APP_RELAY_FLOW: &str = "app.flows.app_relay";
+pub(crate) const APP_RELAY_FLOW: &str = "app.flows.app_relay";
 
 /// How long the task and the workflow that the script creates wait before they
 /// are due: no worker runs them while the test reads.

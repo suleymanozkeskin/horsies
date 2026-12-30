@@ -2,7 +2,17 @@
 //! child step names its child run, and a durable run holds its segment. A
 //! row without such a fact is a defect; the engine fails loud with the
 //! statement that read it, never skips the step or reads a made-up segment.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -51,7 +61,7 @@ async fn start_a_child_and_wait(fx: &DurableFixture) -> DurableWakeUpReport {
 }
 
 /// The operator cancels `run`, running steps included.
-pub(super) async fn cancel(fx: &DurableFixture, run: uuid::Uuid) {
+pub(crate) async fn cancel(fx: &DurableFixture, run: uuid::Uuid) {
     cancel_with(fx, run, EndingTaskPolicy::IncludeRunning).await;
 }
 

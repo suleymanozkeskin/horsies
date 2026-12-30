@@ -21,12 +21,12 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::LeafNames;
 use crate::durable::waits::store::tests::leaves_of;
 use crate::durable::waits::EarlyLook;
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
+use crate::durable_test_support::run_end::durable_spec;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::LogCapture;
 use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::signals::matching::{
     OpenSignalWait, OpenWaitKind, SignalMember, UnconsumedSignal,
 };

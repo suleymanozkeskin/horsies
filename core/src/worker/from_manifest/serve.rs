@@ -340,7 +340,7 @@ async fn run_services(
     stop: &CancellationToken,
     fault: LoopFault,
 ) -> (ChildrenAtServeStop, ServicesEnd) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let _serve_task = super::loop_tasks::ServeTaskMark::here();
     let liveness = &booted.beats.liveness;
     let parts = &mut booted.serving;
@@ -360,7 +360,7 @@ async fn run_services(
     let registry_refresh = parts.registry_refresh.clone();
     let registry_refresh_stop = serve_stop.clone();
     let snapshots_loop = snapshots.run(serve_stop.clone());
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let snapshots_loop =
         super::loop_tasks::reporting(ServiceLoop::WorkerStateSnapshots, snapshots_loop);
     let joined = tokio::join!(
@@ -388,7 +388,7 @@ async fn run_services(
         Box::pin(supervision.run(
             ServiceLoop::RegistryRefresh,
             on_own_task(async move {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 super::loop_tasks::unit_runs(ServiceLoop::RegistryRefresh);
                 run_registry_refresh(&registry_refresh, &registry_refresh_stop).await;
             })
@@ -520,7 +520,7 @@ impl NoticeServices<'_> {
             self.live_wake_ups.clone(),
             serve_stop.clone(),
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let linger_router = super::loop_tasks::reporting(ServiceLoop::LingerWakes, linger_router);
         let (relays, held, linger, _waiting_runs, _router, _pump) = tokio::join!(
             supervision.run(
@@ -629,7 +629,7 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
         let step_serving = serving.clone();
         let step_stop = stop.clone();
         let step = on_own_task(async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
             let endpoint = &step_serving.telemetry.endpoint;
             let claim = claim_once(&step_serving, rest, &rung_now, &step_stop);
@@ -649,7 +649,7 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
                     ListenerGap::Reconnected => {
                         let reconcile_serving = serving.clone();
                         on_own_task(async move {
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "test-support"))]
                             super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
                             let endpoint = &reconcile_serving.telemetry.endpoint;
                             let reconcile =
@@ -1679,7 +1679,7 @@ async fn settle_attempt(
     receipt: PlacementReceipt,
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::seat_notify_probe::before_end_write(
         super::seat_notify_probe::SettlePath::Attempt,
         &task.task_name,
@@ -1730,7 +1730,7 @@ async fn settle_attempt(
         }
     };
     drop(placement);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::seat_notify_probe::before_forget(
         super::seat_notify_probe::SettlePath::Attempt,
         &task.task_name,
@@ -1952,7 +1952,7 @@ async fn wait_for_work(
             | WorkWake::WaitEnded
             | WorkWake::Claim(_) => break woke,
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         super::seat_notify_probe::claim_loop_woke_on_a_freed_seat(&serving.dispatched);
         match freed_seat_work(serving, rest, &mut rung) {
             FreedSeatWork::Some => break woke,
@@ -2051,7 +2051,7 @@ async fn recovery_loop(
         let turn_coordinator = Arc::clone(coordinator);
         let turn_stop = stop.clone();
         let _report = on_own_task(async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
             end_unsettled_attempts(&turn_coordinator).await;
             Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
@@ -2094,7 +2094,7 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
         }
         let turn_coordinator = Arc::clone(coordinator);
         match on_own_task(async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::loop_tasks::unit_runs(ServiceLoop::ClaimRenewal);
             turn_coordinator.renew_held_claims(Instant::now()).await
         })

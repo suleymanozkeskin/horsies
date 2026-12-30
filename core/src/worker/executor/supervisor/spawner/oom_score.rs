@@ -441,7 +441,7 @@ pub(super) fn warn_when_worker_score_weakens_children() {
 }
 
 /// The process whose OOM score a test reads.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ScoreHolder {
     /// The test process: the worker of the test's spawner.
@@ -451,7 +451,7 @@ pub(super) enum ScoreHolder {
 
 /// The `oom_score_adj` that the kernel holds for `holder` now, from
 /// `/proc`. Panics when the file cannot be read or parsed.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn held_oom_score_adj(holder: ScoreHolder) -> i16 {
     let path = match holder {
         ScoreHolder::ThisProcess => OOM_SCORE_ADJ_PATH.to_string_lossy().into_owned(),

@@ -55,7 +55,7 @@ pub mod start;
 mod unseen_exit;
 pub mod wake_up_end;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use isolated_wake_up::WAKE_UP_REPORT_MARGIN;
 
 #[cfg(test)]
@@ -74,7 +74,7 @@ mod claim_lost_stop_tests;
 mod claim_plan_tests;
 #[cfg(test)]
 mod end_hold_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod end_path_clock_seen;
 #[cfg(test)]
 mod end_progress_tests;
@@ -82,7 +82,7 @@ mod end_progress_tests;
 mod exit_not_seen_tests;
 #[cfg(test)]
 mod held_dispatch_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod held_exits;
 #[cfg(test)]
 mod held_result_copy_tests;
@@ -108,7 +108,7 @@ mod ready_wake_tests;
 mod report_tests;
 #[cfg(test)]
 mod run_lease_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod scripted;
 #[cfg(test)]
 mod settle_tests;
@@ -137,24 +137,24 @@ mod timeout_order_tests;
 #[cfg(test)]
 mod worker_children_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::claim_plan::ClaimPlan;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::claim_plan::ClaimRoute;
 use crate::worker::executor::protocol::RunWorkflow;
 pub use attempt_begin::{
     AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady, AttemptConfirmationRun,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use board::ChildRss;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
 pub use board::{ChildLayout, DownState, PoolBoard, SlotPhase, WaitWithoutChild};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use board::{DrainingChild, PoolFailure, SlotChildren};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use budgets::{ClaimClasses, DrainingSeats};
 pub use budgets::{FreeCapacity, PoolService, SharedSlotService};
 pub use child_exit::{
@@ -165,9 +165,9 @@ pub use dispatch::TimeoutSeen;
 pub use dispatch::{
     AttemptEnd, AttemptLog, Claimed, ClaimedTask, NotRunCause, RetryFacts, Settlement,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use dispatch::{CancelEnd, TimeoutCancel};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use dispatch::{CancelledEnd, ReportedEnd, RetryPlacement};
 pub use dispatch::{TerminalState, WrittenEnd};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
@@ -178,13 +178,13 @@ pub use pool::{
     ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
     Placed, PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use route::{describe_claim_plan, unserved_classes_line};
 pub use route::{dispatch_route, DispatchRoute};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use route::{IsolatedCancelStop, IsolatedDeadline, UnservedClass};
 pub use shared::{SharedPool, SharedPoolConfig};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use start::{check_memory_baselines, guard_new_kind_baselines};
 pub use start::{
     children_failure_while_serving, start_children, BaselineLimits, ChildrenServeFailed,

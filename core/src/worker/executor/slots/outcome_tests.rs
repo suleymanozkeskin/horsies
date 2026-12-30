@@ -1210,7 +1210,7 @@ async fn the_end_takes_the_key_from_the_input_read_and_reads_no_task_run() {
 }
 
 async fn seed_plain_begun_tasks(
-    h: &crate::workflow_engine::port_tests::support::GraphTestHarness,
+    h: &crate::durable_test_support::graph_harness::GraphTestHarness,
     count: usize,
 ) -> Vec<ClaimedTask> {
     let now = Utc::now();
@@ -1275,7 +1275,7 @@ async fn seed_plain_begun_tasks(
 
 fn step_claimed_tasks(
     wf_run_id: Uuid,
-    running_attempts: &[crate::workflow_engine::port_tests::support::RunningTestAttempt],
+    running_attempts: &[crate::durable_test_support::graph_harness::RunningTestAttempt],
 ) -> Vec<ClaimedTask> {
     let now = Utc::now();
     running_attempts
@@ -1317,10 +1317,10 @@ fn step_claimed_tasks(
 
 #[tokio::test]
 async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlock() {
+    use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);

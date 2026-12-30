@@ -456,9 +456,9 @@ fn watched_scheduler(
     schedule_names: &[&str],
 ) -> (
     SchedulerService,
-    crate::test_support::telemetry::WatchedTelemetry,
+    crate::worker_test_support::telemetry::WatchedTelemetry,
 ) {
-    use crate::test_support::telemetry::WatchedTelemetry;
+    use crate::worker_test_support::telemetry::WatchedTelemetry;
     use perennial_core_model::core::task::DeclaredErrorCodes;
     use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
     use perennial_core_telemetry::telemetry::registry::{

@@ -40,8 +40,8 @@ use super::{
     RegistryInvariant,
 };
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 
 /// What a permit pool caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

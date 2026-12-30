@@ -55,7 +55,7 @@ fn next_turn_of(report: &ReaperPassReport) -> NextTurn {
 pub(crate) async fn purge_turns(coordinator: Arc<WorkerCoordinator>, stop: CancellationToken) {
     let mut memory = PurgeTurnMemory::default();
     loop {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::worker::from_manifest::loop_tasks::unit_runs(
             crate::worker::from_manifest::ServiceLoop::PurgeTurns,
         );

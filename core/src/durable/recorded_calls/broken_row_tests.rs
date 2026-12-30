@@ -14,9 +14,9 @@
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::durable::step_attempt_tests::turn_of;
 use crate::durable::tests::DurableFixture;
 use crate::durable::{DurableBodyResult, DurableRunOptions};
+use crate::durable_test_support::step_attempts::turn_of;
 use crate::test_support::broken_rows::{breach_text, change_one_row};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 

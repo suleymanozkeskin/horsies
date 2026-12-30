@@ -23,8 +23,9 @@ use super::tests::{
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
 use crate::check::{DeclaredErrorCode, DefinitionSite};
+use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::AttemptHandle;
-use crate::operations::wire::test_support::{answered, refused};
+use crate::durable_test_support::graph_harness::SealingCodec;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
 use crate::testing::refusal::CreateRefusal;
@@ -34,7 +35,6 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };
-use crate::workflow_engine::port_tests::support::SealingCodec;
 use perennial_core_model::catalog::{CodeEnum, WorkflowRunState};
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
@@ -685,7 +685,7 @@ async fn a_stand_in_attempt_in_a_child_workflow_tree_writes_its_values_under_the
         answered(app_call(&runtime, "read_task_published", read.clone(), &[]).await);
     assert_eq!(answer["kind"], "published", "{answer}");
     assert_eq!(
-        crate::operations::wire::test_support::slot_bytes(&answer["value"], &values),
+        crate::client::operation_tests::wire_support::slot_bytes(&answer["value"], &values),
         br#"{"pct":40}"#,
         "the value reads back under the tree root"
     );
@@ -840,7 +840,7 @@ async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_r
         answered(app_call(&runtime, "read_task_published", read.clone(), &[]).await);
     assert_eq!(answer["kind"], "published", "{answer}");
     assert_eq!(
-        crate::operations::wire::test_support::slot_bytes(&answer["value"], &values),
+        crate::client::operation_tests::wire_support::slot_bytes(&answer["value"], &values),
         br#"{"pct":40}"#,
         "the value reads back under the root of the chain"
     );

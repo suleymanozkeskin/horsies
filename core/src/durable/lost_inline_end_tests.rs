@@ -18,7 +18,6 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::step_attempt_tests::turn_of;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
@@ -26,6 +25,7 @@ use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, EngineStopCause, WakeUpCrashRecordRequest,
     WakeUpFailureKind,
 };
+use crate::durable_test_support::step_attempts::turn_of;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};

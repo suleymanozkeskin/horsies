@@ -142,7 +142,7 @@ pub(super) static OPEN_TASK_RUNS: TypedStatement = TypedStatement::new(
 /// task is one range of `perennial_task_run_ends_by_end_time`. The start is always
 /// given, because the planner takes no index range from a parameter that can be
 /// NULL; a time bound of the caller is a start too.
-pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
+pub(crate) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_ended_task_runs",
     concat!(
         position!(),
@@ -187,7 +187,7 @@ pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
 /// the list, `$5` to `$8` the end time, the end position, the run and the class
 /// below which the page starts, `$9` rows. The child runs and the other runs of a
 /// state are one range each of `perennial_workflow_runs_ended`.
-pub(super) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+pub(crate) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_ended_workflow_runs",
     concat!(
         position!(),
@@ -372,7 +372,7 @@ macro_rules! open_runs_of_version {
 /// and `$6` the run and the class below which the page starts, `$7` rows. The
 /// index of the open runs holds the stopped runs too, so the list reads the
 /// newer stopped runs of a version beside its active ones.
-pub(super) static OPEN_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+pub(crate) static OPEN_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_open_workflow_runs",
     concat!(
         position!(),

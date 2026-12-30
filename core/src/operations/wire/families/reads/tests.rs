@@ -12,9 +12,3 @@
 )]
 
 mod choices;
-mod no_raw_codes;
-mod slots;
-mod support;
-mod task_calls;
-mod wait_calls;
-mod workflow_calls;

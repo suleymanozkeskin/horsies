@@ -2,6 +2,17 @@
 //! (`min_compatible_version`, `schema_version`), the install of a later
 //! migration, and the classification of a database that is newer than the
 //! build.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use super::stored_chain::store_versions_up_to;
 use super::*;
@@ -20,7 +31,12 @@ fn later(version: i64, minimum: i64) -> LaterMigration {
 }
 
 /// Registers a worker row of `schema_version`; `dead` sets `dead_at`.
-async fn insert_worker(database: &TestDatabase, worker_id: i32, schema_version: i64, dead: bool) {
+pub(crate) async fn insert_worker(
+    database: &TestDatabase,
+    worker_id: i32,
+    schema_version: i64,
+    dead: bool,
+) {
     database
         .client()
         .execute(
@@ -39,7 +55,7 @@ async fn insert_worker(database: &TestDatabase, worker_id: i32, schema_version: 
         .expect("insert a worker");
 }
 
-async fn installed_database() -> (TestDatabase, CorePool) {
+pub(crate) async fn installed_database() -> (TestDatabase, CorePool) {
     let database = TestDatabase::create_empty().await;
     let pool = core_pool_for_test_url(database.url());
     install_schema_on(
@@ -570,40 +586,6 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
         })
     ));
     assert_eq!(migration_rows(&database).await, vec![(1, 1)]);
-    pool.close();
-    database.drop().await;
-}
-
-/// Worker beats never take `LOCK_NS_SCHEMA_REGISTRATION`, so an exclusive
-/// holder on that lock never blocks beating.
-#[tokio::test]
-async fn worker_beats_never_take_the_schema_registration_lock() {
-    use crate::worker::liveness::{write_worker_beat, BeatOutcome};
-    use perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
-
-    let (database, pool) = installed_database().await;
-    insert_worker(&database, 11, 1, false).await;
-
-    let mut locker = database.connect().await;
-    let lock_tx = locker.transaction().await.expect("lock tx");
-    lock_tx
-        .execute(
-            "SELECT pg_advisory_xact_lock($1::integer, 0)",
-            &[&LOCK_NS_SCHEMA_REGISTRATION],
-        )
-        .await
-        .expect("hold exclusive schema-registration lock");
-
-    let beat = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        write_worker_beat(&pool, StatementLog::Off, 11, 1, pool.caller_work_deadline()),
-    )
-    .await
-    .expect("beat must not wait on LOCK_NS_SCHEMA_REGISTRATION")
-    .expect("beat succeeds");
-    assert!(matches!(beat, BeatOutcome::Alive { .. }), "{beat:?}");
-
-    lock_tx.rollback().await.expect("release lock");
     pool.close();
     database.drop().await;
 }

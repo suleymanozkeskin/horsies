@@ -157,8 +157,8 @@ use perennial_core_model::refusal::{RunId, WorkflowRunId};
 
 #[cfg(test)]
 mod begin_statement_tests;
-#[cfg(test)]
-mod cost_proof_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod cost_proof_tests;
 #[cfg(test)]
 mod run_lock_tests;
 mod run_stop_end;
@@ -176,7 +176,8 @@ pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// statement of each transaction of an inline step is a lock statement of the
 /// run ([`lock_run_rows_in`], [`lock_claimed_run_rows_in`]), whose text names
 /// the run leaf.
-static LOCK_RUN_CHECKOUT: TypedStatement = TypedStatement::new(LOCK_RUN_STATEMENT, "SELECT 1", &[]);
+pub(crate) static LOCK_RUN_CHECKOUT: TypedStatement =
+    TypedStatement::new(LOCK_RUN_STATEMENT, "SELECT 1", &[]);
 
 /// Statement used only for the checkout of a connection for the autocommit
 /// inline success end ([`end_inline_success_autocommit`]).
@@ -996,9 +997,9 @@ impl InlineAttemptEnd {
 /// The result of an inline attempt: the value that the function receives,
 /// and its stored form.
 #[derive(Debug)]
-struct InlineResult {
-    plain: Vec<u8>,
-    stored: Vec<u8>,
+pub(crate) struct InlineResult {
+    pub(crate) plain: Vec<u8>,
+    pub(crate) stored: Vec<u8>,
 }
 
 /// The failure of an inline attempt.
@@ -1230,7 +1231,7 @@ fn failure_with_data(
 
 /// A begun inline attempt, and the leaves of its run that its end writes.
 #[derive(Clone, Copy)]
-struct BegunInlineAttempt<'a> {
+pub(crate) struct BegunInlineAttempt<'a> {
     req: &'a InlineStepRequest,
     /// Where the step was when the call came. The begin of the call wrote the
     /// row of a new step with the end hooks of the call.
@@ -2304,7 +2305,7 @@ async fn read_committed_begin_in(
 /// How [`finish_inline_success_tx`] begins its end write inside the locked
 /// transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InlineSuccessTxStart {
+pub(crate) enum InlineSuccessTxStart {
     /// Try the static leaf end statement first; fall back to
     /// `perennial_end_task_run_batch` only if no end row was inserted.
     TryLeafEnd,
@@ -2331,7 +2332,7 @@ fn can_end_success_in_autocommit(pool: &CorePool, begun: &BegunInlineAttempt<'_>
 /// What the autocommit folded end statement ([`end_inline_success_autocommit`])
 /// decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AutocommitSuccessEnd {
+pub(crate) enum AutocommitSuccessEnd {
     Applied {
         ended_at: DateTime<Utc>,
         ended_rank: i32,
@@ -2379,7 +2380,7 @@ async fn finish_inline_success(
 /// Runs [`folded_end_success_sql`] in autocommit on one checked-out connection
 /// and rings `commit_bell` on `Ok` and on `OutcomeUnknown`, as
 /// [`Transaction::commit`] does.
-async fn end_inline_success_autocommit(
+pub(crate) async fn end_inline_success_autocommit(
     pool: &CorePool,
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,

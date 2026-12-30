@@ -3,6 +3,17 @@
 //! priority level: the oldest due entries come first, whatever their routes,
 //! and a take locks only the entries that it takes, so a worker that claims
 //! at the same moment gets the next ones.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -10,15 +21,14 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
-    AttemptsPass, ClaimAttemptsRequest, ClaimKind, ClaimRouteInput, ClaimWakeUpsRequest, PassRoute,
-    TakeBindings, WakeUpsPass,
+    AttemptsPass, ClaimAttemptsRequest, ClaimKind, ClaimRouteInput, PassRoute, TakeBindings,
 };
 use crate::broker::claims::SkippedTaskNameIds;
 use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
 use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -35,7 +45,7 @@ const QUEUE_PRIORITY: i16 = 50;
 
 /// The two forms of a take statement.
 #[derive(Debug, Clone, Copy)]
-enum Form {
+pub(crate) enum Form {
     /// No queue cap is tighter than the limit of the claim.
     Simple,
     /// Each queue gives at most [`QUEUE_CAP`] entries.
@@ -48,7 +58,7 @@ fn limit() -> ClaimLimit {
     ClaimLimit::try_from(TAKEN_AT_ONCE).expect("a limit above zero")
 }
 
-fn bindings(form: Form, routes: &[PassRoute]) -> TakeBindings {
+pub(crate) fn bindings(form: Form, routes: &[PassRoute]) -> TakeBindings {
     let simple = TakeBindings {
         only_without_permit_pools: false,
         ..TakeBindings::without_permits(routes, limit())
@@ -65,7 +75,7 @@ fn bindings(form: Form, routes: &[PassRoute]) -> TakeBindings {
 
 /// The entries that one take must give when nothing else claims: the first of
 /// `due` (oldest first, each with its queue) inside the limits of `form`.
-fn first_due(form: Form, due: &[(Uuid, i16)]) -> Vec<Uuid> {
+pub(crate) fn first_due(form: Form, due: &[(Uuid, i16)]) -> Vec<Uuid> {
     let cap = match form {
         Form::Simple => TAKEN_AT_ONCE,
         Form::Capped => QUEUE_CAP,
@@ -196,47 +206,6 @@ fn attempts_request(fx: &TaskSendFixture, routes: Vec<ClaimRouteInput>) -> Claim
     }
 }
 
-/// The wake-ups of three workflows, each with a route of its own in one
-/// queue. The runs start in turn, the workflow with the highest route id
-/// first.
-async fn due_wake_ups(
-    h: &GraphTestHarness,
-    rounds: usize,
-) -> (ClaimWakeUpsRequest, Vec<(Uuid, i16)>) {
-    let mut routes = h.all_wake_up_routes();
-    routes.sort_by_key(|route| std::cmp::Reverse(route.route_id));
-    let client = crate::test_support::connect(h.db.url()).await;
-    let mut due = Vec::new();
-    for _round in 0..rounds {
-        for route in &routes {
-            let name: String = client
-                .query_one(
-                    "SELECT w.name FROM perennial.perennial_workflow_versions v \
-                     JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
-                     WHERE v.workflow_version_id = $1",
-                    &[&route.workflow_version_id],
-                )
-                .await
-                .expect("the workflow of the route")
-                .get(0);
-            due.push((h.start_graph(&name, 1, b"{}").await, route.queue_id));
-        }
-    }
-    let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
-        routes: routes
-            .into_iter()
-            .map(|route| super::WakeUpClaimRouteInput {
-                queue_priority: QUEUE_PRIORITY,
-                ..route
-            })
-            .collect(),
-        limit: limit(),
-        runs_held_by_worker: Vec::new(),
-    };
-    (request, due)
-}
-
 /// Runs the take of `$kind` in both forms: alone, it gives the oldest due
 /// entries in order; while it is open, a second take gives other entries.
 macro_rules! assert_order_and_locks {
@@ -270,17 +239,6 @@ async fn attempts_of_several_routes_are_taken_by_due_time_and_leave_the_rest_unl
     let request = attempts_request(&fx, routes);
     let pass = AttemptsPass::new(&request, 60_000_000);
     assert_order_and_locks!(&fx.core, pass, &due, task_run_id);
-}
-
-/// The same for the wake-ups of several workflows: each workflow version has
-/// a route of its own.
-#[tokio::test]
-async fn wake_ups_of_several_workflows_are_taken_by_due_time_and_leave_the_rest_unlocked() {
-    let h = GraphTestHarness::default_harness().await;
-    let (request, due) = due_wake_ups(&h, DUE_IN_EACH_ROUTE).await;
-    let pass = WakeUpsPass { request: &request };
-    assert_order_and_locks!(&h.pool, pass, &due, workflow_run_id);
-    h.teardown().await;
 }
 
 /// The oldest entries are all on one route, and another worker holds them:

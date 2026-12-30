@@ -39,13 +39,13 @@ use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::history::commands::CoverageOptions;
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::wire::families::sends::test_support::{
+use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task as task_json, task_item, whole, workflow_item,
 };
+use crate::client::operation_tests::wire_support::{answered, refused};
+use crate::history::commands::CoverageOptions;
+use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::wire::schema::WireEntry;
-use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::signals::{
@@ -892,8 +892,8 @@ fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() 
     }
     use std::collections::BTreeMap;
 
+    use crate::client::operation_tests::wire_sends_test_support::client_giving_up_after;
     use crate::client::GiveUpAfter;
-    use crate::operations::wire::families::sends::test_support::client_giving_up_after;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use perennial_core_model::core::config::app_databases::{
         AppDatabaseManifest, AppDatabasesManifest,

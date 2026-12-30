@@ -84,7 +84,7 @@ impl DispatchedAttempts {
     }
 
     /// Whether the worker keeps the attempt of `task_run_id` now.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn keeps(&self, task_run_id: Uuid) -> bool {
         self.lock().contains_key(&task_run_id)
     }
@@ -233,7 +233,7 @@ impl DispatchedWakeUps {
 
     /// Whether the worker holds the run `workflow_run_id` now, begun or
     /// claimed and waiting for its fresh child.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn holds_run(&self, workflow_run_id: Uuid) -> bool {
         self.lock().holds(workflow_run_id)
     }

@@ -10,6 +10,17 @@
 //! socket descriptor and the worker pid. The test harness takes every
 //! argument after `--` as one more filter, which names no test. In a run of
 //! the test suite, the test finds no child mode argument and ends at once.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -50,13 +61,13 @@ use perennial_core_model::process_exit::ProcessExit;
 use perennial_core_model::refusal::RegisteredName;
 use std::collections::BTreeMap;
 
-pub(super) mod app_relay_bodies;
-pub(super) mod late_call_bodies;
+pub(crate) mod app_relay_bodies;
+pub(crate) mod late_call_bodies;
 pub(super) mod left_call_bodies;
 pub(super) mod lingering_wait_bodies;
 pub(super) mod loss_bodies;
 pub(crate) mod parity_app;
-pub(super) mod relay_bodies;
+pub(crate) mod relay_bodies;
 pub(super) mod segment_bodies;
 pub(super) mod step_bodies;
 pub(super) mod timer_bodies;
@@ -69,7 +80,7 @@ const CHILD_TEST: &str =
 const PID_DIRECTORY_ARGUMENT: &str = "--perennial-test-child-pids";
 
 /// The task of the test app: it returns its input.
-pub(super) const ECHO_TASK: &str = "app.tasks.echo";
+pub(crate) const ECHO_TASK: &str = "app.tasks.echo";
 /// The durable function of the end-to-end test.
 pub(super) const DURABLE_FLOW: &str = "app.flows.durable";
 /// The durable function whose first wake-up ends its child process.
@@ -106,14 +117,14 @@ pub(super) const LINGER_FLOW: &str = "app.flows.linger";
 pub(super) const NEIGHBOUR_FLOW: &str = "app.flows.neighbour";
 /// The durable function that returns [`FLOW_OUTPUT`] at once: the child
 /// workflow of [`GRAPH_FLOW`].
-pub(super) const LEAF_FLOW: &str = "app.flows.leaf";
+pub(crate) const LEAF_FLOW: &str = "app.flows.leaf";
 /// The graph of two echo task nodes, a join over both and a child workflow
 /// node of [`LEAF_FLOW`] after the join; its output is the child's output.
 pub(super) const GRAPH_FLOW: &str = "app.graphs.fan_in";
 
 /// The command of a core test child whose processes record their pids in
 /// `pid_directory`.
-pub(super) fn core_test_child_command(pid_directory: &Path) -> ChildCommand {
+pub(crate) fn core_test_child_command(pid_directory: &Path) -> ChildCommand {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => panic!("the test binary path is read: {error}"),

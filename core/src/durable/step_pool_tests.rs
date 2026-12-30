@@ -26,13 +26,13 @@ use uuid::Uuid;
 
 use super::claim_fence_tests::{create_ledger, database_target};
 use super::end_statement_tests::{options_with, phase_at_the_lock, turn_with};
-use super::step_attempt_tests::{hosted_alone, long_wake_up, WAKE_UP_LIMIT};
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::handle_for_test_url;
 use crate::durable::wake_up::{EngineStopCause, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
+use crate::durable_test_support::step_attempts::{hosted_alone, long_wake_up, WAKE_UP_LIMIT};
 use crate::host::running_body::wake_up_host::{
     PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpHost, WakeUpPhaseTracker,
 };

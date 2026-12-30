@@ -192,7 +192,7 @@ impl DurableRegistryCache {
         Self::default()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn db_lookups(&self) -> usize {
         self.db_lookups.load(Ordering::Acquire)
     }

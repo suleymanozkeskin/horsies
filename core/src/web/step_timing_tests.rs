@@ -13,12 +13,12 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::step_times::{read_step_times, StepAttemptEnd};
 use crate::durable::waits::{WaitMember, WaitUntil};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
+use crate::durable_test_support::run_end::durable_spec;
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 
 /// Starts one task and waits for it.
 fn starts_one_and_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {

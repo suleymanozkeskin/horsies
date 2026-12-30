@@ -36,7 +36,7 @@ use perennial_core_model::refusal::{
 };
 
 /// The pools and the statement log that one call reads on.
-pub(super) struct ReadContext {
+pub(crate) struct ReadContext {
     pools: Arc<OpenPools>,
     log: StatementLog,
 }
@@ -45,7 +45,7 @@ impl ReadContext {
     /// The context of `call` on `on`.
     ///
     /// Errors: the failure of the pool settings, as the call answers it.
-    pub(super) fn open(on: &Connected, call: CallName) -> Result<Self, Failure> {
+    pub(crate) fn open(on: &Connected, call: CallName) -> Result<Self, Failure> {
         match on.open_pools() {
             Ok(pools) => Ok(Self {
                 pools,

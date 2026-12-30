@@ -29,14 +29,14 @@ use crate::durable::{
     DurableSleepRequest, DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport, LingerWait,
     LingerWindow,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::durable_test_support::run_end::try_begin_wake_up_of;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
     CommandValidationError, WorkflowRunCommand, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::run_end_support::try_begin_wake_up_of;
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal,

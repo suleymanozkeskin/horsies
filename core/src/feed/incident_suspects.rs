@@ -134,7 +134,7 @@ pub(crate) fn suspect_groups_from_owned(
 /// their version numbers from `versions`. Pure.
 ///
 /// Errors: [`IncidentSuspectsError::VersionNotRegistered`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn suspect_groups_of(
     incident_id: i64,
     payload: &IncidentSuspectsPayload,

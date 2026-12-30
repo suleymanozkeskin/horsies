@@ -45,13 +45,13 @@ use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequ
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::DurableBodyFuture;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::signals::{
     request_end, EndRequestAnswer, EndRequestCommand, EndRequestError, SignalDedup, SignalMatchKey,
     SignalSendRequest,

@@ -17,8 +17,6 @@ pub(crate) mod connected;
 pub mod contract_breach;
 pub mod core_rows;
 pub(crate) mod doorbells;
-#[cfg(test)]
-mod end_kind_tests;
 pub mod enqueue_task;
 pub mod error;
 pub mod expiry_and_orphans;
@@ -39,8 +37,8 @@ pub(crate) mod owed_notices;
 pub mod partition_maintenance;
 pub(crate) mod pass_scan;
 pub mod paused_queue_timers;
-#[cfg(test)]
-mod pgbouncer_contract_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod pgbouncer_contract_tests;
 pub mod pools;
 pub mod process_listener;
 pub mod public_state;
@@ -51,21 +49,19 @@ pub mod registries;
 pub mod repeat;
 pub mod repeat_signal;
 pub mod result_types;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod round_trip_ceilings;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;
 pub mod schema_admission;
 #[cfg(test)]
-mod send_equivalence_tests;
-#[cfg(test)]
 mod send_failure_tests;
 pub(crate) mod send_in_one_statement;
 #[cfg(test)]
 mod session_url_tests;
-#[cfg(test)]
-mod task_contract_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod task_contract_tests;
 pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;
@@ -83,8 +79,6 @@ pub mod workflow_history;
 pub mod workflow_operations;
 pub mod workflow_reads;
 pub mod workflow_start;
-#[cfg(test)]
-mod workflow_start_bounds_tests;
 pub mod workflow_waits;
 
 pub use error::{is_retryable_statement_failure, BrokerError};

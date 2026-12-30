@@ -42,6 +42,9 @@ use crate::broker::outbox::{
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::TestDatabase;
@@ -53,9 +56,6 @@ use crate::worker::recovery::{
     ReaperRelayInputs, StepOutcome, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::{
     prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };

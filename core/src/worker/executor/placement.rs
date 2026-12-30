@@ -199,7 +199,7 @@ impl WorkerThreads {
 
     /// The threads listed in `dir`, for a test that places only threads it
     /// owns.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn listed_in(dir: PathBuf) -> Self {
         Self { dir }
     }

@@ -28,8 +28,3 @@ pub use refused_run::{RefusedRunFacts, RefusedRunReadError};
 pub use signal_or_start::SignalOrStartWorkflow;
 pub use signal_or_start_convert::SignalOrStartCallError;
 pub use signal_workflow::SignalWorkflow;
-
-#[cfg(test)]
-mod signal_or_start_tests;
-#[cfg(test)]
-mod tests;

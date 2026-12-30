@@ -23,14 +23,14 @@ use crate::broker::repeat::{
     repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendError,

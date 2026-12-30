@@ -171,7 +171,7 @@ impl ChildRelay {
     }
 
     /// The number of calls that the parent has not answered.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn waiting(&self) -> usize {
         self.shared.lock().pending.len()
     }

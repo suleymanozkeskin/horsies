@@ -26,9 +26,9 @@ use uuid::Uuid;
 
 use super::{begin_new_step_sql, InlineStepConfig, BEGIN_NEW_STEP_STATEMENT, BEGIN_NEW_STEP_TYPES};
 use crate::broker::error::BrokerError;
-use crate::durable::step_attempt_tests::{long_wake_up, turn};
 use crate::durable::tests::DurableFixture;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable_test_support::step_attempts::{long_wake_up, turn};
 use crate::history::identity::uuid7::uuid_time_birth_at;
 use crate::test_support::partitions::{covered_workflow_range, CoveredWorkflowRange};
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;

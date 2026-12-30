@@ -16,11 +16,11 @@ use crate::durable::waits::{WaitMember, WaitUntil};
 use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest, DurableTaskRequest,
 };
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use crate::durable_test_support::run_end::durable_spec;
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::quarantine::detail::{NextCall, QuarantineDetail};
 use perennial_core_model::catalog::WakeUpEndCode;
 

@@ -41,6 +41,9 @@ use crate::durable::wake_up::{
     WakeUpFailureKind,
 };
 use crate::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{
+    retrying_task_options, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
@@ -48,9 +51,6 @@ use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
     WorkflowRunCommand, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::support::{
-    retrying_task_options, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     prepare_signal, request_end, send_signal, EndRequestAnswer, EndRequestCommand, EndRequestError,

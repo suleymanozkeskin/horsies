@@ -42,6 +42,9 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
@@ -50,9 +53,6 @@ use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, wait_for_reply, ReplyWaitAnswer, SentSignalRef, SignalDedup,
     SignalMatchKey, SignalSendRequest, SignalSender,

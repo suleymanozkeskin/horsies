@@ -66,7 +66,7 @@ pub(crate) enum RollbackOnly {
     ConnectionGone,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The caller statement of the failed call's rollback-only end, for the
 /// declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

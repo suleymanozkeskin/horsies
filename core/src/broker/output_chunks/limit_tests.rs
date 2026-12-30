@@ -11,8 +11,8 @@
 
 use std::num::NonZeroU64;
 
-use super::tests::send_and_begin;
 use super::*;
+use crate::test_support::output_chunks::send_and_begin;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

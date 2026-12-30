@@ -1,19 +1,19 @@
 //! Range close and expired-partition drop entry points.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::core_rows::StatementLog;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::commands::{CloseOptions, DropOptions};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::errors::HistoryError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::outcomes::{ClosePassReport, DropPassReport, FeedLeafDropOutcome};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::partitions::retirement;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_db::db::CorePool;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Runs one non-blocking close pass across eligible open and pinned ranges.
 pub async fn close_eligible_ranges(
     pool: &CorePool,
@@ -23,7 +23,7 @@ pub async fn close_eligible_ranges(
     retirement::close_eligible_ranges(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Drops expired fact ranges and expired feed leaves, finalizing pending
 /// detaches first.
 pub async fn drop_expired_ranges(
@@ -34,7 +34,7 @@ pub async fn drop_expired_ranges(
     retirement::drop_expired_ranges(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Drops expired feed leaves alone.
 ///
 /// Errors: the failure of the first leaf that did not drop.

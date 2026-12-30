@@ -63,11 +63,11 @@ impl ServedQueue {
     pub fn name(&self) -> &str {
         &self.name
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn priority(&self) -> QueuePriority {
         self.priority
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cap(&self) -> Cap {
         self.cap
     }

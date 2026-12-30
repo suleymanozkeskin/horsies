@@ -3,8 +3,8 @@
 use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
-use super::detail::tests::sample_detail;
 use super::*;
+use crate::test_support::quarantine_detail::sample_detail;
 
 fn request(reason: QuarantineReason) -> QuarantineRequest<'static> {
     QuarantineRequest {

@@ -15,10 +15,10 @@ use super::scripted::{
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{CancelledBody, LoopCulprit, CORE_STOPPED_EXIT_CODE};
 use crate::worker::executor::supervisor::Spawner;
+use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::events::LostClaimEnd;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_telemetry::telemetry::catalog::MetricId;

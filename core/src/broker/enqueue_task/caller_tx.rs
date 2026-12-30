@@ -632,7 +632,7 @@ async fn owe_notices<T: CallerTransaction>(
     )))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Every caller statement of the inline task send, for the declared-column
 /// check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

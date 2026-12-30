@@ -20,10 +20,7 @@
 
 pub(crate) mod convert;
 mod lifecycle;
-mod workflow;
-
-#[cfg(test)]
-mod tests;
+pub(crate) mod workflow;
 
 use self::convert::{cancel_outcome, CancelDone, OnRun};
 use crate::broker::connected::Connected;

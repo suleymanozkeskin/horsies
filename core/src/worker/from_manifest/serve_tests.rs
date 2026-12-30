@@ -6,7 +6,17 @@
 //! ends cancelled; a task whose input reaches no child is ended by the
 //! worker. Each graceful stop leaves no child process and no connection of
 //! the worker on any database.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

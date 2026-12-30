@@ -4,6 +4,17 @@
 //! kills and reaps it as in a worker; this source only decides when the
 //! slot sees the published exit, and can refuse a spawn as a parent short
 //! of descriptors would.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

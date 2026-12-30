@@ -69,7 +69,7 @@ use crate::broker::connected::Connected;
 use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::client_calls::give_up::GiveUpAfter;
 use crate::client_calls::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::operations::call_in_place::CallOf;
 use crate::operations::call_in_place::{AppCall, TryOf};
 use crate::operations::caller::failure::perennial_database_fault;
@@ -168,11 +168,11 @@ fn class_of_kind(kind: &RefusalKind) -> FailureClass {
 #[derive(Debug)]
 pub(crate) struct Again {
     /// The copy that runs next.
-    copy: CallCopy,
+    pub(crate) copy: CallCopy,
     /// Whether a try may have written.
-    reach: WriteReach,
+    pub(crate) reach: WriteReach,
     /// The step that the next try is.
-    event: RepairEvent,
+    pub(crate) event: RepairEvent,
     /// The failure of the try that ended: the answer if the bound passes with
     /// a transient fault and no write possible.
     held: Failure,
@@ -334,7 +334,7 @@ fn before_the_first_try(earlier: EarlierCall) -> (WriteReach, Option<Failure>) {
 /// try that lost its reply, with the text for a repeat and the retry value of
 /// its key; the call answers it when a write may have committed, with the
 /// fault that stopped the last try in its detail. Pure.
-fn given_up(again: Again, lost: Option<Failure>) -> (Failure, RepairEvent) {
+pub(crate) fn given_up(again: Again, lost: Option<Failure>) -> (Failure, RepairEvent) {
     if first_copy_ran_at(&again.held) {
         return (again.held, RepairEvent::GaveUpOutcomeUnknown);
     }
@@ -583,7 +583,7 @@ async fn apply_within_bound(
 /// found no first copy and none can commit any more. A first copy that asks
 /// after a try that may have written is a defect, because the new value would
 /// not find that copy.
-fn new_build_after<A>(copy: CallCopy, reach: WriteReach) -> TryEnd<A> {
+pub(crate) fn new_build_after<A>(copy: CallCopy, reach: WriteReach) -> TryEnd<A> {
     match (copy, reach) {
         (CallCopy::First, WriteReach::NothingWritten)
         | (CallCopy::Repeat, WriteReach::NothingWritten | WriteReach::MayHaveWritten) => {
@@ -646,7 +646,7 @@ fn as_answer_of_the_call<A>(
 /// caller that can build again takes [`dispatch_call`]:
 /// every call of the app does, so only a test that dispatches a built
 /// operation takes this form.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
     on: &Connected,
     op: O,
@@ -666,7 +666,7 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
 /// [`Dispatched::BuildAgain`]: no try of `op` wrote, and none is left open; the
 /// caller builds the operation with a read of the registry and dispatches that
 /// value inside the same bound.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     on: &Connected,
     op: O,
@@ -770,6 +770,3 @@ impl<'a> BeforeFirstTry<'a> {
         record_step(self.within.counts, event, self.subject, self.refusals);
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

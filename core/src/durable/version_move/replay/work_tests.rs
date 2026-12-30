@@ -24,12 +24,12 @@ use crate::durable::{
     DurableBodyResult, DurableContext, DurableTurnOutcome, InlineStepBodyError, InlineStepConfig,
     StepRetry,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::broken_rows::breach_text;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };

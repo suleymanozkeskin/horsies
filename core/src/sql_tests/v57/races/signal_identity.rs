@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::harness::{count, wait_until_blocked_by, LockWait};
 use super::support::{caller_signal, checkout_statement, pid_in, signals_fixture, DURABLE, GO};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,
     PreparedSignal, SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,

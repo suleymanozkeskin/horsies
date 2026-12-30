@@ -53,8 +53,14 @@ mod wake_up_fault_tests;
 #[allow(clippy::module_inception)]
 pub mod worker;
 
+#[cfg(test)]
+mod durable_tests;
+#[cfg(test)]
+mod operation_tests;
 pub mod otlp;
 pub mod start_refusals;
+#[cfg(test)]
+mod store_tests;
 pub mod telemetry;
 
 pub use error::WorkerError;

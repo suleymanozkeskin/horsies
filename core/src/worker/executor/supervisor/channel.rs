@@ -484,9 +484,11 @@ async fn read_frames(
     bound: MailboxBound,
     notices: NoticeRoute,
     relay: ChannelRelay<WriterLine>,
-    #[cfg(test)] reader_gate: Option<tokio::sync::oneshot::Receiver<()>>,
+    #[cfg(any(test, feature = "test-support"))] reader_gate: Option<
+        tokio::sync::oneshot::Receiver<()>,
+    >,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(gate) = reader_gate {
         let _released = gate.await;
     }
@@ -905,12 +907,12 @@ pub struct ChildChannel {
     kill_wait: Duration,
     /// A test gate that holds the kill of a closed channel after the grace
     /// for its exit passed.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     past_grace_gate: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl ChildChannel {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Take a spawned child: its socket moves onto the core runtime and a
     /// reader task starts. Must run inside the core runtime. `kill_wait` is
     /// the longest wait for its exit after a `SIGKILL`
@@ -949,14 +951,14 @@ impl ChildChannel {
             bound,
             kill_wait,
             routes,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             (None, None),
         )
     }
 
     /// As [`ChildChannel::attach`], except the reader task waits on `gate`
     /// before reading any byte from the child's socket. Test builds only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn attach_with_reader_gate_for_test(
         spawned: SpawnedChild,
         spawner: SpawnerHandle,
@@ -976,7 +978,7 @@ impl ChildChannel {
 
     /// As [`ChildChannel::attach`], except the kill of a closed channel
     /// waits on `gate` after the grace for the exit passed. Test builds only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn attach_with_past_grace_gate_for_test(
         spawned: SpawnedChild,
         spawner: SpawnerHandle,
@@ -1000,12 +1002,12 @@ impl ChildChannel {
         bound: MailboxBound,
         kill_wait: Duration,
         (notices, attempts): (NoticeRoute, AttemptRoute),
-        #[cfg(test)] gates: (
+        #[cfg(any(test, feature = "test-support"))] gates: (
             Option<tokio::sync::oneshot::Receiver<()>>,
             Option<tokio::sync::oneshot::Receiver<()>>,
         ),
     ) -> io::Result<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let (reader_gate, past_grace_gate) = gates;
         spawned.socket.set_nonblocking(true)?;
         let stream = tokio::net::UnixStream::from_std(spawned.socket)?;
@@ -1030,7 +1032,7 @@ impl ChildChannel {
             bound,
             notices,
             relay,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             reader_gate,
         ));
         let drop_kill = KillOnDrop {
@@ -1053,7 +1055,7 @@ impl ChildChannel {
             kill_mark: WorkerKillMark::default(),
             drop_kill,
             kill_wait,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             past_grace_gate,
         })
     }
@@ -1301,7 +1303,7 @@ impl ChildChannel {
                     self.drain_deadline.observed();
                     return self.verdict_after_exit().await;
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some(gate) = self.past_grace_gate.take() {
                     let _released = gate.await;
                 }
@@ -1450,13 +1452,13 @@ impl ChildChannel {
 
     /// The write half of the socket, for a test that holds it while a frame is
     /// sent.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn writer_for_test(&self) -> SharedWriter {
         Arc::clone(&self.writer)
     }
 
     /// Write raw bytes to the child, for tests of the reader rules.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn send_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.writer.lock().await.write_all(bytes).await
     }
@@ -1532,7 +1534,7 @@ impl RunLeaseLine {
 
     /// A line with no child behind it: every renewal finds the child gone.
     /// For registry tests whose children have no channel.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn detached() -> Self {
         Self {
             writer: Weak::new(),
@@ -1541,7 +1543,7 @@ impl RunLeaseLine {
 
     /// A line on the write half `writer`, for tests that read the renewal
     /// on the other end of a socket pair. The caller keeps `writer`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn on(writer: &SharedWriter) -> Self {
         Self {
             writer: Arc::downgrade(writer),
@@ -1550,7 +1552,7 @@ impl RunLeaseLine {
 }
 
 /// A shared write half of `stream`, for tests of [`RunLeaseLine`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_shared_writer(stream: tokio::net::UnixStream) -> SharedWriter {
     let (_read_half, writer) = stream.into_split();
     Arc::new(tokio::sync::Mutex::new(writer))

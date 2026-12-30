@@ -212,7 +212,7 @@ pub trait HeldChildControl: Send + Sync {
     /// Sends SIGKILL (or equivalent) to the child during fail-closed self-stop.
     fn kill_for_self_stop(&self) -> bool;
     /// Optional OS process id of the child hosting this seat occupant.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn pid(&self) -> Option<ProcessId> {
         None
     }
@@ -252,13 +252,13 @@ impl std::fmt::Debug for LiveDispatches {
 }
 
 impl LiveDispatches {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Returns the number of currently held dispatches.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn len(&self) -> usize {
         self.inner
             .lock()
@@ -267,26 +267,26 @@ impl LiveDispatches {
             .len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Updates the current seat-occupant run lease (forwarded to every held child
     /// and stamped onto newly sent run frames).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_run_lease(&self, lease: Option<Duration>) {
         self.on_lease_updated(lease);
     }
 
     /// Enables seat-occupant run lease enforcement with `window` from now.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn enforce_run_leases_from_now(&self, window: Duration) {
         self.set_run_lease(Some(window));
     }
 
     /// Returns all currently held task run ids (sorted for deterministic inspection).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn held_task_ids(&self) -> Vec<Uuid> {
         let guard = self
             .inner
@@ -298,7 +298,7 @@ impl LiveDispatches {
     }
 
     /// Returns the distinct OS process ids of children currently holding dispatches.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn held_child_pids(&self) -> Vec<ProcessId> {
         let guard = self
             .inner
@@ -1044,7 +1044,7 @@ impl LiveWakeUps {
 
     /// Routes a [`WakeUpSignal`] to the held wake-up matching `key`. A
     /// pending suspend-now is never downgraded to a wake.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn route_signal(&self, key: WakeUpFenceKey, signal: WakeUpSignal) -> WakeUpSignalRouting {
         let bell = {
             let mut guard = self
@@ -1191,7 +1191,7 @@ impl LiveWakeUps {
     /// locally, ready to pass to `reconcile_worker_claimed_wake_ups` on reconnect.
     /// The held `(workflow run, claim generation)` keys: what the tests read
     /// of the registry.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn held_keys(&self) -> std::collections::HashSet<(Uuid, i64)> {
         let guard = self
             .inner
@@ -1205,7 +1205,7 @@ impl LiveWakeUps {
     }
 
     /// The number of held wake-ups: what the tests read of the registry.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn len(&self) -> usize {
         self.inner
             .lock()
@@ -1214,7 +1214,7 @@ impl LiveWakeUps {
             .len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

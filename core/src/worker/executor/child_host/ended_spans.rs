@@ -151,7 +151,7 @@ impl EndedSpans {
     }
 
     /// No span.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn none() -> EndedSpans {
         EndedSpans {
             scope: EndedSpanScope::NoSpans,

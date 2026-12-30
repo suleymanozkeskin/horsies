@@ -19,7 +19,7 @@ use crate::history::errors::HistoryError;
 use crate::history::names::WORKFLOW_RUNS_TABLE;
 use crate::history::purge::range::RangeLeaves;
 
-pub(super) const TASK_RUNS: &str = "perennial_task_runs";
+pub(crate) const TASK_RUNS: &str = "perennial_task_runs";
 pub(super) const TASK_RUN_ENDS: &str = "perennial_task_run_ends";
 
 /// The task fact tables with their id columns, children first: the order of

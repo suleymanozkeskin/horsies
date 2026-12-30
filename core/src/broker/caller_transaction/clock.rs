@@ -93,7 +93,7 @@ impl<T: CallerTransaction> CallerRun<'_, T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The statement of this module, for the declared-column check of the test
 /// adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

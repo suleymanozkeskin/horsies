@@ -7,7 +7,17 @@
 //! transaction on a separate app database and leave the commit to the test.
 //! No helper writes a prepared call into an outbox: an outbox row has no
 //! prepared form.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

@@ -44,7 +44,7 @@ pub use worker_configuration::{
 };
 
 use perennial_core_model::core::declarations::wait_edges_of;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::declarations::{test_durable_body, TEST_DURABLE_SEGMENT_STEPS};
 /// The declarations that a registration reads.
 use perennial_core_model::core::declarations::{
@@ -64,7 +64,7 @@ use perennial_core_model::core::declarations::{
 mod batched_rows;
 pub(crate) mod code_schedules;
 pub(crate) mod conflicts;
-mod permit_pools;
+pub(crate) mod permit_pools;
 pub(crate) mod refresh;
 mod worker_configuration;
 
@@ -154,15 +154,15 @@ impl PermitPoolKind {
 
 /// The death span that the workers of the tests register: longer than the
 /// passes of a test take, unless the test moves the clock of its reaper.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const TEST_DEATH_SPAN: Duration = Duration::from_secs(30);
 
 /// The settle span of a worker that a test registers.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const TEST_SETTLE_SPAN: Duration = Duration::from_secs(20);
 
 /// The claim lease that the workers of the tests register: the default of a worker.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const TEST_CLAIM_LEASE: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1180,7 @@ async fn ensure_retention_classes_in_tx(
 
 /// Registers `classes` alone, with no worker and no definition, in the order given:
 /// a later registration finds them with these ids.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn register_retention_classes_alone(
     client: &mut Client,
     classes: &[RetentionClassDeclaration],

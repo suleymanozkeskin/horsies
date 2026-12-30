@@ -202,7 +202,7 @@ pub struct LimitRunsCursor {
     ord: i64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl LimitRunsCursor {
     /// A cursor of the list, for the tests of the wire.
     pub(crate) fn sample() -> Self {

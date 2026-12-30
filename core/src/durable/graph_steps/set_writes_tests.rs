@@ -26,15 +26,15 @@ use super::step_flush::{changed_steps_update_sql, BUILT_STEPS_INSERT};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowStepState;
+use crate::durable_test_support::graph_harness::{
+    plain_stored, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
+    WorkflowSpecConfig,
+};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
-    plain_stored, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
-    WorkflowSpecConfig,
 };
 
 const GRAPH: &str = "wf.set_writes";

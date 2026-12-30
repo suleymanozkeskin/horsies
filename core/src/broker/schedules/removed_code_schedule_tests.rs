@@ -2,7 +2,17 @@
 //! definition, and its state row stays with the pause and the counts. It never
 //! fires, a command on it is refused as on a removed schedule, and the schedule
 //! goes on with its pause when a later registration lists it again.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -18,15 +28,12 @@ use super::*;
 use crate::broker::registries::code_schedules::declare_code_schedules;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::scheduler::state::read_due_schedules;
+
 use perennial_core_model::core::config::IntervalSchedule;
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 
 /// The schedule that a registration removes.
 const NAME: &str = "removed";
-
-/// A schedule that stays in the registry.
-const KEPT: &str = "kept";
 
 /// The time between two fire times of the schedule.
 const EVERY: Duration = Duration::from_secs(60);
@@ -56,7 +63,7 @@ async fn register(fx: &TaskSendFixture, names: &[&str]) {
 
 /// Leaves the schedule [`NAME`] as a registration that does not list it: the
 /// state row with no definition.
-async fn remove_definition(fx: &TaskSendFixture) {
+pub(crate) async fn remove_definition(fx: &TaskSendFixture) {
     let removed = sql::query(
         "DELETE FROM perennial.perennial_schedule_definitions d \
          USING perennial.perennial_schedule_names n \
@@ -101,31 +108,6 @@ async fn commands_and_firing_state(fx: &TaskSendFixture) -> (i64, i16) {
     .await
     .expect("read the firing state");
     (commands, firing_state)
-}
-
-#[tokio::test]
-async fn a_removed_code_schedule_is_not_due_and_does_not_fire() {
-    let fx = TaskSendFixture::new().await;
-    register(&fx, &[NAME, KEPT]).await;
-    let removed = schedule(&fx).await.schedule_name_id;
-    remove_definition(&fx).await;
-    let _now = fx.advance_clock(EVERY * 2).await;
-
-    let fired = fire_schedule_slot(&fx.core, StatementLog::Off, None, removed, 32)
-        .await
-        .expect("a fire of the removed schedule");
-    assert_eq!(fired, FireScheduleSlotOutcome::NotFoundOrRemoved);
-    let due: Vec<String> = read_due_schedules(&fx.core, StatementLog::Off, None, 100)
-        .await
-        .expect("read the due schedules")
-        .into_iter()
-        .map(|entry| entry.name)
-        .collect();
-    assert_eq!(
-        due,
-        vec![KEPT.to_owned()],
-        "a tick reads no schedule that cannot fire"
-    );
 }
 
 #[tokio::test]

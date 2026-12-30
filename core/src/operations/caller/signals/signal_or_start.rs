@@ -60,7 +60,7 @@ enum Storage {
 
 /// The failure of the held write `error`, at the site `site` of the
 /// statements on the caller's transaction.
-fn signal_or_start_failure(error: SignalOrStartHeldError, site: &CallSite) -> Failure {
+pub(crate) fn signal_or_start_failure(error: SignalOrStartHeldError, site: &CallSite) -> Failure {
     match error {
         SignalOrStartHeldError::Signal(error) => error.failure(site),
         SignalOrStartHeldError::Write(error) => held_failure(error, site),
@@ -201,6 +201,3 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
         Box::pin(self.apply_with_codec(on.codec().as_ref(), CallerRun::of_client(caller, on)))
     }
 }
-
-#[cfg(test)]
-mod tests;

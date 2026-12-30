@@ -161,8 +161,3 @@ wire_union_rw!(RepeatedAnswer, "call", {
         answer: <RerunWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     } => RepeatedAnswer::WorkflowRerun(answer),
 });
-
-#[cfg(test)]
-mod command_tests;
-#[cfg(test)]
-mod tests;

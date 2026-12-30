@@ -42,12 +42,12 @@ use crate::durable::recorded_calls::{
     RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat,
 };
 use crate::durable::DurableBodyResult;
+use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
 use crate::history::names::{fact_tables_for_family, TASK_FACT_TABLES};
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskEndOutcome,
     TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{send_signal, SignalDedup, SignalSendError};
 use crate::workflow_engine::stored_run::StoredObservedFact;
 use perennial_core_db::db::IsolationLevel;

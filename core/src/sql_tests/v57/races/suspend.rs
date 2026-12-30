@@ -34,13 +34,13 @@ use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::waits::{WaitFirstAnswer, WaitMember};
 use crate::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
+    WorkflowSpecConfig,
+};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
-    WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,

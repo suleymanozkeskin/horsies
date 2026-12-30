@@ -14,7 +14,7 @@ pub use caller::{
     StatementValue, CALLER_ARRAY_ELEMENTS_MAXIMUM, CALLER_ROWS_MAXIMUM,
 };
 pub use definition::RerunDefinition;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use operations::read_rerun_source_on_pool;
 pub(crate) use operations::{
     read_rerun_source_in, rerun_task, retention_class_of_rerun, retention_class_of_rerun_in,
@@ -24,7 +24,7 @@ use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 pub use provenance::{
     disposition_of, RerunFieldDisposition, RerunFieldProvenance, RERUN_FIELD_PROVENANCE,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use rerun_in::own_transaction_calls::{
     outbox_rerun_task_in_tx, rerun_task_in_caller_tx,
 };

@@ -358,7 +358,7 @@ fn kept_rss(rss: LastRss, phase: &SlotPhase) -> LastRss {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The last RSS reading of the child of one slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChildRss {
@@ -471,7 +471,7 @@ impl WaitWithoutChild {
     }
 
     /// The wait `wait`, for a test that waits for it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) const fn for_tests(wait: Duration) -> Self {
         Self(wait)
     }
@@ -805,7 +805,7 @@ impl PoolBoard {
         self.lock().slots[index].phase.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The child that drains beside the child of slot `index`: the first one,
     /// when children drain beside it.
     pub fn draining_child(&self, index: usize) -> DrainingChild {
@@ -815,7 +815,7 @@ impl PoolBoard {
             .map_or(DrainingChild::NoChild, DrainingChild::of)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Every closed child that drains beside the child of slot `index`, in
     /// hand-off order.
     pub fn draining_children(&self, index: usize) -> Vec<DrainingChild> {
@@ -938,7 +938,7 @@ impl PoolBoard {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The last RSS reading of each child of each slot that has one, in slot
     /// order, for the worker snapshot: the child of the slot's phase, then
     /// its draining child. A slot that boots, retires or is down has no

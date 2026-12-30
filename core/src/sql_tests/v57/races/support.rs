@@ -20,15 +20,15 @@ use crate::broker::core_rows::{query_in, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
 };
 use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::{
     prepare_signal, EndRequestCommand, PreparedSignal, SignalDedup, SignalMatchKey,
     SignalSendRequest, SignalSender,

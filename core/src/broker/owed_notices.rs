@@ -361,7 +361,7 @@ pub(crate) struct NoticePump {
     counters: PumpCounters,
     death: PumpDeath,
     /// A test makes the next drain run panic.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     panic_at_next_run: std::sync::atomic::AtomicBool,
 }
 
@@ -397,7 +397,7 @@ impl NoticePump {
             last_run_done: Notify::new(),
             counters: PumpCounters::default(),
             death: PumpDeath::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             panic_at_next_run: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -440,7 +440,7 @@ impl NoticePump {
     }
 
     /// Panics when a test asked the next drain run to panic.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn panic_if_a_test_asks(&self) {
         if self
             .panic_at_next_run
@@ -451,11 +451,11 @@ impl NoticePump {
     }
 
     /// A production build never panics at a drain run.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn panic_if_a_test_asks(&self) {}
 
     /// Makes the next drain run of this pump panic.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn panic_at_next_run_for_test(&self) {
         self.panic_at_next_run
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -476,7 +476,7 @@ impl NoticePump {
 
     /// Holds the pump: it counts pokes and never drains, so a test that reads the
     /// notices a write owes finds them in the outbox.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn hold_for_test(&self) {
         *lock(&self.stage) = RunStage::Running { poked: false };
     }
@@ -794,7 +794,7 @@ impl NoticePump {
         let mut committed = false;
         let mut list = lock(&self.watch);
         list.entries.retain_mut(|entry| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             SETTLE_WATCH_LOOKUPS.with(|count| count.set(count.get() + 1));
             let Some(status) = statuses.get(&entry.transaction) else {
                 return true;
@@ -892,7 +892,7 @@ async fn read_statuses(
     Ok(statuses)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static SETTLE_WATCH_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

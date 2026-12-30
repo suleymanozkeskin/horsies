@@ -22,11 +22,11 @@ use uuid::Uuid;
 use super::claim_fence_tests::{
     create_ledger, database_target, ledger_rows, steal_the_claim, written_by,
 };
-use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::durable_test_support::step_attempts::long_wake_up;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,

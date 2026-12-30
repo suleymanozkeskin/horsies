@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::attempt_begin::{AttemptBeginOnReady, AttemptConfirmationRun};
 use super::board::{PoolBoard, PoolHealth, SlotPhase};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::budgets::SlotService;
 use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, NotRunCause};
@@ -135,7 +135,7 @@ impl HeldChildControl for SlotHeldChild {
         self.spawner.request_kill(self.id).is_ok()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn pid(&self) -> Option<ProcessId> {
         Some(self.pid)
     }
@@ -285,7 +285,7 @@ pub(crate) fn watched_placement(
 
 /// A watched placement whose hand-over comes from held ends of its own, for
 /// the tests that do not read the hand-over.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_watched_placement() -> (PlacementWatch, PlacementReceipt) {
     watched_placement(
         &crate::worker::held_ends::test_held_ends(),
@@ -320,7 +320,7 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn new(sender: oneshot::Sender<AttemptEnd>) -> Self {
         let (watch, _receipt) = test_watched_placement();
         Self::watched(sender, watch, ExecutionMode::Isolated)
@@ -1036,7 +1036,7 @@ pub struct IsolatedPool {
 impl IsolatedPool {
     /// Start one slot task per isolated slot of `board` on the current
     /// runtime. Each boots its child at once.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start(
         config: IsolatedPoolConfig,
         board: Arc<PoolBoard>,
@@ -1091,7 +1091,7 @@ impl IsolatedPool {
 
     /// Start the pool with its children from `source`, a source over
     /// `spawner` that a test builds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn start_from_source(
         config: IsolatedPoolConfig,
         board: Arc<PoolBoard>,
@@ -1151,14 +1151,14 @@ impl IsolatedPool {
 
     /// The state that the slots of the pool share, for the tests of one part
     /// of a slot.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn shared(&self) -> &Arc<PoolShared> {
         &self.shared
     }
 
     /// Queue one task for the next idle slot, with no kill for an operator
     /// cancel. The input is dropped once the frame is sent.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit(
         &self,
         task: &ClaimedTask,
@@ -1176,7 +1176,7 @@ impl IsolatedPool {
     }
 
     /// As `IsolatedPool::submit`, with the stop of an operator cancel.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit_with_cancel_stop(
         &self,
         task: &ClaimedTask,
@@ -1347,18 +1347,18 @@ impl IsolatedPool {
     }
 
     /// The service state of each isolated slot, for the claim budget.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn service(&self) -> Vec<SlotService> {
         self.slot_states().iter().map(SlotPhase::service).collect()
     }
 
     /// The state of each isolated slot, for the worker snapshot.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn slot_states(&self) -> Vec<SlotPhase> {
         self.shared.board.phases_of(ExecutionMode::Isolated)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn health(&self) -> PoolHealth {
         self.shared.board.health()
     }

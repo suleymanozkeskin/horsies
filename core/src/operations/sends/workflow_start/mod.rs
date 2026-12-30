@@ -20,8 +20,7 @@
 pub mod answered;
 pub(crate) mod class_of_version;
 pub mod convert;
-#[cfg(test)]
-pub(crate) mod fixture;
+
 pub mod lost;
 pub mod rerun;
 pub mod start;
@@ -34,6 +33,3 @@ pub use crate::workflow_engine::start_statement::{
 };
 pub use rerun::RerunWorkflowRun;
 pub use start::{StartWorkflow, StartWorkflowBatch};
-
-#[cfg(test)]
-mod tests;

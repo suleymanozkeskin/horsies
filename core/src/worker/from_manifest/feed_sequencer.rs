@@ -259,7 +259,7 @@ impl FeedSequencerLoop {
         let looped = self.clone();
         let stop = stop.clone();
         on_own_task(async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::FeedSequencer);
             looped.run_turns(stop).await;
         })

@@ -81,29 +81,16 @@ use perennial_core_model::core::value_codec::{
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 #[cfg(test)]
-mod broken_row_tests;
-#[cfg(test)]
 mod fire_batch_tests;
 mod fire_list;
 mod fire_targets;
 #[cfg(test)]
-mod first_fire_tests;
-#[cfg(test)]
 mod id_range_tests;
 mod over_days;
-#[cfg(test)]
-mod removed_code_schedule_tests;
-#[cfg(test)]
-mod same_definition_tests;
-#[cfg(test)]
-mod target_change_tests;
-#[cfg(test)]
-mod target_kind_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod removed_code_schedule_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod workflow_target_tests;
-
 pub(crate) use fire_list::list_fires;
 pub use fire_list::{
     FireCursorEntry, FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind,
@@ -4275,7 +4262,7 @@ impl FireBatchTurn {
 /// days that are over as they are: the state row lock, the due fire times and
 /// their runs. Returns the outcome, whether the caller commits, and whether it
 /// pokes the notice pump.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn fire_schedule_slot_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

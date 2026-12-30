@@ -37,7 +37,7 @@
 mod attempts;
 mod origin;
 mod steps;
-mod task;
+pub(crate) mod task;
 mod workflow;
 
 pub use attempts::{PublicTaskAttempt, PublicTaskAttempts};
@@ -51,8 +51,3 @@ pub use workflow::{
     PublicLiveWakeUp, PublicQuarantine, PublicWorkflowRunEnd, PublicWorkflowRunFacts,
     PublicWorkflowRunState,
 };
-
-#[cfg(test)]
-mod answer_tests;
-#[cfg(test)]
-pub(crate) mod tests;

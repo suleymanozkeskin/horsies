@@ -486,8 +486,10 @@ pub(crate) async fn dispatch<O: CoreOperation>(
     let answered = dispatch_once(on, &mut call, mode, faults)
         .await
         .map(|()| call.into_answer());
-    #[cfg(test)]
-    crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::operations_test_support::code_sets::refusal_of_type_must_be_in_the_model::<O, _>(
+        &answered,
+    );
     answered
 }
 

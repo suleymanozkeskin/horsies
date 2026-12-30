@@ -201,7 +201,7 @@ async fn wake_up_failures(
 /// harness worker claimed and began, with that worker declared dead.
 async fn set_up() -> (
     ReleaseReap,
-    crate::workflow_engine::port_tests::support::GraphTestHarness,
+    crate::durable_test_support::graph_harness::GraphTestHarness,
 ) {
     let h = fixture().await;
     let _run = h.start_graph(BOSS, 1, b"{}").await;

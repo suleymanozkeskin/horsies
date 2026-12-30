@@ -158,7 +158,7 @@ impl<T> LinkQueue<T> {
     }
 
     /// The items queued now.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn queued(&self) -> usize {
         self.lock().items.len()
     }

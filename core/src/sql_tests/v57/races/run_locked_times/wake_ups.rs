@@ -21,10 +21,10 @@ use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, RunningTestAttempt, TaskHandlerOutcome,
 };
+use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use crate::workflow_engine::signals::request_end;
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpExitFacts};
 use perennial_core_model::catalog::{

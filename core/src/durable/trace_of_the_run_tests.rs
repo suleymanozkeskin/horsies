@@ -18,11 +18,11 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::step_attempt_tests::long_wake_up;
 use super::step_batch_tests::{batch, numbered};
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::durable_test_support::step_attempts::long_wake_up;
 
 /// Starts one queued step, one child run and a batch of two queued steps.
 async fn starts_of_each_kind(

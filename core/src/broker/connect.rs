@@ -72,8 +72,8 @@ use perennial_core_db::db::{
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::{PostgresConfig, SessionDatabase};
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 
 /// `SELECT 1` on a separate session pool: the first step of the session
 /// check of a worker.
@@ -501,7 +501,7 @@ pub(crate) async fn connect_until_stopped(
 }
 
 /// [`connect_until_stopped`] with no stop, for the tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn connect_process(
     inputs: &ConnectInputs,
     family: ClientFamily,

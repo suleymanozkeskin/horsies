@@ -34,7 +34,7 @@ macro_rules! wire_family {
 
         /// The rewrite of the request of every operation of this family, by
         /// wire name.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pub(crate) const REWRITES: &[(
             &str,
             $crate::operations::wire::schema::Rewrite,
@@ -49,7 +49,7 @@ macro_rules! wire_family {
 
         /// The rewrite of the answer of every operation of this family, by
         /// wire name.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pub(crate) const ANSWER_REWRITES: &[(&str, $crate::operations::wire::schema::Rewrite)] = &[
             $( (
                 <$op as $crate::operations::wire::operation::WireOperation>::NAME,
@@ -118,7 +118,7 @@ macro_rules! wire_caller_family {
 
         /// The rewrite of the request of every operation of this family, by
         /// wire name.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pub(crate) const REWRITES: &[(
             &str,
             $crate::operations::wire::schema::Rewrite,
@@ -133,7 +133,7 @@ macro_rules! wire_caller_family {
 
         /// The rewrite of the answer of every operation of this family, by
         /// wire name.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pub(crate) const ANSWER_REWRITES: &[(&str, $crate::operations::wire::schema::Rewrite)] = &[
             $( (
                 <$op as $crate::operations::wire::operation::WireCallerOperation>::NAME,

@@ -36,12 +36,12 @@ use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{caller_signal, durable};
 use crate::broker::core_rows::StatementLog;
 use crate::durable::{DurableBodyError, DurableContext, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{
+    retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::port_tests::support::{
-    retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::signals::{send_signal, SignalDedup};

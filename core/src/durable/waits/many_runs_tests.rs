@@ -27,6 +27,10 @@ use crate::durable::journal_state::StoredChangeAnswer;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{
+    plain_stored, DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
+    WorkflowSpecConfig,
+};
 use crate::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
@@ -36,10 +40,6 @@ use crate::workflow_engine::change_waiters::confirm::{confirm_unchanged_targets_
 use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, run_change_waiter_pass, ChangeWaiterRegistration,
     TaskEndOutcome, TaskRunFact, TaskRunLocation, WorkflowRunFact,
-};
-use crate::workflow_engine::port_tests::support::{
-    plain_stored, DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
-    WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalSendRequest, SignalSender,

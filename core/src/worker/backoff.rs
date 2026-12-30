@@ -86,7 +86,7 @@ impl StartRetrySchedule {
     };
 
     /// A rule of these values, for the tests of the retries.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const fn of_values(
         first_wait: Duration,
         longest_wait: Duration,

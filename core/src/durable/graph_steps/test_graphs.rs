@@ -1,5 +1,15 @@
 //! A built graph run in memory, for the unit tests of the phases of a slice.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -24,18 +34,18 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::join_tree::GraphJoinTree;
 
 /// The time of every start and end in these tests.
-pub(super) fn test_time() -> DateTime<Utc> {
+pub(crate) fn test_time() -> DateTime<Utc> {
     DateTime::from_timestamp_micros(1_700_000_000_000_000).expect("a time")
 }
 
 /// A task node that waits for `edges`.
-pub(super) fn task(step_seq: i32, edges: Vec<GraphEdge>) -> GraphNodeSpec {
+pub(crate) fn task(step_seq: i32, edges: Vec<GraphEdge>) -> GraphNodeSpec {
     let spec = GraphTaskNodeSpec::new("t.a");
     GraphNodeSpec::task(step_seq, format!("n{step_seq}"), spec, edges)
 }
 
 /// The shape of the graph `nodes` that completes when `completes_when` holds.
-pub(super) fn shape_of(
+pub(crate) fn shape_of(
     nodes: Vec<GraphNodeSpec>,
     completes_when: GraphJoinTree,
 ) -> DecodedGraphShape {
@@ -57,7 +67,7 @@ pub(super) fn shape_of(
 
 /// The steps of an active run whose graph `shape` is built and has started
 /// nothing.
-pub(super) fn built_run_of(shape: &DecodedGraphShape) -> RunSteps {
+pub(crate) fn built_run_of(shape: &DecodedGraphShape) -> RunSteps {
     let reg = RegistryLookup::default();
     let rows = initial_steps(shape, &reg, &HashMap::new(), &HashMap::new())
         .expect("the steps of the graph");
@@ -67,7 +77,7 @@ pub(super) fn built_run_of(shape: &DecodedGraphShape) -> RunSteps {
 }
 
 /// Starts the step `step_seq` and ends it. No node counts the end yet.
-pub(super) fn run_step(steps: &mut RunSteps, step_seq: i32, end: StepEnd) {
+pub(crate) fn run_step(steps: &mut RunSteps, step_seq: i32, end: StepEnd) {
     steps.start(step_seq, test_time(), |_step| {});
     steps.end(step_seq, end, test_time());
 }

@@ -17,10 +17,10 @@ use serde_json::json;
 
 use super::*;
 use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
 };

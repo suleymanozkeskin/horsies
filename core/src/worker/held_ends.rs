@@ -500,7 +500,7 @@ impl HeldEnds {
     }
 
     /// The held count and the held bytes, for the tests of the accounting.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn held(&self) -> (usize, ByteSize) {
         let ledger = self.lock();
         (ledger.held_count, ledger.held_bytes)
@@ -508,20 +508,20 @@ impl HeldEnds {
 
     /// The count and the bytes of the ends kept for a resend, for the tests of
     /// the bound.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn kept(&self) -> (usize, ByteSize) {
         let ledger = self.lock();
         (ledger.kept_count, ledger.kept_bytes)
     }
 
     /// The attempts in hand-over, for the tests of the hand-over order.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn handed_over(&self) -> usize {
         self.lock().handed_over
     }
 
     /// The ends in transit to their writer, for the tests of the gate.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn in_transit(&self) -> usize {
         self.lock().in_transit
     }
@@ -830,14 +830,14 @@ fn gate_of(capacity: HeldEndsCapacity, byte_bound: ByteSize, ledger: &Ledger) ->
 
 /// A store of 64 seats with the library's byte bound, a self-stop bound of
 /// 120 s and a liveness gate of its own, for the tests that need a store.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_held_ends() -> HeldEnds {
     test_held_ends_with(LockRegains::new(), Duration::from_secs(120))
 }
 
 /// [`test_held_ends`] whose confirmations after a loss go to `regains` and
 /// whose ends reach their self-stop bound after `self_stop_after`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_held_ends_with(regains: LockRegains, self_stop_after: Duration) -> HeldEnds {
     test_held_ends_on(
         crate::worker::liveness::LivenessState::new(tokio_util::sync::CancellationToken::new())
@@ -848,7 +848,7 @@ pub(crate) fn test_held_ends_with(regains: LockRegains, self_stop_after: Duratio
 }
 
 /// [`test_held_ends_with`] on the liveness gate `liveness`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_held_ends_on(
     liveness: LivenessGate,
     regains: LockRegains,
@@ -868,7 +868,7 @@ pub(crate) fn test_held_ends_on(
 }
 
 /// [`test_held_ends_bounded`] whose points record in `telemetry`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_held_ends_watched(
     seats: NonZeroUsize,
     byte_bound: ByteSize,
@@ -887,7 +887,7 @@ pub(crate) fn test_held_ends_watched(
 
 /// A store of `seats` seats and at most `byte_bound` bytes, on `liveness`, for
 /// the tests that reach the bound.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_held_ends_bounded(
     seats: NonZeroUsize,
     byte_bound: ByteSize,

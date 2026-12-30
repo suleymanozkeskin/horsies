@@ -12,8 +12,8 @@ use super::{
     StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
     MAX_REQUEST_BODY_BYTES,
 };
+use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::{FaultSeam, GiveUpAfter};
-use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::test_support::TestDatabase;
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;

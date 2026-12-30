@@ -49,7 +49,7 @@ impl ClassCounts {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Counts of child processes by lifecycle state (solo-at-once model).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChildStateCounts {
@@ -76,7 +76,7 @@ pub struct UnreadableChild {
     pub pid: ProcessId,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// One child process RSS observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildRssReading {
@@ -116,7 +116,7 @@ impl ChildrenRss {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Aggregates child RSS readings without counting unreadable readings as 0.
 pub fn children_rss_of(readings: &[ChildRssReading]) -> ChildrenRss {
     let mut unreadable = Vec::new();
@@ -147,7 +147,7 @@ pub fn children_rss_of(readings: &[ChildRssReading]) -> ChildrenRss {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Declared seat counts of a decoded worker snapshot row by execution mode.
 pub fn seats_of_row(row: &WorkerStateRow) -> ClassCounts {
     ClassCounts {
@@ -157,7 +157,7 @@ pub fn seats_of_row(row: &WorkerStateRow) -> ClassCounts {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Active seat occupant counts summed across child process facts by mode.
 pub fn occupants_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     children.iter().fold(ClassCounts::default(), |acc, child| {
@@ -166,7 +166,7 @@ pub fn occupants_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Stuck seat occupant counts summed across child process facts by mode.
 pub fn stuck_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     children.iter().fold(ClassCounts::default(), |acc, child| {
@@ -175,7 +175,7 @@ pub fn stuck_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Child process counts grouped by lifecycle state (`Serving`, `Draining`, `Killed`).
 pub fn child_counts_by_state(children: &[ChildProcessFact]) -> ChildStateCounts {
     let mut counts = ChildStateCounts::default();

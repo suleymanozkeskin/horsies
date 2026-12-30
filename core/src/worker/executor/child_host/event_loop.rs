@@ -61,7 +61,7 @@
 
 use std::fmt;
 use std::num::NonZeroUsize;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -294,13 +294,13 @@ struct LoopRecord {
 enum LoopClock {
     Wall(Instant),
     /// A clock that a test sets.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Manual(Arc<AtomicU64>),
     /// A clock that a test sets, and a call that runs at every read of the
     /// clock, before the value is read. A read of the clock happens under the
     /// lock of the record, so the call marks a point inside a step of the
     /// loop.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Probed {
         now_ms: Arc<AtomicU64>,
         at_read: Arc<dyn Fn() + Send + Sync>,
@@ -311,9 +311,9 @@ impl LoopClock {
     fn now_ms(&self) -> u64 {
         match self {
             Self::Wall(epoch) => millis_since(*epoch),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Manual(now_ms) => now_ms.load(Ordering::Acquire),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Probed { now_ms, at_read } => {
                 at_read();
                 now_ms.load(Ordering::Acquire)

@@ -245,6 +245,3 @@ impl CoreOperation for InstallOutbox {
         Box::pin(self.install(on))
     }
 }
-
-#[cfg(test)]
-mod tests;

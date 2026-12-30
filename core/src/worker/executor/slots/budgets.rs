@@ -5,15 +5,15 @@
 //!   the runs of a closing slot; nothing for a down slot; and, beside each,
 //!   the runs of the child that drains beside the slot's child.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
 
 use crate::broker::claim_plan::ClaimPlan;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::claim_plan::ClaimRoute;
 use perennial_core_model::core::task::execution::ExecutionMode;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// A route referenced a budget class that has no configured capacity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("route for {class} targets unheld budget {budget}")]
@@ -22,7 +22,7 @@ pub struct UnheldBudget {
     pub budget: ExecutionMode,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Active budgets and class routes advertised by a worker on a claim pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimClasses {
@@ -30,7 +30,7 @@ pub struct ClaimClasses {
     routes: BTreeMap<ExecutionMode, ExecutionMode>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ClaimClasses {
     /// Builds validated class budgets and routes: every route target must exist in `budgets`.
     pub fn new(
@@ -90,7 +90,7 @@ pub struct SharedSlotService {
     pub draining: DrainingSeats,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The capacity of one budget in a claim pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetCapacity {
@@ -156,14 +156,14 @@ impl FreeCapacity {
 /// child or a seat, and a child that may still run the code of an ended run
 /// because its exit is not seen yet), and the ids of the tasks that a child
 /// of the pool runs or may still run.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PoolTaken {
     pub(crate) taken: u32,
     pub(crate) live_task_ids: Vec<uuid::Uuid>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The capacity of the `ISOLATED` budget.
 pub fn isolated_capacity(slots: &[SlotService]) -> u32 {
     let in_service = slots
@@ -173,7 +173,7 @@ pub fn isolated_capacity(slots: &[SlotService]) -> u32 {
     u32::try_from(in_service).unwrap_or(u32::MAX)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The capacity of a shared budget: the seats of the child that each slot
 /// serves, and the runs of its draining child.
 pub fn shared_capacity(slots: &[SharedSlotService]) -> u32 {
@@ -212,7 +212,7 @@ impl PoolService {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The capacity of every budget of the plan.
     pub fn capacities(&self) -> Vec<BudgetCapacity> {
         self.plan()
@@ -229,7 +229,7 @@ impl PoolService {
             .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The budgets and routes of one claim pass (Python `_claim_params`:
     /// `budgets_json(self._claim_capacity())`, `routes_json(claim_plan)`):
     /// the capacity in service of each budget of the plan, and the budget of
@@ -262,7 +262,7 @@ impl PoolService {
     /// shared slot (Python `core/worker/config.py`, the seat count). The
     /// claim of today takes this one number until it takes a budget per
     /// class.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn total_capacity(&self) -> u32 {
         self.capacities()
             .iter()

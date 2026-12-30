@@ -4,7 +4,17 @@
 //! its children, and a child that dies during a wake-up is settled by the
 //! one child exit path and the run goes on in its next wake-up. Each
 //! graceful stop leaves no child process and no connection of the worker.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -56,7 +66,7 @@ use perennial_core_model::model_test_support::worker_manifests::parsed;
 /// a sleep, a recorded value.
 const FLOW_STEP_KINDS: [i16; 3] = [1, 5, 9];
 /// The stored state of a step that succeeded.
-pub(super) const STEP_SUCCEEDED: i16 = 4;
+pub(crate) const STEP_SUCCEEDED: i16 = 4;
 
 /// The version 1 of the durable function `name`: its wake-ups run on the
 /// default queue in the isolated mode, and its steps may run the echo task.
@@ -132,7 +142,7 @@ pub(super) async fn workflow_class(database: &TestDatabase) -> i16 {
 
 /// Starts one run of version 1 of `workflow` with `input` once the
 /// partitions of its class are open.
-pub(super) async fn start_when_open(
+pub(crate) async fn start_when_open(
     pool: &CorePool,
     workflow: &str,
     class: i16,
@@ -167,7 +177,7 @@ pub(super) async fn start_when_open(
 }
 
 /// The run `run` once it ended.
-pub(super) async fn ended_workflow_run(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
+pub(crate) async fn ended_workflow_run(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
     tokio::time::timeout(END_WAIT, async {
         loop {
             let read = read_workflow_run(pool, StatementLog::Off, run, None, None)
@@ -189,7 +199,7 @@ pub(super) async fn ended_workflow_run(pool: &CorePool, run: Uuid) -> WorkflowRu
 
 /// The kind, the state and the task run of each step of `run`, in step
 /// order.
-pub(super) async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i16, Option<Uuid>)> {
+pub(crate) async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i16, Option<Uuid>)> {
     database
         .client()
         .query(

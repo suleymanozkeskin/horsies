@@ -76,7 +76,7 @@ use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::lifecycle::AttemptFence;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::lifecycle::ExitFacts;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::value_codec::ValueCodec;
@@ -338,7 +338,7 @@ pub struct ChildExitSettlement {
 ///
 /// When no occupant has that id: the classification gives one verdict per
 /// occupant it was given, so a verdict for another task run is a defect.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOccupant {
     let by_id: HashMap<Uuid, &ExitedOccupant> = occupants
         .iter()
@@ -1697,7 +1697,7 @@ impl WorkerCoordinator {
 
     /// The relays of the app's separate app databases, for the tests that
     /// read the report of each pass.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn app_outbox_relays(&self) -> &AppOutboxRelays {
         &self.app_outboxes
     }

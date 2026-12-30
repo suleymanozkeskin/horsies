@@ -343,7 +343,7 @@ impl RequestWorkflowEnd {
 }
 
 /// The answer of an end request.
-pub(super) fn recorded_of(answer: EndRequestAnswer) -> EndRequestRecorded {
+pub(crate) fn recorded_of(answer: EndRequestAnswer) -> EndRequestRecorded {
     let (window_ends_at, earlier_request_kept, effect) = match answer {
         EndRequestAnswer::Recorded { window_ends_at } => {
             (window_ends_at, false, CommandEffect::Applied)

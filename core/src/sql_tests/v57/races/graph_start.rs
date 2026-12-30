@@ -29,6 +29,7 @@ use crate::broker::schedules::{
 use crate::broker::workflow_reads::GraphShapeReadOutcome;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -37,7 +38,6 @@ use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
     CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};

@@ -28,12 +28,12 @@ use crate::broker::terminalization::{
 use crate::broker::BrokerError;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
+};
+use crate::durable_test_support::run_end::{begin_claimed, claim_without_begin};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::port_tests::run_end_support::{begin_claimed, claim_without_begin};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{

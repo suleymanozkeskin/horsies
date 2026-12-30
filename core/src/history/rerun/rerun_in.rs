@@ -132,8 +132,20 @@ mod tests;
 
 /// The rerun calls of a caller's transaction, run on the core's own
 /// transaction: test helpers that leave the commit to the test.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod own_transaction_calls {
+    #![cfg_attr(
+        not(test),
+        allow(
+            clippy::unwrap_used,
+            clippy::wildcard_enum_match_arm,
+            clippy::large_futures,
+            clippy::large_stack_frames,
+            unused_macros,
+            reason = "test helpers, open to the tests of another crate"
+        )
+    )]
+
     use crate::broker::caller_transaction::call_error::CallerCallError;
     use crate::broker::caller_transaction::runner::CallerRun;
     use crate::broker::core_rows::StatementLog;

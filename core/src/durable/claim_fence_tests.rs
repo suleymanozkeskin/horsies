@@ -4,7 +4,17 @@
 //! database step attempts. Each test runs the engine's production path
 //! (`run_durable_wake_up`) on PostgreSQL; a claim is stolen by the SQL of
 //! [`steal_the_claim`], as another worker's claim of the run would take it.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -42,7 +52,7 @@ const LIVE_HOLD: Duration = Duration::from_millis(300);
 /// generation of its entry become a new generation. Returns that
 /// generation. Every write of the wake-up of the older generation is
 /// fenced out by it.
-pub(super) async fn steal_the_claim(fx: &DurableFixture, run: Uuid) -> i64 {
+pub(crate) async fn steal_the_claim(fx: &DurableFixture, run: Uuid) -> i64 {
     let client = fx.db.client();
     let generation: i64 = client
         .query_one(
@@ -74,7 +84,7 @@ pub(super) async fn steal_the_claim(fx: &DurableFixture, run: Uuid) -> i64 {
 
 /// The counts of the step rows, task runs, task run ends and superseded
 /// attempts of `run`, and its state code.
-pub(super) async fn written_by(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64, i64, i16) {
+pub(crate) async fn written_by(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64, i64, i16) {
     let row = fx
         .db
         .client()
@@ -215,7 +225,7 @@ async fn a_frontier_and_an_end_of_a_replaced_wake_up_are_refused_and_write_nothi
 }
 
 /// The task target of the database steps of the fixture.
-pub(super) fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
+pub(crate) fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
@@ -224,7 +234,7 @@ pub(super) fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
 }
 
 /// Creates the app table of the database step tests.
-pub(super) async fn create_ledger(fx: &DurableFixture) {
+pub(crate) async fn create_ledger(fx: &DurableFixture) {
     fx.db
         .client()
         .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
@@ -233,7 +243,7 @@ pub(super) async fn create_ledger(fx: &DurableFixture) {
 }
 
 /// The rows of the app table.
-pub(super) async fn ledger_rows(fx: &DurableFixture) -> i64 {
+pub(crate) async fn ledger_rows(fx: &DurableFixture) -> i64 {
     fx.db
         .client()
         .query_one("SELECT count(*) FROM app_ledger", &[])

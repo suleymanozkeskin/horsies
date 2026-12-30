@@ -66,7 +66,7 @@ impl JitterFraction {
     /// The fraction `fraction`, for the tests of the jitter.
     ///
     /// Panics outside 0 to 1: a defect of the test.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn of(fraction: f64) -> JitterFraction {
         assert!(
             (0.0..=1.0).contains(&fraction),
@@ -94,7 +94,7 @@ enum JitterDraw {
     /// Uniform from 0 to 1, a new draw per wait.
     Uniform,
     /// The same fraction for every wait, for the tests that place a send.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Fixed(JitterFraction),
 }
 
@@ -185,7 +185,7 @@ impl LockRegains {
 
     /// A record whose every jitter takes `fraction` of its window, for the
     /// tests that place a woken send.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_fixed_jitter(fraction: JitterFraction) -> LockRegains {
         LockRegains::with_draw(JitterDraw::Fixed(fraction))
     }
@@ -202,7 +202,7 @@ impl LockRegains {
     pub(crate) fn draw_jitter(&self) -> JitterFraction {
         match self.0.draw {
             JitterDraw::Uniform => JitterFraction::random(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             JitterDraw::Fixed(fraction) => fraction,
         }
     }
@@ -237,14 +237,14 @@ impl LockRegains {
 
     /// [`LockRegains::note`] up to its record: wakes no waiter. For the
     /// tests that place a read between the two steps.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn note_record_step(&self) {
         self.record();
     }
 
     /// [`LockRegains::note`] from its wake: records nothing. For the tests
     /// that place a read between the two steps.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn note_wake_step(&self) {
         self.wake();
     }

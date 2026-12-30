@@ -26,9 +26,6 @@ pub use ops::{
 };
 pub use runs::ListRunsRequest;
 
-#[cfg(test)]
-mod tests;
-
 use std::sync::Arc;
 
 use self::ops::mint_command_id;

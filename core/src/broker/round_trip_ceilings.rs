@@ -10,6 +10,17 @@
 //! A ceiling moves only with an owner-recorded reason. The tests in
 //! `tests.rs` count the statements of one call of each path and fail above
 //! its ceiling.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 #[cfg(test)]
 mod tests;

@@ -21,11 +21,11 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::step_attempt_tests::{
-    assert_timeout_recorded, long_wake_up, store_inline_task_options, turn,
-};
 use super::tests::DurableFixture;
 use super::*;
+use crate::durable_test_support::step_attempts::{
+    assert_timeout_recorded, long_wake_up, store_inline_task_options, turn,
+};
 use crate::host::running_body::run_work::{
     current_run, run_cancel_signal, run_cancel_state, spawn_in_run, CancelCause, HostWork,
     RunCancelState,

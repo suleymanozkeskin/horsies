@@ -911,7 +911,7 @@ pub(super) async fn execute_insert_in(
     cols.execute_in(tx, log, deadline).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The caller statements of the workflow start's rows and notices, for the
 /// declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {

@@ -26,13 +26,6 @@ pub mod requests;
 pub mod resolve;
 pub mod values;
 
-#[cfg(test)]
-pub(crate) mod test_support;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod workflow_tests;
-
 use std::sync::Arc;
 
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, DeferredCallStorage};

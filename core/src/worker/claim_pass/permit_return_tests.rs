@@ -33,7 +33,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
 use perennial_core_model::core::config::bounded::ClaimLimit;

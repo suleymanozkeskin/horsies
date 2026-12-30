@@ -1,6 +1,17 @@
 //! A pool whose sessions keep the isolation level of the server, as behind PgBouncer in
 //! transaction mode, and a run that begins to wait for a change while a writer waits for
 //! the lock of its target.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::fmt::Debug;
 use std::future::Future;

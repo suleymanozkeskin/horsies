@@ -68,7 +68,7 @@ pub mod step;
 
 pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
 pub(crate) use owner_gone::read_begun_attempts_of_runs;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use owner_gone::reap_unreaped_workers;
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_dead_workers, BegunWork, DeadWorkerBegunAttempt,
@@ -1040,7 +1040,7 @@ impl ReaperPassReport {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ReaperPassReport {
     /// The report itself, after a check that no step failed and the pass
     /// completed. Panics with the failures otherwise.

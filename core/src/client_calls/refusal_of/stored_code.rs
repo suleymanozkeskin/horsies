@@ -55,7 +55,7 @@ pub(crate) fn stored_refusal_code_of<E: RefusalOf>(
 
 /// The stored code of `error` at the call `call`, for a test that asserts the
 /// code that a conversion gives. `None` for an error of another kind. Pure.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn stored_code_in_test<E: RefusalOf>(
     error: E,
     call: CallName,

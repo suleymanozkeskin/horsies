@@ -41,9 +41,9 @@ use perennial_core_model::refusal::{
 };
 
 /// A value codec that flips every byte with `key`; the root `erased_root` reads as erased.
-pub(super) struct XorCodec {
-    pub(super) key: u8,
-    pub(super) erased_root: Option<CodecRoot>,
+pub(crate) struct XorCodec {
+    pub(crate) key: u8,
+    pub(crate) erased_root: Option<CodecRoot>,
 }
 
 impl ValueCodec for XorCodec {
@@ -123,11 +123,11 @@ impl TestFaultHooks for LostReplies {
 }
 
 /// An attempt that runs on the test database: its task run, its fence and its connection.
-pub(super) struct StartedAttempt {
-    pub(super) fixture: TaskSendFixture,
+pub(crate) struct StartedAttempt {
+    pub(crate) fixture: TaskSendFixture,
     pub(super) connected: Arc<Connected>,
     pub(super) fence: AttemptFence,
-    pub(super) run: AttemptRun,
+    pub(crate) run: AttemptRun,
 }
 
 /// The connection of the wake-up pool kind to the database of `url` with `codec`.
@@ -142,7 +142,7 @@ pub(super) fn connected_with(url: &str, codec: Arc<dyn ValueCodec>) -> Arc<Conne
 }
 
 /// Sends one task and begins its first attempt under the worker of the fixture.
-pub(super) async fn started_attempt(tag: &str, codec: Arc<dyn ValueCodec>) -> StartedAttempt {
+pub(crate) async fn started_attempt(tag: &str, codec: Arc<dyn ValueCodec>) -> StartedAttempt {
     let fixture = TaskSendFixture::new().await;
     let item = TaskSendItem::new(
         "plain_task",
@@ -186,7 +186,7 @@ pub(super) async fn started_attempt(tag: &str, codec: Arc<dyn ValueCodec>) -> St
 
 impl StartedAttempt {
     /// The handle of the queued attempt, with no fault.
-    pub(super) fn handle(&self) -> AttemptHandle {
+    pub(crate) fn handle(&self) -> AttemptHandle {
         AttemptHandle::direct(
             CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(self.fence)),
             Arc::clone(&self.connected),
@@ -229,7 +229,7 @@ impl StartedAttempt {
     }
 
     /// Gives the task run a newer claim, so the fence of this attempt is stale.
-    pub(super) async fn give_newer_claim(&self) {
+    pub(crate) async fn give_newer_claim(&self) {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue              SET claim_generation = nextval('perennial.perennial_claim_generation')              WHERE task_run_id = $1",
         )
@@ -253,7 +253,7 @@ impl StartedAttempt {
     }
 
     /// Declares the published value `name` for the task of the run.
-    pub(super) async fn declare_value(&self, name: &str) -> i32 {
+    pub(crate) async fn declare_value(&self, name: &str) -> i32 {
         let next_id: i32 = sql::query_scalar(
             "SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names",
         )
@@ -274,7 +274,7 @@ impl StartedAttempt {
 }
 
 /// The defect that `call` raised.
-pub(super) async fn raised_defect<T>(call: impl Future<Output = T>) -> PerennialDefect {
+pub(crate) async fn raised_defect<T>(call: impl Future<Output = T>) -> PerennialDefect {
     let outcome = AssertUnwindSafe(call).catch_unwind().await;
     let Err(payload) = outcome else {
         panic!("the call should have raised a defect");
@@ -286,6 +286,6 @@ pub(super) async fn raised_defect<T>(call: impl Future<Output = T>) -> Perennial
 }
 
 /// A plain codec for the tests that need none.
-pub(super) fn plain_codec() -> Arc<dyn ValueCodec> {
+pub(crate) fn plain_codec() -> Arc<dyn ValueCodec> {
     Arc::new(NoValueCodec)
 }

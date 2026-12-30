@@ -144,7 +144,7 @@ impl ClientCore {
             }
         };
         #[cfg(test)]
-        crate::operations::code_set_pins::refusal_must_be_in_the_model(
+        crate::operations_test_support::code_sets::refusal_must_be_in_the_model(
             meta.op_args_and_give_up().0,
             &result,
         );
@@ -190,7 +190,7 @@ impl ClientCore {
         let result = result.map_err(lift_refusal);
         self.close_failed_call(&result, caller).await;
         #[cfg(test)]
-        crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
+        crate::operations_test_support::code_sets::refusal_must_be_in_the_model(op, &result);
         reply_of(result, self.family())
     }
 }

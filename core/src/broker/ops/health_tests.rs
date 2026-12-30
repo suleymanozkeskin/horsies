@@ -37,8 +37,7 @@ use crate::feed::position::FeedPosition;
 use crate::feed::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
 use crate::feed::sequencer::{sequence_once, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
-use crate::history::purge::test_fixture::PinnedLeaf;
-use crate::live_check::findings::tests::send_plain_task;
+
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::task::ExecutionMode;
 use perennial_core_model::events::feed_codes::FeedEventKind;
@@ -349,19 +348,6 @@ async fn the_report_admits_seventy_versions_until_the_last_one_refuses_the_build
     }
 }
 
-/// A task that waits on a queue that no live worker serves fails the report.
-#[tokio::test]
-async fn a_task_that_waits_with_no_live_worker_fails_the_health_report() {
-    let fixture = TaskSendFixture::new().await;
-    let _sent = send_plain_task(&fixture).await;
-    let watch = FeedSequencerWatch::new();
-    let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
-        .await
-        .expect("read the health");
-    let check = check_named(&report, HealthCheckName::UnservedRoutes);
-    assert_eq!(check.status, HealthStatus::Failing, "{}", check.detail);
-}
-
 #[test]
 fn the_report_holds_every_check_once_in_the_order_of_the_names() {
     let report = build_health_report(HealthFacts {
@@ -579,41 +565,6 @@ async fn a_served_health_read_wires_the_workers_the_feed_and_the_horizon() {
         "{}",
         horizon.detail
     );
-}
-
-/// The pinned ranges come from the retention read, with the age of the open
-/// run that pins one.
-#[tokio::test]
-async fn a_served_health_read_names_the_pinned_range_and_the_run_that_pins_it() {
-    let leaf = PinnedLeaf::new(1).await;
-    let watch = FeedSequencerWatch::new();
-    let report = read_health(&leaf.pool, StatementLog::Off, settings(&watch, 0))
-        .await
-        .expect("read the health");
-    let pinned = report
-        .checks
-        .iter()
-        .find(|check| check.name == HealthCheckName::PinnedRanges)
-        .expect("the pinned range check");
-    assert_eq!(pinned.status, HealthStatus::Passing, "{}", pinned.detail);
-    assert!(
-        pinned.detail.contains("ranges are pinned (limit 64)"),
-        "{}",
-        pinned.detail
-    );
-    assert!(
-        !pinned.detail.starts_with("0 "),
-        "at least one range is pinned: {}",
-        pinned.detail
-    );
-    assert!(
-        pinned
-            .detail
-            .contains("the oldest open run that pins one is"),
-        "{}",
-        pinned.detail
-    );
-    leaf.h.teardown().await;
 }
 
 /// The served health report on a database with no feed row and no worker

@@ -1,3 +1,15 @@
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
+
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,18 +94,18 @@ pub(super) fn parent_steps() -> Vec<WaitTarget> {
     steps
 }
 
-pub(super) struct DurableFixture {
-    pub(super) db: TestDatabase,
-    pub(super) pool: Arc<CorePool>,
+pub(crate) struct DurableFixture {
+    pub(crate) db: TestDatabase,
+    pub(crate) pool: Arc<CorePool>,
     pub(super) ids: RegisteredIds,
     pub(super) wf_rc_id: i16,
     pub(super) task_rc_id: i16,
     pub(super) queue_id: i16,
-    pub(super) parent_vid: i32,
-    pub(super) child_vid: i32,
+    pub(crate) parent_vid: i32,
+    pub(crate) child_vid: i32,
     pub(super) limited_child_vid: i32,
-    pub(super) parent_route_id: i32,
-    pub(super) child_route_id: i32,
+    pub(crate) parent_route_id: i32,
+    pub(crate) child_route_id: i32,
     pub(super) limited_child_route_id: i32,
     pub(super) task_route_id: i32,
 }
@@ -350,7 +362,7 @@ fn durable_registration() -> RegistrationRequest {
 }
 
 impl DurableFixture {
-    pub(super) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let (db, ids) = PREPARED_DURABLE_DATABASE
             .copy(set_up_durable_database)
             .await;
@@ -426,7 +438,7 @@ impl DurableFixture {
         }
     }
 
-    pub(super) async fn start_parent(&self, input: &[u8]) -> Uuid {
+    pub(crate) async fn start_parent(&self, input: &[u8]) -> Uuid {
         let item = WorkflowStartItem::new("dur.parent", Some(1), self.wf_rc_id, input.to_vec());
         let prepared =
             prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
@@ -447,7 +459,7 @@ impl DurableFixture {
         }
     }
 
-    pub(super) async fn claim_and_begin(
+    pub(crate) async fn claim_and_begin(
         &self,
         route_id: i32,
         workflow_version_id: i32,
@@ -492,7 +504,7 @@ impl DurableFixture {
         }
     }
 
-    pub(super) async fn complete_one_queued_task(&self, output: &[u8]) -> Uuid {
+    pub(crate) async fn complete_one_queued_task(&self, output: &[u8]) -> Uuid {
         let claimed = claim_attempts(
             &self.pool,
             StatementLog::Off,
@@ -1572,7 +1584,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
     // Part B: slow inline step exceeds WAKE_UP_TIME_LIMIT -> emits code 22!
     let run_b = fx.start_parent(b"{}").await;
     let bb = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let tight_opts = super::step_attempt_tests::long_wake_up(&fx);
+    let tight_opts = crate::durable_test_support::step_attempts::long_wake_up(&fx);
     let rb = run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
@@ -1588,7 +1600,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
                         &[],
                         |_| async {
                             crate::test_support::pass_time(
-                                super::step_attempt_tests::WAKE_UP_LIMIT,
+                                crate::durable_test_support::step_attempts::WAKE_UP_LIMIT,
                             )
                             .await;
                             std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
@@ -1649,7 +1661,7 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     let body_started = Arc::new(tokio::sync::Notify::new());
     let body_started_in = Arc::clone(&body_started);
     let tight_opts = DurableRunOptions {
-        wake_up_time_limit: super::step_attempt_tests::WAKE_UP_LIMIT,
+        wake_up_time_limit: crate::durable_test_support::step_attempts::WAKE_UP_LIMIT,
         phase: phase.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
@@ -1698,7 +1710,7 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
         .unwrap();
     // Advance the client clock past the wake-up limit now that the row lock is
     // held, so `finish_inline_failure_tx` starts and blocks on it immediately.
-    crate::test_support::pass_time(super::step_attempt_tests::WAKE_UP_LIMIT).await;
+    crate::test_support::pass_time(crate::durable_test_support::step_attempts::WAKE_UP_LIMIT).await;
 
     // Wait until `finish_inline_failure_tx` is blocked on our row lock.
     let (observer, observer_conn) = tokio_postgres::connect(fx.db.url(), tokio_postgres::NoTls)
@@ -2288,7 +2300,7 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
 
 /// The rows of a database step's task run: its superseded attempt rows (by
 /// attempt) and its end (attempt, seat end code, error code).
-pub(super) async fn database_step_attempts(
+pub(crate) async fn database_step_attempts(
     fx: &DurableFixture,
     run: Uuid,
 ) -> (Vec<i16>, (i16, i16, Option<String>)) {
@@ -2766,7 +2778,7 @@ async fn an_inline_step_that_declares_a_code_outside_the_error_code_text_quarant
 
 /// Stored task options whose fixed retry policy retries `FLAKY` `retries`
 /// times, each `delay_seconds` after the failed attempt.
-pub(super) fn flaky_retry_options(retries: u32, delay_seconds: u32) -> Vec<u8> {
+pub(crate) fn flaky_retry_options(retries: u32, delay_seconds: u32) -> Vec<u8> {
     let delay_micros = u64::from(delay_seconds) * 1_000_000;
     let intervals = vec![delay_micros.to_string(); retries as usize].join(",");
     format!(
@@ -4585,7 +4597,7 @@ async fn a_run_with_a_recorded_send_refusal_reads_back_step_by_step() {
 
 fn refuse_then_wait(
     ctx: &mut DurableContext,
-) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
+) -> crate::durable_test_support::graph_harness::DurableBodyFuture<'_> {
     use crate::durable::waits::{WaitMember, WaitUntil};
     use crate::workflow_engine::graph_runtime::GraphTimerTarget;
     Box::pin(async move {

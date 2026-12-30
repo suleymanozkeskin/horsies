@@ -25,8 +25,8 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::repeat::{
     repeat_workflow_start, RepeatOutcome, RepeatStartError, UnsettledFirstCopy,
 };
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::history::identity::uuid7::mint_task_id_at;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
 };

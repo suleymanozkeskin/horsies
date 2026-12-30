@@ -450,15 +450,15 @@ pub async fn wait_for_reply_listening(
 
 /// Where a wait reads the reply, and where it notes its good reads.
 #[derive(Clone, Copy)]
-struct ReplySource<'a> {
-    pool: &'a CorePool,
-    log: StatementLog,
-    codec: Option<&'a dyn ValueCodec>,
-    good_reads: &'a GoodReads,
+pub(crate) struct ReplySource<'a> {
+    pub(crate) pool: &'a CorePool,
+    pub(crate) log: StatementLog,
+    pub(crate) codec: Option<&'a dyn ValueCodec>,
+    pub(crate) good_reads: &'a GoodReads,
 }
 
 /// When a wait reads the reply again.
-enum ReplyRereads<'a> {
+pub(crate) enum ReplyRereads<'a> {
     /// At a reply notice of the receiver, at its end, and at each slice.
     Listening(Rereads<'a>),
     /// The process has no listener: at a pause that doubles up to
@@ -470,7 +470,7 @@ enum ReplyRereads<'a> {
 }
 
 impl ReplyRereads<'_> {
-    async fn next(&mut self) -> NextRead {
+    pub(crate) async fn next(&mut self) -> NextRead {
         match self {
             Self::Listening(rereads) => rereads.next().await,
             Self::Polling { pause, deadline } => {
@@ -489,7 +489,7 @@ impl ReplyRereads<'_> {
 }
 
 /// The reads of a wait for the reply to `sent` at the notices of its receiver.
-fn rereads_at_notices(
+pub(crate) fn rereads_at_notices(
     listener: &ProcessListener,
     sent: SentSignalRef,
     pace: WaitPace,
@@ -504,7 +504,7 @@ fn rereads_at_notices(
 }
 
 /// Reads the reply to `sent` now and at each read of `rereads`, until an answer or the limit.
-async fn wait_with(
+pub(crate) async fn wait_with(
     source: ReplySource<'_>,
     sent: SentSignalRef,
     rereads: &mut ReplyRereads<'_>,
@@ -569,6 +569,3 @@ fn decode_reply(
         .map(ReplyWaitAnswer::Replied)
         .map_err(ReplyWaitError::ReplyNotDecodable)
 }
-
-#[cfg(test)]
-mod tests;

@@ -5,6 +5,17 @@
 //! hears the notices in the order of their commits, so each notice that
 //! committed before the marker is in the read, and the test waits for no
 //! time to pass.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::time::Duration;
 

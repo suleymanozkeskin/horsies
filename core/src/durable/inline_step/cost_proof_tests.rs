@@ -23,7 +23,17 @@
 //! 5. `commit_bell_and_gating_tests`: proves `commit_bell` rings on both `Ok`
 //!    and `OutcomeUnknown` of the autocommit inline end, and `FeedTap` keeps
 //!    the end transaction and captures both begin and end feed groups.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -42,8 +52,6 @@ use tokio::sync::oneshot;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::super::database_step_fault_tests::warm_plaintext_proxy_pool;
-use super::super::step_attempt_tests::long_wake_up;
 use super::super::tests::DurableFixture;
 use super::{
     begin_new_step_sql, InlineStepConfig, BEGIN_NEW_STEP_STATEMENT, BEGIN_NEW_STEP_TYPES,
@@ -75,6 +83,11 @@ use crate::durable::{
     run_durable_wake_up, DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableContext,
     DurableRunOptions, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
+use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
+use crate::durable_test_support::step_attempts::long_wake_up;
 use crate::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
@@ -93,9 +106,6 @@ use crate::workflow_engine::change_waiters::{
 };
 use crate::workflow_engine::expected_run::RefDefinition;
 use crate::workflow_engine::graph_runtime::{mint_step_task_run_id, GraphTimerTarget};
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
-};
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::{
@@ -117,9 +127,9 @@ use perennial_core_model::core::value_codec::NoValueCodec;
 
 /// The leaves of one workflow run and its inline step task run.
 #[derive(Debug, Clone)]
-struct InlineRunLeaves {
+pub(crate) struct InlineRunLeaves {
     run: String,
-    steps: String,
+    pub(crate) steps: String,
     outcomes: String,
     task_runs: String,
     ends: String,
@@ -313,31 +323,31 @@ fn prototype_folded_end_sql(leaves: &InlineRunLeaves) -> String {
 
 /// Decoded answer of [`prototype_folded_end_sql`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FoldedEndAnswer {
-    read_committed: bool,
-    claim_held: bool,
-    ended_at: Option<DateTime<Utc>>,
-    ended_rank: Option<i32>,
+pub(crate) struct FoldedEndAnswer {
+    pub(crate) read_committed: bool,
+    pub(crate) claim_held: bool,
+    pub(crate) ended_at: Option<DateTime<Utc>>,
+    pub(crate) ended_rank: Option<i32>,
 }
 
 /// Parameters for one prototype folded end execution.
 #[derive(Debug, Clone)]
-struct FoldedEndCall {
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    worker_id: i32,
-    claim_generation: i64,
-    task_run_id: Uuid,
-    claimed_at: DateTime<Utc>,
-    began_at: DateTime<Utc>,
-    task_name_id: i32,
-    attempt: i16,
-    step_seq: i32,
-    envelope: Vec<u8>,
+pub(crate) struct FoldedEndCall {
+    pub(crate) workflow_run_id: Uuid,
+    pub(crate) retention_class_id: i16,
+    pub(crate) worker_id: i32,
+    pub(crate) claim_generation: i64,
+    pub(crate) task_run_id: Uuid,
+    pub(crate) claimed_at: DateTime<Utc>,
+    pub(crate) began_at: DateTime<Utc>,
+    pub(crate) task_name_id: i32,
+    pub(crate) attempt: i16,
+    pub(crate) step_seq: i32,
+    pub(crate) envelope: Vec<u8>,
 }
 
 /// Runs [`prototype_folded_end_sql`] in autocommit via `query_leaf_on`.
-async fn run_folded_end_on(
+pub(crate) async fn run_folded_end_on(
     pool: &CorePool,
     leaves: &InlineRunLeaves,
     call: &FoldedEndCall,
@@ -397,7 +407,7 @@ async fn read_inline_task_facts(client: &Client) -> (DateTime<Utc>, i32, i32) {
 
 /// Begins a new inline step directly using the production begin statement and
 /// returns the call facts needed to end it.
-async fn begin_one_inline_step_in_db(
+pub(crate) async fn begin_one_inline_step_in_db(
     fx: &DurableFixture,
     begun: &BegunWakeUp,
     step_seq: i32,
@@ -466,18 +476,18 @@ async fn begin_one_inline_step_in_db(
 
 /// Counts of every table row written by one inline step end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EndRowCounts {
-    task_run_ends: i64,
-    step_outcomes: i64,
-    end_feed_events: i64,
-    task_done_outbox: i64,
-    step_state: i16,
-    ended_rank: Option<i32>,
-    open_steps: i32,
-    next_ended_rank: i32,
+pub(crate) struct EndRowCounts {
+    pub(crate) task_run_ends: i64,
+    pub(crate) step_outcomes: i64,
+    pub(crate) end_feed_events: i64,
+    pub(crate) task_done_outbox: i64,
+    pub(crate) step_state: i16,
+    pub(crate) ended_rank: Option<i32>,
+    pub(crate) open_steps: i32,
+    pub(crate) next_ended_rank: i32,
 }
 
-async fn read_end_row_counts(
+pub(crate) async fn read_end_row_counts(
     client: &Client,
     workflow_run_id: Uuid,
     task_run_id: Uuid,
@@ -520,6 +530,7 @@ async fn read_end_row_counts(
 // 1. Target exact-count tests (red before the cuts land)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 mod target_counts {
     use super::*;
 
@@ -818,6 +829,7 @@ mod target_counts {
 // 2. Proof 1: the look for a waiter
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 mod proof_1_waiter_look {
     use super::*;
 
@@ -1408,6 +1420,7 @@ mod proof_1_waiter_look {
 // 3. Proof 2: lock order and snapshot safety of the folded end statement
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 mod proof_2_lock_order {
     use super::*;
 
@@ -2008,273 +2021,29 @@ mod proof_2_lock_order {
 // 4. Proof 3: lost answer on the autocommit folded end statement
 // ---------------------------------------------------------------------------
 
-mod proof_3_lost_answer {
-    use super::*;
-
-    fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd {
-        DirectStepTaskEnd {
-            task_run_id: call.task_run_id,
-            workflow_run_id: call.workflow_run_id,
-            retention_class_id: call.retention_class_id,
-            invocation: 2,
-            task_name_id: call.task_name_id,
-            worker_id: call.worker_id,
-            claim_generation: call.claim_generation,
-            claimed_at: call.claimed_at,
-            began_at: call.began_at,
-            attempt: call.attempt,
-            ended_by: AttemptEndedBy::Worker,
-            outcome: RunEndKind::Completed,
-            ended_how: SeatEndCode::BodyEnded,
-            exit_facts: None,
-            error_code: None,
-            error_message: None,
-            error_data: None,
-            retry: None,
-            time: EndBatchTime::ReadByTheEnd,
-        }
-    }
-
-    /// Runs the resend flow after a cut: first tries the folded autocommit end
-    /// statement; if `ON CONFLICT DO NOTHING` returned `ended_at = None`,
-    /// classifies through `perennial_end_task_run_batch` + `recorded_rank_in`.
-    async fn resend_folded_end_with_fallback(
-        pool: &CorePool,
-        leaves: &InlineRunLeaves,
-        call: &FoldedEndCall,
-    ) -> (DateTime<Utc>, i32, bool) {
-        let deadline = pool.worker_parent_work_deadline();
-        let answer = run_folded_end_on(pool, leaves, call, deadline)
-            .await
-            .expect("resend succeeds");
-        assert!(answer.read_committed && answer.claim_held);
-        if let (Some(ended_at), Some(rank)) = (answer.ended_at, answer.ended_rank) {
-            return (ended_at, rank, false);
-        }
-        let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline)
-            .await
-            .expect("checkout fallback");
-        let mut tx = conn
-            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .expect("begin fallback");
-        let end = direct_end_of(call);
-        let outcome = end_direct_step_task_in_tx(&mut tx, StatementLog::Off, &end, deadline)
-            .await
-            .expect("fallback classifies end");
-        let EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } = outcome else {
-            let _rb = roll_back(tx, deadline).await;
-            panic!("expected AlreadyApplied on resend, got {outcome:?}");
-        };
-        let rank_sql = format!(
-            "SELECT ended_rank FROM perennial.{} \
-             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
-            leaves.steps
-        );
-        let rank_rows = query_unnamed_in(
-            &mut tx,
-            StatementLog::Off,
-            "durable_inline_read_recorded_rank",
-            &rank_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Int4,
-                ParameterType::Int2,
-            ],
-            &[
-                &call.workflow_run_id,
-                &call.step_seq,
-                &call.retention_class_id,
-            ],
-            deadline,
-        )
-        .await
-        .expect("read recorded rank");
-        let rank: i32 = rank_rows[0].get("ended_rank");
-        tx.commit(deadline).await.expect("commit fallback");
-        (ended_at, rank, true)
-    }
-
-    async fn wait_for_committed_end_row(client: &Client, task_run_id: Uuid) {
-        let started = Instant::now();
-        loop {
-            let exists: bool = client
-                .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM perennial.perennial_task_run_ends \
-                     WHERE task_run_id = $1)",
-                    &[&task_run_id],
-                )
-                .await
-                .expect("poll end row")
-                .get(0);
-            if exists {
-                return;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "server did not commit end row while relay held reply"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    /// Proof 3(a) with `ReplyRelay`: the relay holds the server's reply after
-    /// PostgreSQL commits the folded autocommit end statement; the client sees
-    /// `OutcomeUnknown` (never `NotSent`). Resending hits `ON CONFLICT DO
-    /// NOTHING`, falls back to `AlreadyApplied`, and every write is recorded
-    /// exactly once.
-    #[tokio::test]
-    async fn lost_reply_after_commit_through_reply_relay_resends_as_already_applied_once() {
-        let fx = DurableFixture::new().await;
-        let run = fx.start_parent(b"{}").await;
-        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-
-        let relay = ReplyRelay::start(fx.db.url()).await;
-        let relayed_url = relay.url_through(fx.db.url());
-        let relayed_pool = Arc::new(transaction_mode_core_pool_for_test_url(&relayed_url, 1));
-        let warm_dl = relayed_pool.worker_parent_work_deadline();
-        let warm_conn = checkout_batch(&relayed_pool, &LOCK_RUN_CHECKOUT, warm_dl)
-            .await
-            .expect("warm checkout");
-        drop(warm_conn);
-
-        relay.pass(Passing::UpToReadyForQuery(0));
-        let short_dl = WorkDeadline::caller_work(Duration::from_millis(300));
-        let send_fut = run_folded_end_on(&relayed_pool, &leaves, &call, short_dl);
-        tokio::pin!(send_fut);
-
-        tokio::select! {
-            biased;
-            ended = &mut send_fut => panic!("statement ended before commit was observed: {ended:?}"),
-            () = wait_for_committed_end_row(fx.db.client(), call.task_run_id) => {}
-        }
-        let first_err = send_fut
-            .await
-            .expect_err("held reply must fail with OutcomeUnknown");
-        assert!(
-            matches!(first_err, StatementFailure::OutcomeUnknown { .. }),
-            "lost reply after send must be OutcomeUnknown, never NotSent: {first_err:?}"
-        );
-
-        let (_ended_at, rank, used_fallback) =
-            resend_folded_end_with_fallback(&fx.pool, &leaves, &call).await;
-        assert!(used_fallback, "resend must classify via AlreadyApplied");
-        assert_eq!(rank, 1);
-        assert_eq!(
-            read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
-            EndRowCounts {
-                task_run_ends: 1,
-                step_outcomes: 1,
-                end_feed_events: 1,
-                task_done_outbox: 1,
-                step_state: 4,
-                ended_rank: Some(1),
-                open_steps: 0,
-                next_ended_rank: 2,
-            }
-        );
-        relayed_pool.close();
-        drop(relay);
-    }
-
-    async fn assert_proxy_cut_and_resend(label: &str, rule: WireFaultRule, expect_fallback: bool) {
-        let fx = DurableFixture::new().await;
-        let run = fx.start_parent(b"{}").await;
-        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-
-        let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
-        let proxy_pool = warm_plaintext_proxy_pool(&proxy, fx.db.url()).await;
-        proxy.arm(rule);
-
-        let first = run_folded_end_on(
-            &proxy_pool,
-            &leaves,
-            &call,
-            proxy_pool.worker_parent_work_deadline(),
-        )
-        .await
-        .expect_err("armed proxy cut must fail the first send");
-        let (lost_replies, lost_before, _silenced) = proxy.fired();
-        assert_eq!(lost_replies + lost_before, 1, "{label}: cut fires once");
-        if expect_fallback {
-            assert!(
-                matches!(first, StatementFailure::OutcomeUnknown { .. }),
-                "{label}: post-commit cut must be OutcomeUnknown, got {first:?}"
-            );
-        } else {
-            assert_eq!(
-                read_end_row_counts(fx.db.client(), run, call.task_run_id, 1)
-                    .await
-                    .task_run_ends,
-                0,
-                "{label}: pre-arrival cut must leave zero end rows"
-            );
-        }
-
-        let (_ended_at, rank, used_fallback) =
-            resend_folded_end_with_fallback(&proxy_pool, &leaves, &call).await;
-        assert_eq!((used_fallback, rank), (expect_fallback, 1), "{label}");
-        assert_eq!(
-            read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
-            EndRowCounts {
-                task_run_ends: 1,
-                step_outcomes: 1,
-                end_feed_events: 1,
-                task_done_outbox: 1,
-                step_state: 4,
-                ended_rank: Some(1),
-                open_steps: 0,
-                next_ended_rank: 2,
-            },
-            "{label}"
-        );
-        proxy_pool.close();
-    }
-
-    /// Proof 3(b) with `TaskFaultProxy`: covers both cut after server commit
-    /// (`ResetOnNextReplyContaining(b"SELECT 1\0")`) and cut before the
-    /// statement arrived (`ResetBeforeNextMessage`). Both cuts fire cleanly,
-    /// report `OutcomeUnknown` on the sent run, and after resend leave every
-    /// write recorded exactly once.
-    #[tokio::test]
-    async fn cut_before_arrival_and_after_commit_through_proxy_record_every_write_once() {
-        assert_proxy_cut_and_resend(
-            "cut_before_arrival",
-            WireFaultRule::ResetBeforeNextMessage,
-            false,
-        )
-        .await;
-        assert_proxy_cut_and_resend(
-            "cut_after_commit",
-            WireFaultRule::ResetOnNextReplyContaining(b"SELECT 1\0"),
-            true,
-        )
-        .await;
-    }
-}
-
 /// Commit-bell and autocommit-gating proofs:
 /// - The autocommit inline end rings `commit_bell` on `Ok` and on
 ///   `OutcomeUnknown`, and never on `NotSent`.
 /// - When a `FeedTap` is attached to the pool, the inline end keeps its
 ///   transaction and the tap receives both begin and end feed groups.
-mod commit_bell_and_gating_tests {
+pub(crate) mod commit_bell_and_gating_tests {
     use super::*;
-    use crate::broker::error::BrokerError;
+
     use crate::durable::frontier::StepAtCall;
     use crate::durable::inline_step::{
         end_inline_success_autocommit, AutocommitSuccessEnd, BegunInlineAttempt, InlineResult,
         InlineStepRequest,
     };
     use crate::durable::step_definitions::ListedTask;
-    use crate::durable::DurableBodyError;
+
     use crate::workflow_engine::hooks::model::DeclaredEndHooks;
     use perennial_core_db::db::{FeedTap, TapFeedOutcome};
     use perennial_core_model::core::task::AttemptOrigin;
 
-    fn begun_request_for(fx: &DurableFixture, call: &FoldedEndCall) -> InlineStepRequest {
+    pub(crate) fn begun_request_for(
+        fx: &DurableFixture,
+        call: &FoldedEndCall,
+    ) -> InlineStepRequest {
         InlineStepRequest {
             workflow_run_id: call.workflow_run_id,
             root_workflow_run_id: call.workflow_run_id,
@@ -2302,7 +2071,7 @@ mod commit_bell_and_gating_tests {
         }
     }
 
-    fn attempt_of<'a>(
+    pub(crate) fn attempt_of<'a>(
         req: &'a InlineStepRequest,
         leaves: &'a InlineRunLeaves,
         call: &FoldedEndCall,
@@ -2358,51 +2127,6 @@ mod commit_bell_and_gating_tests {
             "commit_bell must ring on Ok of autocommit inline end"
         );
         pool.close();
-    }
-
-    /// On `OutcomeUnknown` of the autocommit inline end (TCP cut after server
-    /// commit, with no retry committing after it), `commit_bell` still rings.
-    #[tokio::test]
-    async fn autocommit_inline_end_rings_commit_bell_on_outcome_unknown() {
-        let fx = DurableFixture::new().await;
-        let _run = fx.start_parent(b"{}").await;
-        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-        let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
-        let proxy_pool = warm_plaintext_proxy_pool(&proxy, fx.db.url()).await;
-        let bell = Arc::new(tokio::sync::Notify::new());
-        assert!(proxy_pool.ring_at_commits(Arc::clone(&bell)).is_ok());
-        proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"SELECT 1\0"));
-
-        let req = begun_request_for(&fx, &call);
-        let attempt = attempt_of(&req, &leaves, &call);
-        let result = InlineResult {
-            plain: b"\"ok\"".to_vec(),
-            stored: call.envelope.clone(),
-        };
-        let err = end_inline_success_autocommit(
-            &proxy_pool,
-            StatementLog::Off,
-            &attempt,
-            &result,
-            proxy_pool.worker_parent_work_deadline(),
-        )
-        .await
-        .expect_err("post-commit TCP cut must fail with OutcomeUnknown");
-        assert!(
-            matches!(
-                err,
-                DurableBodyError::Broker(BrokerError::Statement(
-                    StatementFailure::OutcomeUnknown { .. }
-                ))
-            ),
-            "expected OutcomeUnknown, got {err:?}"
-        );
-        assert!(
-            wait_for_bell(&bell, Duration::from_secs(1)).await,
-            "commit_bell must ring on OutcomeUnknown of autocommit inline end"
-        );
-        proxy_pool.close();
     }
 
     /// When a `FeedTap` is attached to the pool, the inline end keeps its

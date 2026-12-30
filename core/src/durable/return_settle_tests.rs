@@ -26,10 +26,10 @@ use uuid::Uuid;
 
 use super::claim_fence_tests::steal_the_claim;
 use super::engine_failure_tests::release_as;
-use super::step_attempt_tests::{turn, turn_of};
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::durable_test_support::step_attempts::{turn, turn_of};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::lifecycle::{

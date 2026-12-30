@@ -23,9 +23,6 @@
     clippy::unused_result_ok
 )]
 
-#[cfg(test)]
-mod tests;
-
 use crate::client_calls::attempt::{AttemptApp, AttemptHandle};
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, FailWorkflowRun, MoveWorkflowToVersion, PauseWorkflowRun,

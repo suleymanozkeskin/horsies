@@ -5,6 +5,17 @@
 //! caller waits for cancellation/published values/live output chunks,
 //! schedule target/limit/pool-exhaustion contracts, session listen probing,
 //! and two-session lock races for schedule pause and keyed run-end windows.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +33,7 @@ use crate::broker::enqueue_task::{
     send_task, send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
     SendTaskError,
 };
-use crate::broker::error::BrokerError;
+
 use crate::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
 use crate::broker::history_reads::{
     read_task_run_detail, read_task_run_end, read_task_run_for_key, KeyedTaskRunRead,
@@ -55,7 +66,7 @@ use crate::broker::task_waits::{
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+
 use crate::history::commands::{CloseOptions, DropOptions};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
@@ -65,19 +76,14 @@ use crate::history::reads::{TaskEndRead, TaskReadOutcome};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
-use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
+
 use perennial_core_db::db::{
-    parse_connection_url, CheckoutClass, CheckoutFailure, ConnectPlan, ConnectPurpose,
-    ConnectionAge, ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, NotSentCause,
-    PoolPlan, PoolRole, PoolSizing, Reserve, StatementFailure, StatementProtocol, TypedStatement,
-    WorkDeadline,
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, PoolPlan, PoolRole, PoolSizing,
+    Reserve, StatementProtocol, TypedStatement, WorkDeadline,
 };
-use perennial_core_model::catalog::{
-    DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode,
-};
-use perennial_core_model::core::call_name::CallName;
+use perennial_core_model::catalog::{InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode};
+
 use perennial_core_model::core::config::schedule::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
@@ -86,7 +92,11 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::{DeadlineScope, SendOnce};
 use perennial_core_model::core::value_codec::CodecRoot;
 
-async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMode) -> i32 {
+pub(crate) async fn route_id_for(
+    fx: &TaskSendFixture,
+    queue_name: &str,
+    mode: ExecutionMode,
+) -> i32 {
     let queue_id = fx.ids.queues[queue_name];
     let mode_code = mode.to_db_code();
     sql::query_scalar(
@@ -100,7 +110,7 @@ async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMod
     .expect("resolve claim route id")
 }
 
-async fn send_item(fx: &TaskSendFixture, item: &TaskSendItem) -> SendItemOutcome {
+pub(crate) async fn send_item(fx: &TaskSendFixture, item: &TaskSendItem) -> SendItemOutcome {
     let prep = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare send");
     send_task(
         &fx.core,
@@ -123,7 +133,7 @@ async fn drain_all_owed_notices(fx: &TaskSendFixture) {
     .expect("drain owed notices");
 }
 
-fn single_conn_pool(url: &str, checkout_wait: Duration) -> CorePool {
+pub(crate) fn single_conn_pool(url: &str, checkout_wait: Duration) -> CorePool {
     let env = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &env)
         .expect("parse test url")
@@ -330,60 +340,6 @@ fn boundary_timestamp_parsing_refuses_naive_datetimes_with_time_zone_missing() {
 }
 
 #[tokio::test]
-async fn unregistered_retention_class_refused_at_send_writes_zero_rows() {
-    let fx = TaskSendFixture::new().await;
-    let unregistered_class_id: i16 = 9999;
-
-    let mut item = TaskSendItem::new(
-        "plain_task",
-        unregistered_class_id,
-        b"{\"unregistered\":true}".to_vec(),
-    );
-    item.once = Some(SendOnce::new("unregistered-retention-key", 600).unwrap());
-    let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-    let err = send_task(
-        &fx.core,
-        StatementLog::Off,
-        NoticeDrain::LeaveInOutbox,
-        &prep,
-        SendMode::Fresh,
-    )
-    .await
-    .expect_err("unregistered retention class must be refused");
-    assert!(matches!(
-        err,
-        SendTaskError::RetentionClassNotRegistered {
-            retention_class_id: 9999,
-            ..
-        }
-    ));
-    assert_eq!(
-        stored_code_in_test(err, CallName::Send),
-        Some(StoredRefusalCode::Deploy(
-            DeployCode::RetentionClassNotRegistered
-        ))
-    );
-
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let queued: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_attempt_queue")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let keys: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_idempotency_keys")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let feed: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_feed_pending")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    assert_eq!((runs, queued, keys, feed), (0, 0, 0, 0));
-}
-
-#[tokio::test]
 async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
     let fx = TaskSendFixture::new().await;
     let now = fx.db_now().await;
@@ -523,203 +479,6 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
         }
     }
     let _ = (id_first, id_every);
-}
-
-#[tokio::test]
-async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reaper() {
-    let fx = TaskSendFixture::new().await;
-
-    // Seed a claimed-not-begun task and cancel it immediately -> committed Cancelled end.
-    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
-    item.max_attempts = 3;
-    let task_run_id = match send_item(&fx, &item).await {
-        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
-        other => panic!("expected Sent, got {other:?}"),
-    };
-
-    let route_id = route_id_for(&fx, "default", ExecutionMode::Isolated).await;
-    let claimed = claim_attempts(
-        &fx.core,
-        StatementLog::Off,
-        &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
-            routes: vec![ClaimRouteInput {
-                route_id,
-                queue_id: fx.ids.queues["default"],
-                queue_priority: 50,
-                execution_mode: ExecutionMode::Isolated,
-            }],
-            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
-            lease: Duration::from_secs(60),
-            skipped_task_name_ids: SkippedTaskNameIds::none(),
-            runs_held_by_worker: Vec::new(),
-        },
-    )
-    .await
-    .expect("claim task");
-    assert_eq!(claimed.claimed.len(), 1);
-    let c = &claimed.claimed[0];
-
-    let cancelled = cancel_task_run(
-        &fx.core,
-        StatementLog::Off,
-        &crate::broker::task_run_cancel::test_cancels::cancel_of(
-            task_run_id,
-            Some(fx.period_14d_class),
-            CancelTaskRunCause::Operator,
-            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
-        ),
-        None,
-    )
-    .await
-    .expect("cancel claimed task");
-    let committed_ended_at = match cancelled {
-        CancelTaskRunOutcome::Cancelled { ended_at, .. } => ended_at,
-        other => panic!("expected Cancelled, got {other:?}"),
-    };
-
-    // 1. Claim pass finds nothing.
-    let claim_again = claim_attempts(
-        &fx.core,
-        StatementLog::Off,
-        &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
-            routes: vec![ClaimRouteInput {
-                route_id,
-                queue_id: fx.ids.queues["default"],
-                queue_priority: 50,
-                execution_mode: ExecutionMode::Isolated,
-            }],
-            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
-            lease: Duration::from_secs(60),
-            skipped_task_name_ids: SkippedTaskNameIds::none(),
-            runs_held_by_worker: Vec::new(),
-        },
-    )
-    .await
-    .expect("claim after cancel");
-    assert!(claim_again.claimed.is_empty());
-
-    // 2. Begin with old claim generation is refused (AlreadyEnded).
-    let begin_out = begin_attempt_batch(
-        &fx.core,
-        StatementLog::Off,
-        fx.ids.worker_id,
-        &[BeginAttemptItem::from_claimed(c, None)],
-        NoticeDrain::LeaveInOutbox,
-    )
-    .await
-    .expect("begin after cancel");
-    assert_eq!(begin_out.outcomes.len(), 1);
-    assert!(matches!(
-        begin_out.outcomes.get(&task_run_id),
-        Some(BeginAttemptOutcome::AlreadyEnded { outcome, .. })
-            if *outcome == RunEndKind::Cancelled.to_db_code()
-    ));
-
-    // 3. Stale end (completion AND retry) is refused as LostClaim.
-    let fence = AttemptFence::new(task_run_id, c.claim_generation, fx.ids.worker_id, 1).unwrap();
-    let stale_ok = end_task_run(
-        &fx.core,
-        StatementLog::Off,
-        None,
-        &EndTaskRunItem::worker_completed(
-            fence,
-            fx.period_14d_class,
-            Some(b"\x00\"late\"".to_vec()),
-        ),
-        EndBatchOptions::default(),
-        None,
-    )
-    .await
-    .expect("stale complete on cancelled run");
-    assert!(matches!(
-        stale_ok,
-        EndTaskRunItemOutcome::LostClaim { ended_at: Some(_) }
-    ));
-
-    let stale_retry = end_task_run(
-        &fx.core,
-        StatementLog::Off,
-        None,
-        &EndTaskRunItem::worker_failed(
-            fence,
-            fx.period_14d_class,
-            SeatEndCode::BodyEnded,
-            None,
-            "DECLARED_FAILURE".to_owned(),
-            Some("late failure".to_owned()),
-            None,
-            Some(EndTaskRunRetry {
-                delay: Duration::from_secs(1),
-                retry_route_id: None,
-                next_suspect_count: None,
-            }),
-        ),
-        EndBatchOptions::default(),
-        None,
-    )
-    .await
-    .expect("stale retry on cancelled run");
-    assert!(matches!(
-        stale_retry,
-        EndTaskRunItemOutcome::LostClaim { ended_at: Some(_) }
-    ));
-
-    // 4. Marking the worker dead and running the reaper changes nothing on the cancelled run.
-    sql::query(
-        "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() WHERE worker_id = $1",
-    )
-    .bind(fx.ids.worker_id)
-    .execute(&fx.pool)
-    .await
-    .unwrap();
-    let releaser = TaskEndDeadWorkerReleaser::new(
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
-    );
-    let _reaped = reap_unreaped_workers(
-        &fx.core,
-        StatementLog::Off,
-        ReapWorkersOptions::default(),
-        Some(&releaser),
-    )
-    .await
-    .expect("reap dead worker");
-
-    // Final end row is untouched; zero queue entries and zero superseded attempts exist.
-    let read_end = read_task_run_end(
-        &fx.core,
-        StatementLog::Off,
-        task_run_id,
-        Some(fx.period_14d_class),
-        None,
-        None,
-    )
-    .await
-    .expect("read final end");
-    match read_end {
-        TaskReadOutcome::Found(TaskEndRead::Ended(rec)) => {
-            assert_eq!(rec.outcome, RunEndKind::Cancelled);
-            assert_eq!(rec.ended_at, committed_ended_at);
-            assert_eq!(rec.error_code.as_deref(), Some("TASK_CANCELLED"));
-        }
-        other => panic!("expected original Cancelled end, got {other:?}"),
-    }
-    let queue_rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
-    )
-    .bind(task_run_id)
-    .fetch_one(&fx.pool)
-    .await
-    .unwrap();
-    let sup_rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts WHERE task_run_id = $1",
-    )
-    .bind(task_run_id)
-    .fetch_one(&fx.pool)
-    .await
-    .unwrap();
-    assert_eq!((queue_rows, sup_rows), (0, 0));
 }
 
 /// One claimed task of the queue `default` on the isolated route: its id and
@@ -1281,158 +1040,6 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
 }
 
 #[tokio::test]
-async fn scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_nothing() {
-    let fx = TaskSendFixture::new().await;
-    let sched = CodeScheduleDeclaration {
-        catch_up: 2,
-        ..CodeScheduleDeclaration::test_of_task(
-            "sched.pool_exhausted",
-            "plain_task",
-            SchedulePattern::Interval(IntervalSchedule {
-                every: Duration::from_secs(60),
-            }),
-        )
-    };
-    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![sched])
-        .await
-        .expect("sync schedule");
-    let before = get_schedule(&fx.core, StatementLog::Off, "sched.pool_exhausted")
-        .await
-        .expect("read initial schedule");
-
-    // Advance DB clock past next_fire_at so the schedule is due.
-    fx.advance_clock(Duration::from_secs(120)).await;
-
-    // Occupy the lone connection of a pool. The wait of the pool also bounds the opening
-    // of this connection, so it bears a loaded machine; the tick waits as long, in vain.
-    let tight_pool = single_conn_pool(fx.pool.url(), Duration::from_secs(2));
-    let hold_stmt = TypedStatement::new("test_hold_single_conn", "SELECT 1", &[]);
-    let held_conn = checkout_batch(
-        &tight_pool,
-        &hold_stmt,
-        WorkDeadline::caller_work(Duration::from_secs(2)),
-    )
-    .await
-    .expect("occupy lone pooled connection");
-
-    // Tick fails cleanly at the due-schedule read because no connection is free.
-    let tick_err = run_scheduler_tick(
-        &tight_pool,
-        StatementLog::Off,
-        None,
-        &SchedulerConfig::default(),
-    )
-    .await
-    .expect_err("tick must fail when no DB connection is free");
-    assert!(
-        matches!(
-            tick_err,
-            BrokerError::Statement(StatementFailure::NotSent {
-                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { .. }),
-                ..
-            })
-        ),
-        "the tick found no free connection: {tick_err:?}"
-    );
-
-    drop(held_conn);
-    tight_pool.close();
-
-    // Verify zero task runs, zero refused fires, and unchanged next_fire_at.
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let refusals: i64 =
-        sql::query_scalar("SELECT count(*) FROM perennial.perennial_schedule_fire_refusals")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
-    let after = get_schedule(&fx.core, StatementLog::Off, "sched.pool_exhausted")
-        .await
-        .expect("read schedule after failed tick");
-    assert_eq!((runs, refusals), (0, 0));
-    assert_eq!(after.next_fire_at, before.next_fire_at);
-}
-
-#[tokio::test]
-async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing_nothing() {
-    let fx = TaskSendFixture::new().await;
-
-    // Lower cluster stored_value_limit to 1,024 bytes (schema minimum).
-    sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
-        .execute(&fx.pool)
-        .await
-        .unwrap();
-
-    let big_payload = format!("\"{}\"", "x".repeat(2046)).into_bytes();
-
-    // 1. Send with payload exceeding registered limit is refused at broker check.
-    let send_item_big = TaskSendItem::new("plain_task", fx.period_14d_class, big_payload.clone());
-    let prep_big = prepare_task_send(&send_item_big, &PrepareSendConfig::default()).unwrap();
-    let send_err = send_task(
-        &fx.core,
-        StatementLog::Off,
-        NoticeDrain::LeaveInOutbox,
-        &prep_big,
-        SendMode::Fresh,
-    )
-    .await
-    .expect_err("oversized send must fail");
-    assert!(matches!(
-        send_err,
-        SendTaskError::ValueOverRegisteredLimit { .. }
-    ));
-    assert_eq!(
-        stored_code_in_test(send_err, CallName::Send),
-        Some(StoredRefusalCode::Deploy(
-            DeployCode::ValueOverRegisteredLimit
-        ))
-    );
-
-    // 2. Data schedule creation with payload over stored_value_limit is refused.
-    let pattern = SchedulePattern::Interval(IntervalSchedule {
-        every: Duration::from_secs(60),
-    });
-    let data_err = create_data_schedule(
-        &fx.core,
-        StatementLog::Off,
-        &CreateDataScheduleRequest {
-            name: "sched.too_big_data".to_owned(),
-            command_id: fx.mint_id_at_db_now().await,
-            operator_reason: "oversized schedule".to_owned(),
-            pattern: pattern.clone(),
-            timezone: "UTC".to_owned(),
-            target: ScheduleTarget::Task {
-                task_name: "plain_task".to_owned(),
-                priority: None,
-                deadline_after: None,
-            },
-            plain_input: big_payload.clone(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        },
-        None,
-    )
-    .await
-    .expect_err("oversized data schedule must fail");
-    assert!(matches!(
-        data_err,
-        ScheduleError::ValueOverRegisteredLimit { .. }
-    ));
-
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let scheds: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_schedule_state")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    assert_eq!((runs, scheds), (0, 0));
-}
-
-#[tokio::test]
 async fn retention_class_fixed_at_creation_and_per_send_override_isolated() {
     let fx = TaskSendFixture::new().await;
 
@@ -1590,30 +1197,6 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
     let claimed_ids: Vec<Uuid> = upgraded.claimed.iter().map(|c| c.task_run_id).collect();
     assert!(claimed_ids.contains(&iso_id));
     assert!(claimed_ids.contains(&shared_id));
-}
-
-#[test]
-fn sends_and_starts_turned_off_refuses_single_and_batch_before_write() {
-    let disabled_cfg = PrepareSendConfig::default().with_sends_and_starts_enabled(false);
-    let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
-
-    let single_err = prepare_task_send(&item, &disabled_cfg)
-        .expect_err("disabled sends must refuse single send");
-    assert_eq!(
-        stored_code_in_test(single_err, CallName::Send),
-        Some(StoredRefusalCode::Deploy(
-            DeployCode::SendsAndStartsTurnedOff
-        ))
-    );
-
-    let batch_err = prepare_task_send_batch(&TaskSendBatch::new(vec![item]), &disabled_cfg)
-        .expect_err("disabled sends must refuse batch send");
-    assert_eq!(
-        stored_code_in_test(batch_err, CallName::Send),
-        Some(StoredRefusalCode::Deploy(
-            DeployCode::SendsAndStartsTurnedOff
-        ))
-    );
 }
 
 #[tokio::test]

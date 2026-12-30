@@ -194,7 +194,7 @@ async fn settle_confirmation(
     dispatched_at: tokio::time::Instant,
 ) {
     let end = wake_up_end(submitted).await;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_confirmation_end_write(&cell, &dispatch.dispatched).await;
     let run = confirmation.workflow_run_id();
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -218,7 +218,7 @@ async fn settle_confirmation(
                 .wake_up_ended(&end, &begun, dispatched_at);
             let record = record_of(&begun);
             let settled = settle_end(&dispatch, &begun, end).await;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::seat_notify_probe::before_forget(
                 super::seat_notify_probe::SettlePath::WakeUpConfirmation,
                 &begun.workflow_name,
@@ -246,7 +246,7 @@ async fn settle_confirmation(
 /// Holds the settle task of a begun confirmation before its end write when a
 /// test armed a [`super::seat_notify_probe::SettlePath::WakeUpConfirmation`]
 /// hold for its workflow.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn before_confirmation_end_write(cell: &BegunCell, dispatched: &Arc<Dispatched>) {
     let target = cell
         .lock()

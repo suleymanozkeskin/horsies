@@ -63,7 +63,7 @@ impl SeatLeaseBound {
     }
 
     /// A bound of `bound`, for the tests that reach it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const fn for_tests(bound: Duration) -> Self {
         Self(bound)
     }

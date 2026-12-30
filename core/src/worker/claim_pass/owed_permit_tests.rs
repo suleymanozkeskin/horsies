@@ -54,10 +54,10 @@ use crate::durable::{
     DatabaseStepTx, DurableBodyResult, DurableContext, DurableRunOptions, DurableStepOutcome,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::{
     IsolationLevel, ParameterType, PooledConnection, RefusalCause, SqlScript, StatementFailure,

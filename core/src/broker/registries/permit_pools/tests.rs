@@ -1,6 +1,16 @@
 //! The caps that a later registration lowers, raises, removes or adds, against
 //! the entries that run, on PostgreSQL.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -25,29 +35,29 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
+
 use crate::broker::registries::refresh::{
     do_registry_duty, RefreshDone, ScheduleSetWrite, WrittenRows,
 };
-use crate::broker::registries::tests::{cap_of, empty_request, simple_version, simple_workflow};
 use crate::broker::registries::{register_worker, RegisteredIds};
-use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
+use crate::test_support::registries::{cap_of, empty_request, simple_version, simple_workflow};
+
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::queue_plans::{fill_wake_up_queue, plan_in_a_core_session, reads_index};
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::recovery::{reap_unreaped_workers, ReapWorkersOptions};
+
 use perennial_core_model::core::config::bounded::ClaimLimit;
-use perennial_core_model::core::config::bounded::PassBatchSize;
+
 use perennial_core_model::core::declarations::{QueueDeclaration, WorkflowForm};
-use perennial_core_model::core::lifecycle::AttemptFence;
+
 use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A queue of the send fixture, with a task of it.
 #[derive(Debug, Clone, Copy)]
-struct TestQueue {
-    name: &'static str,
-    priority: i16,
-    task: &'static str,
+pub(crate) struct TestQueue {
+    pub(crate) name: &'static str,
+    pub(crate) priority: i16,
+    pub(crate) task: &'static str,
 }
 
 /// The fixture registers it with a cap.
@@ -70,7 +80,7 @@ const CLAIM_LIMIT: ClaimLimit = ClaimLimit::from_constant(16);
 
 /// What a cap of these tests bounds.
 #[derive(Debug, Clone, Copy)]
-enum Bounded {
+pub(crate) enum Bounded {
     Queue,
     Cluster,
 }
@@ -92,7 +102,7 @@ async fn connect(fx: &TaskSendFixture) -> Client {
 
 /// Registers a worker that declares `queue` and the cluster, with `cap` (none:
 /// no cap) on what `bounded` names and no cap on the other one.
-async fn register(
+pub(crate) async fn register(
     fx: &TaskSendFixture,
     queue: TestQueue,
     bounded: Bounded,
@@ -116,7 +126,7 @@ async fn register(
 }
 
 /// Sends `count` runs of the task of `queue`.
-async fn send(fx: &TaskSendFixture, queue: TestQueue, count: usize) {
+pub(crate) async fn send(fx: &TaskSendFixture, queue: TestQueue, count: usize) {
     for n in 0..count {
         let item = TaskSendItem::new(queue.task, fx.period_14d_class, n.to_string().into_bytes());
         let prepared =
@@ -134,7 +144,7 @@ async fn send(fx: &TaskSendFixture, queue: TestQueue, count: usize) {
 }
 
 /// One claim of the due runs of `queue` for the fixture's worker.
-async fn claim(fx: &TaskSendFixture, queue: TestQueue) -> Vec<ClaimedAttempt> {
+pub(crate) async fn claim(fx: &TaskSendFixture, queue: TestQueue) -> Vec<ClaimedAttempt> {
     let queue_id = fx.ids.queues[queue.name];
     let route_id = fx.ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)];
     let answer = claim_attempts(
@@ -162,7 +172,7 @@ async fn claim(fx: &TaskSendFixture, queue: TestQueue) -> Vec<ClaimedAttempt> {
 
 /// Gives the claims `claimed` back with their permits. The runs are not due
 /// again in the test.
-async fn give_back(fx: &TaskSendFixture, claimed: &[ClaimedAttempt]) {
+pub(crate) async fn give_back(fx: &TaskSendFixture, claimed: &[ClaimedAttempt]) {
     for attempt in claimed {
         let released = release_attempt(
             &fx.core,
@@ -181,9 +191,9 @@ async fn give_back(fx: &TaskSendFixture, claimed: &[ClaimedAttempt]) {
 
 /// The permits of a pool: all, and the free ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PoolPermits {
-    capacity: i64,
-    free: i64,
+pub(crate) struct PoolPermits {
+    pub(crate) capacity: i64,
+    pub(crate) free: i64,
 }
 
 const fn permits(capacity: i64, free: i64) -> Option<PoolPermits> {
@@ -191,7 +201,7 @@ const fn permits(capacity: i64, free: i64) -> Option<PoolPermits> {
 }
 
 /// The permits of the pool that bounds what `bounded` names; `None`: no pool.
-async fn pool_permits(client: &Client, bounded: Bounded) -> Option<PoolPermits> {
+pub(crate) async fn pool_permits(client: &Client, bounded: Bounded) -> Option<PoolPermits> {
     let kind: i16 = match bounded {
         Bounded::Queue => 1,
         Bounded::Cluster => 2,
@@ -471,146 +481,6 @@ async fn a_registration_that_changes_no_cap_waits_for_no_stripe() {
 
     assert_eq!(again.queue_permit_pools, first.queue_permit_pools);
     holder.batch_execute("ROLLBACK").await.expect("roll back");
-}
-
-/// A path that returns the permit of a claimed entry.
-#[derive(Debug, Clone, Copy)]
-enum ReturnPath {
-    /// The release of a claimed attempt.
-    Release,
-    /// The end batch of a worker.
-    End,
-    /// The lease expiry pass.
-    LeaseExpiry,
-    /// The reap of a dead worker.
-    Reap,
-    /// The function that every release of a wake-up calls.
-    WakeUp,
-}
-
-/// Returns the permit of the claimed attempt `held` by `path`.
-async fn return_by(fx: &TaskSendFixture, client: &Client, path: ReturnPath, held: &ClaimedAttempt) {
-    match path {
-        ReturnPath::Release => give_back(fx, std::slice::from_ref(held)).await,
-        ReturnPath::End => end_completed(fx, client, held).await,
-        ReturnPath::LeaseExpiry => {
-            let _now = fx.advance_clock(Duration::from_secs(61)).await;
-            let batch = PassBatchSize::from_constant(16);
-            let returned = run_lease_expiry_pass(&fx.core, StatementLog::Off, batch)
-                .await
-                .expect("the lease expiry pass");
-            assert_eq!(returned, 1);
-        }
-        ReturnPath::Reap => {
-            declare_dead(client, fx.ids.worker_id).await;
-            let options = ReapWorkersOptions::default();
-            let report = reap_unreaped_workers(&fx.core, StatementLog::Off, options, None)
-                .await
-                .expect("the reap");
-            assert_eq!(report.total_permits_returned(), 1);
-        }
-        ReturnPath::WakeUp => {
-            let _returned = client
-                .execute(
-                    "SELECT perennial.perennial_return_wake_up_permits($1, $2, $3)",
-                    &[&held.route_id, &held.queue_stripe, &held.cluster_stripe],
-                )
-                .await
-                .expect("return the permit of a wake-up");
-        }
-    }
-}
-
-/// Begins the claimed attempt `held` and ends it completed.
-async fn end_completed(fx: &TaskSendFixture, client: &Client, held: &ClaimedAttempt) {
-    let begun = client
-        .execute(
-            "UPDATE perennial.perennial_attempt_queue SET state = 3, begun_at = claimed_at \
-             WHERE task_run_id = $1 AND state = 2",
-            &[&held.task_run_id],
-        )
-        .await
-        .expect("begin the attempt");
-    assert_eq!(begun, 1);
-    let fence = AttemptFence::new(
-        held.task_run_id,
-        held.claim_generation,
-        fx.ids.worker_id,
-        held.attempt,
-    )
-    .expect("a valid fence");
-    let end = EndTaskRunItem::worker_completed(fence, held.retention_class_id, None);
-    let _ended = end_task_run_batch(
-        &fx.core,
-        StatementLog::Off,
-        None,
-        &[end],
-        EndBatchOptions::default(),
-        None,
-    )
-    .await
-    .expect("the end");
-}
-
-/// Lowers a cap of 2 to 1 while both permits are in use, and returns one of
-/// them by `path`: the pool gives it up, so no claim takes it.
-async fn a_return_above_a_lowered_cap_frees_no_permit(path: ReturnPath) {
-    let fx = TaskSendFixture::new().await;
-    let client = connect(&fx).await;
-    let _two = register(&fx, CAPPED, Bounded::Queue, Some(2)).await;
-    send(&fx, CAPPED, 1).await;
-    let claimed = claim(&fx, CAPPED).await;
-    let [held] = claimed.as_slice() else {
-        panic!("one run was sent, {} are claimed", claimed.len());
-    };
-    // The second permit, which no path here returns.
-    let taken = client
-        .execute(
-            "UPDATE perennial.perennial_queue_permit_stripes s SET free = 0 \
-             FROM perennial.perennial_queue_permit_pools p \
-             WHERE p.pool_id = s.pool_id AND p.kind = 1 AND s.free > 0",
-            &[],
-        )
-        .await
-        .expect("take the second permit");
-    assert_eq!(taken, 1);
-    let _one = register(&fx, CAPPED, Bounded::Queue, Some(1)).await;
-    let lowered = pool_permits(&client, Bounded::Queue).await;
-    assert_eq!(lowered, permits(2, 0));
-
-    return_by(&fx, &client, path, held).await;
-
-    let returned = pool_permits(&client, Bounded::Queue).await;
-    assert_eq!(
-        returned,
-        permits(1, 0),
-        "one permit is in use, the cap is 1"
-    );
-}
-
-#[tokio::test]
-async fn a_released_claim_above_a_lowered_cap_frees_no_permit() {
-    a_return_above_a_lowered_cap_frees_no_permit(ReturnPath::Release).await;
-}
-
-#[tokio::test]
-async fn an_ended_run_above_a_lowered_cap_frees_no_permit() {
-    a_return_above_a_lowered_cap_frees_no_permit(ReturnPath::End).await;
-}
-
-#[tokio::test]
-async fn an_expired_lease_above_a_lowered_cap_frees_no_permit() {
-    a_return_above_a_lowered_cap_frees_no_permit(ReturnPath::LeaseExpiry).await;
-}
-
-#[tokio::test]
-async fn a_claim_of_a_dead_worker_above_a_lowered_cap_frees_no_permit() {
-    a_return_above_a_lowered_cap_frees_no_permit(ReturnPath::Reap).await;
-}
-
-#[tokio::test]
-async fn a_released_wake_up_above_a_lowered_cap_frees_no_permit() {
-    a_return_above_a_lowered_cap_frees_no_permit(ReturnPath::WakeUp).await;
 }
 
 fn in_use_of(entries: &[(i16, i32)]) -> InUse {

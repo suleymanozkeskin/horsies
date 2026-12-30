@@ -19,14 +19,14 @@ use crate::broker::ops::limit_load::{
 };
 use crate::broker::run_limits::{set_max_open, SetMaxOpenRequest};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig,
+};
+use crate::durable_test_support::run_end::durable_spec;
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig,
-};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };

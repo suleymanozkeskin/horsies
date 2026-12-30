@@ -1596,11 +1596,11 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
 
 #[tokio::test]
 async fn a_call_of_the_app_retries_a_transient_fault_inside_give_up_after() {
-    use crate::operations::repair::tests::{FaultScript, Step};
+    use crate::durable::operation_tests::repair::{FaultScript, Step};
     let database = crate::test_support::installed_database().await;
     let script = FaultScript::new(
         vec![Step::TransientBeforeWrite],
-        crate::operations::repair::tests::record(),
+        crate::durable::operation_tests::repair::record(),
     );
     let client = ClientCore::create_with(
         checked_on(

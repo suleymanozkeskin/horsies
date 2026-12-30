@@ -50,7 +50,7 @@ use perennial_core_model::core::config::worker_profile::{
     profile_path, quoted_profile_name, IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
     WorkerProfile,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::config::AppConfig;
 use perennial_core_model::core::config::PostgresConfig;
 use perennial_core_model::core::error::{EngineErrorCode, PerennialError};
@@ -226,7 +226,7 @@ impl ModePools {
             * (u64::from(self.per_child) + u64::from(self.database_step_connections))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Total database-step connections across all children of this mode at
     /// the drain peak.
     pub fn database_step_total(&self) -> u64 {
@@ -404,7 +404,7 @@ pub enum WorkerWorkloadKind {
     WithWorkflows,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Wake-up seat count and child database pool sizing for one execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeUpSeatPoolSizing {
@@ -418,7 +418,7 @@ pub struct WakeUpSeatPoolSizing {
     pub database_step_connections: u32,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl WakeUpSeatPoolSizing {
     /// Total concurrent wake-up seats across all children of this mode.
     pub fn total_wake_up_seats(&self) -> u32 {
@@ -433,7 +433,7 @@ impl WakeUpSeatPoolSizing {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Computes wake-up seat and child database pool sizing per enabled child mode. Pure.
 pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing> {
     let mut out = Vec::new();
@@ -581,7 +581,7 @@ fn exceeds_server_text(need: &WorkerConnectionNeed, limit: ServerConnectionLimit
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Compares one worker profile's connection need against `limit`. Pure.
 pub fn compare_connections(
     profile: &WorkerProfile,
@@ -594,7 +594,7 @@ pub fn compare_connections(
         false => ConnectionFit::Fits { need, limit },
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn exceeds_server_error(
     name: &str,
     need: &WorkerConnectionNeed,
@@ -611,7 +611,7 @@ fn exceeds_server_error(
     .with_help(CONNECTIONS_HELP)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Returns one error per profile whose worker exceeds `limit.usable()`, in name order. Pure.
 pub fn worker_connection_errors(
     profiles: &BTreeMap<String, WorkerProfile>,

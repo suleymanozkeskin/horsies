@@ -5,7 +5,17 @@
 //! runs the text of a [`CallerStatement`] with its values on a connection that
 //! the core does not own, inside a transaction that the test begins and ends.
 //! The core never commits and never rolls back it.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

@@ -471,7 +471,7 @@ impl BeginRoom {
     }
 
     /// A room that every claimed attempt fits: the pass begins them all.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn unbounded() -> Self {
         Self::for_direct_modes(usize::MAX, usize::MAX, usize::MAX)
     }

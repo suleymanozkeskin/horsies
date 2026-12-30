@@ -27,7 +27,7 @@ pub mod gauge_facts;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use gauge_facts::{child_counts_by_state, seats_of_row};
 pub use gauge_facts::{ChildrenRss, ClassCounts, ParentRss};
 

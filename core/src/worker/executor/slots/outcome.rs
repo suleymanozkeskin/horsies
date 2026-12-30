@@ -361,7 +361,7 @@ impl OutcomeWriter {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Rebuilds the writer's batcher with a custom [`ValueCodec`] and optional
     /// per-queue `ISOLATED` route table for solo-probation / culprit rerouting.
     pub fn with_codec_and_routes(
@@ -387,13 +387,13 @@ impl OutcomeWriter {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Returns a reference to the underlying unified [`FinalizeBatcher`].
     pub fn batcher(&self) -> &FinalizeBatcher<CoreEndBatchWriter> {
         &self.batcher
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// The held end store of this writer.
     pub fn held_ends(&self) -> &HeldEnds {
         &self.held_ends

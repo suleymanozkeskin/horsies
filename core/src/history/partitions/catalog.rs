@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, one_row, query_in, read_on, StatementLog};
 use crate::history::errors::HistoryError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::outcomes::RangeAbsenceReason;
 use crate::history::outcomes::{PartitionRangeRow, RangeState};
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -64,13 +64,13 @@ static LIST_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
      ORDER BY retention_class_id",
     &[],
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "partition_admit_id_ranges",
     "SELECT perennial.perennial_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static LOOKUP_RANGE_FOR_ID: TypedStatement = TypedStatement::new(
     "partition_lookup_range_for_id",
     "SELECT range_id, retention_class_id, lower_id, upper_id, \
@@ -282,7 +282,7 @@ pub(crate) fn no_open_range_text(retention_class_id: i16, closed_range: Option<i
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Calls `perennial_id_range_admit($1::integer[])` inside `tx`.
 ///
 /// Takes shared transaction-scoped advisory locks `(1213354825, range_id)` in
@@ -306,7 +306,7 @@ pub async fn admit_id_ranges(
     Ok(not_open)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Looks up the `perennial_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
@@ -327,7 +327,7 @@ pub async fn lookup_range_for_id(
         .transpose()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Looks up the `perennial_partition_ranges` row for `(retention_class_id, id)`
 /// and translates its state into a typed [`RangeAbsenceReason`].
 pub async fn range_absence_reason(

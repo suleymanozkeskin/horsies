@@ -28,8 +28,3 @@ pub mod start;
 pub use answer::{CallerStartAnswer, CallerStartBatchAnswer, HeldCallAnswer, WrittenStart};
 pub use rerun::RerunWorkflowRunInCaller;
 pub use start::{StartWorkflowBatchInCaller, StartWorkflowInCaller};
-
-#[cfg(test)]
-mod inline_tests;
-#[cfg(test)]
-mod tests;

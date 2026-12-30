@@ -13,10 +13,10 @@
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::DurableTurnOutcome;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };

@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use tokio_postgres::Client;
 
 use crate::broker::pools::core_pool_for_test_url;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::test_support::LogCapture;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// `bench_wal_work(from, to)` and the extension it reads.
 const WAL_WORK_SQL: &str = include_str!("wal_work.sql");

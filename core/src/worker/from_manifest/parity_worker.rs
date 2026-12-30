@@ -5,7 +5,17 @@
 //! Two settings of its manifest make the same choice as a test runtime. A wake-up
 //! does not linger: a linger saves a wake-up and changes no end. An isolated child
 //! takes one run, so each isolated run has a fresh child.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

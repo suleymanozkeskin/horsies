@@ -14,14 +14,25 @@ use crate::workflow_engine::start_statement::{
     StartWorkflowItemOutcome,
 };
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests {
+    #![cfg_attr(
+        not(test),
+        allow(
+            clippy::unwrap_used,
+            clippy::wildcard_enum_match_arm,
+            clippy::large_futures,
+            clippy::large_stack_frames,
+            unused_macros,
+            reason = "test helpers, open to the tests of another crate"
+        )
+    )]
+
     use std::collections::HashSet;
     use std::sync::Arc;
     use std::time::Duration;
 
     use chrono::{DateTime, Utc};
-    use uuid::Uuid;
 
     use super::*;
     use crate::broker::claims::NextDue;
@@ -40,11 +51,11 @@ mod tests {
     };
     use crate::broker::run_limits::{read_next_arrival, run_workflow_arrival_pass};
     use crate::broker::workflow_reads::{
-        read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
+        read_workflow_run, read_workflow_run_events, WorkflowReadOutcome,
     };
     use crate::history::commands::CoverageOptions;
     use crate::history::enqueue::DeclaredRunLimitBinding;
-    use crate::history::reads::DecodedValue;
+
     use crate::test_support::partitions::covered_workflow_range;
     use crate::test_support::TestDatabase;
     use perennial_core_model::catalog::{
@@ -61,34 +72,22 @@ mod tests {
     };
     use perennial_core_model::core::task::execution::ExecutionMode;
     use perennial_core_model::core::task::SendOnce;
-    use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+
     use perennial_core_model::core::workflow::{
         WorkflowDefinitionDecl, WorkflowVersionNumber, WorkflowWakeUpPolicy,
     };
 
-    struct XorCodec(u8);
-
-    impl ValueCodec for XorCodec {
-        fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
-            data.iter().map(|b| b ^ self.0).collect()
-        }
-
-        fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
-            Some(data.iter().map(|b| b ^ self.0).collect())
-        }
-    }
-
-    struct WorkflowFixture {
-        db: TestDatabase,
-        pool: Arc<perennial_core_db::db::CorePool>,
-        period_class_id: i16,
-        forever_class_id: i16,
+    pub(crate) struct WorkflowFixture {
+        pub(crate) db: TestDatabase,
+        pub(crate) pool: Arc<perennial_core_db::db::CorePool>,
+        pub(crate) period_class_id: i16,
+        pub(crate) forever_class_id: i16,
         wait_limit_id: i32,
         refuse_limit_id: i32,
         worker_id: i32,
     }
 
-    async fn setup_workflow_fixture() -> WorkflowFixture {
+    pub(crate) async fn setup_workflow_fixture() -> WorkflowFixture {
         let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
 
@@ -301,199 +300,6 @@ mod tests {
             refuse_limit_id,
             worker_id,
         }
-    }
-
-    #[tokio::test]
-    async fn root_graph_and_durable_start_populates_runs_wake_up_feed_codec_and_notice() {
-        let fx = setup_workflow_fixture().await;
-        let codec = XorCodec(0x3c);
-        let cfg = PrepareWorkflowStartConfig::default().with_codec(&codec);
-
-        // 1. Root graph workflow start (deferred build_stage = 2).
-        let graph_item = WorkflowStartItem::new(
-            "wf.graph",
-            Some(1),
-            fx.period_class_id,
-            br#"{"order":101}"#.to_vec(),
-        );
-        let prepared_graph = prepare_workflow_start(&graph_item, &cfg).unwrap();
-        let graph_ans = start_workflow(
-            &fx.pool,
-            StatementLog::Off,
-            NoticeDrain::LeaveInOutbox,
-            &prepared_graph,
-            StartMode::Fresh,
-        )
-        .await
-        .expect("start root graph workflow");
-
-        let (graph_id, graph_route_id) = match graph_ans.item {
-            StartWorkflowItemOutcome::Started {
-                workflow_run_id,
-                version,
-                form,
-                route_id,
-                limit,
-                ..
-            } => {
-                assert_eq!(workflow_run_id, prepared_graph.workflow_run_id);
-                assert_eq!(version, 1);
-                assert_eq!(form, WorkflowForm::Graph);
-                assert_eq!(limit, StartLimitDisposition::Unlimited);
-                (workflow_run_id, route_id)
-            }
-            other => panic!("expected Started, got {other:?}"),
-        };
-
-        // Verify perennial_workflow_runs row directly.
-        let run_row = fx
-            .db
-            .client()
-            .query_one(
-                "SELECT root_workflow_run_id, form, state, build_stage, shape_id, segment, \
-                        segment_first_seq, depth, origin, wake_up_state, wake_up_placement, input \
-                 FROM perennial.perennial_workflow_runs \
-                 WHERE id = $1 AND retention_class_id = $2",
-                &[&graph_id, &fx.period_class_id],
-            )
-            .await
-            .expect("read graph workflow run row");
-        assert_eq!(run_row.get::<_, Uuid>("root_workflow_run_id"), graph_id);
-        assert_eq!(run_row.get::<_, i16>("form"), 1);
-        assert_eq!(run_row.get::<_, i16>("state"), 1);
-        assert_eq!(run_row.get::<_, Option<i16>>("build_stage"), Some(2));
-        assert_eq!(run_row.get::<_, Option<i32>>("shape_id"), None);
-        assert_eq!(run_row.get::<_, Option<i32>>("segment"), None);
-        assert_eq!(run_row.get::<_, Option<i32>>("segment_first_seq"), None);
-        assert_eq!(run_row.get::<_, i16>("depth"), 0);
-        assert_eq!(run_row.get::<_, i16>("origin"), 1);
-        assert_eq!(run_row.get::<_, i16>("wake_up_state"), 1);
-        assert_eq!(run_row.get::<_, i16>("wake_up_placement"), 1);
-        // Stored bytes must be ValueCodec-framed (not raw plaintext).
-        assert_ne!(run_row.get::<_, Vec<u8>>("input"), br#"{"order":101}"#);
-
-        // Verify perennial_wake_up_queue entry.
-        let wq_row = fx
-            .db
-            .client()
-            .query_one(
-                "SELECT state, route_id, priority, retention_class_id \
-                 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
-                &[&graph_id],
-            )
-            .await
-            .expect("read wake_up_queue row");
-        assert_eq!(wq_row.get::<_, i16>("state"), 1);
-        assert_eq!(wq_row.get::<_, i32>("route_id"), graph_route_id);
-        assert_eq!(wq_row.get::<_, i16>("priority"), 40);
-        assert_eq!(
-            wq_row.get::<_, i16>("retention_class_id"),
-            fx.period_class_id
-        );
-
-        // Verify packed feed event kind 4 in perennial_feed_pending.
-        let feed_row = fx
-            .db
-            .client()
-            .query_one(
-                "SELECT event_count, events FROM perennial.perennial_feed_pending ORDER BY seq DESC LIMIT 1",
-                &[],
-            )
-            .await
-            .expect("read feed pending");
-        assert_eq!(feed_row.get::<_, i16>("event_count"), 1);
-        let events_bytes: Vec<u8> = feed_row.get("events");
-        let event_kind = i16::from_be_bytes([events_bytes[0], events_bytes[1]]);
-        assert_eq!(event_kind, 4);
-        assert_eq!(&events_bytes[2..18], graph_id.as_bytes());
-        let _typed = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
-
-        // Verify owed wake-up route notice in perennial_notice_outbox.
-        let expected_channel = format!("perennial_route_{graph_route_id}");
-        let notice_count: i64 = fx
-            .db
-            .client()
-            .query_one(
-                "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
-                &[&expected_channel],
-            )
-            .await
-            .expect("count notice outbox")
-            .get(0);
-        assert!(notice_count >= 1);
-
-        // Verify ValueCodec input decode via read_workflow_run_input.
-        let decoded_in = read_workflow_run_input(
-            &fx.pool,
-            StatementLog::Off,
-            graph_id,
-            Some(fx.period_class_id),
-            Some(&codec),
-        )
-        .await
-        .expect("read workflow input");
-        match decoded_in {
-            WorkflowReadOutcome::Found(read) => {
-                assert_eq!(
-                    read.input,
-                    DecodedValue::Decoded(br#"{"order":101}"#.to_vec())
-                );
-            }
-            other => panic!("expected Found input, got {other:?}"),
-        }
-
-        // 2. Durable function start with version = None (resolves latest registered v2) on Forever class.
-        let durable_item = WorkflowStartItem::new(
-            "wf.durable",
-            None,
-            fx.forever_class_id,
-            br#"{"step":"begin"}"#.to_vec(),
-        );
-        let prepared_durable = prepare_workflow_start(&durable_item, &cfg).unwrap();
-        let durable_ans = start_workflow(
-            &fx.pool,
-            StatementLog::Off,
-            NoticeDrain::LeaveInOutbox,
-            &prepared_durable,
-            StartMode::Fresh,
-        )
-        .await
-        .expect("start durable function workflow");
-        let durable_id = match durable_ans.item {
-            StartWorkflowItemOutcome::Started {
-                workflow_run_id,
-                version,
-                form,
-                ..
-            } => {
-                assert_eq!(
-                    version, 2,
-                    "version=None must bind newest registered version"
-                );
-                assert_eq!(form, WorkflowForm::DurableFunction);
-                workflow_run_id
-            }
-            other => panic!("expected Started durable, got {other:?}"),
-        };
-
-        let dur_row = fx
-            .db
-            .client()
-            .query_one(
-                "SELECT form, build_stage, shape_id, segment, segment_first_seq \
-                 FROM perennial.perennial_workflow_runs WHERE id = $1 AND retention_class_id = $2",
-                &[&durable_id, &fx.forever_class_id],
-            )
-            .await
-            .expect("read durable row");
-        assert_eq!(dur_row.get::<_, i16>("form"), 2);
-        assert_eq!(dur_row.get::<_, Option<i16>>("build_stage"), None);
-        assert_eq!(dur_row.get::<_, Option<i32>>("shape_id"), None);
-        assert_eq!(dur_row.get::<_, Option<i32>>("segment"), Some(1));
-        assert_eq!(dur_row.get::<_, Option<i32>>("segment_first_seq"), Some(0));
-
-        fx.pool.close();
-        fx.db.drop().await;
     }
 
     #[tokio::test]
@@ -1964,85 +1770,6 @@ mod tests {
         .expect("the repaired delayed start answers");
         assert_eq!(repaired_delayed.item, first_delayed.item);
 
-        fx.pool.close();
-        fx.db.drop().await;
-    }
-
-    /// A class that is kept for ever has no id range: it is open once each of its partitions exists. A start before
-    /// that is refused as not open, in the form of the engine and in the form of a caller's transaction, also when
-    /// only a table that a later write needs has no partition. The next coverage pass opens the class.
-    #[tokio::test]
-    async fn a_start_before_the_partitions_of_a_class_kept_for_ever_exist_is_refused_as_not_open() {
-        use crate::broker::caller_transaction::runner::CallerRun;
-        use crate::operations::caller::test_adapter::TestCallerTransaction;
-        use crate::workflow_engine::start_statement::inline::{
-            apply_start_inline_in_caller, InlineStartError,
-        };
-        use crate::workflow_engine::start_statement::StartLineage;
-
-        let fx = setup_workflow_fixture().await;
-        let class = fx.forever_class_id;
-        let not_open = |error: &StartWorkflowError| {
-            matches!(
-                error,
-                StartWorkflowError::IdRangeNotOpen {
-                    item_index: 0,
-                    retention_class_id,
-                    range_id: None,
-                } if *retention_class_id == class
-            )
-        };
-        let item = WorkflowStartItem::new("wf.graph", Some(1), class, b"{}".to_vec());
-        let prepared =
-            prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
-        for table in ["perennial_workflow_run_events", "perennial_workflow_runs"] {
-            fx.db
-                .client()
-                .batch_execute(&format!("DROP TABLE perennial.{table}_c{class}"))
-                .await
-                .expect("drop a partition of the class");
-
-            let refused = start_workflow(
-                &fx.pool,
-                StatementLog::Off,
-                NoticeDrain::LeaveInOutbox,
-                &prepared,
-                StartMode::Fresh,
-            )
-            .await;
-            assert!(
-                refused.as_ref().is_err_and(not_open),
-                "the class has no partition of {table}: {refused:?}"
-            );
-
-            let mut caller = TestCallerTransaction::begin(fx.db.url()).await;
-            let refused = apply_start_inline_in_caller(
-                &mut CallerRun::new(&mut caller),
-                &prepared,
-                StartLineage::Caller,
-            )
-            .await
-            .map(|_written| ());
-            caller.rollback().await;
-            assert!(
-                matches!(&refused, Err(InlineStartError::Start(error)) if not_open(error)),
-                "the class has no partition of {table}: {refused:?}"
-            );
-        }
-
-        let _covered =
-            ensure_partition_coverage(&fx.pool, StatementLog::Off, &CoverageOptions::default())
-                .await
-                .expect("a coverage pass");
-        let started = start_workflow(
-            &fx.pool,
-            StatementLog::Off,
-            NoticeDrain::LeaveInOutbox,
-            &prepared,
-            StartMode::Fresh,
-        )
-        .await;
-        assert!(started.is_ok(), "the class is open: {started:?}");
         fx.pool.close();
         fx.db.drop().await;
     }

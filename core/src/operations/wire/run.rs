@@ -588,7 +588,7 @@ impl AppCall {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// The calls of [`parse_meta`] on this thread, for the test that counts them.
     pub(crate) static META_PARSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -603,7 +603,7 @@ pub(crate) struct Meta {
 /// `maximum` bytes. A text above the bound or a text that is not JSON raises
 /// the defect `CallShapeRefused`.
 pub(crate) fn parse_meta(meta: &[u8], maximum: usize) -> Meta {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     META_PARSES.with(|parses| parses.set(parses.get() + 1));
     let whole = ShapeRefused {
         path: "meta".to_owned(),
@@ -762,6 +762,3 @@ pub(crate) fn raise_unwritable() -> ! {
     }
     .raise()
 }
-
-#[cfg(test)]
-mod tests;

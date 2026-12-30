@@ -1472,7 +1472,7 @@ async fn first_answer_of_sent_run(
                         return SentRunWait::Answer { first, clock };
                     }
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 super::end_path_clock_seen::note(task_id);
             }
             RunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(ChildFrame::HostSeat(seat))))

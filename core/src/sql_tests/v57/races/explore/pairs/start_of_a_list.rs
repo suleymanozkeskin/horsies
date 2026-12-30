@@ -38,8 +38,8 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch,
     DurableTaskBatchItem, DurableTurnOutcome,
 };
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::catalog::EndingTaskPolicy;

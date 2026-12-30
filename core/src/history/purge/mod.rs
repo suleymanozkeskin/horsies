@@ -39,39 +39,33 @@
 mod deletes;
 mod family_one;
 mod family_two;
-mod leaf_sql;
-mod leaf_upkeep;
+pub(crate) mod leaf_sql;
+pub(crate) mod leaf_upkeep;
 mod options;
 mod pinned;
 mod places;
-mod range;
+pub(crate) mod range;
 mod report;
-mod seal;
+pub(crate) mod seal;
 mod tree_sql;
 mod trees;
 mod walk;
 
-#[cfg(test)]
-mod fault_tests;
-#[cfg(test)]
-mod pass_tests;
-#[cfg(test)]
-mod pinned_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod pass_tests;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_fixture;
-#[cfg(test)]
-mod tests;
 #[cfg(test)]
 mod upkeep_tests;
 
 pub use options::PurgeOptions;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use pinned::PinnedRangeAdmission;
 pub use pinned::{
     read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, ReadyPartitions,
 };
 pub use places::PurgePlaces;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use report::PurgedCounts;
 pub use report::{PurgeEnd, PurgePassReport, RangePurgeOutcome, RangePurged, SealOutcome};
 

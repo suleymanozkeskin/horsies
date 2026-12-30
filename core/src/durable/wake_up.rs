@@ -29,13 +29,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::broker::run_limits::run_workflow_arrival_pass;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
     DEFAULT_WAKE_UP_TIME_SLICE_MICROS,
@@ -200,7 +200,7 @@ impl WakeUpPolicy {
     /// Constructs a [`WakeUpPolicy`] using locked engine timing defaults and
     /// an explicit positive `wake_up_crash_limit`. The worker boot builds its
     /// policy with [`WakeUpPolicy::new`]; tests use the defaults.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_crash_limit(wake_up_crash_limit: i16) -> Result<Self, WakeUpPolicyError> {
         Self::new(
             Duration::from_micros(DEFAULT_WAKE_UP_TIME_LIMIT_MICROS),
@@ -3702,8 +3702,6 @@ mod begin_isolation_tests;
 mod database_failure_tests;
 #[cfg(test)]
 mod route_tests;
-#[cfg(test)]
-mod steps_recorded_tests;
 
 #[cfg(test)]
 mod clean_release_tests {

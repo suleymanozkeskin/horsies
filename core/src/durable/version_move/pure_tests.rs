@@ -195,7 +195,7 @@ fn a_wake_up_replays_the_pending_version_that_its_begin_read() {
 fn mismatch(reason: QuarantineReason, step_seq: i32) -> ReplayMismatch {
     ReplayMismatch::of(
         step_seq,
-        crate::workflow_engine::quarantine::detail::tests::sample_detail(reason),
+        crate::test_support::quarantine_detail::sample_detail(reason),
     )
 }
 

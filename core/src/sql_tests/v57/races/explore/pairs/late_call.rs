@@ -58,6 +58,9 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     TerminalizationError,
 };
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
 };
@@ -70,9 +73,6 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     send_signal, PreparedSignal, SignalDedup, SignalSendAnswer, SignalSendError,

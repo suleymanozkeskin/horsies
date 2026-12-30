@@ -71,7 +71,7 @@ pub struct DeclaredErrorCode {
     pub code: ErrorCodeText,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DeclaredErrorCode {
     /// The declared error of `text`, which a test gives as an error code text.
     pub(crate) fn of(text: &str) -> Self {

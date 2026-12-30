@@ -26,9 +26,9 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::check::{
     DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
 };
+use crate::client::operation_tests::wire_sends_test_support::run_of;
+use crate::client::operation_tests::wire_support::answered;
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::operations::wire::families::sends::test_support::run_of;
-use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,

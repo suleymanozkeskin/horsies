@@ -1,7 +1,17 @@
 //! The writer load and the feed checks of the concurrency test and the fault
 //! tests: parallel writers (one send; a transaction of two statements; a send
 //! that rolls back), sequencers, a reader, and the checks of the order proof.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

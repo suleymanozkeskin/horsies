@@ -18,13 +18,14 @@ use std::time::{Duration, Instant};
 use tokio_postgres::Client;
 
 use super::leaf_sql::{INDEX_ENDED_SUFFIX, TASK_RUN_ENDS};
-use super::pass_tests::{leaf_of, pinned_days};
-use super::test_fixture::range_id_of;
-use super::tests::plain_rows_of;
+use super::pass_tests::pinned_days;
 use super::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces, RangePurgeOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::history::errors::HistoryError;
+use crate::test_support::purge::plain_rows_of;
+use crate::test_support::purge_pass::leaf_of;
+use crate::test_support::purge_ranges::range_id_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::CorePool;
 

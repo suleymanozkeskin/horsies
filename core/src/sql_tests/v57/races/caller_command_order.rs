@@ -31,12 +31,12 @@ use crate::broker::outbox::{
     AppOutbox,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{
     apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_same_db_commands, AppOutboxRow,
     OutboxApplyOutcome, PassPosition, RelayPassReport,
 };
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{PreparedSignal, SignalDedup};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem,

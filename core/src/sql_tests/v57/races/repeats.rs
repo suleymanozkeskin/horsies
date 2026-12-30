@@ -32,6 +32,7 @@ use crate::broker::repeat::{
 };
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
@@ -44,7 +45,6 @@ use crate::history::rerun::{
 };
 use crate::test_support::failed_run::failed_run_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{
     prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
     WorkflowStartBatch, WorkflowStartDeadline, WorkflowStartItem,

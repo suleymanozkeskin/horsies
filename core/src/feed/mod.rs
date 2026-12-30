@@ -31,7 +31,7 @@ mod fault_tests;
 mod health_tests;
 #[cfg(test)]
 mod leaves_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod load_support;
 pub(crate) mod notices;
 #[cfg(test)]
@@ -40,7 +40,7 @@ mod packed_tests;
 mod reader_tests;
 #[cfg(test)]
 mod sequencer_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod support;
 #[cfg(test)]
 mod tap_tests;

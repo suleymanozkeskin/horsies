@@ -75,7 +75,7 @@ pub struct HostedCode {
     pub faults: FaultSeam,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl HostedCode {
     /// The code `code` of a wake-up in a child of a test worker.
     pub(crate) fn of_test(code: Arc<AppCode>) -> HostedCode {

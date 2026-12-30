@@ -308,7 +308,7 @@ impl RerunSource {
 /// key of its source: a whole-limit and an input-field limit keep the key of
 /// the source; a per-creating-run limit counts the issuer of the rerun, which
 /// is no run, so the rerun is created by no run. Pure.
-fn rerun_limit_key(keying: &RunLimitKeying, source_key: Uuid) -> Uuid {
+pub(crate) fn rerun_limit_key(keying: &RunLimitKeying, source_key: Uuid) -> Uuid {
     match keying {
         RunLimitKeying::WholeLimit | RunLimitKeying::InputField { .. } => source_key,
         RunLimitKeying::CreatingRun => no_creating_run_limit_key_digest(),
@@ -563,7 +563,7 @@ fn source_value<'row, T: tokio_postgres::types::FromSql<'row>>(
 ///
 /// Errors: a scope outside its CHECK, or an input-field limit with no key field
 /// (`perennial_run_limits_scope_matches_key_field`).
-fn source_keying(
+pub(crate) fn source_keying(
     run: &str,
     limit_name: &str,
     scope: i16,
@@ -874,7 +874,7 @@ fn rerun_root(lineage: StartLineage) -> Uuid {
 
 /// The answer of a committed rerun, the run that its command row names, and
 /// whether a key replayed it. Pure.
-fn rerun_answer(
+pub(crate) fn rerun_answer(
     outcome: &StartWorkflowItemOutcome,
     lineage: StartLineage,
 ) -> (WorkflowRerunAnswer, Uuid, bool) {
@@ -1034,12 +1034,12 @@ async fn probe_rerun_command(
 
 /// Bytes of a rerun command's detail: its format byte, the run, the chain
 /// root and the replay flag.
-const RERUN_DETAIL_BYTES: usize = 34;
+pub(crate) const RERUN_DETAIL_BYTES: usize = 34;
 
 /// The run that a rerun command's detail names (bytes 1 to 16) and the replay
 /// flag (byte 33: 0 a new run, 1 the run of the key). `None` for a detail that
 /// is not a rerun detail. Pure.
-fn rerun_detail_of(detail: Option<&[u8]>) -> Option<(Uuid, bool)> {
+pub(crate) fn rerun_detail_of(detail: Option<&[u8]>) -> Option<(Uuid, bool)> {
     let bytes = detail?;
     if bytes.len() != RERUN_DETAIL_BYTES {
         return None;
@@ -1053,6 +1053,3 @@ fn rerun_detail_of(detail: Option<&[u8]>) -> Option<(Uuid, bool)> {
     };
     Some((Uuid::from_bytes(run), replayed))
 }
-
-#[cfg(test)]
-mod tests;

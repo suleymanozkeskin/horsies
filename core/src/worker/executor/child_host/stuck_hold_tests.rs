@@ -36,6 +36,9 @@ use super::seats::{seat_threads_for_test, serve_isolated, serve_shared_thread, T
 use super::wake_up_seat::{open_wake_up_database, StepConnections};
 use crate::client_calls::attempt::AttemptAppFacts;
 use crate::durable::DurableBodyResult;
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::host::running_body::wake_up_host::BodyHosting;
 use crate::host::{
     AppCode, AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode, WorkflowCodeKey,
@@ -44,9 +47,6 @@ use crate::operations::wire::operation::BuildFacts;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledLoop, ChildConnection, ChildFrame, ChildPool,
     NoticeForwarding, ParentFrame, PoolMaxSize, PoolMinSize, RunLease, WakeUpFrame,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::KeptOpen;

@@ -273,10 +273,10 @@ fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> Dura
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::LogCapture;
-    use crate::workflow_engine::port_tests::support::{
+    use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
+    use crate::test_support::LogCapture;
     use perennial_core_model::core::declarations::WorkflowForm;
 
     const STARTER: &str = "dur.starts_a_step";

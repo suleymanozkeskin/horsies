@@ -23,11 +23,11 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, InlineStepConfig,
 };
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};
 
 /// A durable function of one inline step.

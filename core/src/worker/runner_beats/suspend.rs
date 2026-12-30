@@ -132,7 +132,7 @@ pub(crate) fn boot_instant_of(spec: libc::timespec) -> Result<BootInstant, BootC
 
 /// Scripted clock reader anchored on real monotonic time: `boot` tracks
 /// `monotonic` plus `gap` starting from read number `from_read` (1-indexed).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct RealTimeClocks {
     origin: Instant,
     reads: u32,
@@ -140,7 +140,7 @@ pub struct RealTimeClocks {
     gap: Duration,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RealTimeClocks {
     /// Simulates a host suspend jump of `gap` just before read `from_read`.
     pub fn suspended_before_read(from_read: u32, gap: Duration) -> Self {
@@ -158,7 +158,7 @@ impl RealTimeClocks {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl WatchClockReader for RealTimeClocks {
     fn read(&mut self) -> ClockReading {
         self.reads = self.reads.saturating_add(1);

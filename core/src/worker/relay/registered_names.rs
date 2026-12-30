@@ -124,7 +124,7 @@ impl SendNames {
         self.classes.get(&kind).copied()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn for_test(
         tasks: HashMap<String, TaskDefaults>,
         queue_priorities: HashMap<String, i16>,
@@ -181,7 +181,7 @@ impl StartNames {
             .find_map(|&(ver, class)| (ver == version).then_some(class))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn for_test(
         classes: HashMap<RetentionKind, i16>,
         version_classes: HashMap<String, Vec<(i16, i16)>>,

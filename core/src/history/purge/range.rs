@@ -55,8 +55,8 @@ static PURGE_CANDIDATE_RANGES: TypedStatement = TypedStatement::new(
 
 /// One range that qualifies for a purge, as the candidate read found it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PurgeRange {
-    pub(super) range_id: i32,
+pub(crate) struct PurgeRange {
+    pub(crate) range_id: i32,
     pub(super) retention_class_id: i16,
     pub(super) lower_id: Uuid,
     pub(super) upper_id: Uuid,
@@ -67,7 +67,7 @@ pub(super) struct PurgeRange {
 }
 
 /// Reads every range that qualifies for a purge, oldest first.
-pub(super) async fn list_purge_ranges(
+pub(crate) async fn list_purge_ranges(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<Vec<PurgeRange>, HistoryError> {
@@ -103,7 +103,7 @@ pub(super) async fn list_purge_ranges(
 
 /// The leaf names of one range, one per fact table of its family.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RangeLeaves {
+pub(crate) struct RangeLeaves {
     leaves: Vec<(&'static str, SqlIdentifier)>,
 }
 
@@ -112,7 +112,7 @@ impl RangeLeaves {
     /// class.
     ///
     /// Errors: a leaf name that is not a valid identifier.
-    pub(super) fn of(range: &PurgeRange) -> Result<RangeLeaves, HistoryError> {
+    pub(crate) fn of(range: &PurgeRange) -> Result<RangeLeaves, HistoryError> {
         let mut leaves = Vec::new();
         for spec in fact_tables_for_family(range.family) {
             let leaf =

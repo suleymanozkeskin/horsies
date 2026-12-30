@@ -10,26 +10,16 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::check::rules::{route_of, BlueprintProblemRoute};
-use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
+
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_blueprint_data::parse_graph_blueprint_data;
 use crate::workflow_engine::graph_runtime::{
     decode_graph_shape, encode_graph_shape, validate_graph_blueprint, GraphBlueprint, GraphEdge,
     GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphValidationProblem,
 };
-use perennial_core_model::check_words::problem_code::CheckProblemCode;
 
 fn state_fn(states: &[(i32, i16)]) -> impl Fn(i32) -> Option<i16> + '_ {
     move |seq| states.iter().find(|&&(s, _)| s == seq).map(|&(_, st)| st)
-}
-
-fn nested_chain(depth: usize, leaf: GraphJoinMember) -> GraphJoinTree {
-    let mut tree = GraphJoinTree::all_of_members(vec![leaf]);
-    for _ in 1..depth {
-        tree = GraphJoinTree::all_of_members(vec![GraphJoinMember::join(tree)]);
-    }
-    tree
 }
 
 fn plain_task(step_seq: i32, node_id: &str) -> GraphNodeSpec {
@@ -284,88 +274,6 @@ fn nested_quorum_pigeonhole_guarantees_required_succeeded_nodes() {
     )));
 }
 
-#[test]
-fn depth_bound_accepts_max_depth_and_refuses_depth_above_bound_on_nodes_and_end() {
-    let at_max = GraphBlueprint {
-        nodes: vec![
-            plain_task(1, "a"),
-            GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![]).with_waits_for(
-                nested_chain(GRAPH_JOIN_TREE_MAX_DEPTH, GraphJoinMember::succeeded(1)),
-            ),
-        ],
-        end: GraphEndRule::new(
-            Some(2),
-            nested_chain(GRAPH_JOIN_TREE_MAX_DEPTH, GraphJoinMember::succeeded(2)),
-        ),
-    };
-    assert_eq!(validate_graph_blueprint(&at_max), Ok(()));
-
-    let too_deep_depth = GRAPH_JOIN_TREE_MAX_DEPTH + 1;
-    let over_max = GraphBlueprint {
-        nodes: vec![
-            plain_task(1, "a"),
-            GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![])
-                .with_waits_for(nested_chain(too_deep_depth, GraphJoinMember::succeeded(1))),
-        ],
-        end: GraphEndRule::new(
-            Some(2),
-            nested_chain(too_deep_depth, GraphJoinMember::succeeded(2)),
-        ),
-    };
-    let problems = validate_graph_blueprint(&over_max).expect_err("depth 17 refused");
-    let deep: Vec<_> = problems
-        .iter()
-        .filter(|p| {
-            matches!(
-                p,
-                GraphValidationProblem::JoinTreeTooDeep {
-                    depth,
-                    max_depth,
-                    ..
-                } if *depth == too_deep_depth && *max_depth == GRAPH_JOIN_TREE_MAX_DEPTH
-            )
-        })
-        .collect();
-    assert_eq!(
-        deep.len(),
-        2,
-        "expected node and end depth refusals: {problems:?}"
-    );
-    assert_eq!(
-        route_of(deep[0]),
-        BlueprintProblemRoute::Code(CheckProblemCode::GraphJoinTreeTooDeep)
-    );
-}
-
-#[test]
-fn size_bound_refuses_tree_above_max_nodes_and_deep_metrics_never_overflow() {
-    // 16_384 sibling sub-joins each with 1 leaf = 1 + 16_384 * 2 = 32_769 items (> 16_384).
-    let oversized_members: Vec<GraphJoinMember> = (0..GRAPH_JOIN_TREE_MAX_NODES)
-        .map(|_| GraphJoinMember::join(GraphJoinTree::all_of(vec![GraphEdge::succeeded(1)])))
-        .collect();
-    let oversized = GraphBlueprint {
-        nodes: vec![
-            plain_task(1, "a"),
-            GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![])
-                .with_waits_for(GraphJoinTree::any_of_members(oversized_members)),
-        ],
-        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
-    };
-    let problems = validate_graph_blueprint(&oversized).expect_err("oversized tree refused");
-    let too_large = problems
-        .iter()
-        .find(|p| matches!(p, GraphValidationProblem::JoinTreeTooLarge { .. }))
-        .expect("JoinTreeTooLarge reported");
-    assert_eq!(
-        route_of(too_large),
-        BlueprintProblemRoute::Code(CheckProblemCode::GraphJoinTreeTooLarge)
-    );
-
-    // Depth 500 computes iteratively without stack overflow and is refused cleanly.
-    let deep_tree = nested_chain(500, GraphJoinMember::succeeded(1));
-    assert_eq!(deep_tree.metrics(), (500, 501));
-}
-
 /// The length of the Join-node chain of the stack test: the longest chain that a
 /// graph of [`GRAPH_NODE_COUNT_MAXIMUM`] nodes can hold is longer, so this is a
 /// chain that a real graph may have.
@@ -512,51 +420,6 @@ fn a_step_that_each_member_needs_through_the_join_node_of_the_other_is_guarantee
         end: GraphEndRule::all_of(Some(4), after(4)),
     };
     assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
-}
-
-/// The nodes of each side of the wide graph. A validation that walks the join of a
-/// node for each value that the node takes visits this many members to the power of
-/// three.
-const WIDE_GRAPH_SIDE: i32 = 500;
-
-/// Each task of the second side waits for every task of the first side and takes the
-/// value of each.
-fn wide_graph() -> GraphBlueprint {
-    let first: Vec<i32> = (1..=WIDE_GRAPH_SIDE).collect();
-    let second: Vec<i32> = (WIDE_GRAPH_SIDE + 1..=2 * WIDE_GRAPH_SIDE).collect();
-    let succeeded = |steps: &[i32]| steps.iter().copied().map(GraphEdge::succeeded).collect();
-    let mut nodes: Vec<GraphNodeSpec> = first
-        .iter()
-        .map(|step| plain_task(*step, &format!("a{step}")))
-        .collect();
-    for step in &second {
-        let mut spec = GraphTaskNodeSpec::new("t.a");
-        spec.input_bindings.push(NodeInputBinding::ValuesOf {
-            field: "values".to_owned(),
-            source_step_seqs: first.clone(),
-        });
-        let node_id = format!("b{step}");
-        nodes.push(GraphNodeSpec::task(*step, node_id, spec, succeeded(&first)));
-    }
-    GraphBlueprint {
-        nodes,
-        end: GraphEndRule::all_of(None, succeeded(&second)),
-    }
-}
-
-/// The validation of a build is one poll of the wake-up, and a poll that is longer
-/// than [`LOOP_BLOCK_LIMIT`] ends the process of a shared child.
-#[test]
-fn a_wide_graph_validates_inside_the_time_of_one_poll() {
-    let blueprint = wide_graph();
-    let started = std::time::Instant::now();
-    let validated = validate_graph_blueprint(&blueprint);
-    let elapsed = started.elapsed();
-    assert_eq!(validated, Ok(()));
-    assert!(
-        elapsed < LOOP_BLOCK_LIMIT,
-        "{WIDE_GRAPH_SIDE} nodes that take {WIDE_GRAPH_SIDE} values took {elapsed:?}"
-    );
 }
 
 /// The ends of the steps 1 to 4, each succeeded (4) or failed (5), in every order.

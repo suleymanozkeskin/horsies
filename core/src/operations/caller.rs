@@ -15,14 +15,12 @@
 )]
 
 pub mod call_error;
-#[cfg(test)]
-mod clock;
 pub mod failure;
 pub use crate::broker::caller_transaction::rollback_only;
 pub mod signals;
 pub(crate) mod step_call;
 pub mod task_send;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_adapter;
 pub mod workflow_start;
 
@@ -147,8 +145,10 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
     )
     .await;
     let answered = settled.map(|()| answer.expect("a call that ended well has its answer"));
-    #[cfg(test)]
-    crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::operations_test_support::code_sets::refusal_of_type_must_be_in_the_model::<O, _>(
+        &answered,
+    );
     answered
 }
 

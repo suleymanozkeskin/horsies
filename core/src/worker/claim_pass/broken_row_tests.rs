@@ -21,21 +21,21 @@ use super::{
     ClaimPassOutcome, ClaimPassScope, RegisteredTaskBodies, RegisteredWorkflowVersions,
     WakeUpClaimPassOutcome,
 };
-use crate::broker::claims::{
-    break_the_wake_up_record, run_lost_in_a_reused_child, ClaimAttemptsRequest,
-    ClaimWakeUpsRequest, SkippedTaskNameIds,
-};
+use crate::broker::claims::{ClaimAttemptsRequest, ClaimWakeUpsRequest, SkippedTaskNameIds};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::durable::DurableBodyResult;
+use crate::durable_test_support::claims_replaced_wake_ups::{
+    break_the_wake_up_record, run_lost_in_a_reused_child,
+};
+use crate::durable_test_support::graph_harness::{
+    retrying_task_options, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
 use crate::test_support::broken_rows::{change_one_row, lift_checks};
 use crate::test_support::LogCapture;
 use crate::worker::held_claims::HeldClaims;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::port_tests::support::{
-    retrying_task_options, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::config::bounded::ClaimLimit;

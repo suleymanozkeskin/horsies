@@ -14,12 +14,12 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use super::step_attempt_tests::turn_of;
 use super::tests::{flaky_attempts, flaky_retry_options, DurableFixture};
 use super::{
     DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableChildRequest,
     DurableRunOptions, DurableTaskRequest, DurableTurnOutcome, StepRetry,
 };
+use crate::durable_test_support::step_attempts::turn_of;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::WorkflowOrigin;

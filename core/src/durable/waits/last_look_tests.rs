@@ -16,7 +16,7 @@ use super::many_runs_tests::{
     SeenFirst, CHANGE_ITEMS, MANY, WAITER,
 };
 use super::*;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 
 /// The waits of these tests have one hour.
 const PAST_THE_TIME_SECONDS: i64 = 7200;

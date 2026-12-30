@@ -171,25 +171,25 @@ pub(super) enum NoticeTap {
 
 impl ChildWakeUpCore {
     /// The pool of the wake-ups, for the tests of the notice tap.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn pool(&self) -> &Arc<CorePool> {
         &self.pool
     }
 
     /// Whether the wake-ups log each statement.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn statement_log(&self) -> StatementLog {
         self.log
     }
 
     /// The pool of the database steps.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn step_pool(&self) -> &StepPool {
         &self.step_pool
     }
 
     /// Resolves after the next commit of a pool of the child.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn next_commit(&self) {
         self.committed.notified().await;
     }

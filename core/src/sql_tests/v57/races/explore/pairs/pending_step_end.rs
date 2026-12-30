@@ -42,13 +42,13 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome, LingerWindow,
 };
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
+};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
-};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,

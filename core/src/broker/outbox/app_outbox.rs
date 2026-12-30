@@ -152,7 +152,7 @@ impl AppOutbox {
 
     /// The outbox of `database` in the schema `public`, with no notice: the
     /// form of the tests that do not name a schema or a relay wake.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn in_public_schema_without_notice(database: AppDatabaseName) -> Self {
         Self::new(database, OutboxSchema::public(), OutboxNotice::NoNotice)
     }

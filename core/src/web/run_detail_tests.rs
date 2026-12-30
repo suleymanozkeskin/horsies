@@ -18,16 +18,16 @@ use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
 };
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::durable_test_support::run_end::{durable_spec, send_test_signal};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
     GraphNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::hooks::read::{read_end_hooks, EndHooksRead, EndHooksSubject};
 use crate::workflow_engine::hooks::HookRun;
-use crate::workflow_engine::port_tests::run_end_support::{durable_spec, send_test_signal};
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::workflow_engine::signals::SignalMatchKey;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,

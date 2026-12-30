@@ -97,7 +97,7 @@ pub(crate) static READ_REFUSED_CALLS: TypedStatement = TypedStatement::new(
 );
 
 /// One refused call, as its row tells it (used by pure count tests).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct RefusedRow {
     refusal: HeldCallRefusalNotice,
     applied_at: DateTime<Utc>,
@@ -210,7 +210,7 @@ fn decode_refusal(
 
 /// The counts of `newest`, the refused calls of the window from the newest on,
 /// of which a read takes at most `maximum`. Pure.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn counted(newest: &[RefusedRow], maximum: usize) -> RefusedHeldCalls {
     let mut counter = RefusedCallCounter::new();
     for row in newest {

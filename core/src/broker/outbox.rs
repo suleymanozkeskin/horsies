@@ -99,29 +99,25 @@ use perennial_core_model::core::width::item_index_i32;
 
 mod app_outbox;
 pub(crate) mod call_names;
-#[cfg(test)]
-mod caller_timing_tests;
 mod held_signal_answers;
-mod held_signal_calls;
+pub(crate) mod held_signal_calls;
 mod held_workflow_calls;
 mod held_workflow_reruns;
 #[cfg(test)]
 mod install_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod names_test_rows;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod own_transaction_calls;
 mod owner;
 pub(crate) mod task_caller;
-#[cfg(test)]
-mod two_installations_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use names_test_rows::{
     outbox_send_batch_in_tx, outbox_send_batch_row, outbox_send_in_tx, outbox_send_row,
     outbox_start_batch_in_tx, outbox_start_batch_row, outbox_start_in_tx, outbox_start_item_of,
     outbox_start_row, FIXTURE_RETENTION,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use own_transaction_calls::{
     outbox_rerun_prepared_in_tx, send_batch_in_caller_tx, send_in_caller_tx,
 };
@@ -145,11 +141,11 @@ pub(crate) use held_signal_calls::{
     decode_held_signal_payload, decode_outbox_signal_payload, outbox_signal_in_tx,
     signal_in_caller_tx, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use held_signal_calls::{outbox_retention_of_class, outbox_signal_or_start_row};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use held_signal_calls::{outbox_signal_or_start_in_tx, signal_or_start_in_caller_tx};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use held_workflow_calls::test_definition_of;
 pub(crate) use held_workflow_calls::{
     batch_keying, decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
@@ -157,7 +153,7 @@ pub(crate) use held_workflow_calls::{
     write_outbox_row_in_caller, write_outbox_row_owned_in_caller, HeldWorkflowCall,
     HeldWorkflowCommand, HeldWorkflowKind, HeldWrite, HeldWriteError, HeldWriteOwned,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use held_workflow_calls::{start_batch_in_caller_tx, start_in_caller_tx};
 pub(crate) use held_workflow_reruns::{
     decode_workflow_rerun_payload, encode_workflow_rerun_answer, encode_workflow_rerun_payload,
@@ -387,7 +383,7 @@ static PROBE_PERENNIAL_HELD_CALL: TypedStatement = TypedStatement::new(
 /// that is behind did not come to a transaction that the primary has, so there
 /// the id reads as in progress. A server that is not in recovery gives out the
 /// ids itself, so its refusal is a proof that it never gave this one.
-static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
+pub(crate) static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
     "outbox_caller_transaction_status",
     "SELECT CASE \
          WHEN pg_is_in_recovery() \
@@ -3015,7 +3011,7 @@ pub fn held_caller_command_statement(
     Ok(stmt)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The caller statements of the held caller command and the separate app
 /// database outbox, for the declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
@@ -3918,8 +3914,7 @@ async fn _unused_execute_helper(
 
 #[cfg(test)]
 mod tests {
-    use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-    use perennial_core_model::core::call_name::CallName;
+
     use std::time::Duration;
 
     use super::*;
@@ -3938,7 +3933,7 @@ mod tests {
     use crate::history::outcomes::RangeDropOutcome;
     use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
     use perennial_core_model::catalog::RunEndKind;
-    use perennial_core_model::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
+
     use perennial_core_model::core::task::SendOnce;
 
     fn replayed_task_answer(end_kind: ReplayedRunEnd) -> SendTaskBatchAnswer {
@@ -4058,50 +4053,6 @@ mod tests {
 
     fn prepare_one(item: &TaskSendItem) -> PreparedTaskSend {
         prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare task send")
-    }
-
-    #[test]
-    fn deferred_call_record_text_round_trip_up_to_1000_items_within_32kib() {
-        let db = AppDatabaseName::parse("billing").expect("valid db name");
-        let cmd_id = mint_task_id().expect("mint cmd id");
-        let mut entries = Vec::with_capacity(BATCH_ITEM_MAXIMUM);
-        for _ in 0..BATCH_ITEM_MAXIMUM {
-            entries.push(DeferredRunEntry::in_class(
-                mint_task_id().expect("mint run id"),
-                7_i16,
-            ));
-        }
-        let record = DeferredCallRecord {
-            app_database: db.clone(),
-            storage: DeferredCallStorage::SeparateAppOutbox,
-            verb: DeferredVerb::of(CallerCommandKind::TaskSendBatch, Keying::Unkeyed),
-            command_id: cmd_id,
-            caller_transaction: None,
-            run_entries: entries,
-            definition: RunDefinition::Task {
-                task_name: "billing_task".to_owned(),
-            },
-        };
-        let text = record.to_text().expect("encode 1000-item held call");
-        assert!(text.starts_with("dc_"), "expected dc_ prefix: {text}");
-        assert!(
-            text.len() <= TEXT_FORM_MAX_DEFERRED_CALL,
-            "1000-item DeferredCall text len {} exceeded 32 KiB",
-            text.len()
-        );
-        let decoded = DeferredCallRecord::parse(&text).expect("decode held call");
-        assert_eq!(decoded, record);
-
-        let other_db = AppDatabaseName::parse("orders").expect("valid db name");
-        let err = decoded
-            .verify_app_database(&other_db)
-            .expect_err("must reject mismatched app database");
-        assert_eq!(
-            stored_code_in_test(err, CallName::Send),
-            Some(StoredRefusalCode::InvalidCall(
-                InvalidCallCode::CallOfAnotherDatabase
-            ))
-        );
     }
 
     fn record_with_entries(entries: Vec<DeferredRunEntry>) -> DeferredCallRecord {

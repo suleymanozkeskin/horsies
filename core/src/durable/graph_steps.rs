@@ -4735,7 +4735,7 @@ mod inbox;
 mod limit_keys;
 mod limit_prelock;
 mod root_dispatch;
-mod run_steps;
+pub(crate) mod run_steps;
 mod slice;
 mod slice_end;
 mod starts;
@@ -4754,8 +4754,8 @@ mod set_writes_tests;
 #[cfg(test)]
 mod signal_wait_tests;
 
-#[cfg(test)]
-mod test_graphs;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_graphs;
 
 #[cfg(test)]
 mod upstream_outcome_tests {
@@ -5031,7 +5031,7 @@ mod trace_end_tests {
         }
         let captured = perennial_core_telemetry::telemetry::hierarchy::capture_into();
         let harness =
-            crate::workflow_engine::port_tests::support::GraphTestHarness::default_harness().await;
+            crate::durable_test_support::graph_harness::GraphTestHarness::default_harness().await;
         let run = harness.start_graph("wf.main", 1, b"{}").await;
         let run_row = harness
             .db

@@ -212,7 +212,7 @@ enum IndexBuild {
 
 /// What the indexes of a range need before its first delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LeafIndexes {
+pub(crate) enum LeafIndexes {
     /// Every index is valid; `built` of them were built by this call.
     Ready { built: usize },
     /// An index could not be built now; `built` were built before it.
@@ -289,7 +289,7 @@ async fn ensure_index(
 /// Errors: a statement failed or ran past the upkeep bound
 /// ([`HistoryError::Statement`]); the indexes built before stay, and the next
 /// pass continues.
-pub(super) async fn ensure_leaf_indexes(
+pub(crate) async fn ensure_leaf_indexes(
     pool: &CorePool,
     log: StatementLog,
     range: &PurgeRange,

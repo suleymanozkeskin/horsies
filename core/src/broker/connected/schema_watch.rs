@@ -164,7 +164,7 @@ impl SchemaWatch {
 
     /// Moves the last read `by` into the past, as if the client had read the
     /// chain that long ago. A latched watch stays latched.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn aged_by(&self, by: Duration) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let WatchState::ReadAt(read_at) = *state {

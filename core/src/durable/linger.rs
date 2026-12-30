@@ -96,7 +96,7 @@ impl LingerWindow {
     }
 
     /// A window that is open for `time` from now.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn open_for(time: Duration) -> Self {
         Self::OpenUntil(Instant::now() + time)
     }

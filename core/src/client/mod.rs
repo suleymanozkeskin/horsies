@@ -113,8 +113,16 @@ pub enum CloseOutcome {
 
 #[cfg(test)]
 mod close_tests;
+#[cfg(test)]
+mod durable_tests;
 pub mod operation_list;
+#[cfg(test)]
+pub(crate) mod operation_tests;
 #[cfg(test)]
 mod panic_hook_tests;
 #[cfg(test)]
+mod store_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worker_tests;

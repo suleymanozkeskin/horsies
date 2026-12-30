@@ -15,11 +15,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::claim_fence_tests::database_target;
-use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::pools::handle_for_test_url;
+use crate::durable_test_support::step_attempts::long_wake_up;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 
 /// The settings as one text; the search path stands last.

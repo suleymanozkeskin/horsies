@@ -6,9 +6,9 @@ use super::db_tests::{handler_on, send_plain_task, ALLOWED};
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict};
 use crate::cluster_gauges::fleet::FleetReading;
 use crate::cluster_gauges::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::web::WebHandler;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// The text of `GET /metrics` as `grant`, with its status and content type.
 async fn scrape(handler: &WebHandler, grant: AccessGrant) -> (StatusCode, String, String) {
@@ -1286,11 +1286,11 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
 
 #[tokio::test]
 async fn workflows_count_open_active_and_paused_rows_only() {
+    use crate::durable_test_support::graph_harness::GraphTestHarness;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
     use perennial_core_telemetry::telemetry::labels::LiveWorkflowStatus;
 
     let mut h = GraphTestHarness::default_harness().await;
@@ -1349,12 +1349,12 @@ async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
     use std::time::Duration;
 
     use crate::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
+    use crate::durable_test_support::graph_harness::{
+        DurableBodyFuture, GraphTestHarness, HarnessConfig,
+    };
+    use crate::durable_test_support::run_end::durable_spec;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
-    };
-    use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-    use crate::workflow_engine::port_tests::support::{
-        DurableBodyFuture, GraphTestHarness, HarnessConfig,
     };
     use perennial_core_telemetry::telemetry::labels::OpenWaitKind;
 

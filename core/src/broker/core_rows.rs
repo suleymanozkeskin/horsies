@@ -381,7 +381,7 @@ pub(crate) fn read_unnamed_on<'a>(
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
         log.log_text(name, sql);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         connection.set_read_only_proof("on").await;
         let answer = connection
             .query_unnamed(
@@ -393,7 +393,7 @@ pub(crate) fn read_unnamed_on<'a>(
                 deadline,
             )
             .await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         connection.set_read_only_proof("off").await;
         answer.map(|answer| answer.rows)
     })
@@ -446,7 +446,7 @@ pub(crate) fn read_leaf_on<'a>(
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
         log.log_text(name, sql);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         connection.set_read_only_proof("on").await;
         let answer = connection
             .query_leaf(
@@ -458,7 +458,7 @@ pub(crate) fn read_leaf_on<'a>(
                 deadline,
             )
             .await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         connection.set_read_only_proof("off").await;
         answer.map(|answer| answer.rows)
     })

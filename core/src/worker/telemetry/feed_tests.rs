@@ -16,7 +16,7 @@ use crate::history::purge::{
     PinnedRange, PinnedRangeAdmission, PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome,
     RangePurged, SealOutcome,
 };
-use crate::test_support::telemetry::WatchedTelemetry;
+use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{
     QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
 };

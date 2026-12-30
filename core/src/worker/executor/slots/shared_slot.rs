@@ -112,7 +112,7 @@ use crate::worker::executor::protocol::{
     AttemptOccupant, CancelRunCause, CancelTarget, ChildFrame, EndProgressFrame, FailureDetail,
     HostSeatFrame, ParentFrame, ProcessId, RunRef, SharedResultFrame, STOOD_STILL_AFTER,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::worker::executor::supervisor::ChildExit;
 use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait,

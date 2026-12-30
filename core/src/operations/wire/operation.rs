@@ -84,7 +84,7 @@ impl BuildFacts {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl BuildFacts {
     /// The facts of a test app: the default stored value limit, the creating
     /// calls run, and the run ids come from the wall clock.

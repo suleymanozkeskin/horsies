@@ -31,11 +31,11 @@ use crate::broker::enqueue_task::{
 use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
 use crate::durable::recorded_calls::{RecordedLimit, RecordedSend};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
-};
-use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDue, WorkflowStartItem,

@@ -201,7 +201,7 @@ impl AnswerSizes {
     }
 
     /// As [`Self::take_encoded`], returning only the accepted answer.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::durable) fn take(
         &mut self,
         member: usize,
@@ -239,13 +239,13 @@ pub(in crate::durable) struct AnsweredWait {
     pub answered_at: DateTime<Utc>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static ENCODE_ANSWER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn encode_answer(answer: &StoredChangeAnswer) -> Result<Vec<u8>, ContractBreach> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     ENCODE_ANSWER_CALLS.with(|calls| calls.set(calls.get() + 1));
     answer.encode_member_answer().map_err(answer_did_not_encode)
 }
@@ -297,7 +297,7 @@ impl AnswerInserts {
     /// writes the answers that leave no room for this one.
     ///
     /// Errors: the answer does not encode, or a statement failed.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::durable) async fn add_in(
         &mut self,
         tx: &mut Transaction<'_>,

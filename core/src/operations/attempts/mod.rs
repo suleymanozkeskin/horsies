@@ -28,8 +28,8 @@ mod refusals;
 mod scope;
 pub mod write_output;
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod tests;
 
 pub use facts::{
     AttemptRun, OutputChunk, OutputChunkRefused, PublishedBytes, PublishedBytesRefused,

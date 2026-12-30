@@ -520,5 +520,3 @@ pub(crate) fn decode_quarantine_answer(
 
 #[cfg(test)]
 mod pure_tests;
-#[cfg(test)]
-mod tests;

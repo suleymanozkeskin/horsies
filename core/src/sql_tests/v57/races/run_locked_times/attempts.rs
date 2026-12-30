@@ -29,10 +29,10 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
 use perennial_core_model::catalog::{EndingTaskPolicy, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;

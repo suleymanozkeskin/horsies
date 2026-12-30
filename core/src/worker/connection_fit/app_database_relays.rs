@@ -70,7 +70,7 @@ impl AppDatabaseRelayConnections {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// The relay connections of one worker to each separate app database of
 /// `app_databases`, in name order. An entry on the Perennial database opens
 /// none. Pure.

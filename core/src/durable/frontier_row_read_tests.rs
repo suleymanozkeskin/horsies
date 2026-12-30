@@ -19,12 +19,12 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::waits::{WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::durable_test_support::step_attempts::long_wake_up;
 use crate::test_support::LogCapture;
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 

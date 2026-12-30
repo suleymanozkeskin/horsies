@@ -78,7 +78,7 @@ impl RerunWorkflowRun {
     }
 
     /// The rerun of a call that has retried for `age`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
         self.ids = MadeIds::ago(age);
         self

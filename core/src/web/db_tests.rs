@@ -15,10 +15,10 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::empty_definitions;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::operations::wire::families::sends::test_support::{
+use crate::client::operation_tests::wire_sends_test_support::{
     client_on, client_with_definitions_and_codec,
 };
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;

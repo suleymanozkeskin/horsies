@@ -246,7 +246,7 @@ impl SharedBytes {
         self.0.as_slice()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn as_ptr(&self) -> *const u8 {
         self.0.as_ptr()
     }

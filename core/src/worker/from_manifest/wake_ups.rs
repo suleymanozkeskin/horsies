@@ -239,7 +239,7 @@ async fn settle_wake_up(
     dispatched_at: tokio::time::Instant,
 ) {
     let end = wake_up_end(submitted).await;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::seat_notify_probe::before_end_write(
         super::seat_notify_probe::SettlePath::WakeUp,
         &wake_up.workflow_name,
@@ -252,9 +252,9 @@ async fn settle_wake_up(
         .wake_up_ended(&end, &wake_up, dispatched_at);
     let record = record_of(&wake_up);
     let settled = settle_end(&dispatch, &wake_up, end).await;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::forget_hold::before_forget(&wake_up.workflow_name, wake_up.workflow_run_id).await;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::seat_notify_probe::before_forget(
         super::seat_notify_probe::SettlePath::WakeUp,
         &wake_up.workflow_name,

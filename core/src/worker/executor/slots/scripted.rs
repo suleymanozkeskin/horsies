@@ -9,6 +9,17 @@
 //! `head -c` is not used: BSD `head` (macOS) reads a full stdio buffer from
 //! the socket and drops what it does not write, so the rest of the frame,
 //! and any frame after it, is lost to the next read.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use std::num::NonZeroUsize;

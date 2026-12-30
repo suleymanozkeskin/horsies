@@ -15,11 +15,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::claim_fence_tests::database_target;
-use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{handle_for_test_url, transaction_mode_core_pool_for_test_url};
+use crate::durable_test_support::step_attempts::long_wake_up;
 use perennial_core_db::db::CorePool;
 
 /// The most round trips of a step whose body sends one statement, on a connection that prepared

@@ -14,7 +14,7 @@
 mod replay;
 
 use crate::workflow_engine::version_move::MoveDifference;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::workflow_engine::version_move::{
     decide_version_move, encode_version_move_event_data, refuse_dropped_signal, MoveDecision,
     MoveTransition, TargetVersion,

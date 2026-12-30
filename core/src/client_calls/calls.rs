@@ -117,7 +117,7 @@ impl ClientCalls {
     }
 
     /// The connected client, after its first call connected it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn connected_in_test(&self) -> Arc<crate::broker::connected::Connected> {
         use crate::client_calls::connect_stage::ClientStage;
         match &*self.shared.stage.lock() {

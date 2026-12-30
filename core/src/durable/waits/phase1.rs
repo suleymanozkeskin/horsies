@@ -641,7 +641,7 @@ fn signal_draft(signal: UnconsumedSignal) -> WaitAnswerDraft {
 fn step_ended(steps: &[RecordedStepRow], step_seq: i32) -> bool {
     steps
         .binary_search_by_key(&step_seq, |step| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             STEP_ENDED_COMPARISONS.with(|count| count.set(count.get() + 1));
             step.step_seq
         })
@@ -1125,7 +1125,7 @@ mod pure_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static STEP_ENDED_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

@@ -36,8 +36,8 @@ use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
     DurableWakeUpReport,
 };
+use crate::durable_test_support::graph_harness::{DurableBodyFuture, GraphTestHarness};
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::port_tests::support::{DurableBodyFuture, GraphTestHarness};
 use crate::workflow_engine::signals::{
     EndRequestAnswer, SignalDedup, SignalMatchKey, SignalSendRequest,
 };

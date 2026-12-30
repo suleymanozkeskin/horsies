@@ -1,6 +1,17 @@
 //! The connect path: the plan of each process kind (pure), the retry rule
 //! of its errors (pure), and the connect of a worker and of an app handle
 //! on a database of their own.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::time::Duration;
 
@@ -8,8 +19,8 @@ use super::*;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::stored_chain::store_versions_up_to;
 use crate::broker::migrations::{
-    install_lock_key, LiveWorkerBelow, LiveWorkersBelow, NewestAboveBuild, SchemaContent,
-    SchemaRefusal, BASELINE_MIGRATION_VERSION,
+    install_lock_key, LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal,
+    BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
 use crate::test_support::TestDatabase;
@@ -35,31 +46,9 @@ fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
     ConnectInputs::parse_config(config, profile).expect("the settings of the test parse")
 }
 
-/// The deploy code that an error answers on the path of an app, through the
-/// conversion of the core. `None` for an error that is not a deploy refusal.
-fn deploy_code_of(error: ProcessConnectError) -> Option<DeployCode> {
-    use crate::client_calls::refusal_of::RefusalOf;
-    use perennial_core_model::core::call_name::CallName;
-    use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
-    use perennial_core_model::refusal::failure::Failure;
-    use perennial_core_model::refusal::RefusalKind;
-    let site = CallSite {
-        call: CallName::Send,
-        access: StatementAccess::ReadOnly,
-        lost_reply: LostReplyRepair::ReadOnly,
-    };
-    match error.failure(&site) {
-        Failure::Refused {
-            kind: RefusalKind::Deploy(code),
-            ..
-        } => Some(code),
-        Failure::Refused { .. } | Failure::Defect(_) => None,
-    }
-}
-
 /// The deploy code of the install refusal inside `error`: the installing
 /// connect is a worker connect, so the app conversion does not apply to it.
-fn install_deploy_code_of(error: &ProcessConnectError) -> Option<DeployCode> {
+pub(crate) fn install_deploy_code_of(error: &ProcessConnectError) -> Option<DeployCode> {
     let ProcessConnectError::SchemaInstall(install) = error else {
         panic!("not an install refusal: {error:?}");
     };
@@ -110,7 +99,7 @@ async fn stored_installation(database: &TestDatabase) -> InstallationId {
 
 /// The rows of the migration bookkeeping table of `database`: its count and
 /// the install time of the baseline row.
-async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono::Utc>) {
+pub(crate) async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono::Utc>) {
     let row = database
         .client()
         .query_one(
@@ -121,16 +110,6 @@ async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono
         .await
         .expect("read the bookkeeping");
     (row.get(0), row.get(1))
-}
-
-/// Whether `database` holds the schema `perennial`.
-async fn holds_the_schema(database: &TestDatabase) -> bool {
-    database
-        .client()
-        .query_one("SELECT to_regnamespace('perennial') IS NOT NULL", &[])
-        .await
-        .expect("read the catalog")
-        .get(0)
 }
 
 /// The most reads of `pg_locks` while a test waits for a lock state.
@@ -289,81 +268,6 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
     }
 }
 
-/// A database with no schema `perennial` (or an empty one) is
-/// `DATABASE_SCHEMA_OBJECT_MISSING`; a schema that is not this build's chain
-/// at the install, and a schema that records no client family at the family
-/// read, are `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a database that records
-/// another client family is `DATABASE_OF_OTHER_CLIENT_FAMILY`, at the
-/// install and at the family read; each chain refusal of an app has its own
-/// code; a wait that expired has no deploy code.
-#[test]
-fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
-    let cases = [
-        (
-            ProcessConnectError::SchemaMissing,
-            Some(DeployCode::DatabaseSchemaObjectMissing),
-        ),
-        (
-            ProcessConnectError::FamilyRefused(FamilyMismatch {
-                stored: ClientFamily::TypeScript,
-                own: ClientFamily::Rust,
-            }),
-            Some(DeployCode::DatabaseOfOtherClientFamily),
-        ),
-        (
-            ProcessConnectError::NoClientFamily,
-            Some(DeployCode::DatabaseSchemaNotOwnChain),
-        ),
-        (
-            ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
-            Some(DeployCode::DatabaseSchemaOlderThanClient),
-        ),
-        (
-            ProcessConnectError::SchemaNewer {
-                stored: 3,
-                own: 2,
-                minimum: 3,
-            },
-            Some(DeployCode::DatabaseSchemaNewerThanClient),
-        ),
-        (
-            ProcessConnectError::SchemaEdited { version: 1 },
-            Some(DeployCode::DatabaseSchemaVersionDiffersFromClient),
-        ),
-        (
-            ProcessConnectError::SchemaNotOwnChain {
-                content: SchemaContent::NoChainTable,
-            },
-            Some(DeployCode::DatabaseSchemaNotOwnChain),
-        ),
-        (
-            ProcessConnectError::ConnectionSettingsUnreadable {
-                source: ConnectionSettingsSource::Environment(EnvironmentError::NotUnicode {
-                    name: "PGPASSWORD",
-                }),
-            },
-            Some(DeployCode::DatabaseConnectionSettingsUnreadable),
-        ),
-        (
-            ProcessConnectError::ConnectionVariableRefused {
-                role: PoolRole::Main,
-                cause: UrlError::EnvironmentNotSupported { name: "PGSERVICE" },
-            },
-            Some(DeployCode::DatabaseConnectionVariableRefused),
-        ),
-        (
-            ProcessConnectError::InstallLockWaitExpired {
-                waited: Duration::from_secs(1),
-            },
-            None,
-        ),
-    ];
-    for (error, code) in cases {
-        let text = error.to_string();
-        assert_eq!(deploy_code_of(error), code, "{text}");
-    }
-}
-
 /// The refusals of the install of a worker connect have their deploy codes.
 #[test]
 fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
@@ -516,239 +420,6 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
     );
     assert!(!refused.is_retryable());
     assert_eq!(baseline_rows(&database).await, before);
-    database.drop().await;
-}
-
-/// A database of another family refuses an installing connect at the
-/// install, and a connect that does not install at its family read; both
-/// are not retryable and write nothing.
-#[tokio::test]
-async fn a_database_of_another_family_refuses_the_install_and_the_family_read() {
-    let database = crate::test_support::installed_database().await;
-    database
-        .client()
-        .execute(
-            "UPDATE perennial.perennial_client_family SET family = 'PYTHON'",
-            &[],
-        )
-        .await
-        .expect("record another family");
-
-    let installing = connect_worker(database.url())
-        .await
-        .err()
-        .expect("another family refuses the install");
-    let reading = connect_app(database.url())
-        .await
-        .err()
-        .expect("another family refuses the family read");
-
-    assert!(
-        matches!(
-            &installing,
-            ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
-                stored: ClientFamily::Python,
-                own: ClientFamily::Rust,
-            })
-        ),
-        "{installing:?}"
-    );
-    assert!(
-        matches!(
-            &reading,
-            ProcessConnectError::FamilyRefused(FamilyMismatch {
-                stored: ClientFamily::Python,
-                own: ClientFamily::Rust,
-            })
-        ),
-        "{reading:?}"
-    );
-    assert!(!installing.is_retryable() && !reading.is_retryable());
-    assert_eq!(
-        install_deploy_code_of(&installing),
-        Some(DeployCode::DatabaseOfOtherClientFamily)
-    );
-    assert_eq!(
-        deploy_code_of(reading),
-        Some(DeployCode::DatabaseOfOtherClientFamily)
-    );
-    let family: String = database
-        .client()
-        .query_one("SELECT family FROM perennial.perennial_client_family", &[])
-        .await
-        .expect("read the family row")
-        .get(0);
-    assert_eq!(family, "PYTHON");
-    database.drop().await;
-}
-
-/// An app handle that does not install is refused on a database that was
-/// never installed (no schema `perennial`) as `DATABASE_SCHEMA_OBJECT_MISSING`,
-/// not retryable, and creates nothing.
-#[tokio::test]
-async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_installed() {
-    let database = TestDatabase::create_empty().await;
-
-    let refused = connect_app(database.url())
-        .await
-        .err()
-        .expect("a database that was never installed admits no reader");
-
-    assert!(
-        matches!(&refused, ProcessConnectError::SchemaMissing),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-    assert_eq!(
-        deploy_code_of(refused),
-        Some(DeployCode::DatabaseSchemaObjectMissing)
-    );
-    assert!(!holds_the_schema(&database).await);
-    database.drop().await;
-}
-
-/// An app handle that does not install treats an empty schema `perennial`
-/// (created by a DBA before any install) as a missing schema: it is refused
-/// as `DATABASE_SCHEMA_OBJECT_MISSING`, not retryable, and the schema stays
-/// empty.
-#[tokio::test]
-async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_perennial_as_a_missing_schema()
-{
-    let database = TestDatabase::create_empty().await;
-    database
-        .client()
-        .batch_execute("CREATE SCHEMA perennial")
-        .await
-        .expect("create the empty schema");
-
-    let refused = connect_app(database.url())
-        .await
-        .err()
-        .expect("an empty schema admits no reader");
-
-    assert!(
-        matches!(&refused, ProcessConnectError::SchemaMissing),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-    assert_eq!(
-        deploy_code_of(refused),
-        Some(DeployCode::DatabaseSchemaObjectMissing)
-    );
-    assert_eq!(schema_objects(&database).await, Some(0));
-    database.drop().await;
-}
-
-/// The relations, functions and types of the schema `perennial`; `None` when
-/// the schema does not exist.
-async fn schema_objects(database: &TestDatabase) -> Option<i64> {
-    database
-        .client()
-        .query_opt(
-            "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid) \
-                  + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid) \
-                  + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid) \
-             FROM pg_namespace n WHERE n.nspname = 'perennial'",
-            &[],
-        )
-        .await
-        .expect("read the schema perennial")
-        .map(|row| row.get(0))
-}
-
-/// The rows of `perennial_client_family`; `None` when the table is gone.
-async fn family_rows(database: &TestDatabase) -> Option<i64> {
-    let present: bool = database
-        .client()
-        .query_one(
-            "SELECT to_regclass('perennial.perennial_client_family') IS NOT NULL",
-            &[],
-        )
-        .await
-        .expect("read the catalog")
-        .get(0);
-    match present {
-        false => None,
-        true => Some(
-            database
-                .client()
-                .query_one(
-                    "SELECT count(*) FROM perennial.perennial_client_family",
-                    &[],
-                )
-                .await
-                .expect("count the family rows")
-                .get(0),
-        ),
-    }
-}
-
-/// Connects an installing worker and an app handle that does not install
-/// to `database`, and checks that each is refused as a schema that records
-/// no client family: `DATABASE_SCHEMA_NOT_OWN_CHAIN`, not retryable.
-async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str) {
-    let installing = connect_worker(database.url())
-        .await
-        .err()
-        .expect("a chain with no family row refuses the install");
-    let reading = connect_app(database.url())
-        .await
-        .err()
-        .expect("a chain with no family row refuses the family read");
-    assert!(
-        matches!(
-            &installing,
-            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
-                SchemaRefusal::NotOwnChain {
-                    content: SchemaContent::NoClientFamily
-                }
-            ))
-        ),
-        "{state}: {installing:?}"
-    );
-    assert!(
-        matches!(&reading, ProcessConnectError::NoClientFamily),
-        "{state}: {reading:?}"
-    );
-    assert!(
-        !installing.is_retryable() && !reading.is_retryable(),
-        "{state}"
-    );
-    assert_eq!(
-        install_deploy_code_of(&installing),
-        Some(DeployCode::DatabaseSchemaNotOwnChain),
-        "{state}: {installing:?}"
-    );
-    let text = format!("{reading:?}");
-    assert_eq!(
-        deploy_code_of(reading),
-        Some(DeployCode::DatabaseSchemaNotOwnChain),
-        "{state}: {text}"
-    );
-}
-
-/// The install writes the family row with the chain, so a chain whose
-/// family row was deleted, or whose family table was dropped, is not this
-/// build's chain: the install and the family read both refuse it as
-/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and no connect writes a family row.
-#[tokio::test]
-async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_chain() {
-    let database = crate::test_support::installed_database().await;
-    database
-        .client()
-        .execute("DELETE FROM perennial.perennial_client_family", &[])
-        .await
-        .expect("delete the family row");
-    assert_no_family_is_not_own_chain(&database, "no family row").await;
-    assert_eq!(family_rows(&database).await, Some(0), "no row was written");
-
-    database
-        .client()
-        .batch_execute("DROP TABLE perennial.perennial_client_family")
-        .await
-        .expect("drop the family table");
-    assert_no_family_is_not_own_chain(&database, "no family table").await;
-    assert_eq!(family_rows(&database).await, None, "no table was created");
     database.drop().await;
 }
 
@@ -943,171 +614,6 @@ async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
             assert!(!words.contains(writing), "{sql}");
         }
     }
-    let _closed = connection.close().await;
-    database.drop().await;
-}
-
-/// An app handle on a database whose chain holds a version above this
-/// build's newest is refused as newer, not retryable, and writes nothing.
-#[tokio::test]
-async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
-    let database = crate::test_support::installed_database().await;
-    let newer = BASELINE_MIGRATION_VERSION + 1;
-    database
-        .client()
-        .execute(
-            "INSERT INTO perennial.perennial_migrations \
-                 (version, description, installed_on, checksum, execution_time, \
-                  min_compatible_version) \
-             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
-            &[&newer],
-        )
-        .await
-        .expect("record a later version of the chain");
-    let before = baseline_rows(&database).await;
-
-    let refused = connect_app(database.url())
-        .await
-        .err()
-        .expect("a newer chain refuses the app");
-
-    assert!(
-        matches!(
-            &refused,
-            ProcessConnectError::SchemaNewer { stored, own, minimum }
-                if *stored == newer
-                    && *own == BASELINE_MIGRATION_VERSION
-                    && *minimum == newer
-        ),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-    assert_eq!(
-        deploy_code_of(refused),
-        Some(DeployCode::DatabaseSchemaNewerThanClient)
-    );
-    assert_eq!(baseline_rows(&database).await, before);
-    database.drop().await;
-}
-
-/// An app handle on a database whose baseline row has another checksum is
-/// refused as edited, not retryable.
-#[tokio::test]
-async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
-    let database = crate::test_support::installed_database().await;
-    database
-        .client()
-        .execute(
-            "UPDATE perennial.perennial_migrations SET checksum = '\\x00'::bytea",
-            &[],
-        )
-        .await
-        .expect("edit the checksum of the baseline row");
-
-    let refused = connect_app(database.url())
-        .await
-        .err()
-        .expect("an edited chain refuses the app");
-
-    assert!(
-        matches!(
-            &refused,
-            ProcessConnectError::SchemaEdited { version } if *version == BASELINE_MIGRATION_VERSION
-        ),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-    assert_eq!(
-        deploy_code_of(refused),
-        Some(DeployCode::DatabaseSchemaVersionDiffersFromClient)
-    );
-    database.drop().await;
-}
-
-/// An app handle on a database whose bookkeeping holds a version that this
-/// build does not ship (a gap before its newest version) is refused as not
-/// this build's chain.
-#[tokio::test]
-async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain() {
-    let database = crate::test_support::installed_database().await;
-    database
-        .client()
-        .batch_execute(
-            "ALTER TABLE perennial.perennial_migrations \
-                 DROP CONSTRAINT perennial_migrations_min_compatible_range; \
-             UPDATE perennial.perennial_migrations SET version = 0 WHERE version = 1",
-        )
-        .await
-        .expect("record a version below the baseline");
-
-    let refused = connect_app(database.url())
-        .await
-        .err()
-        .expect("another chain refuses the app");
-
-    assert!(
-        matches!(
-            &refused,
-            ProcessConnectError::SchemaNotOwnChain {
-                content: SchemaContent::OtherVersions { versions }
-            } if versions.lowest == [0] && versions.above_build == NewestAboveBuild::NoVersion
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(
-        deploy_code_of(refused),
-        Some(DeployCode::DatabaseSchemaNotOwnChain)
-    );
-    database.drop().await;
-}
-
-/// The admission of an app against a test chain of two versions, on a
-/// database that holds only the first: the chain is older, so the connect
-/// error is `DATABASE_SCHEMA_OLDER_THAN_CLIENT`. This build ships one
-/// version, so only a test chain reaches the state.
-#[tokio::test]
-async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_older() {
-    use crate::broker::migrations::chain::{ShippedChain, ShippedMigration};
-    let database = crate::test_support::installed_database().await;
-    let stored: Vec<u8> = database
-        .client()
-        .query_one("SELECT checksum FROM perennial.perennial_migrations", &[])
-        .await
-        .expect("read the checksum of the baseline row")
-        .get(0);
-    let shipped = ShippedChain::single(ShippedMigration {
-        version: BASELINE_MIGRATION_VERSION,
-        checksum: stored,
-        min_compatible_version: 1,
-    })
-    .then(ShippedMigration {
-        version: BASELINE_MIGRATION_VERSION + 1,
-        checksum: vec![2],
-        min_compatible_version: 1,
-    });
-    let connection = connect_app(database.url())
-        .await
-        .expect("the app connects to the chain of this build");
-    let open = connection.core().pools().expect("the pools are open");
-
-    let refused = admit_family_on(open.main(), ClientFamily::Rust, &shipped, StatementLog::Off)
-        .await
-        .map_err(family_error)
-        .expect_err("the database lacks the second version");
-
-    assert!(
-        matches!(
-            &refused,
-            ProcessConnectError::SchemaOlder { stored, own }
-                if *stored == BASELINE_MIGRATION_VERSION && *own == BASELINE_MIGRATION_VERSION + 1
-        ),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-    assert_eq!(
-        deploy_code_of(refused),
-        Some(DeployCode::DatabaseSchemaOlderThanClient)
-    );
     let _closed = connection.close().await;
     database.drop().await;
 }

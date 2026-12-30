@@ -13,32 +13,9 @@
 use super::child_exits::read_child_exits;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::worker_state_read_tests::insert_worker;
+use crate::test_support::child_exits::insert_incident;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::ChildProcessExitKind;
-
-/// Inserts one incident of `worker_id`, `minutes_ago` minutes old.
-pub(crate) async fn insert_incident(
-    client: &tokio_postgres::Client,
-    worker_id: i32,
-    exit_kind: i16,
-    exit_value: Option<i32>,
-    minutes_ago: i32,
-) {
-    client
-        .execute(
-            "INSERT INTO perennial.perennial_child_process_incidents ( \
-                 incident_id, at, worker_id, exit_value, execution_mode, exit_kind, \
-                 suspect_count, suspects \
-             ) VALUES ( \
-                 nextval('perennial.perennial_child_process_incident_id'), \
-                 perennial.perennial_now() - ($1::int * interval '1 minute'), $2, $3, 2, $4, \
-                 2, E'\\\\x01'::bytea \
-             )",
-            &[&minutes_ago, &worker_id, &exit_value, &exit_kind],
-        )
-        .await
-        .expect("insert an incident");
-}
 
 /// The latest incident of a group names the value; a worker that the
 /// reaper finished is not listed.

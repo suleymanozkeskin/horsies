@@ -1,7 +1,17 @@
 //! Helpers that the tests of the commands, the feed and the ops calls share:
 //! a client scope on a test database, the first copy and the repeat of a
 //! call, and a fault seam that loses the reply of a call.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,

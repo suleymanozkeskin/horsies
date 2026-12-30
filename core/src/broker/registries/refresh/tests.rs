@@ -26,15 +26,15 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::tests::{
-    empty_request, queued_task, simple_workflow, uncapped_queue,
-};
 use crate::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest, REGISTRY_ORDER_LOCK_KEY1,
     REGISTRY_ORDER_LOCK_KEY2,
 };
 use crate::broker::schedules::{pause_schedule, PauseScheduleRequest};
 use crate::history::identity::uuid7::mint_task_id;
+use crate::test_support::registries::{
+    empty_request, queued_task, simple_workflow, uncapped_queue,
+};
 use crate::test_support::TestDatabase;
 use perennial_core_model::core::declarations::{
     CodeScheduleDeclaration, CodeSchedules, QueueDeclaration, RetentionKind, RunLimitBinding,

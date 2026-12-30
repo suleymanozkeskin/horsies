@@ -3,7 +3,17 @@
 //! retries by policy, the fresh child of a retry, and the wake-up record of
 //! a loss. Each worker runs in this test process (a task of the test
 //! runtime), and its children are real processes of the core test child.
-
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -13,7 +23,9 @@
     clippy::unused_result_ok
 )]
 
+#[cfg(test)]
 mod ending_runs;
+#[cfg(test)]
 mod no_isolated_child;
 
 use std::time::Duration;
@@ -106,7 +118,7 @@ const CUT_LENGTH: Duration = Duration::from_millis(1_500);
 /// ends: the doorbell of the send rings at once, not at the next claim turn
 /// of the worker (its safety poll), which drains the notices that no sender
 /// drained.
-pub(super) async fn send_attempts_when_open(
+pub(crate) async fn send_attempts_when_open(
     pool: &CorePool,
     task_name: &str,
     class: i16,

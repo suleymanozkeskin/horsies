@@ -4,6 +4,17 @@
 //! runs its steps in their order; a database that refuses the connect is
 //! tried again and the start ends with its typed refusal. Pure tests of the
 //! conversion of a begun attempt and of the worker's capabilities.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,14 +67,14 @@ use perennial_core_model::model_test_support::worker_manifests::{manifest, named
 /// The longest wait for the worker to register and open its partitions.
 pub(super) const BOOT_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait for the end of the sent task.
-pub(super) const END_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const END_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait for the stop of the worker.
 pub(super) const STOP_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait for the server to drop the connections of a stopped
 /// worker.
 pub(super) const CONNECTIONS_GONE_WAIT: Duration = Duration::from_secs(10);
 /// The pause between two reads of a polled state.
-pub(super) const POLL: Duration = Duration::from_millis(50);
+pub(crate) const POLL: Duration = Duration::from_millis(50);
 
 pub(super) const TASK_NAME: &str = "app.tasks.echo";
 const PROFILE_NAME: &str = "one_isolated";
@@ -196,7 +207,7 @@ where
 
 /// The id of the registered task retention class, once the worker
 /// registered its definitions: a prepared database has the class before.
-pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
+pub(crate) async fn registered_class(database: &TestDatabase) -> i16 {
     tokio::time::timeout(BOOT_WAIT, async {
         loop {
             let row = database
@@ -219,7 +230,7 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
 }
 
 /// The end of the task run `task_run_id`, once it ended.
-pub(super) async fn ended_run(
+pub(crate) async fn ended_run(
     pool: &CorePool,
     task_run_id: Uuid,
 ) -> crate::history::reads::detail::TaskRunEndRecord {
@@ -248,7 +259,7 @@ pub(super) async fn send_when_open(pool: &CorePool, class: i16, input: &[u8]) ->
 
 /// Sends one task of `task_name` with `input` once the partitions of its
 /// class are open, as [`send_when_open`] does.
-pub(super) async fn send_named_when_open(
+pub(crate) async fn send_named_when_open(
     pool: &CorePool,
     task_name: &str,
     class: i16,
@@ -259,7 +270,7 @@ pub(super) async fn send_named_when_open(
 
 /// Sends `item` once the partitions of its class are open, as
 /// [`send_when_open`] does.
-pub(super) async fn send_item_when_open(pool: &CorePool, item: &TaskSendItem) -> Uuid {
+pub(crate) async fn send_item_when_open(pool: &CorePool, item: &TaskSendItem) -> Uuid {
     let prepared = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare");
     let sent = tokio::time::timeout(BOOT_WAIT, async {
         loop {
@@ -545,6 +556,7 @@ async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_ref
 }
 
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
+#[cfg(test)]
 mod span_sink_tests {
     use super::*;
     use perennial_core_db::db_test_support::own_process::OwnProcess;

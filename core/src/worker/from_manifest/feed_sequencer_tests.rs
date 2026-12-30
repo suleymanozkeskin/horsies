@@ -21,8 +21,8 @@ use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, write_group,
 };
-use crate::test_support::telemetry::WatchedTelemetry;
 use crate::test_support::LogCapture;
+use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowOrigin};
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;

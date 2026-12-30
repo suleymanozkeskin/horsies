@@ -29,7 +29,7 @@ const CURSOR_VERSION: u8 = 1;
 /// The list that a cursor belongs to. The tags continue the tags of the lists
 /// of runs, schedule fires and quarantines (1 to 5, and 30).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ListKind {
+pub(crate) enum ListKind {
     Steps,
 }
 
@@ -52,7 +52,7 @@ pub struct PageAsked {
 }
 
 /// The cursor that names `position` in the list `kind`.
-pub(super) fn cursor_at(kind: ListKind, position: i64) -> PageCursorText {
+pub(crate) fn cursor_at(kind: ListKind, position: i64) -> PageCursorText {
     let mut payload = Vec::with_capacity(10);
     payload.push(CURSOR_VERSION);
     payload.push(kind.tag());
@@ -99,7 +99,7 @@ pub(super) fn position_of(kind: ListKind, cursor: &PageCursorText) -> Result<i64
 }
 
 /// The cursor that names `position` in the history of a run.
-pub(super) fn history_cursor_at(position: HistoryPosition) -> PageCursorText {
+pub(crate) fn history_cursor_at(position: HistoryPosition) -> PageCursorText {
     let mut payload = Vec::with_capacity(19);
     payload.push(CURSOR_VERSION);
     payload.push(HISTORY_CURSOR_TAG);
@@ -251,7 +251,7 @@ pub(super) fn page_within<T>(
 /// The page of `all` that `asked` names: [`window_of`], then [`page_within`].
 ///
 /// Errors: as [`window_of`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn page_of<T>(
     kind: ListKind,
     all: Vec<T>,

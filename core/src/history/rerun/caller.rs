@@ -1013,7 +1013,7 @@ impl CallerTransactionId {
     }
 
     /// The id `id`, for a test that builds a row or a watch by hand.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test(id: i64) -> Self {
         Self(id)
     }
@@ -1411,7 +1411,7 @@ mod contract_tests;
 /// Builds `statement` with a `NULL` of each declared parameter type,
 /// `columns` and `shape`, for the tests that check the declared columns of
 /// every caller statement against its prepared row. Test only.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn with_ignored_parameters(
     statement: &TypedStatement,
     columns: &'static [CallerColumn],

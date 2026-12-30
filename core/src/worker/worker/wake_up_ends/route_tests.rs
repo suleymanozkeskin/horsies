@@ -29,7 +29,9 @@ use crate::broker::terminalization::EndBatchOptions;
 use crate::durable::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, WakeUpPolicy,
 };
-use crate::test_support::telemetry::WatchedTelemetry;
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::test_support::LogCapture;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
@@ -46,10 +48,8 @@ use crate::worker::relay::AppOutboxRelays;
 use crate::worker::worker::{
     ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorConfig,
 };
+use crate::worker_test_support::telemetry::WatchedTelemetry;
 use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };

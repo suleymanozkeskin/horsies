@@ -51,7 +51,7 @@ pub(crate) struct LingerWakeNotices {
 
 impl LingerWakeNotices {
     /// The notices of a worker that serves no wake-up route.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn of_no_route() -> Self {
         Self {
             subscriptions: Vec::new(),

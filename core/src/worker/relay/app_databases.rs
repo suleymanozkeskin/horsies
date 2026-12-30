@@ -284,7 +284,7 @@ impl AppOutboxRelays {
         let mut relays = JoinSet::new();
         for relay in &self.relays {
             let relayed = relay_and_listen_again(Arc::clone(relay), inputs.clone(), stop.clone());
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let relayed = crate::worker::from_manifest::loop_tasks::reporting(
                 crate::worker::from_manifest::ServiceLoop::AppOutboxRelays,
                 relayed,
@@ -322,7 +322,7 @@ impl AppOutboxRelays {
     /// The first pass of a new walk over each database in name order, as each
     /// relay runs at a wake: the relay of the tests that read the report of
     /// each pass.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn relay_each_once(
         &self,
         perennial_pool: &CorePool,

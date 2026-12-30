@@ -71,8 +71,8 @@ mod failed_begin;
 mod fresh_rule_walk;
 mod left;
 mod lineage;
-mod replaced_wake_ups;
-mod take;
+pub(crate) mod replaced_wake_ups;
+pub(crate) mod take;
 mod take_sql;
 #[cfg(test)]
 mod tests;
@@ -84,8 +84,6 @@ pub(crate) use failed_begin::{
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
 pub use left::{LeftInRoutes, NextDue};
-#[cfg(test)]
-pub(crate) use replaced_wake_ups::tests::{break_the_wake_up_record, run_lost_in_a_reused_child};
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
@@ -400,7 +398,7 @@ pub struct SkippedTaskNameIds {
 
 impl SkippedTaskNameIds {
     /// Empty skip list.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn none() -> Self {
         Self { ids: Vec::new() }
     }
@@ -425,12 +423,12 @@ impl SkippedTaskNameIds {
         &self.ids
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn len(&self) -> usize {
         self.ids.len()
     }
@@ -2578,7 +2576,7 @@ const BEGIN_UPDATE_STEPS_STATEMENT: &str = "claims_begin_update_batch_steps";
 /// (active). The state and the begin time are read in the update, under the
 /// `S(R)` locks that the transaction holds: a begin that waited for a resume
 /// begins after it.
-fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
+pub(crate) fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
     format!(
         "UPDATE perennial.perennial_attempt_queue e \
          SET state = 3, \

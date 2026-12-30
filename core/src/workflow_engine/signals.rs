@@ -22,30 +22,13 @@
 )]
 
 mod apply;
-#[cfg(test)]
-mod bounds_tests;
-#[cfg(test)]
-mod calls_tests;
-#[cfg(test)]
-mod command_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod bounds_tests;
 mod end_request;
-#[cfg(test)]
-mod held_calls_tests;
 pub(crate) mod matching;
-#[cfg(test)]
-mod refused_recorded_calls_tests;
-mod replies;
+pub(crate) mod replies;
 pub(crate) mod signal_or_start;
-#[cfg(test)]
-mod taken_signal_count_tests;
 pub(crate) mod target_run;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod wait_order_tests;
-#[cfg(test)]
-mod wait_rule_tests;
-
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};

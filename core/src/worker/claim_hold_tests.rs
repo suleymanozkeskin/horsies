@@ -42,11 +42,11 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::terminalization::EndBatchOptions;
+use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, AttemptConfirmation, BeginRoom, ClaimPassEnd,
@@ -64,10 +64,10 @@ use crate::worker::worker::{
     AttemptConfirmationBegin, ConfirmationBeginError, EndBeforeLaunch, NoLaunchCause,
     WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
+use crate::worker_test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;

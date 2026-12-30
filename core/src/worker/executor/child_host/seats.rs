@@ -825,12 +825,12 @@ async fn end_left_work(
     after
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn facts_of(run: &SharedRunFrame) -> RunFacts {
     facts_of_impl(run)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn facts_of(run: &SharedRunFrame) -> RunFacts {
     facts_of_impl(run)
 }
@@ -1835,14 +1835,14 @@ impl PollWatch {
     }
 
     /// The frames of a pass now, each poll counted from its start.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn blocked_reports(&self) -> Vec<ChildFrame> {
         self.blocked_reports_after(LOOP_BLOCK_LIMIT)
     }
 
     /// [`Self::blocked_reports`] with `block_limit` in place of the limit of
     /// the protocol.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn blocked_reports_after(&self, block_limit: Duration) -> Vec<ChildFrame> {
         self.reports_counted_from(0, self.now_ms(), block_limit)
     }
@@ -2085,7 +2085,7 @@ pub(super) async fn serve_shared_thread(
 
 /// The seat threads of a thread child of `seats` seats, for the tests of
 /// the serve loop.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn seat_threads_for_test(seats: usize) -> SeatThreads {
     let seats = std::num::NonZeroUsize::new(seats).expect("a test has a seat");
     SeatThreads::start(seats, SEAT_THREAD_NAME).expect("the test seat threads start")
@@ -2591,7 +2591,7 @@ async fn report_deadline(
     tokio::time::sleep(Duration::from_micros(timeout.get())).await;
     match cancel.gate.fire_deadline() {
         DeadlineFire::Won => {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::deadline_hold::pause(run_ref.task_id).await;
             // The frame goes out first: a body that returns once it
             // reads the deadline ends after it.

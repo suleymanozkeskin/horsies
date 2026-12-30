@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{release_unreached_wake_up, yield_wake_up, YieldWakeUpRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::workflow_engine::port_tests::support::{
+use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};

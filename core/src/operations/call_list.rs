@@ -91,7 +91,7 @@ pub(crate) enum AppCodeName {
 }
 
 impl AppCodeName {
-    const ALL: [Self; 2] = [Self::ReplayTest, Self::CheckLive];
+    pub(crate) const ALL: [Self; 2] = [Self::ReplayTest, Self::CheckLive];
 
     /// The wire name: the `op` member of the metadata.
     pub(crate) const fn text(self) -> &'static str {

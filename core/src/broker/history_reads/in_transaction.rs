@@ -654,5 +654,5 @@ async fn input_of_row_in(
     })
 }
 
-#[cfg(test)]
-pub(super) mod test_reads;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_reads;

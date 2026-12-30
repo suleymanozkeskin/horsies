@@ -490,7 +490,7 @@ async fn a_send_that_waited_in_the_database_starts_the_self_stop_time_again() {
 /// `perennial.end_path.held_ends.refused`).
 #[test]
 fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
-    use crate::test_support::telemetry::WatchedTelemetry;
+    use crate::worker_test_support::telemetry::WatchedTelemetry;
     use perennial_core_telemetry::telemetry::catalog::MetricId;
     use perennial_core_telemetry::telemetry::registry::SampleValue;
     let watched = WatchedTelemetry::new();

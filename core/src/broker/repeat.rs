@@ -3234,8 +3234,6 @@ pub use first_copy::UnsettledFirstCopy;
 mod first_copy;
 
 #[cfg(test)]
-mod batch_record_tests;
-#[cfg(test)]
 mod tests {
     use std::time::Duration;
 

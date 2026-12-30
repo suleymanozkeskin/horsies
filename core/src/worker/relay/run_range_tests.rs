@@ -35,6 +35,7 @@ use crate::broker::partition_maintenance::{
     close_eligible_ranges, ensure_partition_coverage, lookup_range_for_id,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend, TaskSendBatch,
@@ -42,7 +43,6 @@ use crate::history::enqueue::{
 };
 use crate::history::identity::uuid7::mint_task_id_at;
 use crate::history::outcomes::{PartitionRangeRow, RangeState};
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{
     prepare_signal_or_start, PreparedSignalOrStart, SignalDedup, SignalMatchKey,
     SignalOrStartRequest, SignalSender,

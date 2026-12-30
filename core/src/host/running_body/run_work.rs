@@ -1259,8 +1259,20 @@ impl Drop for EndPathMark {
 /// The entries of [`in_end_path`] that took the `block_in_place` arm, per
 /// runtime. Each test runtime has its own id, so tests that run in parallel
 /// in one process do not share a count.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod entry_counts {
+    #![cfg_attr(
+        not(test),
+        allow(
+            clippy::unwrap_used,
+            clippy::wildcard_enum_match_arm,
+            clippy::large_futures,
+            clippy::large_stack_frames,
+            unused_macros,
+            reason = "test helpers, open to the tests of another crate"
+        )
+    )]
+
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex, PoisonError};
     use tokio::runtime::Id;
@@ -1310,7 +1322,7 @@ pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => match handle.runtime_flavor() {
             tokio::runtime::RuntimeFlavor::MultiThread => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 entry_counts::record(handle.id());
                 tokio::task::block_in_place(work)
             }
@@ -2243,7 +2255,7 @@ impl HostWork {
     }
 
     /// The rounds that asked the piece to stop. Pure read.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stop_rounds(&self) -> u32 {
         self.stop.rounds()
     }
@@ -3323,8 +3335,20 @@ mod inline_attempt_tests {
 
 /// A run with no worker and no database, for the unit tests of what a body
 /// reads.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_run {
+    #![cfg_attr(
+        not(test),
+        allow(
+            clippy::unwrap_used,
+            clippy::wildcard_enum_match_arm,
+            clippy::large_futures,
+            clippy::large_stack_frames,
+            unused_macros,
+            reason = "test helpers, open to the tests of another crate"
+        )
+    )]
+
     use super::*;
     use perennial_core_model::core::task::fencing::{AttemptPlace, TestRunPlace};
     use perennial_core_model::core::task::AttemptLineage;

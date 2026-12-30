@@ -119,13 +119,13 @@ pub(crate) struct Needs {
 
 impl Needs {
     /// The ids of the error codes that the window needs.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn error_code_ids(&self) -> &BTreeSet<i32> {
         &self.error_codes
     }
 
     /// The ids of the signal names that the window needs.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn signal_name_ids(&self) -> &BTreeSet<i32> {
         &self.signal_names
     }

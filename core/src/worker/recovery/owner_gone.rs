@@ -498,7 +498,7 @@ pub enum SettleRule<'a> {
         now: Instant,
     },
     /// At once, as if the settle span of every dead worker had passed.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     AtOnce,
 }
 
@@ -510,7 +510,7 @@ impl SettleRule<'_> {
             Self::AfterTheSettleSpan { clock, now } => {
                 clock.begun_work_at(worker, *now + after_start)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::AtOnce => BegunWork::Settled,
         }
     }
@@ -519,7 +519,7 @@ impl SettleRule<'_> {
     fn end_pass(&mut self, unreaped: &HashSet<i32>) {
         match self {
             Self::AfterTheSettleSpan { clock, .. } => clock.keep_only(unreaped),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::AtOnce => {}
         }
     }
@@ -901,7 +901,7 @@ pub async fn reap_dead_workers(
 }
 
 /// [`reap_dead_workers`] for workers whose settle span passed.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn reap_unreaped_workers(
     pool: &CorePool,
     log: StatementLog,

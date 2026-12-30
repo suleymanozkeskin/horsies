@@ -1,5 +1,16 @@
 //! Test helpers that read the metrics endpoint of a served worker: a free
 //! loopback port and a plain `GET`.
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
 
 use std::net::Ipv4Addr;
 #[cfg(feature = "metrics-endpoint")]

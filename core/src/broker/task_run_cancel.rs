@@ -852,8 +852,20 @@ async fn probe_ended_outcome(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_cancels {
+    #![cfg_attr(
+        not(test),
+        allow(
+            clippy::unwrap_used,
+            clippy::wildcard_enum_match_arm,
+            clippy::large_futures,
+            clippy::large_stack_frames,
+            unused_macros,
+            reason = "test helpers, open to the tests of another crate"
+        )
+    )]
+
     use super::*;
     use crate::history::identity::uuid7::mint_task_id;
 

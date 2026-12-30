@@ -26,8 +26,8 @@ use super::{
     DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::durable_test_support::graph_harness::DurableBodyFuture;
 use crate::history::enqueue::TaskSendDeadline;
-use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::caught_future::caught;

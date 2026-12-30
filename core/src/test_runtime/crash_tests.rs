@@ -24,8 +24,8 @@ use super::tests::{
     STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED, STOP_FLOW_GO_ON, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
-use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
-use crate::operations::wire::test_support::{answered, refused};
+use crate::client::operation_tests::wire_sends_test_support::{run_of, whole, workflow_item};
+use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::WorkflowRunState;
 

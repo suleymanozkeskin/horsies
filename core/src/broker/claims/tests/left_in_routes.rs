@@ -6,8 +6,6 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::history::enqueue::TaskSendDue;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 /// The time that a test can need from a write to its last claim.
 const TEST_TIME: Duration = Duration::from_secs(20);
@@ -361,48 +359,6 @@ async fn a_claim_that_leaves_out_a_queue_without_a_permit_says_so() {
     };
     assert_eq!(claimed, 0);
     assert_next_due(LeftInRoutes::NoneDue(next_due), SOONER);
-}
-
-#[tokio::test]
-async fn a_claim_of_wake_ups_answers_the_first_later_due_time_of_its_routes() {
-    let cfg = HarnessConfig::default().with_workflow(durable_spec("dur.sleeps"));
-    let h = GraphTestHarness::new(cfg).await;
-    let sleeps = h.start_graph("dur.sleeps", 1, b"{}").await;
-    let moved =
-        h.db.client()
-            .execute(
-                "UPDATE perennial.perennial_wake_up_queue \
-             SET due_at = perennial.perennial_now() + interval '60 seconds' WHERE workflow_run_id = $1",
-                &[&sleeps],
-            )
-            .await
-            .expect("the run is due later");
-    assert_eq!(moved, 1);
-    let claim = |limit: usize| {
-        let request = ClaimWakeUpsRequest {
-            worker_id: h.ids.worker_id,
-            routes: h.all_wake_up_routes(),
-            limit: ClaimLimit::try_from(limit).expect("a positive limit"),
-            runs_held_by_worker: Vec::new(),
-        };
-        let pool = &h.pool;
-        async move {
-            let outcome = claim_wake_ups(pool, StatementLog::Off, &request)
-                .await
-                .expect("the claim");
-            (outcome.claimed.len(), outcome.left)
-        }
-    };
-    let (claimed, left) = claim(5).await;
-    assert_eq!(claimed, 0, "the run is due later");
-    assert_next_due(left, SOONER);
-
-    let _due_now = h.start_graph("dur.sleeps", 1, b"{}").await;
-    assert_eq!(claim(1).await, (1, LeftInRoutes::MoreCanBeDue));
-    let (claimed, left) = claim(1).await;
-    assert_eq!(claimed, 0);
-    assert_next_due(left, SOONER);
-    h.teardown().await;
 }
 
 /// Every permit is taken and tasks are due: one statement tells it.

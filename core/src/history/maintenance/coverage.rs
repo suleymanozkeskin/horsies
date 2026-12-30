@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::broker::core_rows::StatementLog;
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::errors::HistoryError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::history::outcomes::AnalyzePassReport;
 use crate::history::outcomes::{CoveragePassReport, MaintenancePassReport, SubStepOutcome};
 use crate::history::partitions::{manager, retirement};
@@ -45,7 +45,7 @@ pub async fn ensure_partition_coverage_at_boot(
     manager::ensure_partition_coverage_at_boot(pool, log, options).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 /// Runs the one-time 32-page `ANALYZE` pass on attached open and forever leaves.
 pub async fn analyze_grown_open_leaves(
     pool: &CorePool,

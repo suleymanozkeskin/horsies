@@ -27,11 +27,11 @@ use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
 };
 use crate::durable::wake_up::BeginWakeUpOutcome;
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
+use crate::durable_test_support::lifecycle::{stop_at_the_crash_limit, CRASH_LIMIT};
+use crate::durable_test_support::run_end::{durable_spec, try_begin_wake_up_of};
 use crate::feed::event::{FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
 use crate::history::identity::uuid7::mint_task_id;
-use crate::workflow_engine::lifecycle::tests::{stop_at_the_crash_limit, CRASH_LIMIT};
-use crate::workflow_engine::port_tests::run_end_support::{durable_spec, try_begin_wake_up_of};
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::{
     release_wake_up_unhosted, BegunWakeUp, WakeUpReleaseOutcome,
 };

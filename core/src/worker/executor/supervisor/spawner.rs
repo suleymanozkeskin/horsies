@@ -87,7 +87,7 @@ impl ChildId {
     /// The id of a reaped child whose pid `pid` now belongs to another
     /// process. Serials start at 1, so serial 0 names no child that the
     /// spawner started.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reaped_child_with_pid(pid: ProcessId) -> Self {
         Self { _serial: 0, pid }
     }

@@ -5,6 +5,3 @@
 pub use crate::broker::caller_transaction::held_signal::{
     hold_signal_in_outbox, hold_signal_on_perennial, HeldSignal, SignalCallerError,
 };
-
-#[cfg(test)]
-mod tests;

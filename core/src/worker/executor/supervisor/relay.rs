@@ -166,7 +166,7 @@ impl Admissions {
     }
 
     /// How many runs are admitted now.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn count(&self) -> usize {
         self.lock().len()
     }
@@ -493,7 +493,7 @@ impl WorkerAttemptCalls {
 
     /// The calls that run at once and the calls that wait for a place, for a
     /// test of the guard.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn free_places(&self) -> usize {
         self.permits.available_permits()
     }

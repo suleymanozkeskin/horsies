@@ -1,3 +1,15 @@
+#![cfg_attr(
+    not(test),
+    allow(
+        clippy::unwrap_used,
+        clippy::wildcard_enum_match_arm,
+        clippy::large_futures,
+        clippy::large_stack_frames,
+        unused_macros,
+        reason = "test helpers, open to the tests of another crate"
+    )
+)]
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -5,9 +17,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-
-use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-use perennial_core_model::core::call_name::CallName;
 
 use super::stored_chain::{stored_chain_in_test, StoredMigration};
 use super::*;
@@ -401,96 +410,6 @@ fn the_install_creates_and_binds_the_perennial_schema() {
         format!("CREATE SCHEMA {PERENNIAL_SCHEMA}")
     );
     assert_eq!(install_search_path(), "perennial, pg_temp");
-}
-
-/// A schema that is not this build's chain maps to
-/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, a newer chain to
-/// `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, a version of another checksum to
-/// `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, and another client family
-/// to `DATABASE_OF_OTHER_CLIENT_FAMILY`; a chain with no family row is not
-/// this build's chain.
-#[test]
-fn each_refusal_of_the_target_rule_has_its_deploy_code() {
-    use perennial_core_model::catalog::DeployCode;
-    let own = BASELINE_MIGRATION_VERSION;
-    let cases = [
-        (
-            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::NoChainTable,
-            }),
-            Some(DeployCode::DatabaseSchemaNotOwnChain),
-        ),
-        (
-            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::OtherVersions {
-                    versions: within_build(vec![own - 1]),
-                },
-            }),
-            Some(DeployCode::DatabaseSchemaNotOwnChain),
-        ),
-        (
-            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
-                stored: own + 1,
-                own,
-                minimum: own + 1,
-            }),
-            Some(DeployCode::DatabaseSchemaNewerThanClient),
-        ),
-        (
-            SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
-                version: own,
-                stored_checksum: vec![0],
-                own_checksum: vec![1],
-            }),
-            Some(DeployCode::DatabaseSchemaVersionDiffersFromClient),
-        ),
-        (
-            SchemaInstallError::OtherFamily {
-                stored: ClientFamily::Python,
-                own: ClientFamily::Rust,
-            },
-            Some(DeployCode::DatabaseOfOtherClientFamily),
-        ),
-        (
-            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::NoClientFamily,
-            }),
-            Some(DeployCode::DatabaseSchemaNotOwnChain),
-        ),
-        (
-            SchemaInstallError::Refused(SchemaRefusal::ServerVersionUnsupported {
-                found: 150_000,
-                minimum: 160_000,
-            }),
-            Some(DeployCode::DatabaseServerVersionUnsupported),
-        ),
-    ];
-    for (error, code) in cases {
-        assert!(!error.is_retryable(), "{error:?}");
-        let text = format!("{error:?}");
-        assert_eq!(
-            stored_code_in_test(error, CallName::Send),
-            code.map(StoredRefusalCode::Deploy),
-            "{text}"
-        );
-    }
-    let texts = [
-        (
-            DeployCode::DatabaseSchemaNotOwnChain,
-            "DATABASE_SCHEMA_NOT_OWN_CHAIN",
-        ),
-        (
-            DeployCode::DatabaseSchemaVersionDiffersFromClient,
-            "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
-        ),
-        (
-            DeployCode::DatabaseOfOtherClientFamily,
-            "DATABASE_OF_OTHER_CLIENT_FAMILY",
-        ),
-    ];
-    for (code, text) in texts {
-        assert_eq!(code.as_str(), text);
-    }
 }
 
 #[test]
@@ -950,7 +869,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
 
 /// The relations of the schema `perennial` with the rows of its ledger (none
 /// when it has no ledger table), for a check that an install wrote nothing.
-async fn perennial_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i64>) {
+pub(crate) async fn perennial_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i64>) {
     let relations: Vec<String> = database
         .client()
         .query(
@@ -991,49 +910,6 @@ async fn refused_install(pool: &CorePool) -> SchemaInstallError {
     )
     .await
     .expect_err("the install must be refused")
-}
-
-/// A schema `perennial` that holds no `perennial_migrations` table (here an
-/// object of a baseline name, made outside Perennial) is not this build's
-/// chain: the install is refused as `DATABASE_SCHEMA_NOT_OWN_CHAIN`, not
-/// retryable, and writes nothing.
-#[tokio::test]
-async fn a_schema_perennial_with_no_chain_table_is_refused_as_not_own_chain_and_nothing_is_written()
-{
-    let database = TestDatabase::create_empty().await;
-    database
-        .client()
-        .batch_execute(
-            "CREATE SCHEMA perennial; \
-             CREATE TABLE perennial.perennial_client_family (only_row boolean)",
-        )
-        .await
-        .expect("create a schema perennial of another origin");
-    let before = perennial_schema_contents(&database).await;
-    let pool = core_pool_for_test_url(database.url());
-
-    let error = refused_install(&pool).await;
-
-    assert!(
-        matches!(
-            &error,
-            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::NoChainTable
-            })
-        ),
-        "expected NotOwnChain with no chain table, got {error:?}"
-    );
-    assert!(!error.is_retryable());
-    assert_eq!(
-        stored_code_in_test(error, CallName::Send),
-        Some(StoredRefusalCode::Deploy(
-            perennial_core_model::catalog::DeployCode::DatabaseSchemaNotOwnChain
-        ))
-    );
-    assert_eq!(perennial_schema_contents(&database).await, before);
-
-    pool.close();
-    database.drop().await;
 }
 
 /// A schema `perennial` whose ledger holds no version of this build's chain
@@ -1077,7 +953,7 @@ async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_w
 
 /// The oid of the schema `perennial` and the count of its relations,
 /// functions and types; `None` when the schema does not exist.
-async fn perennial_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
+pub(crate) async fn perennial_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
     database
         .client()
         .query_opt(
@@ -1139,56 +1015,6 @@ async fn an_empty_schema_perennial_created_before_the_install_is_installed_into_
 
     pool.close();
     database.drop().await;
-}
-
-/// A schema `perennial` that holds one object of another origin, of each
-/// kind that the emptiness rule names (a table, a sequence, a function, a
-/// type), is not empty and holds no chain: the install is refused as
-/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and writes nothing.
-#[tokio::test]
-async fn a_schema_perennial_with_one_foreign_object_of_any_kind_is_refused_as_not_own_chain() {
-    let foreign_objects = [
-        "CREATE TABLE perennial.foreign_rows (id integer)",
-        "CREATE SEQUENCE perennial.foreign_numbers",
-        "CREATE FUNCTION perennial.foreign_answer() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
-        "CREATE TYPE perennial.foreign_kind AS ENUM ('one')",
-    ];
-    for foreign in foreign_objects {
-        let database = TestDatabase::create_empty().await;
-        database
-            .client()
-            .batch_execute(&format!("CREATE SCHEMA perennial; {foreign}"))
-            .await
-            .expect("create a schema perennial with one foreign object");
-        let before = perennial_schema_objects(&database).await;
-        let pool = core_pool_for_test_url(database.url());
-
-        let error = refused_install(&pool).await;
-
-        assert!(
-            matches!(
-                &error,
-                SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
-                    content: SchemaContent::NoChainTable
-                })
-            ),
-            "{foreign}: expected NotOwnChain with no chain table, got {error:?}"
-        );
-        assert_eq!(
-            stored_code_in_test(error, CallName::Send),
-            Some(StoredRefusalCode::Deploy(
-                perennial_core_model::catalog::DeployCode::DatabaseSchemaNotOwnChain
-            )),
-            "{foreign}"
-        );
-        assert_eq!(
-            perennial_schema_objects(&database).await,
-            before,
-            "{foreign}"
-        );
-        pool.close();
-        database.drop().await;
-    }
 }
 
 /// An object of a baseline name in another schema (`public`) is not a

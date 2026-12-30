@@ -11,8 +11,6 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::test_support::notices::{numbered_notice, numbers_of};
-use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::{
     encode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
     ChildLogLevel, ChildProgram, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
@@ -24,6 +22,8 @@ use crate::worker::executor::slots::scripted::{
 };
 use crate::worker::executor::supervisor::{BootFailureCause, LossCause, Spawner, CHILD_KILL_WAIT};
 use crate::worker::telemetry::{Emitted, Offer, SentEventTypes, TelemetryOn};
+use crate::worker_test_support::notices::{numbered_notice, numbers_of};
+use crate::worker_test_support::telemetry::counted_series_of;
 use perennial_core_model::core::bounded_values::BoundedText;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::reported_work::RssMb;

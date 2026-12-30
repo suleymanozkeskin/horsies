@@ -85,7 +85,7 @@ impl ListenEndpoint {
         self.state.read()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn registry(&self) -> &Arc<Registry> {
         self.registry.get().expect("the endpoint has its registry")
     }

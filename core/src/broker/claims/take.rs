@@ -53,13 +53,13 @@ use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::width::usize_of_u32;
 
-#[cfg(test)]
-mod order_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod order_tests;
 
 /// The most stripes that one statement of more stripes locks.
 const MORE_STRIPES_PER_STATEMENT: usize = 64;
 
-pub(super) static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::new(
+pub(crate) static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::new(
     "claims_lock_live_worker_for_share",
     "SELECT worker_id \
      FROM perennial.perennial_workers \
@@ -150,7 +150,7 @@ enum PermitPoolKind {
 
 /// One route of a pass: the three facts of a route that the take reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PassRoute {
+pub(crate) struct PassRoute {
     pub(super) route_id: i32,
     pub(super) queue_id: i16,
     pub(super) queue_priority: i16,
@@ -158,7 +158,7 @@ pub(super) struct PassRoute {
 
 /// The values that one take statement binds.
 #[derive(Debug, Default)]
-pub(super) struct TakeBindings {
+pub(crate) struct TakeBindings {
     route_ids: Vec<i32>,
     queue_ids: Vec<i16>,
     queue_priorities: Vec<i16>,
@@ -197,15 +197,15 @@ impl TakeBindings {
 }
 
 /// What the rows of one take statement hold.
-pub(super) struct TakeRows<C> {
-    flags: TakeFlags,
-    claimed: Vec<C>,
+pub(crate) struct TakeRows<C> {
+    pub(crate) flags: TakeFlags,
+    pub(crate) claimed: Vec<C>,
 }
 
 /// What each row of a take statement tells about the whole take.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct TakeFlags {
-    worker_found: bool,
+pub(crate) struct TakeFlags {
+    pub(crate) worker_found: bool,
     /// The take read a due entry. When it claimed none, another session held it locked.
     saw_due: bool,
     pools_exist: bool,
@@ -247,7 +247,7 @@ impl<C> PassParts<C> {
 }
 
 /// One kind of claim pass: attempts or wake-ups.
-pub(super) trait ClaimKind {
+pub(crate) trait ClaimKind {
     type Claimed;
 
     fn worker_id(&self) -> i32;
@@ -467,8 +467,8 @@ impl ClaimKind for AttemptsPass<'_> {
 }
 
 /// The wake-ups claim pass.
-pub(super) struct WakeUpsPass<'a> {
-    request: &'a ClaimWakeUpsRequest,
+pub(crate) struct WakeUpsPass<'a> {
+    pub(crate) request: &'a ClaimWakeUpsRequest,
 }
 
 impl ClaimKind for WakeUpsPass<'_> {

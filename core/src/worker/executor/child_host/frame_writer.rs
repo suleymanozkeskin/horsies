@@ -714,7 +714,7 @@ impl Drop for HeldWrite {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl QueuedFrames {
     /// How many frames are queued now: the two lanes and the progress slot.
     pub(super) fn count(&self) -> usize {

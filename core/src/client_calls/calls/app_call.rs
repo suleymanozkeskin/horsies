@@ -163,10 +163,11 @@ impl ClientCalls {
         let ended = self.run_steps_of_call(&mut call, terms).await;
         self.faults.end_of_call(call.facts().call);
         let result = ended.map(|()| call.into_answer());
-        #[cfg(test)]
-        crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<S::Operation, _>(
-            &result,
-        );
+        #[cfg(any(test, feature = "test-support"))]
+        crate::operations_test_support::code_sets::refusal_of_type_must_be_in_the_model::<
+            S::Operation,
+            _,
+        >(&result);
         result
     }
 

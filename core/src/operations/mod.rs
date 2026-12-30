@@ -54,8 +54,6 @@ pub use perennial_core_model::core::lifecycle::attempt::{AttemptFence, AttemptFe
 pub use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 #[cfg(test)]
-pub(crate) mod code_set_pins;
-#[cfg(test)]
-mod list_tests;
+mod store_tests;
 #[cfg(test)]
 mod tests;

@@ -42,10 +42,6 @@ mod health_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
-mod registered_tests;
-#[cfg(test)]
 mod worker_configuration_tests;
 #[cfg(test)]
 mod worker_load_tests;
-#[cfg(test)]
-mod workflow_view_tests;
