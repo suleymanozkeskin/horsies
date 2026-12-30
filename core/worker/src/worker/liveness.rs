@@ -212,6 +212,9 @@ pub async fn write_worker_beat(
         .value(&beat_count)
         .finish();
     log.log(statement);
+    // Not a write that is cancelled at its deadline, although its pool has one connection
+    // too: a beat that waits for the lock of its row ends when the lock goes, and a second
+    // beat would wait for the same lock.
     let rows = pool
         .query(CheckoutClass::Reserved, &bound, deadline)
         .await?;
