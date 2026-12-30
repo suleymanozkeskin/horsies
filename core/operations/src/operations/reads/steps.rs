@@ -40,9 +40,9 @@ use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::public_state::PublicWorkflowStep;
 use perennial_core_store::broker::wire_forms::reads_codes::step_kind_text;
 use perennial_core_store::broker::workflow_reads::{
-    read_workflow_step, read_workflow_steps_in_range, RowRemover, StepDefinitionRead,
+    read_workflow_step, read_workflow_steps_in_range, RemovedTaskRunEnd, RowRemover, StepDefinitionRead,
     StepFailureCode, StepRange, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome,
-    WorkflowStepRecord, WorkflowStepsReadOutcome,
+    WorkflowStepRecord, WorkflowStepState, WorkflowStepsReadOutcome,
 };
 
 /// `steps`: one page of the steps of a workflow run.
@@ -122,7 +122,7 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
             let items = page
                 .items
                 .iter()
-                .map(public_step)
+                .map(|step| known_step(step, PublicWorkflowStep::listed(step)))
                 .collect::<Result<_, _>>()?;
             Ok(Page {
                 items,
@@ -139,12 +139,16 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
     }
 }
 
-/// `step` as the call answers it. Pure.
+/// `public`, the public form of `step`, as the call answers it. Pure.
 ///
 /// Errors: `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`, naming the task
-/// run, for a cancelled step whose cause was removed with the end of its task run.
-fn public_step(step: &WorkflowStepRecord) -> Result<PublicWorkflowStep, Failure> {
-    PublicWorkflowStep::try_from(step).map_err(|end| {
+/// run, for a step whose value or whose cancel cause was removed with the end of its task
+/// run.
+fn known_step(
+    step: &WorkflowStepRecord,
+    public: Result<PublicWorkflowStep, RemovedTaskRunEnd>,
+) -> Result<PublicWorkflowStep, Failure> {
+    public.map_err(|end| {
         let (kind, remover) = match end.remover {
             RowRemover::Retention => (RefusalKind::RunDroppedByRetention, "retention"),
             RowRemover::OutsideRetention => (
@@ -152,9 +156,18 @@ fn public_step(step: &WorkflowStepRecord) -> Result<PublicWorkflowStep, Failure>
                 "something other than retention",
             ),
         };
+        let lost = match step.state {
+            WorkflowStepState::Cancelled => "the cause of the cancelled step",
+            WorkflowStepState::Failed => "the error of the failed step",
+            WorkflowStepState::Succeeded
+            | WorkflowStepState::Pending
+            | WorkflowStepState::Ready
+            | WorkflowStepState::Started
+            | WorkflowStepState::Skipped
+            | WorkflowStepState::KeptRunning => "the value of the step",
+        };
         let detail = format!(
-            "the cause of the cancelled step {} is not known: {remover} removed the end of its \
-             task run {}",
+            "{lost} {} is not known: {remover} removed the end of its task run {}",
             step.step_seq, end.task_run_id
         );
         Failure::refused(kind, &detail)
@@ -352,7 +365,7 @@ async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, F
         WorkflowStepReadOutcome::Found(record) => {
             check_step_definition(on, &ctx, &record, &op.definition).await?;
             step_value_present(&record)?;
-            public_step(&record)
+            known_step(&record, PublicWorkflowStep::try_from(&record))
         }
         WorkflowStepReadOutcome::StepNotRecordedYet => Err(Failure::refused(
             RefusalKind::StepNotRecordedYet,

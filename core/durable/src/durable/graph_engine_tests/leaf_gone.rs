@@ -15,6 +15,10 @@ use perennial_core_model::core::keys::MatchKeyRule;
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::published_values::{
+    read_workflow_published_value, ReadWorkflowPublishedValueOutcome,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::TaskSendDeadline;
 use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
 use perennial_core_store::workflow_engine::graph_runtime::{
@@ -1089,6 +1093,46 @@ async fn a_graph_drain_whose_task_run_ends_leaf_is_not_made_yet_re_arms_and_ends
     assert!(
         matches!(ended, (_, GraphWakeUpOutcome::Cancelled { .. })),
         "run must end cancelled after maintenance: {ended:?}"
+    );
+    h.teardown().await;
+}
+
+/// The value that a task step published is on the end row of its task run. When that row is
+/// gone, the read names the task run: the run published the value, and the value is not
+/// absent.
+#[tokio::test]
+async fn a_published_value_whose_task_run_end_is_gone_names_that_task_run() {
+    let h = harness_of(publishes_its_output).await;
+    let run = built_run(&h).await;
+    let output = TaskHandlerOutcome::ok_bytes(b"1".to_vec());
+    run_one_task(&h, output).await;
+    let _publishes = h.pump_one_wake_up(None).await.expect("the end of the run");
+    let location = WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id: h.read_run(run, None).await.run.retention_class_id,
+    };
+    let read = || read_workflow_published_value(&h.pool, StatementLog::Off, location, TOTAL, None);
+    let before = read().await.expect("the published value");
+    assert!(
+        matches!(before, ReadWorkflowPublishedValueOutcome::Found(_)),
+        "{before:?}"
+    );
+
+    let removed =
+        h.db.client()
+            .query_one(
+                "DELETE FROM perennial.perennial_task_run_ends e \
+                 USING perennial.perennial_workflow_run_steps s \
+                 WHERE s.workflow_run_id = $1 AND e.task_run_id = s.task_run_id \
+                 RETURNING e.task_run_id",
+                &[&run],
+            )
+            .await
+            .expect("remove the end of the task run");
+    let task_run_id: Uuid = removed.get(0);
+    assert_eq!(
+        read().await.expect("an answer"),
+        ReadWorkflowPublishedValueOutcome::WorkEndGone { task_run_id }
     );
     h.teardown().await;
 }

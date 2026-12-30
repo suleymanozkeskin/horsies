@@ -155,7 +155,28 @@ impl TryFrom<&WorkflowStepRecord> for PublicWorkflowStep {
 
     fn try_from(step: &WorkflowStepRecord) -> Result<Self, RemovedTaskRunEnd> {
         let outcome = step.outcome.as_ref().map(PublicStepOutcome::try_from);
-        Ok(Self {
+        Ok(Self::with_outcome(step, outcome.transpose()?))
+    }
+}
+
+impl PublicWorkflowStep {
+    /// `step` as an item of a list. A list shows how a step ended and not its value, so a
+    /// succeeded step whose value was removed is an item with no outcome. Pure.
+    ///
+    /// Errors: the end of a failed or a cancelled step was removed: nobody knows how the
+    /// step ended.
+    pub fn listed(step: &WorkflowStepRecord) -> Result<Self, RemovedTaskRunEnd> {
+        match (step.state, &step.outcome) {
+            (
+                WorkflowStepState::Succeeded,
+                Some(WorkflowStepOutcomeRead::WorkEndRemoved(_)),
+            ) => Ok(Self::with_outcome(step, None)),
+            _ => Self::try_from(step),
+        }
+    }
+
+    fn with_outcome(step: &WorkflowStepRecord, outcome: Option<PublicStepOutcome>) -> Self {
+        Self {
             workflow_run_id: step.workflow_run_id,
             step_seq: step.step_seq,
             node_id: step.node_id.clone(),
@@ -173,7 +194,7 @@ impl TryFrom<&WorkflowStepRecord> for PublicWorkflowStep {
             remaining_dependencies: step.remaining_dependencies,
             succeeded_dependencies: step.succeeded_dependencies,
             failed_dependencies: step.failed_dependencies,
-            outcome: outcome.transpose()?,
-        })
+            outcome,
+        }
     }
 }
