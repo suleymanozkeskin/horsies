@@ -908,8 +908,7 @@ pub enum UnknownOutcomeCause {
     CommitNotAnswered { bound: Duration },
     /// The reply was success, and before it the server warned that it
     /// cancelled the wait for synchronous replication (a cancel request
-    /// of an operator, or of the core for a statement alone, reached it
-    /// during that wait). The statement committed on
+    /// of an operator reached it during that wait). The statement committed on
     /// the primary and may not be on a standby; a failover can lose it.
     #[error(
         "the server cancelled the wait for synchronous replication: the statement committed \
