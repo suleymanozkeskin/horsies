@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
-use crate::broker::terminalization::LostAttemptCause;
+use crate::broker::terminalization::LostWorkCause;
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::held_claims::ClaimKey;
 use crate::worker::liveness::WorkerLivenessTiming;
@@ -209,7 +209,7 @@ impl WorkerCoordinator {
                 entry.task_run_id
             );
         }
-        let cause = LostAttemptCause::NotHeldByWorker;
+        let cause = LostWorkCause::NotHeldByWorker;
         let ended = self
             .releaser
             .end_lost_attempts(&self.main_pool, self.log, self.worker_id, lost, cause)

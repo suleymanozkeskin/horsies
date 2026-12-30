@@ -1112,7 +1112,7 @@ impl LiveWakeUps {
     }
 
     /// Returns the set of `(workflow_run_id, claim_generation)` currently hosted
-    /// locally, ready to pass to `reconcile_worker_claimed_wake_ups` on reconnect.
+    /// locally, ready to pass to `release_unheld_wake_ups` on reconnect.
     /// The held `(workflow run, claim generation)` keys: what the tests read
     /// of the registry.
     #[cfg(test)]

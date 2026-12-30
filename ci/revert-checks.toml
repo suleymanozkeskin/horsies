@@ -3206,3 +3206,12 @@ replace = ""
 command = 'cargo test -p perennial-core --lib -- broker::migrations::schema_rule_tests::an_install_into_an_empty_database_applies_the_later_migrations_too --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-turn-that-a-living-worker-does-not-hold-says-so"
+file = "core/src/worker/worker.rs"
+find = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)"
+replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::WorkerDied)"
+command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
+expect = "fail"
+timeout_minutes = 45

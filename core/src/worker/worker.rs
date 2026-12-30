@@ -24,7 +24,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::ExecutionMode;
 use crate::broker::terminalization::{
-    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, LostWorkCause,
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::RELAY_BATCH;
@@ -76,7 +76,7 @@ use crate::worker::worker_state::{
     write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
 };
 use crate::workflow_engine::wake_up::{
-    give_back_unbegun_wake_up, reconcile_worker_claimed_wake_ups, release_unreached_wake_up,
+    give_back_unbegun_wake_up, release_unheld_wake_ups, release_unreached_wake_up,
     ReconciledWorkerWakeUps, WakeUpPolicy, WakeUpReleaseOutcome,
 };
 
@@ -1459,11 +1459,22 @@ impl WorkerCoordinator {
         &self,
         held_runs: &HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
+        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)
+            .await
+    }
+
+    /// [`Self::reconcile_claimed_wake_ups`], where a begun wake-up ends for
+    /// `cause`.
+    pub(crate) async fn release_unheld_wake_ups(
+        &self,
+        held_runs: &HashSet<Uuid>,
+        cause: LostWorkCause,
+    ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         let kept = self.wake_up_reconcile.kept_runs(held_runs);
-        let reconciled =
-            reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, &kept)
-                .await
-                .map_err(WorkerCoordinatorError::from)?;
+        let (pool, log) = (&self.main_pool, self.log);
+        let reconciled = release_unheld_wake_ups(pool, log, self.worker_id, &kept, cause)
+            .await
+            .map_err(WorkerCoordinatorError::from)?;
         self.count_recorded_steps(&reconciled.released).await;
         Ok(reconciled)
     }

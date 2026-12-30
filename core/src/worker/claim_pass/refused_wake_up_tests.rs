@@ -24,10 +24,11 @@ use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions};
 use crate::broker::claims::{ClaimLimit, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
+use crate::broker::terminalization::LostWorkCause;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::reconcile_worker_claimed_wake_ups;
+use crate::workflow_engine::wake_up::release_unheld_wake_ups;
 
 const WORKFLOW: &str = "dur.refused";
 
@@ -82,11 +83,12 @@ async fn one_round(
     let reconciled = match reconcile_needed {
         false => None,
         true => Some(
-            match reconcile_worker_claimed_wake_ups(
+            match release_unheld_wake_ups(
                 &h.pool,
                 StatementLog::Off,
                 h.ids.worker_id,
                 held,
+                LostWorkCause::NotHeldByWorker,
             )
             .await
             {

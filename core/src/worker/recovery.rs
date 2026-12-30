@@ -27,7 +27,7 @@ use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-    LostAttemptCause,
+    LostWorkCause,
 };
 use crate::broker::BrokerError;
 use crate::catalog::SeatEndCode;
@@ -400,7 +400,7 @@ fn lost_column<'row, T: FromSql<'row>>(
 fn compute_recovery_retry(
     attempt: i16,
     lost: Option<&LostTaskRun>,
-    cause: LostAttemptCause,
+    cause: LostWorkCause,
 ) -> Option<EndTaskRunRetry> {
     let meta = lost?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
@@ -436,7 +436,7 @@ fn lost_attempt_items(
     entries: &[DeadWorkerBegunAttempt],
     lost_runs: &HashMap<Uuid, LostTaskRun>,
     worker_id: i32,
-    cause: LostAttemptCause,
+    cause: LostWorkCause,
 ) -> Result<Vec<EndTaskRunItem>, BrokerError> {
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -484,7 +484,7 @@ impl TaskEndDeadWorkerReleaser {
         log: StatementLog,
         worker_id: i32,
         entries: &[DeadWorkerBegunAttempt],
-        cause: LostAttemptCause,
+        cause: LostWorkCause,
     ) -> Result<u64, BrokerError> {
         if entries.is_empty() {
             return Ok(0);
@@ -539,7 +539,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
         worker_id: i32,
         entries: &'a [DeadWorkerBegunAttempt],
     ) -> Pin<Box<dyn Future<Output = Result<u64, BrokerError>> + Send + 'a>> {
-        let cause = LostAttemptCause::WorkerDied;
+        let cause = LostWorkCause::WorkerDied;
         Box::pin(self.end_lost_attempts(pool, log, worker_id, entries, cause))
     }
 }

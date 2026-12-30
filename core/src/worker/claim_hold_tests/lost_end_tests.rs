@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use super::*;
 use crate::broker::terminalization::{
-    end_task_run_batch, EndTaskRunItem, EndTaskRunItemOutcome, LostAttemptCause,
+    end_task_run_batch, EndTaskRunItem, EndTaskRunItemOutcome, LostWorkCause,
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::worker::from_manifest::write_own_stop_past_lost_ends;
@@ -362,7 +362,7 @@ async fn a_lost_end_with_a_requested_stop_ends_cancelled_by_the_recovery() {
     let generation = turn.ready_to_dispatch[0].attempt.claim_generation;
     let fence = AttemptFence::new(run, generation, fx.ids.worker_id, 1).expect("a fence");
     let class = fx.period_14d_class;
-    let again = EndTaskRunItem::lost_attempt(fence, class, None, LostAttemptCause::NotHeldByWorker);
+    let again = EndTaskRunItem::lost_attempt(fence, class, None, LostWorkCause::NotHeldByWorker);
     let again = outcome_of(&fx, again).await;
     assert!(
         matches!(again, EndTaskRunItemOutcome::AlreadyApplied { .. }),

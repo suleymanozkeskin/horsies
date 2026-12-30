@@ -219,17 +219,17 @@ impl RunKey {
     }
 }
 
-/// Why recovery ends a begun attempt as lost.
+/// Why recovery ends a begun attempt, or a begun wake-up, as lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LostAttemptCause {
-    /// The worker of the attempt was declared dead, or it lost sight of the
-    /// attempt.
+pub(crate) enum LostWorkCause {
+    /// The worker was declared dead, or it lost sight of the attempt. A step of a
+    /// test runtime that left its work ends it so too: it plays a worker that died.
     WorkerDied,
-    /// The worker of the attempt lives and does not hold the attempt.
+    /// The worker lives and does not hold the attempt or the wake-up.
     NotHeldByWorker,
 }
 
-impl LostAttemptCause {
+impl LostWorkCause {
     /// The error code of the end. Pure.
     pub(crate) const fn code(self) -> BuiltInCode {
         match self {
@@ -238,7 +238,7 @@ impl LostAttemptCause {
         }
     }
 
-    /// The seat end of the attempt. Pure.
+    /// The seat end of the attempt or the wake-up. Pure.
     pub(crate) const fn seat_end(self) -> SeatEndCode {
         match self {
             Self::WorkerDied => SeatEndCode::WorkerLost,
@@ -339,18 +339,13 @@ impl EndTaskRunItem {
     }
 
     /// Constructs a dead-worker recovery end/retry item: [`Self::lost_attempt`]
-    /// for [`LostAttemptCause::WorkerDied`].
+    /// for [`LostWorkCause::WorkerDied`].
     pub fn recovery_worker_lost(
         fence: AttemptFence,
         retention_class_id: i16,
         retry: Option<EndTaskRunRetry>,
     ) -> Self {
-        Self::lost_attempt(
-            fence,
-            retention_class_id,
-            retry,
-            LostAttemptCause::WorkerDied,
-        )
+        Self::lost_attempt(fence, retention_class_id, retry, LostWorkCause::WorkerDied)
     }
 
     /// Constructs the end/retry item of an attempt that was lost for `cause`
@@ -360,7 +355,7 @@ impl EndTaskRunItem {
         fence: AttemptFence,
         retention_class_id: i16,
         retry: Option<EndTaskRunRetry>,
-        cause: LostAttemptCause,
+        cause: LostWorkCause,
     ) -> Self {
         Self {
             task_run_id: fence.task_run_id,
