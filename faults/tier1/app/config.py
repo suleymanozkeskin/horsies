@@ -73,15 +73,12 @@ LIVENESS_LOCK_LOST_EXIT_CODE: Final = 5
 # core/worker/src/worker/executor/protocol/exit_codes.rs RUN_LEASE_ENDED_EXIT_CODE.
 RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
-WEB_POOL_TIMEOUT_FAST_S: Final = 5
-WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
 # Runner-beat retry and fail-closed divisor bounds mirroring core/src
 # (core/model/src/core/config/recovery.rs, core/worker/src/worker/runner_beats.rs,
 # core/worker/src/worker/executor/protocol/exit_codes.rs).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FAIL_CLOSED_WINDOW_DIVISOR: Final = 2
 RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
-BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
 FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
 # Child run-lease watch bounds mirroring core/worker/src/worker/executor/child_host/run_lease.rs.
@@ -585,11 +582,6 @@ def fault_worker_profiles(
             shared_thread_seats=REAPER_SHARED_THREAD_SEATS,
         ),
     }
-
-
-def resolve_web_pool_timeout_s(timing: ProfileTiming) -> int:
-    """Resolve the monitoring web pool timeout under ``timing``. Pure."""
-    return WEB_POOL_TIMEOUT_DEFAULT_S if timing.name == 'default-bounds' else WEB_POOL_TIMEOUT_FAST_S
 
 
 def _metrics_port() -> int | None:

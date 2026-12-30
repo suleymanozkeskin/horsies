@@ -150,7 +150,6 @@ from faults.tier1.tests.test_l37_client_workers import (
 type PythonDriver = Literal['psycopg', 'sqlalchemy']
 type ClientDriver = Literal['sqlx', 'tokio-postgres', 'pg', 'postgres-js']
 
-APP_DB_NAME: Final = 'core'
 PRODUCER_PROXY_NAME: Final = 'producer-pg'
 PRODUCER_PROXY_SERVICE: Final = 'toxiproxy'
 TASK_TERMINAL_TIMEOUT_S: Final = 30.0
@@ -162,7 +161,6 @@ RERUN_SEED_ERROR_CODE: Final = 'L48_SEED_FAILURE'
 # The rerun policy of every client's rows: a 30-day retention class, the input kept, a 24-hour
 # reservation window (the same values in the Rust and TypeScript ctl).
 RERUN_RETENTION_DAYS: Final = 30
-RERUN_RESERVATION_HOURS: Final = 24
 
 # Bounds of one caller transaction. A ctl read (command-result, list-task-ids, task-result, a
 # send) has CTL_READ_TIMEOUT_S; it must exceed RESULT_WAIT_MS. The probes while a transaction is

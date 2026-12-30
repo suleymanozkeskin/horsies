@@ -32,13 +32,14 @@ fn baseline_checksum(form: BaselineForm) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_chain_of_this_build_is_the_baseline_and_migration_2() {
-    assert_eq!(BASELINE_MIGRATION_VERSION, 1);
+fn the_chain_of_this_build_is_the_baseline_of_version_2() {
+    assert_eq!(BASELINE_MIGRATION_VERSION, 2);
+    assert_eq!(BASELINE_MIN_COMPATIBLE_VERSION, 2);
     let versions: Vec<i64> = shipped_chain()
         .migrations()
         .map(|one| one.version)
         .collect();
-    assert_eq!(versions, [1, 2]);
+    assert_eq!(versions, [2]);
     assert_eq!(expected_schema_version(), 2);
 }
 
@@ -295,8 +296,8 @@ fn row_with_minimum(version: i64, checksum: &[u8], minimum: i64) -> StoredMigrat
 }
 
 /// Each bookkeeping state gives its own outcome: a version above the
-/// newest of this build is newer; a ledger with no row or with a version
-/// this build does not ship is not this build's chain; a baseline row of
+/// newest of this build is newer; a ledger with no row is not this build's
+/// chain; a version below the baseline is of an older release; a baseline row of
 /// another checksum is edited; the baseline row of this build with no
 /// family row is not this build's chain; the baseline row of this build is
 /// current with its recorded family.
@@ -318,10 +319,9 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
         ),
         (
             bookkeeping(&[row(own - 1, &own_checksum)], rust),
-            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::OtherVersions {
-                    versions: within_build(vec![own - 1]),
-                },
+            DatabaseState::Unsupported(SchemaRefusal::NoUpgradePath {
+                stored: own - 1,
+                own,
             }),
         ),
         (
@@ -893,7 +893,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
         .await
         .expect("read the bookkeeping")
         .get(0);
-    assert_eq!(rows, newer);
+    assert_eq!(rows, 2, "the baseline row and the later one");
 
     pool.close();
     database.drop().await;
@@ -1034,7 +1034,7 @@ async fn an_empty_schema_perennial_created_before_the_install_is_installed_into_
     assert_eq!(installed_oid, created_oid, "the install created no schema");
     assert!(objects > 0);
     let (_relations, ledger) = perennial_schema_contents(&database).await;
-    assert_eq!(ledger, [BASELINE_MIGRATION_VERSION, 2]);
+    assert_eq!(ledger, [BASELINE_MIGRATION_VERSION]);
     let again = install_schema_on(
         &pool,
         ClientFamily::Rust,
@@ -1083,6 +1083,65 @@ async fn an_object_of_a_baseline_name_outside_the_schema_does_not_stop_the_insta
         .get(0);
     assert_eq!(public_columns, 1);
 
+    pool.close();
+    database.drop().await;
+}
+
+/// Gives the ledger the one row of the release 0.9.0: version 1, which every build
+/// of that release serves.
+async fn make_the_ledger_of_0_9_0(database: &TestDatabase) {
+    let changed = database
+        .client()
+        .execute(
+            "UPDATE perennial.perennial_migrations \
+             SET version = 1, min_compatible_version = 1, checksum = '\\x0a'::bytea",
+            &[],
+        )
+        .await
+        .expect("write the row of 0.9.0");
+    assert_eq!(changed, 1);
+}
+
+/// A database of 0.9.0 has no upgrade path: the install is refused with its own code
+/// and the two versions, on each try, and it writes nothing.
+#[tokio::test]
+async fn a_database_of_0_9_0_is_refused_with_no_upgrade_path_and_nothing_is_written() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("initial install");
+    make_the_ledger_of_0_9_0(&database).await;
+    let before = perennial_schema_contents(&database).await;
+
+    for _try in 0..2 {
+        let error = refused_install(&pool).await;
+
+        let SchemaInstallError::Refused(refusal) = &error else {
+            panic!("expected a refusal, got {error:?}");
+        };
+        assert_eq!(*refusal, SchemaRefusal::NoUpgradePath { stored: 1, own: 2 });
+        assert_eq!(
+            refusal.deploy_code(),
+            perennial_core_model::catalog::DeployCode::DatabaseSchemaHasNoUpgradePath
+        );
+        assert_eq!(
+            refusal.schema_versions(),
+            Some(perennial_core_model::refusal::SchemaVersions {
+                found: 1,
+                build: 2,
+                oldest_served: None,
+            })
+        );
+        assert!(!error.is_retryable());
+    }
+    assert_eq!(perennial_schema_contents(&database).await, before);
+    assert_eq!(before.1, [1]);
     pool.close();
     database.drop().await;
 }
@@ -2066,6 +2125,12 @@ fn each_refusal_names_what_the_database_holds() {
                 .to_owned(),
         ),
         (
+            SchemaRefusal::NoUpgradePath { stored: 1, own: 2 },
+            "an older release installed the schema perennial of this database (schema version 1), \
+             and this release (schema version 2) cannot upgrade it. Nothing changed"
+                .to_owned(),
+        ),
+        (
             SchemaRefusal::NotOwnChain {
                 content: SchemaContent::NoChainTable,
             },
@@ -2081,7 +2146,7 @@ fn each_refusal_names_what_the_database_holds() {
                 },
             },
             "perennial_migrations holds the lowest versions 1, 2 and the newest version 5; this \
-             build ships 1"
+             build ships 2"
                 .to_owned(),
         ),
         (
@@ -2090,7 +2155,7 @@ fn each_refusal_names_what_the_database_holds() {
                     versions: within_build(Vec::new()),
                 },
             },
-            "perennial_migrations holds no version; this build ships 1".to_owned(),
+            "perennial_migrations holds no version; this build ships 2".to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {

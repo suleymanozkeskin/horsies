@@ -1571,7 +1571,7 @@ CREATE TABLE perennial_task_run_ends (
     claims smallint NULL,                 -- the claims of the final attempt (more than 1: a lease expired or a
                                           -- release)
     ended_how smallint NULL,              -- how the final attempt ended on its seat: the seat end code list of the
-                                          -- wake-up record, attempt codes 7-14, 16, 19-25, 27 (22: an inline step
+                                          -- wake-up record, attempt codes 7-14, 16, 19-25, 27, 31 (22: an inline step
                                           -- stopped by its wake-up's time limit; 23: the stored input does not
                                           -- decode; 24, 25: the split of code 7; 27: the end of an inline step was
                                           -- not written, because a database call of its wake-up failed)
@@ -1620,7 +1620,7 @@ CREATE TABLE perennial_task_run_ends (
         AND (final_attempt IS NULL) = (ended_how IS NULL)
     ),
     CONSTRAINT perennial_task_run_ends_ended_how_known CHECK (
-        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27)
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31)
     ),
     CONSTRAINT perennial_task_run_ends_attempt_range CHECK (final_attempt BETWEEN 1 AND 32767 AND claims >= 1),
     CONSTRAINT perennial_task_run_ends_began_before_end CHECK (began_at <= ended_at AND claimed_at <= began_at),
@@ -1726,7 +1726,7 @@ CREATE TABLE perennial_task_run_superseded_attempts (
     attempt smallint NOT NULL,
     claims smallint NOT NULL,             -- the claims of this attempt
     ended_how smallint NOT NULL,          -- how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22,
-                                          -- 24, 25, 27 (20 ends the task run, so it is never superseded; 23 is
+                                          -- 24, 25, 27, 31 (20 ends the task run, so it is never superseded; 23 is
                                           -- never retried)
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
@@ -1742,7 +1742,7 @@ CREATE TABLE perennial_task_run_superseded_attempts (
     CONSTRAINT perennial_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 32766 AND claims >= 1),
     CONSTRAINT perennial_task_run_superseded_attempts_ended_by_known CHECK (ended_by IN (1, 2)),
     CONSTRAINT perennial_task_run_superseded_attempts_ended_how_known CHECK (
-        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27)
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)
     ),
     CONSTRAINT perennial_task_run_superseded_attempts_times CHECK (
         claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at
@@ -2522,7 +2522,7 @@ CREATE TABLE perennial_workflow_run_wake_ups (
     CONSTRAINT perennial_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
     CONSTRAINT perennial_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
     CONSTRAINT perennial_workflow_run_wake_ups_how_known CHECK (
-        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)
+        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31)
     ),
     -- Codes 19, 20, 22, 23 and 27 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
     -- time limit; 23: the stored input of an attempt does not decode; 27: the end of an inline step was not written,

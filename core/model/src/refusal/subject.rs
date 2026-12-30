@@ -124,7 +124,7 @@ pub struct NamedTarget {
 
 /// The schema versions carried as the target of a schema refusal
 /// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`,
-/// or `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`).
+/// `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, or `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SchemaVersions {
     /// Highest schema version recorded in the database ledger.

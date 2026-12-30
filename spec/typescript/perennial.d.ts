@@ -219,6 +219,7 @@ export type DeployCode =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
   | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_READ_ONLY"
@@ -528,7 +529,8 @@ export interface NamedTarget {
 }
 
 /** The schema versions of a schema reason (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`,
- * `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the schema states none. */
+ * `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the
+ * schema states none. */
 export interface SchemaVersions {
   readonly kind: "SCHEMA_VERSIONS";
   readonly found: number;

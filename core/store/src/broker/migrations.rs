@@ -3,7 +3,7 @@
 //! record, on the statement layer ([`perennial_core_db::db`]).
 //!
 //! The chain of this build is the baseline, version
-//! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
+//! [`BASELINE_MIGRATION_VERSION`] (`2`), followed by the migrations of
 //! [`LATER_MIGRATIONS`]. The default install applies
 //! [`BaselineForm::RowRules`] (the bookkeeping tables, the readable baseline
 //! schema, the generated row rule functions, the bookkeeping helpers and the
@@ -94,11 +94,11 @@ use stored_chain::{
 pub const MIGRATIONS_TABLE: &str = "perennial_migrations";
 
 /// Version of the baseline migration: the first version of the chain.
-pub const BASELINE_MIGRATION_VERSION: i64 = 1;
+pub const BASELINE_MIGRATION_VERSION: i64 = 2;
 
 /// `min_compatible_version` of the baseline row: every version of the chain
 /// works on a database that holds only the baseline.
-pub const BASELINE_MIN_COMPATIBLE_VERSION: i64 = 1;
+pub const BASELINE_MIN_COMPATIBLE_VERSION: i64 = 2;
 
 /// The lowest supported PostgreSQL server version, as `server_version_num`:
 /// PostgreSQL 16.0. The supported range is PostgreSQL 16 to 18.
@@ -125,15 +125,8 @@ pub(crate) struct LaterMigration {
 }
 
 /// The migrations after the baseline that this build ships, versions
-/// ascending. 0.9.0 ships the baseline only.
-pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[LaterMigration {
-    version: 2,
-    // A build of version 1 reads neither the seat end `NOT_HELD_BY_WORKER` nor the
-    // error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
-    min_compatible_version: 2,
-    description: "work that its worker does not hold",
-    sql: include_str!("../../migrations/0002_not_held_by_worker.sql"),
-}];
+/// ascending.
+pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[];
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the default baseline install.
 const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
@@ -252,12 +245,12 @@ impl EmbeddedBaseline {
     fn build_with(form: BaselineForm, later: &[LaterMigration]) -> EmbeddedBaseline {
         let (name, description, files) = match form {
             BaselineForm::RowRules => (
-                "migration_1_baseline_row_rules",
+                "baseline_row_rules",
                 DEFAULT_BASELINE_DESCRIPTION,
                 BASELINE_SQL_FILE_TEXTS,
             ),
             BaselineForm::Readable => (
-                "migration_1_baseline_readable",
+                "baseline_readable",
                 READABLE_BASELINE_DESCRIPTION,
                 READABLE_BASELINE_SQL_FILE_TEXTS,
             ),
@@ -791,6 +784,9 @@ fn classify_bookkeeping(bookkeeping: Bookkeeping, shipped: &ShippedChain) -> Dat
             own,
             minimum,
         }),
+        ChainState::Refused(ChainRefusal::BeforeBaseline { stored, own }) => {
+            DatabaseState::Unsupported(SchemaRefusal::NoUpgradePath { stored, own })
+        }
         ChainState::Refused(ChainRefusal::NotOwnChain { content }) => {
             DatabaseState::Unsupported(SchemaRefusal::NotOwnChain { content })
         }

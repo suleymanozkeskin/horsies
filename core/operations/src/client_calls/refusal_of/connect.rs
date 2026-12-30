@@ -41,6 +41,25 @@ pub fn schema_stop_failure(stop: &SchemaStop) -> Failure {
     )
 }
 
+/// The deploy refusal `code` that names the schema version `found` in the database, the
+/// one of this `build`, and the oldest one that the database serves when the schema
+/// states it.
+fn deploy_of_versions(
+    code: DeployCode,
+    detail: &str,
+    (found, build, oldest_served): (i64, i64, Option<i64>),
+) -> Failure {
+    Failure::refused_with_target(
+        RefusalKind::Deploy(code),
+        detail,
+        SubjectTarget::SchemaVersions(SchemaVersions {
+            found,
+            build,
+            oldest_served,
+        }),
+    )
+}
+
 /// The deploy refusal `code` with the detail `detail`.
 fn deploy(code: DeployCode, detail: &str) -> Failure {
     Failure::refused(RefusalKind::Deploy(code), detail)
@@ -100,27 +119,24 @@ impl RefusalOf for ProcessConnectError {
             ProcessConnectError::NoClientFamily | ProcessConnectError::SchemaNotOwnChain { .. } => {
                 deploy(DeployCode::DatabaseSchemaNotOwnChain, &detail)
             }
-            ProcessConnectError::SchemaOlder { stored, own } => Failure::refused_with_target(
-                RefusalKind::Deploy(DeployCode::DatabaseSchemaOlderThanClient),
+            ProcessConnectError::SchemaHasNoUpgradePath { stored, own } => deploy_of_versions(
+                DeployCode::DatabaseSchemaHasNoUpgradePath,
                 &detail,
-                SubjectTarget::SchemaVersions(SchemaVersions {
-                    found: stored,
-                    build: own,
-                    oldest_served: None,
-                }),
+                (stored, own, None),
+            ),
+            ProcessConnectError::SchemaOlder { stored, own } => deploy_of_versions(
+                DeployCode::DatabaseSchemaOlderThanClient,
+                &detail,
+                (stored, own, None),
             ),
             ProcessConnectError::SchemaNewer {
                 stored,
                 own,
                 minimum,
-            } => Failure::refused_with_target(
-                RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+            } => deploy_of_versions(
+                DeployCode::DatabaseSchemaNewerThanClient,
                 &detail,
-                SubjectTarget::SchemaVersions(SchemaVersions {
-                    found: stored,
-                    build: own,
-                    oldest_served: Some(minimum),
-                }),
+                (stored, own, Some(minimum)),
             ),
             ProcessConnectError::SchemaEdited { .. } => {
                 deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient, &detail)

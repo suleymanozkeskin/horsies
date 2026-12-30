@@ -158,6 +158,10 @@ pub enum ChainRefusal {
         stored_checksum: Vec<u8>,
         own_checksum: Vec<u8>,
     },
+    /// The oldest stored version, `stored`, is below the first version that
+    /// this build ships: an older release installed the schema, and no
+    /// migration of this build, whose newest version is `own`, starts there.
+    BeforeBaseline { stored: i64, own: i64 },
     /// The stored chain is not a prefix of the shipped chain.
     NotOwnChain { content: SchemaContent },
 }
@@ -179,17 +183,19 @@ pub(crate) enum ChainState {
 /// The state of the `stored` chain against the `shipped` chain. `stored` is the read for
 /// `shipped` ([`super::stored_chain`]). The checks run in this order:
 ///
-/// 1. the stored rows up to the newest shipped version (the prefix) are not
+/// 1. a stored version from 1 to below the first shipped version:
+///    `BeforeBaseline` with the lowest stored version;
+/// 2. the stored rows up to the newest shipped version (the prefix) are not
 ///    the first versions of the shipped chain (a gap, or a version that the
 ///    build does not ship): `NotOwnChain`;
-/// 2. a prefix checksum that differs from the shipped checksum of its
+/// 3. a prefix checksum that differs from the shipped checksum of its
 ///    version: `Edited` with the lowest such version;
-/// 3. no stored row at all: `NotOwnChain` with no version;
-/// 4. no row above the newest shipped version: fewer stored rows than
+/// 4. no stored row at all: `NotOwnChain` with no version;
+/// 5. no row above the newest shipped version: fewer stored rows than
 ///    shipped migrations is `Older`; otherwise `Current`;
-/// 5. rows above the newest shipped version, and the prefix is not the whole
+/// 6. rows above the newest shipped version, and the prefix is not the whole
 ///    shipped chain (a shipped version is missing below them): `NotOwnChain`;
-/// 6. rows above the newest shipped version: `CompatibleNewer` when the
+/// 7. rows above the newest shipped version: `CompatibleNewer` when the
 ///    highest `min_compatible_version` of those rows is at most the newest
 ///    shipped version, else `Newer` with that minimum.
 ///
@@ -197,6 +203,14 @@ pub(crate) enum ChainState {
 pub(crate) fn classify_chain(stored: &StoredChain, shipped: &ShippedChain) -> ChainState {
     let own = shipped.newest().version;
     let prefix = &stored.within_build;
+    if let Some(oldest) = prefix.first() {
+        if (1..shipped.first.version).contains(&oldest.version) {
+            return ChainState::Refused(ChainRefusal::BeforeBaseline {
+                stored: oldest.version,
+                own,
+            });
+        }
+    }
     let matching = prefix
         .iter()
         .zip(shipped.migrations())
