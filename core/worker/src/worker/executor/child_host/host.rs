@@ -70,8 +70,8 @@ use perennial_core_operations::operations::wire::operation::BuildFacts;
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Runtime threads of a child whose runtime polls at most one body: an isolated
 /// child, a shared thread child, and a shared async child whose bodies run on the
-/// event loop of the host program. The runtime then carries the frames, the start
-/// and marker writes and the connections of the child: waits, and little work.
+/// event loop of the host program. The runtime then carries the frames and the
+/// connections of the child: waits, and little work.
 ///
 /// At least two: an async body that blocks its thread leaves one thread for the
 /// frames of the worker and for the batch task of the span exporter. No more: two
@@ -514,8 +514,8 @@ fn write_boot_failed(
     write_frame(socket, &frame)
 }
 
-/// The pool of the own writes of a task child: the start, the marker and
-/// the release of each run. A handler child writes nothing itself.
+/// The pool of the own writes of a task child. A handler child writes nothing
+/// itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnWritesPool {
     Pool(ChildPool),

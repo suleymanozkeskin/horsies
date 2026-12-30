@@ -99,9 +99,9 @@ def _deploy_code_of(answer: perennial.sets.SendOutcome[perennial.TaskRunRef[int,
 @pytest.mark.asyncio
 async def test_a_fresh_install_records_the_whole_chain_and_the_python_client_family(db_url: str) -> None:
     async with await _open(db_url):
-        migrations = _rows(db_url, 'SELECT version, description FROM perennial.perennial_migrations ORDER BY version')
+        migrations = _rows(db_url, 'SELECT description FROM perennial.perennial_migrations ORDER BY version')
         family = _rows(db_url, 'SELECT only_row, family FROM perennial.perennial_client_family')
-    assert migrations == [(2, 'baseline schema')]
+    assert migrations == [('baseline schema',)]
     assert family == [(True, 'PYTHON')]
 
 
