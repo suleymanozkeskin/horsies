@@ -90,7 +90,7 @@ READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
 GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
-    'operations::wire::tests::answer_fixtures::the_',
+    'client::operation_tests::wire_forms::answer_fixtures::the_',
     'events::tests::the_contract_is_the_snapshot_of_its_version',
     'web::page_contract_tests::',
     'telemetry::catalog::tests::the_catalog_is_its_snapshot',

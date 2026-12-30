@@ -112,6 +112,14 @@ def test_a_change_of_rust_code_runs_the_guards_of_the_generated_files() -> None:
     assert outputs_of({}, none)['core_tests'] == ''
 
 
+def test_each_guard_of_the_generated_files_names_a_test_of_a_core_crate() -> None:
+    crates = landing_plan.read_core_crates(REPOSITORY)
+    assert not isinstance(crates, landing_plan.CrateListRefused)
+    for guard in landing_plan.GUARDS_OF_GENERATED_FILES:
+        checked_guard = landing_plan.check_filters((guard,), (), crates, REPOSITORY)
+        assert not isinstance(checked_guard, landing_plan.NameRefused), (guard, checked_guard)
+
+
 def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
     folder = 'clients/rust/perennial/tests'
     tests = landing_plan.named_tests([f'{folder}/caller_transaction_e2e.rs', f'{folder}/statement_log.rs'], REPOSITORY)
