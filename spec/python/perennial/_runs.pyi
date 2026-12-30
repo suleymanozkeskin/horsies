@@ -117,8 +117,8 @@ class StepEndKind(Enum):
     CHILD_KEPT_RUNNING = "CHILD_KEPT_RUNNING"
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]
-"""Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
-`NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy."""
+"""The codes of an attempt that was lost with its process and that did not cause the loss; pass with
+`on=(..., *PROCESS_LOSS_CODES)` in a retry policy."""
 
 TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]]
 """The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not stop.

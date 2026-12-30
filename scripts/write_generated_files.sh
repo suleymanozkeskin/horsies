@@ -26,6 +26,19 @@ part() { # <what is written> <command> [arguments]
   rm -f "$output"
   echo "$((SECONDS - began)) s  $what"
 }
+# For a file that a test writes. A filter that finds no test is an error: cargo ends with 0 for it and writes nothing.
+part_of_a_test() { # <what is written> <cargo test command>
+  local what="$1"
+  shift
+  part "$what" ran_a_test "$@"
+}
+ran_a_test() { # <cargo test command>
+  local output status=0
+  output="$("$@" 2>&1)" || status=$?
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ] || return "$status"
+  grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$output" || { echo "no test ran"; return 1; }
+}
 in_folder() { (cd "$1" && shift && "$@"); }
 into_file() { # <file> <command> [arguments]
   local file="$1" draft
@@ -60,11 +73,11 @@ part "the texts of the Python client" python3 clients/python/tools/doc_texts.py 
 part "(build)" "${CORE_TESTS[@]}" --lib --test core_integration --no-run
 part "the catalogs of the Python client" cargo run --locked -p perennial-codegen -- write clients/python/perennial
 part "the catalogs of the TypeScript client" cargo run --locked -p perennial-typescript-codegen -- write clients/typescript/perennial
-part "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
-part "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
-part "the contract of the web pages" env PERENNIAL_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
-part "the public surface of the core" env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
-part "the snapshot of the metric catalog" env PERENNIAL_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
+part_of_a_test "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
+part_of_a_test "the event fixtures" cargo test --locked -p perennial-core-model --lib -- --ignored write_the_event_fixtures_of_the_contract_version
+part_of_a_test "the contract of the web pages" env PERENNIAL_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
+part_of_a_test "the public surface of the core" env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
+part_of_a_test "the snapshot of the metric catalog" env PERENNIAL_UPDATE_METRIC_CATALOG=1 cargo test --locked -p perennial-core-telemetry --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
 part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 
 contract_database="perennial_contract_$$"
@@ -88,4 +101,6 @@ part "the errors page of the TypeScript client" python3 -I website/scripts/error
 for page in changelog metric-reference outbox-ddl; do
   part "the page $page" in_folder website bun "scripts/$page.mjs"
 done
+# The page index reads the title and the summary of every page, the generated pages above too.
+part "the page index llms.txt" in_folder website bun scripts/llms-txt.mjs
 echo "every program ran"
