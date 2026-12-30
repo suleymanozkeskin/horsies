@@ -273,6 +273,15 @@ A body on a shared async seat that goes on after a cancel or a timeout starts th
 
 The body of a durable function follows the same rule in each wake-up. See [How a Run Executes](/perennial/concepts/workflows/durable-functions/#how-a-run-executes).
 
+## When a Child Is Recycled by Its Memory
+
+`recycle_above_memory_bytes` (TypeScript `recycleAboveMemoryBytes`, Rust `.recycle_above_memory_bytes(bytes)`) retires a child process when its resident memory reaches the size. Each group has its own setting. With no setting, memory never recycles a child.
+
+- The child reads its resident memory when a run ends, and sends the size with the end of the run. There is no timer: a child that runs nothing reads no size.
+- A run in progress is not stopped. An isolated child retires after the run that reached the size. A shared child takes no new run, its other runs finish in their own time (each within its timeout), and then it retires.
+- A size that the child cannot read never recycles it.
+- The worker starts a new child in the place of the retired one.
+
 ## Next Steps
 
 - [Shared Async Tasks](/perennial/workers/shared-async-tasks/)

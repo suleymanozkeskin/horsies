@@ -288,6 +288,32 @@ The body takes the attempt and one input value and returns a `TaskResult`.
 - A value that a body returned belongs to Perennial until the end of the run is stored. Other code must not change it: no asyncio task, thread or shared cache may write to a list, dict or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
 - `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `perennial.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
+- The stored end of an `UNHANDLED_EXCEPTION` holds the type and the text of the exception, as `ValueError: amount is negative`. The web UI shows it with the attempt (`error_message` in the JSON API). The traceback is not stored: the worker writes it to its log.
+
+#### Any JSON Value
+
+An input, a result or a field that holds any JSON value takes one of these types. Each one passes the wire check:
+
+| Type | Holds |
+|------|-------|
+| `Any`, `object` | Any JSON value |
+| `dict`, `dict[str, Any]`, `dict[str, object]` | A JSON object. The keys are text: `dict[int, Any]` is refused with `TYPE_CANNOT_CROSS_WIRE`. |
+| `list[Any]` | A JSON array |
+| A recursive type alias | Any JSON value, and the type checker knows the form of each part |
+
+```python
+from dataclasses import dataclass
+
+type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
+
+
+@dataclass(frozen=True)
+class Webhook:
+    source: str
+    payload: Json
+```
+
+A value under these types reads back as parsed JSON: `dict`, `list`, `str`, `int`, `float`, `bool` and `None`. A dataclass that a sender puts under `Any` reads back as a `dict`, not as the dataclass.
 
 #### A Value Reads Back Equal
 
