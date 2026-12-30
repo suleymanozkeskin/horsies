@@ -275,6 +275,15 @@ def test_the_lexer_leaves_comments_and_texts_out() -> None:
     assert [token.text for token in tool.lex(source).tokens] == ['a', '"e // f"', 'r#"g"h"#', "'i'", "'life", 'j']
 
 
+def test_a_glob_is_one_leaf_with_or_without_braces() -> None:
+    def leaves(source: str) -> list[tuple[tuple[str, ...], str]]:
+        return [(leaf.path, leaf.name) for leaf in tool.use_leaves(tool.lex(source).tokens, 1)[0]]
+
+    assert leaves('use super::*;') == [(('super',), '*')]
+    assert leaves('use super::{one, *};') == [(('super', 'one'), 'one'), (('super',), '*')]
+    assert leaves('use a::{b::*, c};') == [(('a', 'b'), '*'), (('a', 'c'), 'c')]
+
+
 def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
     """A module that the reader misses would keep its old paths."""
     world = tool.read_world(REPOSITORY)
