@@ -28,7 +28,7 @@ use crate::host::body_end::{
     RecordUnreadablePlace,
 };
 use crate::host::call_name::ContextCallName;
-use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
+use crate::host::hosted_steps::{CodeAccess, HostServices};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::durable::{

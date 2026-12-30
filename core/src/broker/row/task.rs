@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+
 use uuid::Uuid;
 
 use crate::core::{ExecutionMode, ReportedExecution, ResultSlot, TaskInfo, TaskStatus};

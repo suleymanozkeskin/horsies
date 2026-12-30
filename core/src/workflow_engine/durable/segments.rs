@@ -42,17 +42,15 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::defaults::{
-    DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
-};
 use crate::core::value_codec::ValueCodecError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
-use crate::workflow_engine::durable::replay::ReplayMismatch;
+
 use crate::workflow_engine::durable::version_move::{
     version_of_new_segment_in, RunAtNewSegment, VersionOfNewSegment,
 };

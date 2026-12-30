@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::catalog::{AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode};
+use crate::catalog::AttemptEndedBy;
 use crate::core::task::execution::ReportedExecution;
 use crate::core::types::status::TaskAttemptOutcome;
 use crate::core::types::TaskStatus;
