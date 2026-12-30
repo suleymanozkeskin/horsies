@@ -66,7 +66,7 @@ The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migrat
 
 A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. The attempt ends with one of the codes of a lost child process above.
 
-`PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/perennial/tasks/retry-policy/).
+`PROCESS_LOSS_CODES` holds the 10 codes of an attempt that was lost with its process and that did not cause the loss: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, `ATTEMPT_LOST_SEAT_START_FAILED`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`. See [Retry Policy](/perennial/tasks/retry-policy/).
 
 ### Workflow Failure Causes (`WorkflowFailureCause`)
 
