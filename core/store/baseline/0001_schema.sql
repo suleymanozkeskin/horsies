@@ -3433,11 +3433,15 @@ BEGIN
         SELECT t.last, t.next_id, least(t.next_id,
             CASE WHEN t.is_full THEN t.last + 1
                  WHEN t.last IS NULL THEN (SELECT min(r.xact_id) FROM perennial_feed_pending r WHERE r.xact_id >= v_end)
-                 ELSE v_end END) AS next_from
+                 ELSE v_end END) AS next_from,
+            ARRAY(SELECT x.xact_id FROM x WHERE x.xact_id = ANY (v_open)) AS taken_open
         FROM t),
     m AS MATERIALIZED (
+        -- Each side of the OR has its own lower and upper bound. A condition that both sides share, such as an upper bound
+        -- alone, is one that the planner can scan by, and that scan reads the pages of every moved row.
         DELETE FROM perennial_feed_pending p
-        WHERE ((p.xact_id >= v_low AND p.xact_id < v_end) OR p.xact_id = ANY (v_open)) AND p.xact_id <= (SELECT f.last FROM f)
+        WHERE (p.xact_id >= v_low AND p.xact_id <= (SELECT f.last FROM f))
+           OR p.xact_id = ANY ((SELECT f.taken_open FROM f)::bigint[])
         RETURNING p.xact_id, p.seq, p.event_count, p.events),
     n AS MATERIALIZED (SELECT count(*)::bigint AS n FROM m),
     c AS MATERIALIZED (

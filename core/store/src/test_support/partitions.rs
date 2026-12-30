@@ -59,7 +59,7 @@ pub struct CoveredFeedLeaf {
 static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
     "test_init_feed_counter",
     "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) \
-     VALUES (1, 1, 0, '{}') \
+     VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') \
      ON CONFLICT ((true)) DO NOTHING",
     &[],
 );

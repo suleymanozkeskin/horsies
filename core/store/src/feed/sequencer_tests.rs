@@ -190,7 +190,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     assert!(sequenced_groups(&observer).await.is_empty());
     observer
         .batch_execute(
-            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, 0, '{}')",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}')",
         )
         .await
         .expect("seed the counter row");
@@ -520,7 +520,16 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
         .expect("the size of the table")
         .get(0);
     assert!(pages > 200, "the dead rows stand on {pages} pages");
-    for planner in PLANNERS {
+    // Without statistics, and with them.
+    for (planner, statistics) in PLANNERS.iter().map(|planner| (planner, "SELECT 1")).chain(
+        PLANNERS
+            .iter()
+            .map(|planner| (planner, "ANALYZE perennial.perennial_feed_pending")),
+    ) {
+        writer
+            .batch_execute(statistics)
+            .await
+            .expect("set the statistics");
         let session = crate::test_support::connect(fx.pool.url()).await;
         session
             .batch_execute(&format!("{KEPT_SESSION_SETUP_SQL}; {planner}; BEGIN"))
@@ -548,7 +557,7 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
         // A summary stands for 8 pages, and the look reads the table three times at most.
         assert!(
             by_the_look <= 40 && by_the_pass <= 60,
-            "{planner}: the look read {by_the_look} pages and the pass {by_the_pass}, of {pages}"
+            "{planner}, {statistics}: the look read {by_the_look} pages and the pass {by_the_pass}, of {pages}"
         );
     }
 }
