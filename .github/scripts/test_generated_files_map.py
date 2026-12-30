@@ -118,6 +118,7 @@ class ARun(unittest.TestCase):
         self.state.mkdir()
         (self.tree / 'core').mkdir(parents=True)
         (self.tree / 'core/codes.rs').write_text('1')
+        self.time = (self.tree / 'core/codes.rs').stat().st_mtime_ns
         (self.tree / 'changed').write_text('CHANGELOG.md\n')
         self.call('begin', str(self.state), 'changed')
 
@@ -138,8 +139,10 @@ class ARun(unittest.TestCase):
     def test_a_file_that_a_part_wrote_with_the_same_content_starts_nothing(self) -> None:
         (self.tree / 'core/codes.rs').unlink()
         (self.tree / 'core/codes.rs').write_text('1')
+        os.utime(self.tree / 'core/codes.rs', ns=(0, 0))
         self.call('ran', str(self.state))
         self.assertTrue(self.answer().startswith('skip '))
+        self.assertEqual((self.tree / 'core/codes.rs').stat().st_mtime_ns, self.time, 'cargo compares the time of the file')
 
     def test_a_file_that_a_part_removed_or_made_starts_a_later_part(self) -> None:
         (self.tree / 'core/codes.rs').unlink()

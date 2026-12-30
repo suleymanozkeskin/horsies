@@ -1,12 +1,16 @@
-"""Which parts of scripts/write_generated_files.sh a change needs, from scripts/generated_files.toml.
+"""Which parts of scripts/write_generated_files.sh a change needs, from scripts/generated_files.toml, and what each part changed.
 
 The script calls it, in this order, with a folder of its own for the state:
 
-    generated_files_map.py begin <state> <file with one changed path in each line>
+    generated_files_map.py begin <state> [<file with one changed path in each line>]
     generated_files_map.py asks <state> <part>     prints `run <cause>` or `skip <cause>`
     generated_files_map.py ran <state>             after a part: the files that it changed count for the next ones
 
-It reads the repository in the working folder, and writes only into `<state>`. Needs no git and no package.
+After a part, a file that it wrote with the content that was there gets its old time back. Cargo compares times: else it
+compiles the core again for each such file that a crate includes.
+
+It reads the repository in the working folder. It writes into `<state>`, and changes no content of the repository. Needs no
+git and no package.
 Exit status: 0, or 1 with the cause for a part with no row, a row with a wrong form, or a wrong call.
 """
 
@@ -112,14 +116,13 @@ def digest(path: str) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def begin(state: Path, named: Path) -> None:
-    changed = [line for line in named.read_text().splitlines() if line]
+def begin(state: Path, changed: list[str]) -> None:
     known = {path: [*facts, digest(path)] for path, facts in files().items()}
     (state / 'state.json').write_text(json.dumps({'changed': changed, 'files': known}))
 
 
 def ran(state: Path) -> None:
-    """Adds the files whose content is new since the last look, and those that are gone."""
+    """Adds the files whose content is new since the last look, and those that are gone. Gives the others their old time back."""
     facts = json.loads((state / 'state.json').read_text())
     known, changed, now = facts['files'], facts['changed'], files()
     for path, (time, size) in now.items():
@@ -127,8 +130,10 @@ def ran(state: Path) -> None:
         if before is not None and before[:2] == [time, size]:
             continue
         content = digest(path)
-        if before is None or before[2] != content:
-            changed.append(path)
+        if before is not None and before[2] == content:
+            os.utime(path, ns=(before[0], before[0]))
+            continue
+        changed.append(path)
         known[path] = [time, size, content]
     for path in known.keys() - now.keys():
         changed.append(path)
@@ -146,8 +151,10 @@ def asks(state: Path, part: str) -> str:
 def main(arguments: list[str]) -> int:
     try:
         match arguments:
+            case ['begin', state]:
+                begin(Path(state), [])
             case ['begin', state, named]:
-                begin(Path(state), Path(named))
+                begin(Path(state), [line for line in Path(named).read_text().splitlines() if line])
             case ['asks', state, part]:
                 print(asks(Path(state), part))
             case ['ran', state]:

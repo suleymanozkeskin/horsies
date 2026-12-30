@@ -31,10 +31,8 @@ clean_up() {
 trap clean_up EXIT
 if [ "$list" = no ]; then
   : "${PERENNIAL_TEST_DATABASE_URL:?the URL of a test server}"
-fi
-if [ -n "$changed" ]; then
   state="$(mktemp -d)"
-  python3 -I scripts/generated_files_map.py begin "$state" "$changed"
+  python3 -I scripts/generated_files_map.py begin "$state" ${changed:+"$changed"}
 fi
 
 # One written thing. `--after <preparation>` names what must be there first: the function prepare_<preparation> makes it,
@@ -53,7 +51,7 @@ part() { # [--after <preparation>] <what is written> <command> [arguments]
   fi
   [ -z "$after" ] || prepared "$after"
   timed "$@"
-  [ -z "$changed" ] || python3 -I scripts/generated_files_map.py ran "$state"
+  python3 -I scripts/generated_files_map.py ran "$state"
 }
 made=" "
 prepared() { # <preparation>
