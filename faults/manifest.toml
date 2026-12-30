@@ -23,6 +23,7 @@ guarantees = [
   "C1", "C25p", "C5", "D04p", "D15p", "D43p", "D44p", "D45p", "G1", "G7",
   "O04p", "O06p", "O07p", "O16p", "O17p", "O19p", "P8-1", "P8-10", "P8-7", "R07p",
   "R44p", "SC11", "W13", "W2", "W8",
+  "D07p", "D11p", "E1",
 ]
 
 [[entry]]
@@ -6082,3 +6083,143 @@ runner = "ts-unit"
 id = "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands"
 requires = ["postgres-createdb"]
 kind = "LINK"
+
+[[entry]]
+cell = "D11p/lost-with-its-child"
+guarantee = "D11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D07p/code-not-in-the-policy"
+guarantee = "D07p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D11p/worker-stop"
+guarantee = "D11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D11p/worker-stop"
+guarantee = "D11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "E1/stale-claim"
+guarantee = "E1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact broker::end_kind_tests::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/late-calls"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_retry_replaced_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/late-calls"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact workflow_engine::durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact workflow_engine::durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C20/lost-claim"
+guarantee = "C20"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact workflow_engine::durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "E1/end-and-reap"
+guarantee = "E1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::explore::pairs::end_reap::a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "L1/death-span"
+guarantee = "L1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "L1/death-span"
+guarantee = "L1"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
