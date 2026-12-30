@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 
-use super::drain::drain_in;
+use super::drain::{drain_in, OpenTaskRuns};
 use super::due_waits::end_due_waits_in;
 use super::inbox::{take_inbox_in, InboxRest};
 use super::limit_prelock::{lock_limit_keys_in, LockedLimitKeys};
@@ -159,6 +159,9 @@ pub(super) struct SliceState {
     pub(super) hooks: StepHookPlan,
     /// The limit keys whose locks the slice holds.
     pub(super) locked_keys: LockedLimitKeys,
+    /// Open task runs already read during limit prelocking on an ending run,
+    /// reused by `drain_in` so `PEEK_OPEN_TASK_ATTEMPTS` runs once instead of twice.
+    pub(super) prelocked_open_task_runs: Option<OpenTaskRuns>,
     /// Whether the slice wrote an owed notice: its caller pokes the notice pump.
     pub(super) emitted_notices: bool,
 }
@@ -178,6 +181,7 @@ impl SliceState {
             starts: PendingRootStarts::default(),
             hooks,
             locked_keys: LockedLimitKeys::default(),
+            prelocked_open_task_runs: None,
             emitted_notices: false,
         }
     }
