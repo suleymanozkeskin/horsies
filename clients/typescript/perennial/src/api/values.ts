@@ -64,7 +64,7 @@ export type Cap = T.Cap;
 /** When a pool closes a connection that no call takes: `IdleClose.after(wait)` or `IdleClose.NEVER`. */
 export type IdleClose = T.IdleClose;
 
-/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+/** How much live output one attempt of a task stores: `OutputLimit.atMostBytes(limit)` or `OutputLimit.UNLIMITED`. The limit
  * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
  * the output is cut there, and the body goes on. */
 export type OutputLimit = T.OutputLimit;

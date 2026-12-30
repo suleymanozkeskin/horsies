@@ -136,7 +136,7 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputLimit {
     /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
-    AtMost(u64),
+    AtMostBytes(u64),
     /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
     Unlimited,
 }

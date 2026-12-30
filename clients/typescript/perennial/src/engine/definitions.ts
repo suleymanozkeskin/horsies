@@ -367,6 +367,8 @@ export const IdleClose: IdleCloseApi = Object.freeze({
   },
 });
 
+// A limit in a unit names its unit (`atMostBytes`); a limit of a count does not (`Cap.atMost`).
+
 const LARGEST_STORABLE_VALUE: StoredValueLimitInternal = Object.freeze({
   [brand]: "StoredValueLimit" as const,
   _limit: Object.freeze({ kind: "LARGEST_STORABLE" as const }),
@@ -388,7 +390,7 @@ const UNLIMITED_OUTPUT: OutputLimitInternal = Object.freeze({ [brand]: "OutputLi
 
 export const OutputLimit: OutputLimitApi = Object.freeze({
   UNLIMITED: UNLIMITED_OUTPUT,
-  atMost(limit: number): OutputLimitType {
+  atMostBytes(limit: number): OutputLimitType {
     const atMost: OutputLimitInternal = { [brand]: "OutputLimit", _limit: limit };
 
     return Object.freeze(atMost);

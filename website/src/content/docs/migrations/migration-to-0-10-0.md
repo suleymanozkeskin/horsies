@@ -62,6 +62,18 @@ The setting is a named choice now. The old name is gone:
 - `n` is at most 255 MiB, before 256 MiB. A larger number is refused by the check of the settings. The default stays 8 MiB.
 - An app that wants no limit of its own takes `StoredValueLimit.LARGEST_STORABLE` (Rust: `StoredValueLimit::LargestStorable`). It is the largest value that Perennial can store, 255 MiB in this release, and it follows a later release that can store more. See [The Size Limit of a Stored Value](/perennial/internals/serialization/#the-size-limit-of-a-stored-value).
 
+## The Names of the Limits in Bytes
+
+A limit in a unit names its unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
+
+| Client | 0.9.0 | 0.10.0 |
+| --- | --- | --- |
+| Python | `OutputLimit.at_most(n)` | `OutputLimit.at_most_bytes(n)` |
+| TypeScript | `OutputLimit.atMost(n)` | `OutputLimit.atMostBytes(n)` |
+| Rust | `OutputLimit::AtMost(n)` | `OutputLimit::AtMostBytes(n)` |
+
+The meaning of the limit does not change.
+
 ## Rust: Statements of a Caller Transaction
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.

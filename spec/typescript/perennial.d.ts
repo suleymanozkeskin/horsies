@@ -3263,7 +3263,7 @@ export declare const Cap: {
   atMost(limit: number): Cap;
 };
 
-/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+/** How much live output one attempt of a task stores: `OutputLimit.atMostBytes(limit)` or `OutputLimit.UNLIMITED`. The limit
  * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
  * the output is cut there, and the body goes on. */
 export interface OutputLimit {
@@ -3273,7 +3273,7 @@ export declare const OutputLimit: {
   /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
   readonly UNLIMITED: OutputLimit;
   /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
-  atMost(limit: number): OutputLimit;
+  atMostBytes(limit: number): OutputLimit;
 };
 
 /** The size limit of one stored value: an input, a result, a signal payload or a published value.

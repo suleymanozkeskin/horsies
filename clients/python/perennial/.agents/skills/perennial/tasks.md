@@ -188,7 +188,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 | `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `PerennialDefect`. The test runtime does not show this. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
-| `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `output_limit=` sets another limit: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. |
+| `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `output_limit=` sets another limit: `OutputLimit.at_most_bytes(bytes)` or `OutputLimit.UNLIMITED`. |
 | `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). `await attempt.read_published(value_decl)` reads the latest value that this run published, also from an earlier attempt. |
 | `attempt.stop_request()` | `StopRequested` or `NoStopRequest`. |
 | `await attempt.wait_stop_request()` | Waits for a stop request and gives its `StopRequested` (`async def` only). |

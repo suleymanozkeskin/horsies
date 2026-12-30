@@ -263,7 +263,7 @@ fn declared_output_limit(limit: Option<OutputLimit>) -> DeclaredOutputLimit {
     match limit {
         None => DeclaredOutputLimit::NotSet,
         Some(OutputLimit::Unlimited) => DeclaredOutputLimit::Unlimited,
-        Some(OutputLimit::AtMost(bytes)) => {
+        Some(OutputLimit::AtMostBytes(bytes)) => {
             DeclaredOutputLimit::AtMost(i64::try_from(bytes).map_or_else(
                 |_above| DeclaredNumber::WholeOutside64Bits {
                     sign: DeclaredSign::Positive,

@@ -53,6 +53,9 @@ and there is no migration contract between pre-1.0 versions.
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
   `stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
+- **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
+  (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
+  unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that

@@ -199,6 +199,7 @@ from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAY
 """The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 
+# A limit in a unit names its unit (`at_most_bytes`); a limit of a count does not (`Cap.at_most`).
 @final
 class Cap:
     """A cap on work claimed or running at once: `Cap.UNLIMITED` or `Cap.at_most(limit)` (1 to 2,147,483,647)."""
@@ -230,7 +231,7 @@ Cap.UNLIMITED = Cap(None)
 
 @final
 class OutputLimit:
-    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    """How much live output one attempt of a task stores: `OutputLimit.at_most_bytes(limit)` or `OutputLimit.UNLIMITED`.
     The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
     not stored: the output is cut there, and the body goes on."""
 
@@ -243,7 +244,7 @@ class OutputLimit:
         self._limit = _limit
 
     @staticmethod
-    def at_most(limit: int) -> OutputLimit:
+    def at_most_bytes(limit: int) -> OutputLimit:
         """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
         return OutputLimit(limit)
 
@@ -254,7 +255,7 @@ class OutputLimit:
         return hash(('OutputLimit', self._limit))
 
     def __repr__(self) -> str:
-        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most({self._limit!r})'
+        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most_bytes({self._limit!r})'
 
 
 OutputLimit.UNLIMITED = OutputLimit(None)
