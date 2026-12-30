@@ -17,6 +17,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
+use crate::broker::pass_scan::{reads_on, MissingPartitions, PartitionOutlook, ScanStart};
 use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::broker::terminalization::{
@@ -65,14 +66,23 @@ static SCAN_EXPIRED_DEADLINES: TypedStatement = TypedStatement::new(
          CASE WHEN run_limit_id IS NOT NULL AND limit_key_digest IS NOT NULL \
               THEN perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest) \
               ELSE NULL \
-         END AS limit_lock_key \
+         END AS limit_lock_key, \
+         deadline \
      FROM perennial.perennial_attempt_queue \
      WHERE deadline IS NOT NULL \
        AND claimed_at IS NULL \
        AND deadline <= perennial.perennial_now() \
+       AND (deadline, task_run_id) > ( \
+             coalesce($2, '-infinity'::timestamptz), \
+             coalesce($3, '00000000-0000-0000-0000-000000000000'::uuid) \
+       ) \
      ORDER BY deadline, task_run_id \
      LIMIT $1",
-    &[ParameterType::Int4],
+    &[
+        ParameterType::Int4,
+        ParameterType::Timestamptz,
+        ParameterType::Uuid,
+    ],
 );
 
 static ACQUIRE_WORKFLOW_SHARED_LOCKS: TypedStatement = TypedStatement::new(
@@ -162,6 +172,9 @@ pub struct DeadlinePassReport {
     pub expired_waiting_for_limit_place: usize,
     /// Scanned candidates that were no longer eligible when re-locked.
     pub skipped: usize,
+    /// Expired attempts that did not end, because a partition of their end is missing.
+    /// They wait, and a pass ends them after the partition is there.
+    pub not_ended_partition_missing: usize,
 }
 
 impl DeadlinePassReport {
@@ -170,6 +183,15 @@ impl DeadlinePassReport {
         self.expired_before_attempt
             + self.expired_while_queue_paused
             + self.expired_waiting_for_limit_place
+    }
+
+    /// Adds the counts of `batch`.
+    const fn add(&mut self, batch: Self) {
+        self.expired_before_attempt += batch.expired_before_attempt;
+        self.expired_while_queue_paused += batch.expired_while_queue_paused;
+        self.expired_waiting_for_limit_place += batch.expired_waiting_for_limit_place;
+        self.skipped += batch.skipped;
+        self.not_ended_partition_missing += batch.not_ended_partition_missing;
     }
 }
 
@@ -245,10 +267,25 @@ impl TaskDeadlinePlace {
     }
 }
 
-/// Runs one bounded pre-attempt deadline expiry pass in a single synchronous
-/// transaction.
+/// The rows of one scan of [`SCAN_EXPIRED_DEADLINES`]: at least one.
+struct ScannedDeadlines {
+    task_run_ids: Vec<Uuid>,
+    workflow_lock_keys: BTreeSet<i32>,
+    limit_lock_keys: Vec<i32>,
+    /// Behind the last row.
+    behind: ScanStart,
+}
+
+/// Ends the task runs whose deadline passed before an attempt began, the earliest
+/// deadlines first.
 ///
-/// Lock order:
+/// The pass ends a batch of at most `batch_size` runs in one transaction. A run whose end
+/// needs a missing partition stays as it is and holds back no other run: the pass counts it
+/// and writes one warning for each such partition. When a full batch held such a run, the pass
+/// reads the next batch behind it, so each pass reaches every run that can end. The
+/// waiting runs whose deadline passed bound the count of the batches.
+///
+/// Lock order of a batch:
 /// 1. Plain scan of `perennial_attempt_queue` via the deadline partial index.
 /// 2. Shared workflow run advisory locks (`LOCK_NS_WORKFLOW_RUN = 1213354823`)
 ///    ascending for origin-4 candidates.
@@ -257,76 +294,141 @@ impl TaskDeadlinePlace {
 /// 4. Re-lock eligible entries `FOR UPDATE` in `task_run_id` order with a
 ///    snapshot check against `perennial_queue_pauses`, then end the batch via
 ///    `perennial_end_task_run_batch(ended_by = 5, outcome = 4)`.
+///
+/// Errors: a statement of a batch failed. That batch is rolled back; the batches before it
+/// stay ended, and the error does not tell how many runs they held. The pass is safe to
+/// run again.
 pub async fn run_deadline_pass(
     pool: &CorePool,
     log: StatementLog,
     batch_size: PassBatchSize,
 ) -> Result<DeadlinePassReport, BrokerError> {
-    let batch_size_i32 = batch_size.as_i32();
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
-    let mut tx = conn
-        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
-        .await?;
+    let mut missing = MissingPartitions::default();
+    let report = end_passed_deadlines(pool, log, batch_size, &mut missing).await;
+    missing.log("deadline pass of task runs");
+    report
+}
 
-    let scan_stmt = SCAN_EXPIRED_DEADLINES
+/// The batches of [`run_deadline_pass`]. Counts the missing partitions in `missing`.
+async fn end_passed_deadlines(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: PassBatchSize,
+    missing: &mut MissingPartitions,
+) -> Result<DeadlinePassReport, BrokerError> {
+    let mut conn =
+        checkout_reserved(pool, &SCAN_EXPIRED_DEADLINES, pool.caller_work_deadline()).await?;
+    let mut report = DeadlinePassReport::default();
+    let mut start = ScanStart::Oldest;
+    loop {
+        let deadline = pool.caller_work_deadline();
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
+        let Some(scanned) =
+            scan_passed_deadlines_in(&mut tx, log, start, batch_size, deadline).await?
+        else {
+            roll_back(tx, deadline).await?;
+            return Ok(report);
+        };
+        let batch = end_scanned_in(&mut tx, log, &scanned, missing, deadline).await?;
+        tx.commit(deadline).await?;
+        report.add(batch);
+        if !reads_on(
+            scanned.task_run_ids.len(),
+            batch_size.get() as usize,
+            batch.not_ended_partition_missing,
+        ) {
+            return Ok(report);
+        }
+        start = scanned.behind;
+    }
+}
+
+/// Reads at most `batch_size` runs whose deadline passed, from `start` on, with the lock
+/// keys of their ends. `None`: there is none.
+async fn scan_passed_deadlines_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    start: ScanStart,
+    batch_size: PassBatchSize,
+    deadline: WorkDeadline,
+) -> Result<Option<ScannedDeadlines>, BrokerError> {
+    let batch_size_i32 = batch_size.as_i32();
+    let (at, run) = start.bound();
+    let scan = SCAN_EXPIRED_DEADLINES
         .bind()
         .value(&batch_size_i32)
+        .value(&at)
+        .value(&run)
         .finish();
-    let scanned = query_in(&mut tx, log, &scan_stmt, deadline).await?;
-    if scanned.is_empty() {
-        roll_back(tx, deadline).await?;
-        return Ok(DeadlinePassReport::default());
-    }
-
-    let mut candidate_ids = Vec::with_capacity(scanned.len());
-    let mut wf_lock_keys: BTreeSet<i32> = BTreeSet::new();
-    let mut limit_lock_keys: Vec<i32> = Vec::new();
-    for row in &scanned {
-        let task_run_id: Uuid = column(row, &SCAN_EXPIRED_DEADLINES, "task_run_id")?;
-        let wf_key: Option<i32> = column(row, &SCAN_EXPIRED_DEADLINES, "wf_lock_key")?;
+    let rows = query_in(tx, log, &scan, deadline).await?;
+    let mut scanned = ScannedDeadlines {
+        task_run_ids: Vec::with_capacity(rows.len()),
+        workflow_lock_keys: BTreeSet::new(),
+        limit_lock_keys: Vec::new(),
+        behind: start,
+    };
+    for row in &rows {
+        let run: Uuid = column(row, &SCAN_EXPIRED_DEADLINES, "task_run_id")?;
+        let workflow_key: Option<i32> = column(row, &SCAN_EXPIRED_DEADLINES, "wf_lock_key")?;
         let limit_key: Option<i32> = column(row, &SCAN_EXPIRED_DEADLINES, "limit_lock_key")?;
-        candidate_ids.push(task_run_id);
-        if let Some(k) = wf_key {
-            wf_lock_keys.insert(k);
-        }
-        if let Some(k) = limit_key {
-            limit_lock_keys.push(k);
-        }
+        let at: DateTime<Utc> = column(row, &SCAN_EXPIRED_DEADLINES, "deadline")?;
+        scanned.task_run_ids.push(run);
+        scanned.workflow_lock_keys.extend(workflow_key);
+        scanned.limit_lock_keys.extend(limit_key);
+        scanned.behind = ScanStart::Behind { at, run };
     }
+    Ok((!scanned.task_run_ids.is_empty()).then_some(scanned))
+}
 
+/// Takes the locks of `scanned` in the order of [`run_deadline_pass`] and gives the rows of
+/// the entries that still wait with a passed deadline.
+async fn lock_scanned_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    scanned: &ScannedDeadlines,
+    deadline: WorkDeadline,
+) -> Result<Vec<tokio_postgres::Row>, BrokerError> {
     // Advisory lock order: namespace 1213354823 (workflow shared) BEFORE
     // namespace 1213354828 (limit key exclusive).
-    if !wf_lock_keys.is_empty() {
-        let ns = LOCK_NS_WORKFLOW_RUN;
-        let sorted_wf: Vec<i32> = wf_lock_keys.into_iter().collect();
-        let _ = query_in(
-            &mut tx,
-            log,
-            &ACQUIRE_WORKFLOW_SHARED_LOCKS
-                .bind()
-                .value(&ns)
-                .value(&sorted_wf)
-                .finish(),
-            deadline,
-        )
-        .await?;
+    if !scanned.workflow_lock_keys.is_empty() {
+        let namespace = LOCK_NS_WORKFLOW_RUN;
+        let ascending: Vec<i32> = scanned.workflow_lock_keys.iter().copied().collect();
+        let lock = ACQUIRE_WORKFLOW_SHARED_LOCKS
+            .bind()
+            .value(&namespace)
+            .value(&ascending)
+            .finish();
+        let _locked_rows = query_in(tx, log, &lock, deadline).await?;
     }
-    if !limit_lock_keys.is_empty() {
-        acquire_limit_key_locks(&mut tx, log, &limit_lock_keys, deadline).await?;
+    if !scanned.limit_lock_keys.is_empty() {
+        acquire_limit_key_locks(tx, log, &scanned.limit_lock_keys, deadline).await?;
     }
-
-    let lock_stmt = LOCK_DEADLINE_CANDIDATES
+    let lock = LOCK_DEADLINE_CANDIDATES
         .bind()
-        .value(&candidate_ids)
+        .value(&scanned.task_run_ids)
         .finish();
-    let locked = query_in(&mut tx, log, &lock_stmt, deadline).await?;
+    Ok(query_in(tx, log, &lock, deadline).await?)
+}
 
+/// Ends the runs of `scanned` that still wait with a passed deadline, in `tx`. It does not
+/// commit. Counts the missing partitions in `missing`.
+async fn end_scanned_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    scanned: &ScannedDeadlines,
+    missing: &mut MissingPartitions,
+    deadline: WorkDeadline,
+) -> Result<DeadlinePassReport, BrokerError> {
+    let locked = lock_scanned_in(tx, log, scanned, deadline).await?;
     let mut report = DeadlinePassReport {
-        skipped: candidate_ids.len().saturating_sub(locked.len()),
+        skipped: scanned.task_run_ids.len().saturating_sub(locked.len()),
         ..DeadlinePassReport::default()
     };
-
+    if locked.is_empty() {
+        return Ok(report);
+    }
     let mut items = Vec::with_capacity(locked.len());
     let mut places = Vec::with_capacity(locked.len());
     for row in &locked {
@@ -334,7 +436,6 @@ pub async fn run_deadline_pass(
         let retention_class_id: i16 = column(row, &LOCK_DEADLINE_CANDIDATES, "retention_class_id")?;
         let state: i16 = column(row, &LOCK_DEADLINE_CANDIDATES, "state")?;
         let queue_paused: bool = column(row, &LOCK_DEADLINE_CANDIDATES, "queue_paused")?;
-
         let place = if state == 6 {
             TaskDeadlinePlace::WaitingForLimitPlace
         } else if queue_paused {
@@ -350,58 +451,45 @@ pub async fn run_deadline_pass(
         ));
         places.push(place);
     }
-
-    if !items.is_empty() {
-        let outcome = end_task_runs_in_tx(
-            &mut tx,
-            log,
-            None,
-            &items,
-            EndBatchOptions::default(),
-            deadline,
-        )
-        .await?;
-        for ((task_run_id, item_outcome), place) in outcome.results.into_iter().zip(places) {
-            match item_outcome {
-                EndTaskRunItemOutcome::Applied { .. } => match place {
-                    TaskDeadlinePlace::WaitingForLimitPlace => {
-                        report.expired_waiting_for_limit_place += 1;
-                    }
-                    TaskDeadlinePlace::WhileQueuePaused => {
-                        report.expired_while_queue_paused += 1;
-                    }
-                    TaskDeadlinePlace::BeforeAttempt => {
-                        report.expired_before_attempt += 1;
-                    }
-                },
-                EndTaskRunItemOutcome::AlreadyApplied { .. }
-                | EndTaskRunItemOutcome::LostClaim { .. }
-                | EndTaskRunItemOutcome::SourceStateConflict { .. }
-                | EndTaskRunItemOutcome::TaskAbsent => {
-                    report.skipped += 1;
-                }
-                EndTaskRunItemOutcome::LeafNotMade { leaf_name } => {
-                    return Err(not_ended(task_run_id, &leaf_name, "is not made yet"));
-                }
-                EndTaskRunItemOutcome::LeafGone { leaf_name } => {
-                    return Err(not_ended(task_run_id, &leaf_name, "is gone"));
-                }
-            }
-        }
+    let options = EndBatchOptions::default();
+    let ended = end_task_runs_in_tx(tx, log, None, &items, options, deadline).await?;
+    for ((task_run_id, outcome), place) in ended.results.into_iter().zip(places) {
+        count_end(&mut report, missing, task_run_id, outcome, place);
     }
-
-    tx.commit(deadline).await?;
     Ok(report)
 }
 
-/// The failure of a deadline pass whose task run `task_run_id` cannot end, because its leaf
-/// `leaf_name` is missing for the reason `why`. The pass rolls back and ends no run. Pure.
-fn not_ended(task_run_id: Uuid, leaf_name: &str, why: &str) -> BrokerError {
-    RowDecodeError::Shape {
-        statement: "terminalization_call_end_task_run_batch",
-        reason: format!("task run {task_run_id} is not ended, its leaf {leaf_name} {why}"),
+/// Counts `outcome`, the answer of the end of `task_run_id` that waited at `place`.
+fn count_end(
+    report: &mut DeadlinePassReport,
+    missing: &mut MissingPartitions,
+    task_run_id: Uuid,
+    outcome: EndTaskRunItemOutcome,
+    place: TaskDeadlinePlace,
+) {
+    match outcome {
+        EndTaskRunItemOutcome::Applied { .. } => match place {
+            TaskDeadlinePlace::WaitingForLimitPlace => report.expired_waiting_for_limit_place += 1,
+            TaskDeadlinePlace::WhileQueuePaused => report.expired_while_queue_paused += 1,
+            TaskDeadlinePlace::BeforeAttempt => report.expired_before_attempt += 1,
+        },
+        EndTaskRunItemOutcome::AlreadyApplied { .. }
+        | EndTaskRunItemOutcome::LostClaim { .. }
+        | EndTaskRunItemOutcome::SourceStateConflict { .. }
+        | EndTaskRunItemOutcome::TaskAbsent => report.skipped += 1,
+        EndTaskRunItemOutcome::LeafNotMade { leaf_name } => {
+            report.not_ended_partition_missing += 1;
+            missing.count(leaf_name, task_run_id, PartitionOutlook::MadeByMaintenance);
+        }
+        EndTaskRunItemOutcome::LeafGone { leaf_name } => {
+            report.not_ended_partition_missing += 1;
+            missing.count(
+                leaf_name,
+                task_run_id,
+                PartitionOutlook::NotMadeByMaintenance,
+            );
+        }
     }
-    .into()
 }
 
 /// Runs one bounded deadline pass over `perennial_wake_up_queue` state-6 waiters
@@ -974,8 +1062,16 @@ mod tests {
     }
 
     async fn send_expiring(fx: &TaskSendFixture, tag: &str, deadline_seconds: u64) -> Uuid {
-        let mut item =
-            TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+        send_expiring_in_class(fx, fx.period_14d_class, tag, deadline_seconds).await
+    }
+
+    async fn send_expiring_in_class(
+        fx: &TaskSendFixture,
+        class: i16,
+        tag: &str,
+        deadline_seconds: u64,
+    ) -> Uuid {
+        let mut item = TaskSendItem::new("plain_task", class, tag.as_bytes().to_vec());
         item.deadline = Some(TaskSendDeadline::AfterDue {
             duration: Duration::from_secs(deadline_seconds),
             scope: DeadlineScope::BeforeFirstAttempt,
@@ -1328,5 +1424,108 @@ mod tests {
             end_statements, 1,
             "all 20 expired tasks must end in one batch statement"
         );
+    }
+
+    /// The partition of the end rows that holds the run `run` of `class`.
+    async fn ends_partition_of(fx: &TaskSendFixture, class: i16, run: Uuid) -> String {
+        sql::query_scalar(
+            "SELECT perennial.perennial_task_fact_leaf_name('perennial_task_run_ends', $1, $2)",
+        )
+        .bind(class)
+        .bind(run)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("the name of the partition")
+    }
+
+    /// Gives the table `from` the name `to`: no statement finds it by its own name.
+    async fn rename(fx: &TaskSendFixture, from: &str, to: &str) {
+        let rename = format!("ALTER TABLE perennial.{from} RENAME TO {to}");
+        sql::query(&rename)
+            .execute(&fx.pool)
+            .await
+            .expect("rename the partition");
+    }
+
+    /// The task runs that ended, in ascending id order.
+    async fn ended_runs(fx: &TaskSendFixture) -> Vec<Uuid> {
+        sql::query_scalar(
+            "SELECT task_run_id FROM perennial.perennial_task_run_ends ORDER BY task_run_id",
+        )
+        .fetch_all(&fx.pool)
+        .await
+        .expect("read the ends")
+    }
+
+    /// Two runs of a missing partition have the earliest deadlines, and the batch holds one
+    /// run: the pass still ends the run behind them, in one warning it names the partition,
+    /// and the two runs end at the next pass after the partition is there.
+    #[tokio::test]
+    async fn runs_with_a_missing_ends_partition_do_not_hold_back_the_deadline_of_the_others() {
+        let fx = TaskSendFixture::new().await;
+        let waiting = [
+            send_expiring(&fx, "missing-1", 10).await,
+            send_expiring(&fx, "missing-2", 11).await,
+        ];
+        let healthy = send_expiring_in_class(&fx, fx.period_30d_class, "healthy", 12).await;
+        let partition = ends_partition_of(&fx, fx.period_14d_class, waiting[0]).await;
+        rename(&fx, &partition, "partition_set_aside").await;
+        fx.advance_clock(Duration::from_secs(60)).await;
+        let capture = crate::test_support::LogCapture::new();
+        let guard = capture.set_default();
+
+        let batch_of_one = PassBatchSize::from_constant(1);
+        let report = run_deadline_pass(&fx.core, StatementLog::Off, batch_of_one)
+            .await
+            .expect("a missing partition is no failure of the pass");
+
+        drop(guard);
+        let expected = DeadlinePassReport {
+            expired_before_attempt: 1,
+            not_ended_partition_missing: 2,
+            ..DeadlinePassReport::default()
+        };
+        assert_eq!(report, expected);
+        assert_eq!(ended_runs(&fx).await, vec![healthy]);
+        let lines = capture.lines_starting(
+            tracing::Level::WARN,
+            &format!("the partition perennial.{partition} is missing, and 2 run(s)"),
+        );
+        assert_eq!(lines.len(), 1, "{:?}", capture.events());
+        let first = waiting[0].to_string();
+        assert_eq!(lines[0].field("first_run"), Some(first.as_str()));
+
+        rename(&fx, "partition_set_aside", &partition).await;
+        let whole_batch = PassBatchSize::from_constant(64);
+        let after = run_deadline_pass(&fx.core, StatementLog::Off, whole_batch)
+            .await
+            .expect("the pass after the partition is there");
+        assert_eq!(after.total_expired(), 2);
+        let mut all = vec![waiting[0], waiting[1], healthy];
+        all.sort_unstable();
+        assert_eq!(ended_runs(&fx).await, all);
+    }
+
+    /// A healthy run and a run of a missing partition in one batch: the batch commits the
+    /// end of the healthy one.
+    #[tokio::test]
+    async fn a_batch_with_a_missing_ends_partition_ends_its_other_runs() {
+        let fx = TaskSendFixture::new().await;
+        let waiting = send_expiring(&fx, "missing", 10).await;
+        let healthy = send_expiring_in_class(&fx, fx.period_30d_class, "healthy", 11).await;
+        let partition = ends_partition_of(&fx, fx.period_14d_class, waiting).await;
+        rename(&fx, &partition, "partition_set_aside").await;
+        fx.advance_clock(Duration::from_secs(60)).await;
+
+        let whole_batch = PassBatchSize::from_constant(64);
+        let report = run_deadline_pass(&fx.core, StatementLog::Off, whole_batch)
+            .await
+            .expect("a missing partition is no failure of the pass");
+
+        assert_eq!(
+            (report.total_expired(), report.not_ended_partition_missing),
+            (1, 1)
+        );
+        assert_eq!(ended_runs(&fx).await, vec![healthy]);
     }
 }
