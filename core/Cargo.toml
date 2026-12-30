@@ -114,7 +114,7 @@ bytes = "1"
 # tokio-postgres depends on it already.
 futures-core = "0.3"
 tokio-postgres-rustls = "=0.14.0"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "=0.8.5"
 whoami = "2.1"
 tracing = "0.1"
