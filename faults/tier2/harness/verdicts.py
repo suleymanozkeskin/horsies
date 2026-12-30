@@ -17,20 +17,16 @@ from faults.tier1.app.config import (
     END_SEND_FIRST_WAIT_MS,
     END_SEND_LONGEST_WAIT_MS,
     FINALIZE_BATCH_FLUSHERS,
-    FINALIZING_MARKER_BOUND_MS,
-    FINALIZING_MARKER_END_MS,
-    FINALIZING_MARKER_END_S,
     FUSED_BATCH_MAX_BYTES,
     FUSED_BATCH_MAX_ROWS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
-    LIVENESS_PROBE_INTERVAL_MS,
-    LIVENESS_WATCH_INTERVAL_MS,
     RECONNECT_JITTER_MS,
     WORKER_ISOLATED_COUNT,
     WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
     end_send_wait_s,
 )
+from faults.tier1.app.core_durations import CoreDuration, core_duration_ms
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.public_api import TERMINAL_TASK_STATUSES
 from faults.tier1.harness.report import Verdict
@@ -53,13 +49,10 @@ from faults.tier2.harness.held_ends import (
     held_ends_proven,
 )
 
-# Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
-# and reaper check_interval_s.
-L24_OVERHEAD_MARGIN_S: Final = 5.0
-L24_TOLERANCE_MARGIN_S: Final = 7.0
-L24_FAST_TOLERANCE_MARGIN_S: Final = 2.0
-L24_FAST_MIN_OUTAGE_S: Final = 4.0
-L24_OUTAGE_LOWER_SLACK_S: Final = 0.25
+# Named margins for the L24 outage: past one beat interval, so that a beat had to fail, and below the outage that a worker
+# lives through.
+L24_BEAT_INTERVAL_MARGIN_S: Final = 5.0
+L24_SURVIVABLE_OUTAGE_MARGIN_S: Final = 7.0
 L24_REAPER_PROBE_MARGIN_S: Final = 2.0
 # The reaper looks for gone owners several times a second, so the looks are counted: two of them bound an interval in which
 # it saw the unheld owner and did not judge it.
@@ -73,8 +66,7 @@ L24_REAPER_CONNECT_ALLOWANCE_S: Final = 5.0
 LOST_ATTEMPT_END_EXTRA_S: Final = 45.0
 # Named margins for L25 exit bounds and outage derivation from 0.9.0 self_stop_after,
 # beat_interval, and watch interval.
-L25_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
-L25_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
+L25_LIVENESS_WATCH_INTERVAL_S: Final = core_duration_ms(CoreDuration.LIVENESS_WATCH_INTERVAL) / 1_000.0
 L25_EARLY_EXIT_MARGIN_S: Final = 1.0
 L25_EXIT_POLL_LAG_BOUND_S: Final = 1.0
 L25_EXIT_UPPER_MARGIN_S: Final = 1.5
@@ -111,7 +103,7 @@ DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 
 # Named harness parameters and margins for L27 (standby stopped at commit -> ReplicationWaitCancelled).
 # Core constants (end_send_wait_s, END_SEND_LONGEST_WAIT_MS, WORST_END_AFTER_DEADLINE_MS,
-# FINALIZING_MARKER_END_S, held_span_s, fail_closed_window_s, liveness_regain_bound_s) are imported
+# held_span_s, fail_closed_window_s) are imported
 # from faults/tier1/app/config.py where they are pinned against core/src.
 L27_END_TASK_COUNT: Final = 2
 L27_PRODUCER_SEND_COUNT: Final = 3
@@ -125,6 +117,7 @@ L27_WAITER_CHECKOUT_ALLOWANCE_S: Final = 0.35
 L27_TASK_END_OBSERVE_SLACK_S: Final = 4.0
 L27_FAILOVER_OBSERVE_SLACK_S: Final = 1.0
 L27_STANDBY_RESTART_ALLOWANCE_S: Final = 10.0
+# Margin of the wait for the first SyncRepWaitForLSN of an end: the marker files and the first poll of the harness.
 L27_SYNCREP_WAIT_MARGIN_S: Final = 15.0
 L27_STANDBY_RETURN_SETTLE_S: Final = 15.0
 L27_EVENT_DELIVERY_MARGIN_S: Final = 10.0
@@ -135,8 +128,6 @@ L27_FAILOVER_KILL_RESERVE_S: Final = 5.0
 # All product constants are derived from faults.tier1.app.config (pinned against core/src).
 L26_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
 L26_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
-L26_FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
-L26_FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
 L26_PROBE_STATEMENT_BOUND_S: Final = CALLER_WORK_BOUND_MS / 1_000.0
 L26_PROBE_TIMEOUT_MIN_S: Final = 1
 L26_PROBE_TIMEOUT_CAP_S: Final = 5
@@ -145,9 +136,10 @@ L26_STMT_UPPER_SLACK_S: Final = 2.0
 # Margin below P + CANCEL_GRACE separating a discarded connection (reconnect times out near P)
 # from a kept dead connection (statement hits P + cancel + CANCEL_GRACE >= P + 5 s).
 L26_SECOND_SEND_GRACE_MARGIN_S: Final = 1.5
-# Time from the end of the finalizing marker to the parent's read of the end (the read reserves
-# the end in the held ends), plus the gate poll and the returning-marker file write before the
-# marker: in-process steps; 2 s absorbs CPU contention on a 2-vCPU host.
+# Time from the release of a body to the moment when the parent holds its end: the gate poll, the returning-marker file
+# write, the encode of the result and one frame to the parent. The product does no database step before it holds the end
+# (`write_held_end` of core/worker/src/worker/end_write_span.rs holds it, then sends), so no bound of the product stands
+# for this time. All steps are in memory of one host; 2 s absorbs CPU contention on a 2-vCPU host.
 L26_HELD_END_REPORT_SLACK_S: Final = 2.0
 L26_HELD_TASK_COUNT: Final = 2
 L26_WF_NODE_COUNT: Final = 2
@@ -179,7 +171,6 @@ class Tier2VerdictReason(str, Enum):
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
     FROZEN_SOCKET_NOT_PROVEN = 'frozen_socket_not_proven'
     FROZEN_SOCKET_PROBE_SUCCEEDED = 'frozen_socket_probe_succeeded'
-    PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
     PGBOUNCER_CONFIG_NOT_PROVEN = 'pgbouncer_config_not_proven'
     LOCK_CONTENTION_NOT_PROVEN = 'lock_contention_not_proven'
     CANCEL_ROUTING_NOT_PROVEN = 'cancel_routing_not_proven'
@@ -188,7 +179,6 @@ class Tier2VerdictReason(str, Enum):
     METRICS_SCRAPE_FAILED = 'metrics_scrape_failed'
     SCHEDULE_PRECONDITION_NOT_MET = 'schedule_precondition_not_met'
     SCHEDULE_DRAIN_TIMED_OUT = 'schedule_drain_timed_out'
-    PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE = 'profile_cannot_prove_held_ends_below_tolerance'
     WIRE_TAP_NOT_PROVEN = 'wire_tap_not_proven'
     WORKER_LOAD_NOT_PROVEN = 'worker_load_not_proven'
     PARENT_MEMORY_SAMPLE_NOT_PROVEN = 'parent_memory_sample_not_proven'
@@ -200,7 +190,6 @@ class Tier2VerdictReason(str, Enum):
     SPAN_STARTS_NOT_READ = 'span_starts_not_read'
     NO_SPAN_ENDED_IN_CUT = 'no_span_ended_in_cut'
     NO_SPAN_OPEN_AFTER_RETURN = 'no_span_open_after_return'
-    NO_WINDOW_BETWEEN_HELD_SPAN_AND_SELF_STOP_AFTER = 'no_window_between_held_span_and_self_stop_after'
     OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
@@ -290,10 +279,9 @@ def derive_l24_deadline_below_rtt_bounds(timing: ProfileTiming) -> L24DeadlineBe
 class L24OutageWindow:
     """Profile-derived outage bounds for L24 short synchronous failover."""
 
-    regain_overhead_s: float
-    outage_tolerance_s: float
-    regain_bound_s: float
-    tolerance_separable: bool
+    beat_interval_s: float
+    survivable_outage_s: float
+    self_stop_after_s: float
     nominal_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
@@ -304,8 +292,8 @@ class L24OutageWindow:
 class L25OutageWindow:
     """Profile-derived exit and outage bounds for L25 long synchronous failover."""
 
-    regain_bound_s: float
-    owner_gone_span_s: float
+    self_stop_after_s: float
+    death_span_s: float
     exit_lower_bound_s: float
     exit_upper_bound_s: float
     nominal_outage_s: float
@@ -323,38 +311,29 @@ class L25OwnerGoneBoundsCheck:
 
 
 def derive_l24_outage_window(timing: ProfileTiming) -> L24OutageWindow:
-    """Derive L24 outage targets and bounds strictly from profile O, T, RB, and check_interval. Pure."""
-    overhead_s = timing.regain_overhead_s
-    tolerance_s = timing.outage_tolerance_s
-    regain_bound_s = timing.liveness_regain_bound_s
-    separable = tolerance_s > overhead_s + 2.0 * L24_OVERHEAD_MARGIN_S
+    """Derive the L24 outage: longer than a beat interval, below the outage that a worker lives through. Pure.
+
+    The target also gives the promotion, the reconnect of the reaper, one recovery check and the flush of the
+    statistics their time, when the profile has it. fast: 6 to 24 s, target 17 s; default-bounds: 35 to 120 s,
+    target 47.5 s.
+
+    Raises ``ValueError`` when the profile leaves no such outage: a defect of the profile, not a verdict.
+    """
+    lower_bound_s = timing.runner_heartbeat_s + L24_BEAT_INTERVAL_MARGIN_S
+    target_cap_s = timing.survivable_outage_s - L24_SURVIVABLE_OUTAGE_MARGIN_S
+    if target_cap_s <= lower_bound_s:
+        raise ValueError(
+            f'Profile {timing.name!r} leaves no L24 outage between {lower_bound_s:g}s and {target_cap_s:g}s',
+        )
     reaper_min_probe_s = timing.check_interval_s + L24_REAPER_PROBE_MARGIN_S
-
-    if separable:
-        min_for_overhead = overhead_s + L24_OVERHEAD_MARGIN_S
-        target_cap = tolerance_s - L24_TOLERANCE_MARGIN_S
-        # Hold worker cut past O + margin and promotion/reconnect + check_interval + stats flush, while staying < T.
-        desired = max(
-            min_for_overhead,
-            reaper_min_probe_s + L24_STATS_FLUSH_ALLOWANCE_S + L24_REAPER_CONNECT_ALLOWANCE_S,
-        )
-        nominal_outage_s = round(min(target_cap, max(min_for_overhead, desired)), 2)
-        lower_bound_s = round(min_for_overhead, 2)
-    else:
-        nominal_outage_s = round(
-            max(L24_FAST_MIN_OUTAGE_S, tolerance_s - L24_FAST_TOLERANCE_MARGIN_S),
-            2,
-        )
-        lower_bound_s = round(max(0.0, nominal_outage_s - L24_OUTAGE_LOWER_SLACK_S), 2)
-
+    desired_s = reaper_min_probe_s + L24_STATS_FLUSH_ALLOWANCE_S + L24_REAPER_CONNECT_ALLOWANCE_S
     return L24OutageWindow(
-        regain_overhead_s=overhead_s,
-        outage_tolerance_s=tolerance_s,
-        regain_bound_s=regain_bound_s,
-        tolerance_separable=separable,
-        nominal_outage_s=nominal_outage_s,
-        outage_lower_bound_s=lower_bound_s,
-        outage_upper_bound_s=tolerance_s,
+        beat_interval_s=timing.runner_heartbeat_s,
+        survivable_outage_s=timing.survivable_outage_s,
+        self_stop_after_s=timing.self_stop_after_s,
+        nominal_outage_s=round(min(target_cap_s, max(lower_bound_s, desired_s)), 2),
+        outage_lower_bound_s=round(lower_bound_s, 2),
+        outage_upper_bound_s=timing.survivable_outage_s,
         reaper_min_probe_window_s=round(reaper_min_probe_s, 2),
     )
 
@@ -368,7 +347,7 @@ def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
     (``self_stop_after + beat_interval + child_kill_wait + liveness_margin``).
     """
     self_stop_after_s = timing.self_stop_after_s
-    owner_gone_span_s = timing.death_span_s
+    death_span_s = timing.death_span_s
     exit_lower_bound_s = round(
         max(0.0, self_stop_after_s - timing.runner_heartbeat_s - L25_EARLY_EXIT_MARGIN_S),
         2,
@@ -383,8 +362,8 @@ def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
     nominal_outage_s = round(exit_upper_bound_s + L25_OUTAGE_PAST_UPPER_BOUND_MARGIN_S, 2)
     exit_wait_cutoff_s = round(max(nominal_outage_s, exit_upper_bound_s + L25_EXIT_WAIT_EXTRA_S), 2)
     return L25OutageWindow(
-        regain_bound_s=self_stop_after_s,
-        owner_gone_span_s=owner_gone_span_s,
+        self_stop_after_s=self_stop_after_s,
+        death_span_s=death_span_s,
         exit_lower_bound_s=exit_lower_bound_s,
         exit_upper_bound_s=exit_upper_bound_s,
         nominal_outage_s=nominal_outage_s,
@@ -437,16 +416,16 @@ def evaluate_l25_owner_gone_bounds(
     term_epoch: float,
     pg_promoted_epoch: float,
     pg_worker_exit_epoch: float,
-    owner_gone_span_s: float,
+    death_span_s: float,
     clock_epsilon_s: float = L25_CLOCK_ROUNDING_EPSILON_S,
 ) -> L25OwnerGoneBoundsCheck:
     """Evaluate L25 ``OWNER_GONE`` timing against promotion anchor, worker exit, and span on PG's single clock. Pure."""
-    eligible_epoch = lock_free_epoch + owner_gone_span_s
+    eligible_epoch = lock_free_epoch + death_span_s
     return L25OwnerGoneBoundsCheck(
         lock_free_after_promotion=lock_free_epoch >= (pg_promoted_epoch - clock_epsilon_s),
         eligible_after_exit=eligible_epoch > pg_worker_exit_epoch,
         terminal_after_lock_free_span=term_epoch >= (eligible_epoch - clock_epsilon_s),
-        terminal_after_promotion_span=term_epoch >= (pg_promoted_epoch + owner_gone_span_s - clock_epsilon_s),
+        terminal_after_promotion_span=term_epoch >= (pg_promoted_epoch + death_span_s - clock_epsilon_s),
     )
 
 
@@ -581,12 +560,10 @@ class L24Observation:
     """Observables for Fault Row L24 (short synchronous failover: no-loss, regain, owner-gone)."""
 
     expected_held_tasks: int
-    regain_overhead_s: float
-    outage_tolerance_s: float
+    survivable_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
-    regain_bound_s: float
-    tolerance_separable: bool
+    self_stop_after_s: float
     actual_outage_s: float | None
 
     # Pre-failover synchronous replication and liveness preconditions
@@ -764,7 +741,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
 
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'outage={obs.actual_outage_s:.2f}s<T({obs.outage_tolerance_s:g}s), '
+        f'outage={obs.actual_outage_s:.2f}s<survivable({obs.survivable_outage_s:g}s), '
         f'held_ends={describe_held_ends_during_outage(obs.held_ends_during_outage)}, '
         f'{_format_sync_burst_proof(obs.sync_burst, obs.async_control)}'
     )
@@ -826,18 +803,13 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
         )
-    if obs.tolerance_separable and obs.actual_outage_s <= obs.regain_overhead_s + L24_OVERHEAD_MARGIN_S:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
-        )
 
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'outage={obs.actual_outage_s:.2f}s(O={obs.regain_overhead_s:g}s,T={obs.outage_tolerance_s:g}s), '
+        f'outage={obs.actual_outage_s:.2f}s(survivable={obs.survivable_outage_s:g}s), '
         f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
         f'reaper_gen={obs.pre_reaper_generation}->{obs.post_reaper_generation}, '
-        f'regain={obs.liveness_regain_elapsed_s}s<=RB({obs.regain_bound_s:g}s)'
+        f'regain={obs.liveness_regain_elapsed_s}s<={obs.self_stop_after_s:g}s'
     )
 
     product_ok = (
@@ -848,7 +820,7 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
         and obs.worker_regained_new_generation
         and obs.reaper_regained_new_generation
         and obs.liveness_regain_elapsed_s is not None
-        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+        and obs.liveness_regain_elapsed_s <= obs.self_stop_after_s
         and obs.followup_healthcheck_ok
     )
     if not product_ok:
@@ -856,11 +828,6 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.RED,
             Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
-        )
-    if not obs.tolerance_separable:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
@@ -883,11 +850,6 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
         )
-    if obs.tolerance_separable and obs.actual_outage_s <= obs.regain_overhead_s + L24_OVERHEAD_MARGIN_S:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
-        )
     if (
         obs.reaper_unheld_owners_stats_error is not None
         or not obs.reaper_unheld_owners_track_enabled
@@ -898,7 +860,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.REAPER_UNHELD_PROBE_NOT_PROVEN.value,
         )
-    if obs.tolerance_separable and (
+    if (
         obs.reaper_probe_window_s is None
         or obs.reaper_unheld_owners_calls_delta < L24_REAPER_PROBES_MINIMUM
     ):
@@ -909,7 +871,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
 
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'outage={obs.actual_outage_s:.2f}s(O={obs.regain_overhead_s:g}s,T={obs.outage_tolerance_s:g}s), '
+        f'outage={obs.actual_outage_s:.2f}s(survivable={obs.survivable_outage_s:g}s), '
         f'reaper_probe_window={obs.reaper_probe_window_s}s, '
         f'unheld_owners_calls_delta={obs.reaper_unheld_owners_calls_delta}, '
         f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
@@ -924,7 +886,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
         and obs.worker_regained_new_generation
         and obs.reaper_regained_new_generation
         and obs.liveness_regain_elapsed_s is not None
-        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+        and obs.liveness_regain_elapsed_s <= obs.self_stop_after_s
         and obs.held_tasks_owner_gone_count == 0
         and obs.held_tasks_completed_count == obs.expected_held_tasks
         and obs.held_tasks_single_attempt_count == obs.expected_held_tasks
@@ -935,11 +897,6 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.RED,
             Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
-        )
-    if not obs.tolerance_separable:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
@@ -953,8 +910,8 @@ class L25Observation:
     """Observables for Fault Row L25 (long synchronous failover past regain bound: no-loss, past-bound)."""
 
     expected_held_tasks: int
-    regain_bound_s: float
-    owner_gone_span_s: float
+    self_stop_after_s: float
+    death_span_s: float
     exit_lower_bound_s: float
     exit_upper_bound_s: float
     actual_worker_outage_s: float | None
@@ -1417,7 +1374,6 @@ class L27StandbyLostBounds:
     end_send_longest_wait_s: float
     held_span_s: float
     fail_closed_window_s: float
-    liveness_regain_bound_s: float
     max_child_unbeat_span_s: float
     waiter_poll_s: float
     waiter_deadline_lower_tolerance_s: float
@@ -1445,7 +1401,6 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
     end_send_longest_wait_s = END_SEND_LONGEST_WAIT_MS / 1_000.0
     held_span_s = timing.held_span_s
     fail_closed_window_s = timing.fail_closed_window_s
-    liveness_regain_bound_s = timing.liveness_regain_bound_s
     # Last successful runner beat may precede standby stop by up to one heartbeat interval I.
     max_child_unbeat_span_s = round(fail_closed_window_s - end_write_deadline_s, 3)
 
@@ -1500,11 +1455,12 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
             f'Profile {timing.name!r} max_child_unbeat_span_s={max_child_unbeat_span_s}s must be > 0',
         )
 
-    syncrep_wait_timeout_s = round(FINALIZING_MARKER_END_S + L27_SYNCREP_WAIT_MARGIN_S, 3)
+    # One send that ends at its deadline and the wait before the next one: by then a second send runs.
     primary_local_commit_poll_timeout_s = round(
         end_write_deadline_s + worst_end_after_deadline_s + first_wait_s,
         3,
     )
+    syncrep_wait_timeout_s = round(primary_local_commit_poll_timeout_s + L27_SYNCREP_WAIT_MARGIN_S, 3)
     terminal_wait_s = round(
         end_write_deadline_s
         + worst_end_after_deadline_s
@@ -1529,7 +1485,6 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
         end_send_longest_wait_s=end_send_longest_wait_s,
         held_span_s=held_span_s,
         fail_closed_window_s=fail_closed_window_s,
-        liveness_regain_bound_s=liveness_regain_bound_s,
         max_child_unbeat_span_s=max_child_unbeat_span_s,
         waiter_poll_s=waiter_poll_s,
         waiter_deadline_lower_tolerance_s=waiter_deadline_lower_tolerance_s,
@@ -1766,7 +1721,6 @@ class L27StandbyLostObservation:
     child_unbeat_span_s: float | None
     max_child_unbeat_span_s: float
     proxy_outage_s: float | None
-    liveness_regain_bound_s: float
     end_held_total_s: float | None
     held_span_s: float
     worker_alive_zero_restarts: bool
@@ -1868,7 +1822,7 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
         f'exact={obs.final_result_exact},ack_post={obs.end_ack_after_promotion},'
         f'held_post={obs.held_ends_after_promotion}), '
         f'spans(child_unbeat={obs.child_unbeat_span_s}s<{obs.max_child_unbeat_span_s}s,'
-        f'proxy_outage={obs.proxy_outage_s}s<{obs.liveness_regain_bound_s}s,'
+        f'proxy_outage={obs.proxy_outage_s}s<{obs.held_span_s}s,'
         f'end_held={obs.end_held_total_s}s<{obs.held_span_s}s), '
         f'worker_alive={obs.worker_alive_zero_restarts}'
     )
@@ -1930,7 +1884,7 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
         or obs.child_unbeat_span_s >= obs.max_child_unbeat_span_s
         or obs.proxy_outage_s is None
         or obs.proxy_outage_s <= 0.0
-        or obs.proxy_outage_s >= obs.liveness_regain_bound_s
+        or obs.proxy_outage_s >= obs.held_span_s
         or obs.end_held_total_s is None
         or obs.end_held_total_s <= 0.0
         or obs.end_held_total_s >= obs.held_span_s
@@ -3585,12 +3539,9 @@ class L26FrozenPrimaryBounds:
     target_worker_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
-    regain_bound_s: float
-    finalizing_marker_bound_s: float
-    finalizing_marker_end_s: float
+    self_stop_after_s: float
     held_ends_due_after_gates_s: float
     held_ends_sample_before_s: float
-    held_ends_reachable_below_tolerance: bool
 
 
 def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
@@ -3606,22 +3557,14 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
     ``default-bounds``). The producer proxy moves to the new primary after both probes.
 
     Held-end sample window, measured from the pause on the runner's monotonic clock:
-    - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
-      marker written through the core, ``FINALIZING_MARKER_BOUND`` plus the cancel request and
-      its grace, ``core/db/src/db/deadline.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
-      ``SHARED_ASYNC`` body released by its gate writes the marker on the frozen primary; the
-      seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
-      bound), the run reports its end, and the parent's read of the end reserves it in the
-      held ends. The gauge
-      ``perennial_finalize_held_ends`` is set in the same critical section as the reservation and
-      ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
-      ``gates_written + held_ends_due_after_gates_s`` reads every held end.
+    - ``held_ends_due_after_gates_s`` = ``L26_HELD_END_REPORT_SLACK_S``. A body released by its gate returns, and the
+      parent holds its end before the first send of its write. The gauge ``perennial_finalize_held_ends`` changes at
+      that hold and ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
+      ``gates_written + held_ends_due_after_gates_s`` reads every held end. The row proves that the ends are held from
+      then to the repoint and stored once after it. It proves no bound of the product for the time before the hold.
     - ``held_ends_sample_before_s`` = ``target_worker_outage_s``: the worker and reaper proxies
-      move to the promoted standby at this time, after which the ends may be stored.
-
-    On ``fast``, the repoint (6 s) comes before the due time (22 s), so held ends cannot be
-    read during the pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On
-    ``default-bounds``, due (22 s) < repoint (47.5 s) < ``T`` (60 s).
+      move to the promoted standby at this time, after which the ends may be stored: 17 s on ``fast``, 47.5 s on
+      ``default-bounds``.
     """
     probe_pool_timeout_s = min(
         L26_PROBE_TIMEOUT_CAP_S,
@@ -3638,16 +3581,6 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         3,
     )
     outage = derive_l24_outage_window(timing)
-    held_ends_due_after_gates_s = round(
-        L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S,
-        3,
-    )
-    held_ends_sample_before_s = outage.nominal_outage_s
-    # A separable outage window keeps nominal_outage_s below T (derive_l24_outage_window).
-    held_ends_reachable = (
-        outage.tolerance_separable
-        and held_ends_due_after_gates_s < held_ends_sample_before_s
-    )
     return L26FrozenPrimaryBounds(
         probe_pool_timeout_s=probe_pool_timeout_s,
         stmt_min_elapsed_s=stmt_min_elapsed_s,
@@ -3658,12 +3591,9 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         target_worker_outage_s=outage.nominal_outage_s,
         outage_lower_bound_s=outage.outage_lower_bound_s,
         outage_upper_bound_s=outage.outage_upper_bound_s,
-        regain_bound_s=outage.regain_bound_s,
-        finalizing_marker_bound_s=L26_FINALIZING_MARKER_BOUND_S,
-        finalizing_marker_end_s=L26_FINALIZING_MARKER_END_S,
-        held_ends_due_after_gates_s=held_ends_due_after_gates_s,
-        held_ends_sample_before_s=held_ends_sample_before_s,
-        held_ends_reachable_below_tolerance=held_ends_reachable,
+        self_stop_after_s=outage.self_stop_after_s,
+        held_ends_due_after_gates_s=L26_HELD_END_REPORT_SLACK_S,
+        held_ends_sample_before_s=outage.nominal_outage_s,
     )
 
 
@@ -3817,12 +3747,11 @@ class L26FrozenPrimaryObservation:
     post_standby_timeline: int
     proxies_repointed_verified: bool
     held_ends_during_pause: L26HeldEndsDuringPause
-    held_ends_reachable_below_tolerance: bool
     actual_worker_outage_s: float | None
     target_worker_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
-    regain_bound_s: float
+    self_stop_after_s: float
     stmt_min_elapsed_s: float
     stmt_max_elapsed_s: float
     frozen_stmt_elapsed_s: float | None
@@ -3892,12 +3821,8 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
     the other client did not end within ``P + E``, or if the call after it opened no new connection,
     because a cancelled read must not leave its connection in the pool; if the client of the sends
     failed to reach the promoted standby after the repoint, which closes its connection; if any
-    pre-failover or held commit was lost; or if worker/reaper failed to regain within ``RB`` with zero
+    pre-failover or held commit was lost; or if worker/reaper did not beat again within ``self_stop_after`` with zero
     restarts.
-
-    When all product checks pass on ``fast`` (``held_ends_reachable_below_tolerance=False``),
-    returns ``INCONCLUSIVE`` with ``PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE`` (while
-    still returning ``RED`` for any product defect observed on ``fast``).
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
@@ -3947,9 +3872,7 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
         )
-    if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven(
-        obs.held_ends_during_pause,
-    ):
+    if not _l26_held_ends_proven(obs.held_ends_during_pause):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
@@ -4004,7 +3927,7 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
     )
     proof = (
         f'primary_paused=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<T={obs.outage_upper_bound_s:g}s), '
+        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<{obs.outage_upper_bound_s:g}s), '
         f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},'
         f'{obs.first_send_max_elapsed_s:g}]s,timed_out={obs.frozen_stmt_timed_out},'
         f'outcome={probe1_kind},cause={obs.frozen_stmt_cause_class},'
@@ -4086,18 +4009,13 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
         and obs.post_reaper_generation is not None
         and obs.post_reaper_generation > obs.pre_reaper_generation
         and obs.liveness_regain_elapsed_s is not None
-        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+        and obs.liveness_regain_elapsed_s <= obs.self_stop_after_s
     )
     if not (frozen_stmt_ok and second_send_ok and read_ok and new_primary_ok and durable_ok and liveness_ok):
         return Tier2VerdictDecision(
             Verdict.RED,
             Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
-        )
-    if not obs.held_ends_reachable_below_tolerance:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
@@ -4330,13 +4248,14 @@ class L49Bounds:
     past_span: L49PastSpanLayout
 
 
-def l49_held_landing_s(*, outage_s: float, held_span_s: float) -> float:
+def l49_held_landing_s(*, outage_s: float, held_span_s: float, beat_interval_s: float) -> float:
     """Latest first send after the repoint of a held end read at the outage start, plus the margin. Pure.
 
-    One liveness probe interval until the lock confirmation, then the reconnect jitter
+    A failed beat is sent again after at most ``min(BEAT_RETRY_MAX_DELAY, beat_interval)``; the first one that
+    commits confirms the database, then the reconnect jitter
     ``min(J, left / 2)`` with ``left`` the span left at the confirmation.
     """
-    confirmed_s = outage_s + LIVENESS_PROBE_INTERVAL_MS / 1_000.0
+    confirmed_s = outage_s + min(BEAT_RETRY_MAX_DELAY_MS / 1_000.0, beat_interval_s)
     jitter_s = min(RECONNECT_JITTER_MS / 1_000.0, max(0.0, held_span_s - confirmed_s) / 2.0)
     return confirmed_s + jitter_s + L49_HELD_LANDING_MARGIN_S
 
@@ -4402,11 +4321,6 @@ def l49_beat_read_bound_s(timing: ProfileTiming) -> float:
     return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
 
 
-def l49_past_span_applicable(timing: ProfileTiming) -> bool:
-    """True iff the profile leaves an outage window strictly between ``held_span_s`` and ``self_stop_after_s``. Pure."""
-    return timing.held_span_s < timing.self_stop_after_s
-
-
 def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
     """Derive the return allowance A and the two-wave timeline of ``L49-past-span``. Pure.
 
@@ -4424,7 +4338,7 @@ def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
     - The liveness session, the reaper and the producer return before the wave-two release.
 
     fast: A 13, D 1, read by 20, R 3, release 17, outage 28. default-bounds: A 46, D 1, read by
-    95, R 24, release 71, outage 119.
+    112, R 32.5, release 79.5, outage 182.5.
 
     Raises ``ValueError`` when the constants leave no read budget, put the session return at or
     after the wave-two release, or make I shorter than ``END_SEND_FIRST_WAIT`` (then the half
@@ -4507,7 +4421,11 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
     )
     held_span_s = timing.held_span_s
     short_outage_s = L49_FAST_SHORT_OUTAGE_S if timing.name == 'fast' else L49_DEFAULT_SHORT_OUTAGE_S
-    landing_s = l49_held_landing_s(outage_s=short_outage_s, held_span_s=held_span_s)
+    landing_s = l49_held_landing_s(
+        outage_s=short_outage_s,
+        held_span_s=held_span_s,
+        beat_interval_s=timing.runner_heartbeat_s,
+    )
     if landing_s > held_span_s:
         raise ValueError(
             f'short_outage_s={short_outage_s} lands held ends at {landing_s}s, past held_span_s={held_span_s}',
@@ -5575,7 +5493,7 @@ L49_PAST_SPAN_EARLY_EXIT_MARGIN_S: Final = 1.0
 L49_PAST_SPAN_EXIT_POLL_LAG_BOUND_S: Final = 1.0
 L49_PAST_SPAN_EXIT_UPPER_MARGIN_S: Final = 1.5
 L49_PAST_SPAN_EXIT_WATCH_MARGIN_S: Final = (
-    LIVENESS_WATCH_INTERVAL_MS / 1_000.0
+    core_duration_ms(CoreDuration.LIVENESS_WATCH_INTERVAL) / 1_000.0
     + L49_PAST_SPAN_EXIT_POLL_LAG_BOUND_S
     + L49_PAST_SPAN_EXIT_UPPER_MARGIN_S
 )

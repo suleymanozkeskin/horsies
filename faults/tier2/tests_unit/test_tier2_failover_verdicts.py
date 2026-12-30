@@ -134,12 +134,10 @@ def _clean_async_control() -> AsyncControlObservation:
 def _clean_l24_obs() -> L24Observation:
     return L24Observation(
         expected_held_tasks=2,
-        regain_overhead_s=35.0,
-        outage_tolerance_s=60.0,
-        outage_lower_bound_s=40.0,
-        outage_upper_bound_s=60.0,
-        regain_bound_s=95.0,
-        tolerance_separable=True,
+        survivable_outage_s=120.0,
+        outage_lower_bound_s=35.0,
+        outage_upper_bound_s=120.0,
+        self_stop_after_s=150.0,
         actual_outage_s=50.6,
         pre_sync_primary_ready=True,
         pre_primary_timeline=1,
@@ -210,8 +208,8 @@ def _clean_l24_obs() -> L24Observation:
 def _clean_l25_obs() -> L25Observation:
     return L25Observation(
         expected_held_tasks=2,
-        regain_bound_s=95.0,
-        owner_gone_span_s=110.0,
+        self_stop_after_s=150.0,
+        death_span_s=195.0,
         exit_lower_bound_s=89.0,
         exit_upper_bound_s=97.75,
         actual_worker_outage_s=105.2,
@@ -369,15 +367,13 @@ def test_walfile_timeline_lsn_and_sync_async_readiness_rules() -> None:
 
 def test_bound_derivations_fence_and_l25_order_helpers() -> None:
     fast_l24 = derive_l24_outage_window(FAST_TIMING)
-    assert fast_l24.tolerance_separable is False
-    assert fast_l24.outage_tolerance_s == 8.0
-    assert fast_l24.regain_overhead_s == 17.0
-    assert 0.0 < fast_l24.outage_lower_bound_s <= fast_l24.nominal_outage_s < fast_l24.outage_upper_bound_s
+    assert (fast_l24.outage_lower_bound_s, fast_l24.nominal_outage_s, fast_l24.outage_upper_bound_s) == (6.0, 17.0, 24.0)
+    assert fast_l24.beat_interval_s < fast_l24.outage_lower_bound_s
 
     def_l24 = derive_l24_outage_window(DEFAULT_BOUNDS_TIMING)
-    assert def_l24.tolerance_separable is True
-    assert def_l24.outage_lower_bound_s == 40.0
-    assert 40.0 < def_l24.nominal_outage_s < 60.0
+    assert (def_l24.outage_lower_bound_s, def_l24.nominal_outage_s, def_l24.outage_upper_bound_s) == (35.0, 47.5, 120.0)
+    with pytest.raises(ValueError, match='leaves no L24 outage'):
+        derive_l24_outage_window(replace(FAST_TIMING, running_stale_threshold_ms=20_000))
     assert def_l24.reaper_min_probe_window_s == 32.0
     assert parse_active_query_count(None) == 0
     assert parse_active_query_count((None,)) == 0
@@ -386,8 +382,8 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
 
     for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
         w25 = derive_l25_outage_window(timing)
-        assert w25.exit_lower_bound_s < w25.regain_bound_s < w25.exit_upper_bound_s < w25.nominal_outage_s
-        assert w25.owner_gone_span_s == timing.death_span_s
+        assert w25.exit_lower_bound_s < w25.self_stop_after_s < w25.exit_upper_bound_s < w25.nominal_outage_s
+        assert w25.death_span_s == timing.death_span_s
         assert w25.exit_wait_cutoff_s >= w25.nominal_outage_s
 
     fast_repl = derive_sync_repl_latency_bounds(FAST_TIMING)
@@ -463,7 +459,7 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
         term_epoch=1120.0,
         pg_promoted_epoch=1003.0,
         pg_worker_exit_epoch=1091.4,
-        owner_gone_span_s=110.0,
+        death_span_s=110.0,
     )
     assert ok_bounds.lock_free_after_promotion is True
     assert ok_bounds.eligible_after_exit is True
@@ -475,7 +471,7 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
         term_epoch=1112.0,
         pg_promoted_epoch=1003.0,
         pg_worker_exit_epoch=1091.4,
-        owner_gone_span_s=110.0,
+        death_span_s=110.0,
     )
     assert early_lf.lock_free_after_promotion is False
     assert early_lf.terminal_after_promotion_span is False
@@ -566,7 +562,7 @@ def test_l24_no_loss_accepts_reaper_held_ends_and_rejects_unproven() -> None:
         ),
         ('outage_none', {'actual_outage_s': None}),
         ('outage_too_short', {'actual_outage_s': 10.0}),
-        ('outage_past_tolerance', {'actual_outage_s': 61.0}),
+        ('outage_past_survivable_outage', {'actual_outage_s': 121.0}),
         ('terminal_epochs_unproven', {'terminal_epochs_proven': False}),
         (
             'sync_burst_toxic_unverified',
@@ -668,35 +664,28 @@ def test_decide_l24_no_loss_red_paths(case_name: str, overrides: dict[str, Any])
 def test_decide_l24_regain_and_owner_gone_fast_and_red_paths() -> None:
     clean = _clean_l24_obs()
 
-    # Fast profile (T=8s <= O=17s): healthy L24-no-loss stays GREEN; L24-regain & L24-owner-gone are INCONCLUSIVE.
+    # The fast profile proves the same three rows.
     fast_clean = replace(
         clean,
-        regain_overhead_s=17.0,
-        outage_tolerance_s=8.0,
-        outage_lower_bound_s=5.75,
-        outage_upper_bound_s=8.0,
-        regain_bound_s=25.0,
-        tolerance_separable=False,
-        actual_outage_s=6.05,
-        reaper_min_probe_window_s=6.0,
-        reaper_probe_window_s=3.5,
-        reaper_unheld_owners_calls_delta=1,
-        liveness_regain_elapsed_s=7.2,
+        survivable_outage_s=24.0,
+        outage_lower_bound_s=6.0,
+        outage_upper_bound_s=24.0,
+        self_stop_after_s=25.0,
+        actual_outage_s=17.05,
+        reaper_min_probe_window_s=3.0,
+        reaper_probe_window_s=12.0,
+        liveness_regain_elapsed_s=18.2,
     )
     assert decide_l24_no_loss_verdict(fast_clean).verdict is Verdict.GREEN
-    regain_fast = decide_l24_regain_verdict(fast_clean)
-    assert regain_fast.verdict is Verdict.INCONCLUSIVE
-    assert regain_fast.reason == Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value
-    og_fast = decide_l24_owner_gone_verdict(fast_clean)
-    assert og_fast.verdict is Verdict.INCONCLUSIVE
-    assert og_fast.reason == Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value
+    assert decide_l24_regain_verdict(fast_clean).verdict is Verdict.GREEN
+    assert decide_l24_owner_gone_verdict(fast_clean).verdict is Verdict.GREEN
 
-    # Product defect on fast still gives RED (not hidden by profile INCONCLUSIVE).
+    # Product defect on fast still gives RED (as on default-bounds).
     assert decide_l24_regain_verdict(replace(fast_clean, worker_stayed_running=False)).verdict is Verdict.RED
     assert decide_l24_owner_gone_verdict(replace(fast_clean, held_tasks_owner_gone_count=1)).verdict is Verdict.RED
 
-    # Default-bounds outage <= O + 5s -> INCONCLUSIVE on regain & owner-gone.
-    not_sep = replace(clean, actual_outage_s=40.0)
+    # An outage below its lower bound -> INCONCLUSIVE on regain & owner-gone.
+    not_sep = replace(clean, actual_outage_s=34.0)
     assert decide_l24_regain_verdict(not_sep).verdict is Verdict.INCONCLUSIVE
     assert decide_l24_owner_gone_verdict(not_sep).verdict is Verdict.INCONCLUSIVE
 
@@ -713,7 +702,7 @@ def test_decide_l24_regain_and_owner_gone_fast_and_red_paths() -> None:
         {'worker_regained_new_generation': False},
         {'reaper_regained_new_generation': False},
         {'liveness_regain_elapsed_s': None},
-        {'liveness_regain_elapsed_s': 96.0},
+        {'liveness_regain_elapsed_s': 151.0},
         {'followup_healthcheck_ok': False},
     ):
         res = decide_l24_regain_verdict(replace(clean, **overrides))
@@ -1370,13 +1359,7 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                     'L25-no-loss',
                     'L25-past-bound',
                 }
-                profile_limit = gv_mod.DefaultBoundsOnly(
-                    frozenset({Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value}),
-                )
-                assert entry.row_judges == {
-                    'L24-regain': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
-                    'L24-owner-gone': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
-                }
+                assert entry.row_judges == {}
         finally:
             sys.modules.pop(mod_name, None)
 
@@ -1393,15 +1376,9 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     tier2_entries = [e for e in loaded.value.entries if e.id in expected_ids]
     assert {e.id for e in tier2_entries} == expected_ids
     assert len(tier2_entries) == 6
-    default_bounds_only = {'L24-regain', 'L24-owner-gone'}
     for entry in tier2_entries:
         assert entry.runner is RunnerKind.HARNESS_ROW
-        expected_requires = (
-            (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)
-            if entry.id in default_bounds_only
-            else (Requirement.DOCKER_TIER2,)
-        )
-        assert entry.requires == expected_requires
+        assert entry.requires == (Requirement.DOCKER_TIER2,)
 
     markers = _extract_fault_row_markers(REPO_ROOT)
     for row_id in expected_ids:
@@ -1420,16 +1397,3 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'read_sync_replication_snapshot' not in readme_text
     assert 'replacement worker resumes cleanly' not in readme_text
     assert 'fresh `reaper`' not in readme_text
-
-
-def test_l24_default_bounds_rows_declare_the_profile_limit_reason_of_their_verdicts() -> None:
-    import tomllib
-
-    document = tomllib.loads((REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8'))
-    declared = {
-        entry['id']: entry.get('fast_inconclusive_reasons')
-        for entry in document['entry']
-        if entry['id'] in ('L24-regain', 'L24-owner-gone')
-    }
-    profile_limit = Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value
-    assert declared == {'L24-regain': [profile_limit], 'L24-owner-gone': [profile_limit]}
