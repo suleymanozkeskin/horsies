@@ -24,6 +24,7 @@ use crate::broker::process_listener::CANCEL_CHANNEL;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::AttemptEndedBy;
+use perennial_core_model::compiled_once::compiled_once;
 
 /// Moves the begun entries of `$1` to stop requested (state 5) by the path `$2`, at
 /// the time `$3`, or at the time of the statement for `NULL`. The time is never
@@ -80,6 +81,7 @@ pub struct StoppedAttempt {
 /// caller pokes the notice pump after its commit.
 ///
 /// Errors: the statement failed, or its answer does not decode.
+#[compiled_once]
 pub async fn request_stops_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
