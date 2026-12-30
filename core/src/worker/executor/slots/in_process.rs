@@ -29,18 +29,15 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::dispatch::{AttemptEnd, Claimed, ClaimedTask, ExecutionMode};
+use super::dispatch::{AttemptEnd, Claimed, ClaimedTask};
 use super::pool::run_frame_of;
-use super::route::{
-    dispatch_route, ClaimPlan, DispatchRoute, IsolatedCancelStop, IsolatedDeadline,
-};
+use super::route::{dispatch_route, DispatchRoute, IsolatedCancelStop, IsolatedDeadline};
 use super::seat_runs::SharedChildKind;
 use super::shared::shared_run_frame_of;
 use super::{isolated, shared_slot};
-use crate::core::task::OutputLimit;
+use crate::broker::claim_plan::ClaimPlan;
+use crate::host::running_body::wake_up_host::SeatThreadRefused;
 use crate::host::AppCode;
-use crate::process_runtime::ProcessRuntimeRefusal;
-use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::cancel_router::{
     reconcile_held_dispatches, AttemptFenceKey, AttemptStopPoller, CancelBell, HeldDispatch,
     LiveDispatches, StopCause, StopTake,
@@ -49,8 +46,7 @@ use crate::worker::executor::child_host::{
     ChildHostExit, ChildRuntime, FromChild, InProcessChild, StoppedChild,
 };
 use crate::worker::executor::protocol::{
-    AttemptOccupant, DispatchNumber, ParentFrame, ProcessId, RunFrame, SharedRunFrame,
-    TaskInputText,
+    AttemptOccupant, ParentFrame, ProcessId, RunFrame, SharedRunFrame, TaskInputText,
 };
 use crate::worker::executor::supervisor::channel::PartialFrame;
 use crate::worker::executor::supervisor::exit::ReapedExit;
@@ -58,7 +54,11 @@ use crate::worker::executor::supervisor::{
     admit_run, Admissions, AttemptCalls, AttemptRoute, ChildExit, ChildLost, LossCause,
     RunFenceFacts,
 };
-use crate::worker::executor::wake_up_host::SeatThreadRefused;
+use perennial_core_db::process_runtime::ProcessRuntimeRefusal;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::OutputLimit;
 
 /// How often a slot reads whether a stop request reached its run. Engine
 /// tuning: a stop reaches a body this long after its commit at most. A shorter

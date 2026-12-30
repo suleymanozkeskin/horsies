@@ -16,21 +16,16 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::terminalization::{
     end_task_run, end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
 };
-use crate::catalog::{AttemptEndedBy, BuiltInCode};
-use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
-};
-use crate::core::lifecycle::AttemptFence;
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::durable::{
+use crate::durable::{
     ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
 };
+use crate::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
+};
+use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -38,6 +33,11 @@ use crate::workflow_engine::port_tests::run_end_support::{
     claim_without_begin, pump_graph_of, step_of,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const CANCEL_CODE: &str = "TASK_CANCELLED";
 const CANCELLED_BY_RUN_CODE: &str = "CANCELLED_BY_RUN";
@@ -293,7 +293,7 @@ async fn ended_by_workflow_run_ending_ends_a_step_task_run_and_refuses_a_plain_o
 async fn ended_by_deadline_expiry_expires_a_waiting_task_run_and_refuses_a_begun_one() {
     let h = harness().await;
     let waiting = send_plain(&h, "t.a", TaskSendDue::Immediate).await;
-    let code = crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt;
+    let code = perennial_core_model::catalog::DeadlineCause::DeadlinePassedBeforeAttempt;
     let item = EndTaskRunItem::deadline_passed(waiting, h.task_class_id, None, code);
     assert!(is_applied(&end_one(&h, &item).await));
     assert_eq!(
@@ -512,7 +512,7 @@ async fn a_failed_attempt_with_a_retry_and_a_completed_attempt_write_with_the_sa
     let failed = [EndTaskRunItem::worker_failed(
         fence,
         h.task_class_id,
-        crate::catalog::SeatEndCode::BodyEnded,
+        perennial_core_model::catalog::SeatEndCode::BodyEnded,
         None,
         "TEMP_ERR",
         None,

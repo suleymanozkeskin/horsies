@@ -20,18 +20,18 @@ use super::{
     SignalSendRequest, SignalSender, SignalValidationError,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::rerun::workflow::{
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::rerun::workflow::{
     validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRequest,
 };
-use crate::core::value_codec::STORED_VALUE_MAXIMUM;
 use crate::workflow_engine::lifecycle::CommandIssuer;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 const KEY_MAXIMUM: usize = 255;
 
@@ -41,7 +41,7 @@ fn request_with(match_key: SignalMatchKey, dedup: SignalDedup) -> SignalSendRequ
             workflow_run_id: mint_workflow_id().expect("an id"),
             retention_class_id: 1,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.sig".to_owned(),
         ),
         signal_name: "approved".to_owned(),

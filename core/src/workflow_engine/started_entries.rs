@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// The payload of the notice that a start owes on a route. No reader uses
 /// it: a worker's doorbell takes any payload.

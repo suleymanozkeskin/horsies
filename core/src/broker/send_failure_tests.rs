@@ -23,14 +23,14 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::broker::registries::ExecutionMode;
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, SendValidationError, TaskSendItem, TaskSendTrace,
 };
-use crate::db::CorePool;
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
+use perennial_core_db::db::CorePool;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A marker that is part of an input value and of no error text.
 const INPUT_MARKER: &str = "input-marker-8c1f3a";
@@ -207,7 +207,7 @@ async fn trace_pair_at_begin(
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: vec![isolated_route(fx).await],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),

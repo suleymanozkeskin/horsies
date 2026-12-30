@@ -8,9 +8,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{task_error_of, vector_file};
-use crate::core::codec::{task_result_from_json_str, task_result_to_json_string};
-use crate::core::task::result::{read_task_result_text, TaskResultText};
-use crate::core::TaskResult;
+use perennial_core_model::core::codec::{task_result_from_json_str, task_result_to_json_string};
+use perennial_core_model::core::task::result::{read_task_result_text, TaskResultText};
+use perennial_core_model::core::TaskResult;
 
 #[derive(Deserialize)]
 pub(crate) struct ResultEnvelopeForm {
@@ -143,8 +143,8 @@ fn each_refused_text_is_refused_by_the_reads() {
 /// A task, an inline step, a database step and a workflow have one judge of their outputs, whatever client wrote them.
 #[test]
 fn each_returned_output_is_judged_the_same_for_every_kind_of_body() {
-    use crate::core::task::ResultBlocks;
     use crate::host::{returned_step_output, returned_workflow_output, HostBodyEnd};
+    use perennial_core_model::core::task::ResultBlocks;
 
     for output in form().returned_outputs {
         let name = output.name.as_str();

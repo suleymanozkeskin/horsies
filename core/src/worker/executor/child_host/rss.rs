@@ -7,7 +7,7 @@
 //! `sysinfo` takes the number from the same file, but reads files of the whole
 //! machine before it. Other systems have no such file and use `sysinfo`.
 
-use crate::worker::executor::protocol::{RssMb, RssReading};
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
 
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 
@@ -26,7 +26,8 @@ fn reading_of_bytes(bytes: u64) -> RssReading {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{reading_of_bytes, RssReading};
+    use super::reading_of_bytes;
+    use perennial_core_model::core::reported_work::RssReading;
 
     /// The memory use of the reading process, counted in pages (`proc_pid_statm(5)`):
     /// seven numbers on one line, the second one is the resident set size.
@@ -34,7 +35,7 @@ mod linux {
 
     /// The resident set size of this process. Unreadable when the file or the page
     /// size cannot be read.
-    pub(in super::super) fn read_rss() -> RssReading {
+    pub(crate) fn read_rss() -> RssReading {
         // SAFETY: `sysconf` reads one constant of the system and takes no pointer.
         let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         match (std::fs::read_to_string(STATM), u64::try_from(page_bytes)) {
@@ -61,10 +62,11 @@ mod linux {
 
 #[cfg(not(target_os = "linux"))]
 mod other_systems {
-    use super::{reading_of_bytes, RssReading};
+    use super::reading_of_bytes;
+    use perennial_core_model::core::reported_work::RssReading;
 
     /// The resident set size of this process. Unreadable when the system refuses it.
-    pub(in super::super) fn read_rss() -> RssReading {
+    pub(crate) fn read_rss() -> RssReading {
         super::sysinfo_bytes().map_or(RssReading::Unreadable, reading_of_bytes)
     }
 }

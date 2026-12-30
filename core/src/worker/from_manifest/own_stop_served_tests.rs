@@ -19,8 +19,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::worker_facts::{read_worker_facts, WorkerEntry, WorkerStateOfRow};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::executor::slots::scripted::child_answering_every_run;
 use crate::worker::own_stop::OwnStopWrite;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A worker that is stopped with no entry held writes `stopped_at`, reads
 /// `Stopped` in the operations read at once, and leaves the claims, the beat

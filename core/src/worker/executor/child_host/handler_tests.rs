@@ -22,25 +22,27 @@ use super::handlers::{
     is_logged, Drained, EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError,
     HANDLER_ERROR_LOG_EVERY,
 };
-use super::host::{
-    ChildHookFailure, ChildHostExit, ChildStartFacts, ChildStartFuture, ChildStartHook,
-    NamedChildStartHook,
-};
-use super::link::{read_frame, FrameWriter};
+use super::host::ChildHostExit;
+use super::link::read_frame;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::core::error::EngineErrorCode;
-use crate::events::{
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
+use crate::worker::executor::protocol::{
+    decode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
+    ChildLogLevel, ChildProgram, EventBatch, EventsFrame, FrameReader, HandlerCounts, InitFrame,
+    ParentFrame, ReportedBootCause, WireEvent, MAX_EVENT_HANDLERS,
+};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::child_start::{
+    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
+};
+use perennial_core_model::core::error::EngineErrorCode;
+use perennial_core_model::events::{
     AnyEvent, EventDecodeError, EventTypeName, FeedEventNotice, FeedNotice, TaskEndCauseNotice,
     TaskRunNotice,
 };
-use crate::process_exit::ProcessExit;
-use crate::worker::executor::protocol::{
-    decode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildFrame,
-    ChildKind, ChildLogLevel, ChildProgram, EventBatch, EventsFrame, FrameReader, HandlerCounts,
-    InitFrame, ParentFrame, ReportedBootCause, WireEvent, MAX_EVENT_HANDLERS,
-};
-use crate::worker_manifest::EventHandlers;
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::EventHandlers;
 
 /// The longest wait of a test for a handler.
 const WAIT: Duration = Duration::from_secs(10);
@@ -62,7 +64,7 @@ fn task_ended(number: u32) -> FeedNotice {
         event: FeedEventNotice::TaskRun {
             event: TaskRunNotice::Ended {
                 run: Uuid::from_u128(u128::from(number)),
-                end: crate::catalog::RunEndKind::Completed,
+                end: perennial_core_model::catalog::RunEndKind::Completed,
                 cause: TaskEndCauseNotice::NoCause,
             },
         },
@@ -518,11 +520,12 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     };
     parent.send(ParentFrame::Init(init)).await.unwrap();
     let times = HandlerChildTimes {
@@ -579,7 +582,7 @@ fn the_start_hooks_of_the_handler_child_run_in_order_and_a_failure_exits_173() {
     let exit = boot_and_serve_handlers_on(
         &runtime,
         app,
-        &crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        &perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
         &ours,
         FrameReader::new(),
         ProcessExit::Standard,
@@ -624,7 +627,7 @@ fn a_start_hook_of_the_handler_child_gets_the_handler_facts() {
     let exit = boot_and_serve_handlers_on(
         &runtime,
         app,
-        &crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        &perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
         &ours,
         FrameReader::new(),
         ProcessExit::Standard,
@@ -692,8 +695,8 @@ fn an_app_without_handlers_has_no_handler_and_no_hook() {
 /// the host built stays as it is.
 #[test]
 fn the_span_scope_of_the_handler_child_follows_the_worker_setting() {
-    use crate::client::config::OtlpEndpointText;
-    use crate::worker_manifest::WorkerEndedSpans;
+    use crate::client_calls::config::OtlpEndpointText;
+    use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -905,7 +908,7 @@ fn boot_on_a_socket_with(
     let exit = boot_and_serve_handlers_on(
         &runtime,
         app,
-        &crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        &perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
         &ours,
         FrameReader::new(),
         ProcessExit::Standard,

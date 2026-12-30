@@ -18,13 +18,13 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::catalog::{RunEndKind, TaskRunStateCode};
-use crate::core::history::commands::{CloseOptions, DropOptions};
+use crate::history::commands::{CloseOptions, DropOptions};
+use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
 
-use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
-use crate::refusal::{NameKind, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::refusal::{NameKind, RefusalKind, RegisteredName, TaskRunId};
 
 fn named(text: &str) -> ExpectedDefinition {
     ExpectedDefinition::Named(RegisteredName::new(text.to_owned()).expect("a name"))
@@ -121,7 +121,7 @@ async fn a_state_read_of_an_absent_id_born_before_the_kept_history_is_run_not_fo
         .expect("drop the ranges");
     fx.ensure_coverage_now().await;
     let now = fx.db_now().await;
-    let before_all_history = crate::core::history::identity::uuid7::mint_task_id_at(
+    let before_all_history = crate::history::identity::uuid7::mint_task_id_at(
         (now - chrono::Duration::days(400)).timestamp_millis(),
     )
     .expect("an id of a time long before the history");
@@ -259,8 +259,8 @@ async fn a_published_read_of_a_name_the_task_does_not_declare_is_published_value
     assert_eq!(
         refusal_of(&on, read).await,
         RefusalKind::InvalidCall {
-            code: crate::catalog::InvalidCallCode::PublishedValueNotDeclared,
-            field: crate::refusal::CallField::Published,
+            code: perennial_core_model::catalog::InvalidCallCode::PublishedValueNotDeclared,
+            field: perennial_core_model::refusal::CallField::Published,
         }
     );
 }

@@ -1,0 +1,52 @@
+[package]
+name = "perennial-core-db"
+version.workspace = true
+edition = "2021"
+description = "One PostgreSQL connection, statement and transaction of Perennial, and how each can fail. Internal to Perennial"
+license = "MIT"
+repository = "https://github.com/suleymanozkeskin/perennial"
+readme = "README.md"
+
+[lib]
+name = "perennial_core_db"
+
+[features]
+default = []
+# Retain the source lexeme of every JSON number (see the feature of the same name of `perennial-core`).
+arbitrary-precision = ["serde_json/arbitrary_precision", "perennial-core-model/arbitrary-precision", "perennial-core-telemetry/arbitrary-precision"]
+# Test code only: the counters and the fixtures of this crate that the tests of
+# another crate use. No released build turns it on.
+test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support"]
+
+[dependencies]
+perennial-core-model = { version = "0.9.0", path = "../model" }
+perennial-core-telemetry = { version = "0.9.0", path = "../telemetry" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "signal", "macros", "net", "io-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order", "float_roundtrip"] }
+itoa = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+thiserror = "2"
+tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+deadpool = { version = "=0.13.1", default-features = false, features = ["managed", "rt_tokio_1"] }
+deadpool-postgres = { version = "=0.14.2", default-features = false, features = ["rt_tokio_1"] }
+bytes = "1"
+futures-core = "0.3"
+tokio-postgres-rustls = "=0.14.0"
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "=0.8.5"
+whoami = "2.1"
+tracing = "0.1"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml = { version = "1", features = ["preserve_order"] }
+perennial-core-model = { version = "0.9.0", path = "../model", features = ["test-support"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
+futures = "0.3"
+perennial-core-telemetry = { version = "0.9.0", path = "../telemetry", features = ["test-support"] }

@@ -19,12 +19,13 @@ use tokio_postgres::{AsyncMessage, Client};
 
 use crate::broker::migrations::install_search_path;
 use crate::broker::owed_notices::DRAIN_ROW_LIMIT;
-use crate::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS, PERENNIAL_SCHEMA,
-};
 use crate::migration_sql_file_texts;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
+    PERENNIAL_SCHEMA,
+};
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The setup text that adds dblink, for the case files that open peer
 /// sessions.

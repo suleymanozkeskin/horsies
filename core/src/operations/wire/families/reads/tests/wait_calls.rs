@@ -16,10 +16,10 @@ use super::support::{
     completes, id_text, invalid_call_of, publishes_one, publishes_one_and_completes, WorkflowWorld,
     LONG_WAIT_MICROS, SHORT_WAIT_MICROS,
 };
-use crate::broker::repeat::ChangeTokenText;
-use crate::broker::workflow_waits::ChangeToken;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireFixture};
 use crate::operations::wire::WireReply;
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::ChangeTokenText;
 
 #[tokio::test]
 async fn a_workflow_wait_ends_at_its_bound_in_the_state_of_the_open_run() {
@@ -265,16 +265,16 @@ async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
                 ZeroWait::RefusedByTheRun
             }
             Err(payload) => {
-                let defect = crate::refusal::defect_of_panic(
+                let defect = perennial_core_model::refusal::defect_of_panic(
                     payload,
-                    crate::refusal::DefectSubject::Component(
-                        crate::refusal::CoreComponent::Dispatch,
+                    perennial_core_model::refusal::DefectSubject::Component(
+                        perennial_core_model::refusal::CoreComponent::Dispatch,
                     ),
                 );
                 assert!(
                     !matches!(
                         defect.cause,
-                        crate::refusal::DefectCause::CallShapeRefused { .. }
+                        perennial_core_model::refusal::DefectCause::CallShapeRefused { .. }
                     ),
                     "{op} refused the shape of a wait of zero: {}",
                     defect.cause.text()
@@ -303,8 +303,8 @@ async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
 async fn a_token_with_a_valid_envelope_and_a_body_that_is_no_token_is_an_invalid_call() {
     let world = WorkflowWorld::new().await;
     let id = world.h.start_graph("dur.w", 1, b"{}").await;
-    let body_of_eight_bytes = crate::broker::repeat::encode_text_form(
-        crate::broker::repeat::TextFormKind::ChangeToken,
+    let body_of_eight_bytes = perennial_core_model::core::id_texts::encode_text_form(
+        perennial_core_model::core::id_texts::TextFormKind::ChangeToken,
         &[1, 2, 3, 4, 5, 6, 7, 8],
     )
     .expect("a short body encodes");

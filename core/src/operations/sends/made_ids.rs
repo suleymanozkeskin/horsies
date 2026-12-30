@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
+use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
 /// When the ids of a call were made, on the monotonic clock of the process.
 #[derive(Debug, Clone, Copy)]

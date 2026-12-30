@@ -10,20 +10,22 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::end_path::{
-    report_until_stopped, AsyncProgress, EndPathEntry, EndPathStep, ProgressReport, ProgressSender,
-    ProgressTicker,
+    report_until_stopped, AsyncProgress, ProgressReport, ProgressSender, ProgressTicker,
 };
 use super::frame_writer::ProgressSet;
-use super::link::FrameWriter;
 use super::run::RunLog;
 use super::run_work::{CancelCause, Fire, RunCancelSignal, SignalState};
 use super::seats::{BodyStart, DeadlineFire, GateCancel, GateEnd, RunGate};
-use crate::events::AttemptNumber;
-use crate::telemetry::logged_step::LoggedStep;
+use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
+use crate::host::running_body::end_path::{EndWork, END_WORK_BOUND};
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    CancelRunCause, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, RunRef, SeatEnd,
-    SharedResultFrame, END_PROGRESS_INTERVAL, END_WORK_BOUND,
+    CancelRunCause, ChildFrame, EndProgressFrame, RunRef, SeatEnd, SharedResultFrame,
+    END_PROGRESS_INTERVAL,
 };
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::events::AttemptNumber;
 
 /// The lanes of the writers of these tests hold this many frames.
 const LANES_BOUND: usize = 8;
@@ -367,9 +369,9 @@ fn seat_result(number: u64) -> ChildFrame {
     ChildFrame::SharedResult(SharedResultFrame {
         run: run(number),
         end: SeatEnd::TimedOut,
-        started_at: crate::events::AttemptStart::NotReported,
-        rss: crate::worker::executor::protocol::RssReading::Unreadable,
-        child: crate::worker::executor::protocol::ChildAfterFrame::ServesOn,
+        started_at: perennial_core_model::events::AttemptStart::NotReported,
+        rss: perennial_core_model::core::reported_work::RssReading::Unreadable,
+        child: crate::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
     })
 }
 

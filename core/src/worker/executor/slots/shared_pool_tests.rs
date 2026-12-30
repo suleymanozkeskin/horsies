@@ -2,7 +2,7 @@
 //! scripted children (bash scripts that write frames with `printf`).
 
 use super::scripted::own_seat_end;
-use crate::catalog::SeatEndCode;
+use perennial_core_model::catalog::SeatEndCode;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,22 +13,26 @@ use uuid::Uuid;
 use super::board::ChildDrain;
 use super::scripted::{drop_bytes, take_init, ScriptCount, Shown};
 use super::*;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, CancelGraceMicros,
-    ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
-    ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
-    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult, RssReading, RunEnd, RunRef,
-    RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame, SharedThreadChild,
-    SharedWork, StuckWork, TaskInputText, TaskTimeoutMicros, ThreadSeats,
+    encode_child_frame, encode_parent_frame, CancelGraceMicros, ChildFrame, ChildKind,
+    ChildLogLevel, ChildPool, ChildProgram, ExecutorThreads, InitFrame, LoopBlockedFrame,
+    LoopCulprit, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult,
+    RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
+    SharedThreadChild, SharedWork, TaskInputText, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
-    BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
-    CHILD_KILL_WAIT,
+    BootFailure, BootFailureCause, ChildExit, LossCause, ReapedExit, Spawner, CHILD_KILL_WAIT,
 };
-use crate::worker::retry::read_stored_options;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
+use perennial_core_model::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
+};
+use perennial_core_model::core::task::retry::read_stored_options;
 
 // ---------------------------------------------------------------------------
 // The board
@@ -172,10 +176,12 @@ const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000bb";
 fn claimed(execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+            Uuid::parse_str(TASK).unwrap(),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.shared".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -190,8 +196,8 @@ fn claimed(execution: ExecutionMode) -> ClaimedTask {
             max_retries: 0,
         },
         options: read_stored_options(Some("{}")),
-        trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
+        trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -240,11 +246,12 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -304,7 +311,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             dispatch: run_ref().dispatch,
             task_id: task.task_id,
             task_name: task.task_name.clone(),
-            queue_name: crate::events::QueueName::cut(&task.queue_name),
+            queue_name: perennial_core_model::events::QueueName::cut(&task.queue_name),
             attempt: task.retry.attempt(),
             max_retries: task.retry.max_retries_allowed(),
             worker_id: 1,
@@ -313,12 +320,12 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             retention_class_id: task.retention_class_id,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: task.origin,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })
@@ -392,7 +399,7 @@ async fn a_shared_seat_reports_the_result_of_its_run() {
     let result = ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(),
         end: SeatEnd::Finished(RunEnd::Result(ok_envelope())),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: RssReading::Unreadable,
@@ -408,7 +415,7 @@ async fn a_shared_seat_reports_the_result_of_its_run() {
         .await,
         AttemptEnd::Result {
             result: ok_envelope(),
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             },
         }
@@ -429,7 +436,7 @@ async fn a_stuck_async_run_ends_at_its_timeout_and_retries_isolated() {
         ChildFrame::SharedResult(SharedResultFrame {
             run: run_ref(),
             end: SeatEnd::TimedOut,
-            started_at: crate::events::AttemptStart::Reported {
+            started_at: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             },
             rss: RssReading::Unreadable,
@@ -449,7 +456,7 @@ async fn a_stuck_async_run_ends_at_its_timeout_and_retries_isolated() {
             retry: RetryPlacement::Isolated,
             cancel: TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
             seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
-                start: crate::events::AttemptStart::Reported {
+                start: perennial_core_model::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 }
             },

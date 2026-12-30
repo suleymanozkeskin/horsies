@@ -22,7 +22,7 @@ use std::future::Future;
 
 use tokio::runtime::Handle;
 
-use crate::client::AttemptHandle;
+use crate::client_calls::attempt::AttemptHandle;
 
 tokio::task_local! {
     static ASYNC_ATTEMPT: AttemptHandle;

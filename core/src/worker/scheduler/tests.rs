@@ -6,20 +6,21 @@ use tokio::sync::Barrier;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::{CodeScheduleDeclaration, RegistrationError};
+use crate::broker::registries::RegistrationError;
 use crate::broker::schedules::{
     create_data_schedule, get_schedule, list_fires, pause_schedule, CreateDataScheduleRequest,
     PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::service::{
     run_scheduler_tick, SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
 use crate::worker::scheduler::state::read_due_schedules;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 /// A value codec that XORs every byte with one mask: it hides the plain input
 /// and fails to decode without the codec.
@@ -305,7 +306,7 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     assert!(refused_fires.entries.iter().any(|entry| matches!(
         entry.kind,
         crate::broker::schedules::ScheduleFireEntryKind::Refused {
-            cause: crate::broker::schedules::ScheduleRefusalCause::LimitKeyInvalid,
+            cause: perennial_core_model::events::feed_codes::ScheduleRefusalCause::LimitKeyInvalid,
             ..
         }
     )));
@@ -457,10 +458,12 @@ fn watched_scheduler(
     SchedulerService,
     crate::test_support::telemetry::WatchedTelemetry,
 ) {
-    use crate::core::task::DeclaredErrorCodes;
-    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-    use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
     use crate::test_support::telemetry::WatchedTelemetry;
+    use perennial_core_model::core::task::DeclaredErrorCodes;
+    use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+    use perennial_core_telemetry::telemetry::registry::{
+        ProcessFacts, Registry, RegistryLabels, WorkerFacts,
+    };
 
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
@@ -492,8 +495,8 @@ fn watched_scheduler(
 /// name of the schedule and the cause, once; a fire that succeeds counts none.
 #[tokio::test]
 async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause() {
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::registry::SampleValue;
+    use perennial_core_telemetry::telemetry::catalog::MetricId;
+    use perennial_core_telemetry::telemetry::registry::SampleValue;
 
     let fx = TaskSendFixture::new().await;
     register_unserved_mode_task(&fx).await;
@@ -532,9 +535,9 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
 #[tokio::test]
 async fn a_tick_that_refuses_the_fire_of_a_data_owned_schedule_counts_it_under_the_data_schedule_value(
 ) {
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::labels::DATA_SCHEDULE_LABEL;
-    use crate::telemetry::registry::SampleValue;
+    use perennial_core_telemetry::telemetry::catalog::MetricId;
+    use perennial_core_telemetry::telemetry::labels::DATA_SCHEDULE_LABEL;
+    use perennial_core_telemetry::telemetry::registry::SampleValue;
 
     let fx = TaskSendFixture::new().await;
     register_unserved_mode_task(&fx).await;

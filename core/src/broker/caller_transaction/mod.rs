@@ -27,5 +27,6 @@ pub mod database;
 pub mod held_call;
 pub mod held_signal;
 pub mod held_signal_or_start;
+pub mod rollback_only;
 pub mod runner;
 pub mod values;

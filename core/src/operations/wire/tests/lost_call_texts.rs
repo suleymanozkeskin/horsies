@@ -14,17 +14,16 @@ use serde_json::{json, Value};
 
 use super::answer_fixtures::{at, SAMPLE_TASK_RUN, SAMPLE_WORKFLOW_RUN};
 use crate::broker::outbox::WorkflowDefinition;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     LeftOutOptions, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, PreparedTaskSendBatch, TaskSendDue,
     TaskSendItem,
 };
-use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
@@ -35,6 +34,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
     PreparedWorkflowStartBatch, WorkflowStartItem,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const FLOW: &str = "sample_flow";
 const TASK: &str = "sample_task";
@@ -67,9 +67,7 @@ fn receiver() -> WorkflowRunLocation {
 fn signal_text() -> String {
     let request = SignalSendRequest {
         target: receiver(),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-            FLOW.to_owned(),
-        ),
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(FLOW.to_owned()),
         signal_name: "sample_question".to_owned(),
         payload: b"{\"n\":1}".to_vec(),
         match_key: SignalMatchKey::NoKey,

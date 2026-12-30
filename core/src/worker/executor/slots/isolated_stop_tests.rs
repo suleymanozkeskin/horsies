@@ -9,15 +9,16 @@ use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, ended, idle_child, input, isolated_config,
     isolated_init, printf_bytes, process_ended, read_frame, reported, result_frame, send, serving,
     shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, take_init, task,
-    ticket, tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    ticket, tickets, timeout_micros, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
 use crate::worker::executor::protocol::{IsolatedWork, ProcessId};
 use crate::worker::executor::supervisor::{
-    BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
-    CHILD_BOOT_ATTEMPTS,
+    BootFailure, BootFailureCause, ChildExit, LossCause, ReapedExit, Spawner, CHILD_BOOT_ATTEMPTS,
 };
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
     let _ = pool.stop(Duration::from_secs(5)).await;
@@ -95,7 +96,7 @@ async fn a_header_of_zero_length_kills_the_child() {
 /// A task whose run frame cannot be encoded: its metadata is over the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
         ..task(number, ExecutionMode::Isolated)
     }
 }
@@ -473,7 +474,7 @@ async fn a_queue_at_its_pending_limit_refuses_the_next_task() {
         input(),
         IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
@@ -508,7 +509,7 @@ async fn a_task_after_the_stop_began_is_not_dispatched() {
         input(),
         IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
@@ -598,7 +599,7 @@ async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
             input(),
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS
                 )
                 .expect("default grace")
             },

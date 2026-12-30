@@ -347,7 +347,7 @@ function isContainer(kind: SchemaKind): kind is ContainerKind {
  * one level. The bound also ends the walk of a value with a cycle. */
 const TOO_DEEP = `a value of at most ${String(MAX_VALUE_JSON_DEPTH)} JSON levels`;
 
-/** The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+/** The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/model/src/core/task/error.rs). The
  * stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data. */
 const ERROR_DATA_DEPTH_LIMIT = MAX_VALUE_JSON_DEPTH - 1;
 

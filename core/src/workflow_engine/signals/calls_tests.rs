@@ -23,37 +23,37 @@ use crate::broker::outbox::{
 use crate::broker::published_values::{
     publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest,
 };
-use crate::catalog::{TaskRunStateCode, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::send_types::SendOnce;
-use crate::db::{IsolationLevel, TypedStatement};
+use crate::durable::inline_step::InlineStepConfig;
+use crate::durable::recorded_calls::{
+    DurableSignalOrStartRequest, RecordedRead, RecordedReadRefusal, RecordedReadTarget,
+    RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignalOrStart, RecordedStart,
+};
+use crate::durable::waits::{
+    ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
+    WaitFirstAnswer, WaitMember, WaitUntil,
+};
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
+};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
     ChangeMemberRefusal, ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken,
     TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::durable::inline_step::InlineStepConfig;
-use crate::workflow_engine::durable::recorded_calls::{
-    DurableSignalOrStartRequest, RecordedRead, RecordedReadRefusal, RecordedReadTarget,
-    RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignalOrStart, RecordedStart,
-};
-use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
-    WaitFirstAnswer, WaitMember, WaitUntil,
-};
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
-};
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::send_types::SendOnce;
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("calls_tests_checkout", "SELECT 1", &[]);
 
@@ -577,7 +577,7 @@ pub(super) async fn wait_for_lock_waiter(h: &GraphTestHarness) -> bool {
 /// The registration of a published value wait in its own transaction: the
 /// fact read under the entry's `FOR SHARE`, then a waiter row when it waits.
 async fn register_publish_wait(
-    pool: Arc<crate::db::CorePool>,
+    pool: Arc<perennial_core_db::db::CorePool>,
     watched: WatchedFact,
     token: SeenToken,
     waiter: WorkflowRunLocation,
@@ -729,7 +729,7 @@ async fn publish_first_then_registration(
         matches!(
             &read,
             MemberFactRead::Changed(
-                crate::workflow_engine::durable::journal_state::StoredObservedFact::TaskPublished {
+                crate::workflow_engine::stored_run::StoredObservedFact::TaskPublished {
                     publish_count: 2,
                     value_name_id: read_id,
                     ..
@@ -885,8 +885,10 @@ async fn the_same_signal_or_start_is_a_duplicate_while_its_key_refuses_a_new_sta
 
 #[tokio::test]
 async fn signal_or_start_meets_an_ended_run_with_a_forever_key_and_the_call_refuses_it_by_name() {
-    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::{Failure, RefusalKind, RefusalOf};
+    use crate::client_calls::refusal_of::RefusalOf;
+    use perennial_core_model::core::call_name::CallName;
+    use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+    use perennial_core_model::refusal::{Failure, RefusalKind};
     let h = calls_fixture().await;
     let call = || signal_or_start_with_key_window(&h, "peer-forever", KeyWindow::Forever);
     let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
@@ -920,7 +922,7 @@ async fn signal_or_start_meets_an_ended_run_with_a_forever_key_and_the_call_refu
     assert_eq!(
         kind,
         RefusalKind::KeyRunEndedKeyKeptForever {
-            ended_run: crate::refusal::WorkflowRunId::new(run)
+            ended_run: perennial_core_model::refusal::WorkflowRunId::new(run)
         }
     );
 }
@@ -1140,7 +1142,7 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
             event,
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 origin: crate::feed::event::RunOrigin::SentByRun {
-                    run: crate::refusal::RunId::Workflow(run),
+                    run: perennial_core_model::refusal::RunId::Workflow(run),
                     step: Some(_),
                 },
                 ..
@@ -1254,7 +1256,7 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
                     origin: crate::feed::event::RunOrigin::SentByRun {
-                        run: crate::refusal::RunId::Workflow(run),
+                        run: perennial_core_model::refusal::RunId::Workflow(run),
                         step: Some(_),
                     },
                     ..
@@ -1503,7 +1505,7 @@ async fn a_recorded_send_of_a_task_that_is_not_registered_quarantines_the_run_an
         matches!(
             quarantined.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: crate::catalog::QuarantineReason::SentRunNotInDefinitions,
+                reason: perennial_core_model::catalog::QuarantineReason::SentRunNotInDefinitions,
                 ..
             }
         ),
@@ -1525,21 +1527,24 @@ async fn blind_fixture() -> GraphTestHarness {
         .with_workflow(
             durable("dur.blind")
                 .with_signal("approval", 2)
-                .with_observed(crate::broker::registries::WaitTarget::Workflow(
-                    "dur.seen".to_owned(),
-                )),
+                .with_observed(
+                    perennial_core_model::core::declarations::WaitTarget::Workflow(
+                        "dur.seen".to_owned(),
+                    ),
+                ),
         )
         .with_workflow(durable("dur.seen"))
         .with_workflow(durable("dur.unseen"));
     GraphTestHarness::new(cfg).await
 }
 
-fn assert_quarantined_observed(report: &crate::workflow_engine::durable::DurableWakeUpReport) {
+fn assert_quarantined_observed(report: &crate::durable::DurableWakeUpReport) {
     assert!(
         matches!(
             report.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: crate::catalog::QuarantineReason::ObservedRunNotInDefinitions,
+                reason:
+                    perennial_core_model::catalog::QuarantineReason::ObservedRunNotInDefinitions,
                 ..
             }
         ),
@@ -1636,9 +1641,9 @@ async fn read_and_wait_causes_body(
     reads: Seen<(RecordedRead, RecordedRead)>,
     waits: Seen<WaitAllAnswer>,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    use crate::operations::commands::CancelScope;
+    use crate::broker::task_run_cancel::CancelScope;
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-    use crate::EndingTaskPolicy;
+    use perennial_core_model::catalog::EndingTaskPolicy;
 
     let item = TaskSendItem::new("t.echo", task_class, b"\"task-done\"".to_vec());
     let RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await? else {
@@ -1706,10 +1711,10 @@ fn assert_full_reads_and_wait_causes(
     reads: &[(RecordedRead, RecordedRead)],
     waits: &[WaitAllAnswer],
 ) {
-    use crate::catalog::{CancelCause, RunEndKind};
-    use crate::core::history::reads::detail::DecodedValue;
-    use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunEnd};
+    use crate::broker::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunEnd};
+    use crate::history::reads::detail::DecodedValue;
     use crate::workflow_engine::change_waiters::TaskEndOutcome;
+    use perennial_core_model::catalog::{CancelCause, RunEndKind};
 
     assert_eq!(reads.len(), 3);
     assert_eq!(reads[0], reads[1]);

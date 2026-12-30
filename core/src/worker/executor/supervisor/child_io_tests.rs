@@ -13,8 +13,9 @@ use super::channel::JOINED_WRITE_BODY_BYTES;
 use super::*;
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, ChildFrame, IsolatedWork, ParentFrame, ProcessId,
-    ReadyFrame, RssReading, RunFrame, TaskInputText,
+    ReadyFrame, RunFrame, TaskInputText,
 };
+use perennial_core_model::core::reported_work::RssReading;
 
 const TEST_WAIT: Duration = Duration::from_secs(10);
 
@@ -100,26 +101,26 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
             run: RunFrame {
                 task_id: Uuid::from_u128(1),
                 task_name: "app.tasks.send".to_owned(),
-                queue_name: crate::events::QueueName::cut("default"),
-                attempt: crate::events::AttemptNumber::SMALLEST,
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                queue_name: perennial_core_model::events::QueueName::cut("default"),
+                attempt: perennial_core_model::events::AttemptNumber::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run {
                     cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                     )
                     .expect("default grace"),
                 },
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),
-                trace: crate::events::RunTrace::NoCarrier,
+                trace: perennial_core_model::events::RunTrace::NoCarrier,
             },
             run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         };

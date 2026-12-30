@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::*;
 use crate::test_support::TestDatabase;
 use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
-use crate::workflow_engine::signals::MatchKeyRule;
+use perennial_core_model::core::keys::MatchKeyRule;
 
 fn default_worker(name: &str) -> WorkerIdentity {
     WorkerIdentity {
@@ -59,7 +59,8 @@ fn default_cluster_settings() -> ClusterSettingsDeclaration {
         incident_record_days: 30,
         request_record_days: 30,
         batches_at_once: 4,
-        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        lock_entries_for_other_apps:
+            perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 
@@ -83,7 +84,7 @@ pub(crate) fn empty_request(worker_name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: default_cluster_settings(),
     }
 }
@@ -140,7 +141,7 @@ pub(super) fn simple_version(
         wake_up_priority: 50,
         execution_mode: mode,
         run_limit: None,
-        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+        run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
         run_hooks: vec![],
         step_definitions: vec![],
         signals: vec![],
@@ -258,9 +259,9 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
     req_zero.run_limits.push(RunLimitDeclaration {
         name: "lim.zero".to_owned(),
         initial_max_open: 2,
-        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
-            Duration::ZERO,
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::ZERO),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -274,9 +275,11 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
     req_sub_us.run_limits.push(RunLimitDeclaration {
         name: "lim.subus".to_owned(),
         initial_max_open: 2,
-        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
-            Duration::from_nanos(500),
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::from_nanos(
+                500,
+            )),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -293,7 +296,7 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
 
 #[tokio::test]
 async fn full_registration_round_trip_populates_every_registry_table() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let shared_opts = TaskOptionsSpec::from_encoded(b"shared-opts-payload".to_vec());
@@ -370,9 +373,11 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             RunLimitDeclaration {
                 name: "lim.wait".to_owned(),
                 initial_max_open: 10,
-                place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
-                    Duration::from_secs(5),
-                )),
+                place_reuse: Some(
+                    perennial_core_model::core::declarations::PlaceReuse::from_take(
+                        Duration::from_secs(5),
+                    ),
+                ),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -464,7 +469,8 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 wake_up_priority: 25,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: None,
-                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_timed.clone(), hook_wf_durable.clone()],
                 step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
                 signals: vec![],
@@ -482,14 +488,15 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 wake_up_priority: 40,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_no_deadline.clone(), hook_wf_graph.clone()],
                 step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
                 signals: vec![],
                 retention: Some(wf_rc_forever.kind),
             },
         ],
-        code_schedules: crate::CodeSchedules::test_set(vec![
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
             CodeScheduleDeclaration {
                 name: "sched.task".to_owned(),
                 target: ScheduleTargetSpec::Task {
@@ -498,9 +505,11 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     deadline_after: Some(Duration::from_secs(300)),
                     retention: task_rc_14.kind,
                 },
-                pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                    every: Duration::from_secs(300),
-                }),
+                pattern: perennial_core_model::core::SchedulePattern::Interval(
+                    perennial_core_model::core::IntervalSchedule {
+                        every: Duration::from_secs(300),
+                    },
+                ),
                 time_zone: "UTC".to_owned(),
                 catch_up: 3,
                 input: b"{\"hello\":\"world\"}".to_vec(),
@@ -512,10 +521,12 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     version: 1,
                     retention: wf_rc_365.kind,
                 },
-                pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-                    minute: 0,
-                    second: 0,
-                }),
+                pattern: perennial_core_model::core::SchedulePattern::Hourly(
+                    perennial_core_model::core::HourlySchedule {
+                        minute: 0,
+                        second: 0,
+                    },
+                ),
                 time_zone: "America/New_York".to_owned(),
                 catch_up: 1,
                 input: b"{}".to_vec(),
@@ -528,7 +539,8 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             incident_record_days: 21,
             request_record_days: 7,
             batches_at_once: 16,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
 
@@ -711,7 +723,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
 #[tokio::test]
 async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_fields() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let task_rc = RetentionClassDeclaration {
@@ -719,13 +731,17 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         kind: RetentionKind::Period { days: 7 },
     };
     let t1 = Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap();
-    let initial_pattern = crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-        minute: 0,
-        second: 0,
-    });
-    let updated_pattern = crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-        every: Duration::from_secs(900),
-    });
+    let initial_pattern = perennial_core_model::core::SchedulePattern::Hourly(
+        perennial_core_model::core::HourlySchedule {
+            minute: 0,
+            second: 0,
+        },
+    );
+    let updated_pattern = perennial_core_model::core::SchedulePattern::Interval(
+        perennial_core_model::core::IntervalSchedule {
+            every: Duration::from_secs(900),
+        },
+    );
 
     let mut req = empty_request("worker-v1");
     req.retention_classes.push(task_rc);
@@ -845,7 +861,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         .await
         .unwrap();
     let expected_hash =
-        crate::worker::scheduler::config_digest::config_digest(&updated_pattern, "UTC");
+        perennial_core_model::core::schedule_digest::config_digest(&updated_pattern, "UTC");
     assert_ne!(state_row3.get::<_, chrono::DateTime<Utc>>(0), t1);
     assert_eq!(state_row3.get::<_, i32>(1), 7);
     assert_eq!(state_row3.get::<_, i16>(2), 2);
@@ -864,7 +880,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
 
 #[tokio::test]
 async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_finding() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let mut base = empty_request("seed-worker");
@@ -873,9 +889,9 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     base.run_limits.push(RunLimitDeclaration {
         name: "lim.a".to_owned(),
         initial_max_open: 10,
-        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
-            Duration::from_secs(5),
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::from_secs(5)),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1150,7 +1166,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
 
 #[tokio::test]
 async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping_names() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let task_rc = RetentionClassDeclaration {
@@ -1167,10 +1183,12 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
             deadline_after: None,
             retention: task_rc.kind,
         },
-        pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-            minute: 0,
-            second: 0,
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Hourly(
+            perennial_core_model::core::HourlySchedule {
+                minute: 0,
+                second: 0,
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
@@ -1181,8 +1199,10 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     req1.queues.push(uncapped_queue("default", 50));
     req1.tasks
         .push(queued_task("t.sched", "default", ExecutionMode::Isolated));
-    req1.code_schedules =
-        crate::CodeSchedules::test_set(vec![make_sched("code.keep"), make_sched("code.drop")]);
+    req1.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
+        make_sched("code.keep"),
+        make_sched("code.drop"),
+    ]);
 
     let ids1 = register_worker(&mut client, &req1).await.unwrap();
     let rc_id = *ids1.retention_classes.get(&task_rc).unwrap();
@@ -1252,7 +1272,10 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     // data.owned untouched.
     let mut req2 = req1.clone();
     req2.worker = default_worker("sched-w2");
-    req2.code_schedules = crate::CodeSchedules::test_set(vec![make_sched("code.keep")]);
+    req2.code_schedules =
+        perennial_core_model::core::declarations::CodeSchedules::test_set(vec![make_sched(
+            "code.keep",
+        )]);
     let _ids2 = register_worker(&mut client, &req2).await.unwrap();
 
     let drop_def = client
@@ -1306,7 +1329,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
 #[tokio::test]
 async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_definitions() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Seed shared queues and limits.
@@ -1468,7 +1491,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
 /// mode, and no route of the queue that it does not serve.
 #[tokio::test]
 async fn a_registration_gives_each_attempt_route_of_its_declared_queues() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut first = empty_request("first-build");
     first.queues.push(uncapped_queue("kept", 50));
@@ -1513,7 +1536,7 @@ async fn served_versions(client: &tokio_postgres::Client, worker_id: i32) -> i64
 /// was declared dead stay for the reaper, which deletes them with its claims.
 #[tokio::test]
 async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("declared-dead");
     request.queues.push(uncapped_queue("default", 50));
@@ -1544,7 +1567,7 @@ async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
 
 #[tokio::test]
 async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Part A: retired source version still served by a live worker blocks cycle until that worker stops.
@@ -1723,7 +1746,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
 
 #[tokio::test]
 async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_cycle() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut setup_client = db.connect().await;
 
     let mut seed = empty_request("concurrent-seed");
@@ -1826,7 +1849,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
 
 #[tokio::test]
 async fn a_registration_with_a_cluster_cap_and_a_prefetch_buffer_writes_nothing() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let mut bad_prefetch = empty_request("prefetch-fail");
@@ -1846,7 +1869,7 @@ async fn a_registration_with_a_cluster_cap_and_a_prefetch_buffer_writes_nothing(
 
 #[tokio::test]
 async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and_catch_up() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let task_rc = RetentionClassDeclaration {
@@ -1863,9 +1886,9 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     req.run_limits.push(RunLimitDeclaration {
         name: "lim.weekly_reuse".to_owned(),
         initial_max_open: 4,
-        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
-            weekly_reuse,
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(weekly_reuse),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1895,9 +1918,11 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
                 deadline_after: Some(four_hundred_day_deadline),
                 retention: task_rc.kind,
             },
-            pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                every: Duration::from_secs(300),
-            }),
+            pattern: perennial_core_model::core::SchedulePattern::Interval(
+                perennial_core_model::core::IntervalSchedule {
+                    every: Duration::from_secs(300),
+                },
+            ),
             time_zone: "UTC".to_owned(),
             catch_up: 50_000,
             input: b"{}".to_vec(),
@@ -1965,7 +1990,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
 #[tokio::test]
 async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_for_the_same_version(
 ) {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut base = empty_request("deadline-worker");
     base.queues.push(uncapped_queue("default", 50));
@@ -2046,7 +2071,7 @@ fn a_stored_deadline_with_a_length_that_no_definition_stores_is_refused() {
 /// the rule "not taken".
 #[tokio::test]
 async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_changes_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let request = |rule: MatchKeyRule| {
         let mut request = empty_request("rules-worker");
@@ -2086,7 +2111,7 @@ async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_chan
 #[tokio::test]
 async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses_another_list_for_it(
 ) {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut base = empty_request("signals-worker");
     base.queues.push(uncapped_queue("default", 50));
@@ -2292,7 +2317,7 @@ async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
     const SHARED_LIMIT: &str = "lim.shared";
     /// The limit of `wf.kept` v2.
     const KEPT_LIMIT: &str = "lim.kept";
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut removed = limited_version("wf.removed", 1, SHARED_LIMIT);
     removed
@@ -2338,7 +2363,7 @@ async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
 
 /// A start of a run of `wf.cyc_b` v1 by its explicit version.
 fn start_of_b_v1(class: i16) -> crate::workflow_engine::start::PreparedWorkflowStart {
-    use crate::core::history::enqueue::DeclaredRunLimitBinding;
+    use crate::history::enqueue::DeclaredRunLimitBinding;
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
     };
@@ -2353,14 +2378,14 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
     use crate::broker::core_rows::{checkout_batch, StatementLog};
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::core::history::commands::CoverageOptions;
-    use crate::db::IsolationLevel;
+    use crate::history::commands::CoverageOptions;
     use crate::workflow_engine::start_statement::{apply_start_items_on_tx, StartMode};
+    use perennial_core_db::db::IsolationLevel;
 
     /// The longest time a registration beside the held start may take.
     const NO_WAIT: Duration = Duration::from_secs(10);
 
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let class = retired_b_v1(&mut client).await;
     let core = session_core_pool_for_test_url(db.url(), 4);
@@ -2415,12 +2440,12 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
 }
 
 /// The statement that the cycle race checks out its start connection with.
-static REGISTRATION_TEST_CHECKOUT: crate::db::TypedStatement =
-    crate::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);
+static REGISTRATION_TEST_CHECKOUT: perennial_core_db::db::TypedStatement =
+    perennial_core_db::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);
 
 #[tokio::test]
 async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("key-field-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2490,7 +2515,7 @@ fn scoped_limit(name: &str, scope: RunLimitScope) -> RunLimitDeclaration {
 
 #[tokio::test]
 async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let client = db.connect().await;
     let insert = |scope: i16, key_field: Option<&'static str>, id: i32| {
         let client = &client;
@@ -2541,7 +2566,7 @@ async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field
 
 #[tokio::test]
 async fn a_registration_that_finds_another_scope_for_a_limit_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("limit-scope-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2582,7 +2607,7 @@ async fn a_registration_that_finds_another_scope_for_a_limit_is_refused() {
 
 #[tokio::test]
 async fn a_binding_of_another_scope_than_its_limit_is_refused_for_a_task_and_a_workflow_version() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut limits = empty_request("binding-scope-worker");
     limits.queues.push(uncapped_queue("default", 50));
@@ -2638,7 +2663,7 @@ fn refusing_constraint(outcome: Result<u64, tokio_postgres::Error>) -> String {
 
 #[tokio::test]
 async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_limit() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("binding-key-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2697,7 +2722,7 @@ async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_l
 
 #[tokio::test]
 async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("registered-at-worker");
     request.queues.push(uncapped_queue("default", 50));
@@ -2778,10 +2803,10 @@ fn a_registration_that_declares_an_error_code_outside_the_error_code_text_is_ref
 #[tokio::test]
 async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writes_and_refuses_a_text_outside_the_error_code_text(
 ) {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("engine-codes-worker");
-    request.error_codes = crate::catalog::engine_written_error_codes()
+    request.error_codes = perennial_core_model::catalog::engine_written_error_codes()
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -2855,21 +2880,25 @@ fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
         family: RetentionFamily::Task,
         kind: RetentionKind::Forever,
     }];
-    req.code_schedules = crate::CodeSchedules::test_set(vec![CodeScheduleDeclaration {
-        name: "s".to_owned(),
-        target: ScheduleTargetSpec::Task {
-            task_name: "t".to_owned(),
-            priority: Some(101),
-            deadline_after: None,
-            retention: RetentionKind::Forever,
+    req.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
+        CodeScheduleDeclaration {
+            name: "s".to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: "t".to_owned(),
+                priority: Some(101),
+                deadline_after: None,
+                retention: RetentionKind::Forever,
+            },
+            pattern: perennial_core_model::core::SchedulePattern::Interval(
+                perennial_core_model::core::IntervalSchedule {
+                    every: Duration::from_secs(60),
+                },
+            ),
+            time_zone: "UTC".to_owned(),
+            catch_up: 1,
+            input: b"{}".to_vec(),
         },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
-        time_zone: "UTC".to_owned(),
-        catch_up: 1,
-        input: b"{}".to_vec(),
-    }]);
+    ]);
     let error = validate_registration_request(&req).expect_err("a priority above 100");
     assert_eq!(refused_rule(error), CheckProblemCode::ValueOutOfBound);
 }
@@ -2885,7 +2914,7 @@ fn database_step_task(name: &str) -> TaskDeclaration {
 
 #[tokio::test]
 async fn a_run_hook_on_a_database_step_task_is_refused_by_the_hook_rule() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut req = empty_request("hook-step");
     req.queues.push(uncapped_queue("default", 50));
@@ -2910,7 +2939,7 @@ async fn a_run_hook_on_a_database_step_task_is_refused_by_the_hook_rule() {
 
 #[tokio::test]
 async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut req = empty_request("schedule-step");
     req.queues.push(uncapped_queue("default", 50));
@@ -2919,21 +2948,25 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
         kind: RetentionKind::Forever,
     }];
     req.tasks.push(database_step_task("task.step"));
-    req.code_schedules = crate::CodeSchedules::test_set(vec![CodeScheduleDeclaration {
-        name: "s".to_owned(),
-        target: ScheduleTargetSpec::Task {
-            task_name: "task.step".to_owned(),
-            priority: None,
-            deadline_after: None,
-            retention: RetentionKind::Forever,
+    req.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
+        CodeScheduleDeclaration {
+            name: "s".to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: "task.step".to_owned(),
+                priority: None,
+                deadline_after: None,
+                retention: RetentionKind::Forever,
+            },
+            pattern: perennial_core_model::core::SchedulePattern::Interval(
+                perennial_core_model::core::IntervalSchedule {
+                    every: Duration::from_secs(60),
+                },
+            ),
+            time_zone: "UTC".to_owned(),
+            catch_up: 1,
+            input: b"{}".to_vec(),
         },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
-        time_zone: "UTC".to_owned(),
-        catch_up: 1,
-        input: b"{}".to_vec(),
-    }]);
+    ]);
     let error = register_worker(&mut client, &req)
         .await
         .expect_err("a schedule on a database step task");
@@ -2959,7 +2992,7 @@ async fn seeds_of_the_limit(client: &tokio_postgres::Client) -> (i32, i32) {
 
 #[tokio::test]
 async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_changes_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let limit_of = |seed: i32| RunLimitDeclaration {
         name: "lim.seed".to_owned(),
@@ -2999,26 +3032,26 @@ async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_
 /// The declared options of a shared async task with a timeout of 5 s and no
 /// retry.
 fn shared_async_options(
-    timeout_micros: crate::core::task::declared_options::DeclaredMicroseconds,
-) -> crate::core::task::declared_options::DeclaredTaskOptions {
-    use crate::core::task::declared_options::{
+    timeout_micros: perennial_core_model::core::task::declared_options::DeclaredMicroseconds,
+) -> perennial_core_model::core::task::declared_options::DeclaredTaskOptions {
+    use perennial_core_model::core::task::declared_options::{
         DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
     };
     DeclaredTaskOptions {
         task_name: "t.shared".to_owned(),
         queue: "default".to_owned(),
-        execution: crate::core::task::ExecutionMode::SharedAsync,
+        execution: perennial_core_model::core::task::ExecutionMode::SharedAsync,
         timeout_micros,
         cancel_grace_micros: DeclaredMicroseconds::NotSet,
         retry: DeclaredRetry::NoRetry,
         retry_codes: RetryCodeScope::AnyCustomCode,
-        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
+        output_limit: perennial_core_model::core::task::TaskOutputLimit::NotDeclared,
     }
 }
 
 #[test]
 fn declared_task_options_give_the_stored_options_text_that_the_worker_reads() {
-    use crate::core::task::declared_options::DeclaredMicroseconds;
+    use perennial_core_model::core::task::declared_options::DeclaredMicroseconds;
     let spec =
         TaskOptionsSpec::of_declared(shared_async_options(DeclaredMicroseconds::Set(5_000_000)))
             .expect("the declaration passes");
@@ -3029,21 +3062,23 @@ fn declared_task_options_give_the_stored_options_text_that_the_worker_reads() {
     assert_eq!(stored["retry_policy"], serde_json::Value::Null);
     assert_eq!(
         stored["cancel_grace_micros"],
-        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS
     );
     assert_eq!(spec, TaskOptionsSpec::from_encoded(spec.encoded.clone()));
 }
 
 #[test]
 fn declared_task_options_that_break_a_rule_give_every_refusal() {
-    use crate::core::task::declared_options::{DeclaredMicroseconds, DeclaredOptionRefusal};
+    use perennial_core_model::core::task::declared_options::{
+        DeclaredMicroseconds, DeclaredOptionRefusal,
+    };
     let refused = TaskOptionsSpec::of_declared(shared_async_options(DeclaredMicroseconds::NotSet))
         .expect_err("a shared async task needs a timeout");
     assert!(
         matches!(
             refused.as_slice(),
             [DeclaredOptionRefusal::SharedClassWithoutTimeout {
-                execution: crate::core::task::ExecutionMode::SharedAsync
+                execution: perennial_core_model::core::task::ExecutionMode::SharedAsync
             }]
         ),
         "{refused:?}"
@@ -3052,7 +3087,7 @@ fn declared_task_options_that_break_a_rule_give_every_refusal() {
 
 #[tokio::test]
 async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_clock_next_fire_at() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Pin the clock of the database to a fixed future time, to prove that next_fire_at uses it
@@ -3073,9 +3108,11 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
         family: RetentionFamily::Task,
         kind: RetentionKind::Period { days: 14 },
     };
-    let pattern = crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-        every: Duration::from_secs(300),
-    });
+    let pattern = perennial_core_model::core::SchedulePattern::Interval(
+        perennial_core_model::core::IntervalSchedule {
+            every: Duration::from_secs(300),
+        },
+    );
     let plain_input = b"{\"order\":42}".to_vec();
 
     let mut req = empty_request("sched-builder-worker");
@@ -3121,7 +3158,7 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let stored_pattern: String = def_row.get(2);
     let stored_tz: String = def_row.get(3);
 
-    let expected_digest = crate::core::history::identity::fingerprint::schedule_task_request_digest(
+    let expected_digest = crate::history::identity::fingerprint::schedule_task_request_digest(
         "t.scheduled",
         &plain_input,
         Some(25),
@@ -3131,12 +3168,12 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     assert_eq!(stored_digest, expected_digest);
     assert_eq!(
         stored_input[0],
-        crate::core::value_codec::CODEC_HEADER_PLAIN
+        perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN
     );
     assert_eq!(&stored_input[1..], plain_input.as_slice());
     assert_eq!(
         stored_pattern,
-        crate::worker::scheduler::calculator::canonical_pattern_text(&pattern).unwrap()
+        perennial_core_model::core::schedule_times::canonical_pattern_text(&pattern).unwrap()
     );
     assert_eq!(stored_tz, "UTC");
 
@@ -3151,11 +3188,14 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let stored_next_fire: chrono::DateTime<Utc> = state_row.get(0);
     let stored_hash: Vec<u8> = state_row.get(1);
 
-    let expected_next_fire =
-        crate::worker::scheduler::calculator::initial_next_fire_at(&pattern, pinned_clock, "UTC")
-            .unwrap()
-            .unwrap();
-    let expected_hash = crate::worker::scheduler::config_digest::config_digest(&pattern, "UTC");
+    let expected_next_fire = perennial_core_model::core::schedule_times::initial_next_fire_at(
+        &pattern,
+        pinned_clock,
+        "UTC",
+    )
+    .unwrap()
+    .unwrap();
+    let expected_hash = perennial_core_model::core::schedule_digest::config_digest(&pattern, "UTC");
     assert_eq!(stored_next_fire, expected_next_fire);
     assert_eq!(stored_hash, expected_hash.to_vec());
 
@@ -3233,8 +3273,8 @@ fn agreement_request(case: &AgreementCase) -> RegistrationRequest {
 
 fn offline_definitions(
     request: &RegistrationRequest,
-) -> crate::worker::from_manifest::AppDefinitions {
-    crate::worker::from_manifest::AppDefinitions {
+) -> perennial_core_model::core::declarations::AppDefinitions {
+    perennial_core_model::core::declarations::AppDefinitions {
         queues: Vec::new(),
         retention_classes: request.retention_classes.clone(),
         error_codes: request.error_codes.clone(),
@@ -3269,7 +3309,7 @@ fn tk(name: &'static str) -> WaitTarget {
 }
 
 fn agreement_cases() -> Vec<AgreementCase> {
-    use RunLimitScope::{CreatingRun, WholeLimit};
+    use perennial_core_model::core::declarations::RunLimitScope::{CreatingRun, WholeLimit};
     vec![
         AgreementCase {
             label: "no-limits",
@@ -3434,14 +3474,16 @@ fn agreement_cases() -> Vec<AgreementCase> {
 
 #[tokio::test]
 async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for_every_case() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut refused = 0_usize;
     let mut accepted = 0_usize;
     for case in agreement_cases() {
         let request = agreement_request(&case);
         let offline = crate::check::rules::closing_limit_edges(
-            &crate::check::DeclaredDefinitions::widened_for_test(&offline_definitions(&request)),
+            &perennial_core_model::check_words::declared::DeclaredDefinitions::widened_for_test(
+                &offline_definitions(&request),
+            ),
         );
         let registered = register_worker(&mut client, &request).await;
         match registered {
@@ -3483,7 +3525,8 @@ async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for
 /// owner, so it holds the owner's value by construction.
 #[test]
 fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() {
-    use crate::core::{defaults, task::execution};
+    use perennial_core_model::core::defaults;
+    use perennial_core_model::core::task::execution;
 
     assert_eq!(
         defaults::STORED_VALUE_MIN_BYTES,
@@ -3502,7 +3545,7 @@ fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() 
         RETENTION_PERIOD_MAXIMUM.unsigned_abs()
     );
     assert_eq!(
-        crate::worker::retry::MIN_CANCEL_GRACE_MICROS,
+        perennial_core_model::core::task::retry::MIN_CANCEL_GRACE_MICROS,
         execution::MIN_CANCEL_GRACE_MICROS.unsigned_abs()
     );
     // The stored value maximum has one definition that the registry re-exports.
@@ -3514,7 +3557,7 @@ fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() 
 /// bound in two.
 #[tokio::test]
 async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let client = db.connect().await;
     let definition = |table: &'static str, name: &'static str| {
         crate::test_support::schema_rules::rule_expression(&client, table, name)
@@ -3563,7 +3606,7 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
 
 #[tokio::test]
 async fn a_registration_refuses_a_missing_or_unregistered_retention_class() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut admin = db.connect().await;
 
     let mut missing_task_ret = empty_request("missing-task-ret");
@@ -3608,7 +3651,7 @@ async fn a_registration_refuses_a_missing_or_unregistered_retention_class() {
 
 #[tokio::test]
 async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut admin = db.connect().await;
 
     let class_30 = RetentionClassDeclaration {
@@ -3680,9 +3723,11 @@ fn schedule_of_task(name: &str, target: &str) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Interval(
+            perennial_core_model::core::IntervalSchedule {
+                every: Duration::from_secs(60),
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
@@ -3723,7 +3768,7 @@ async fn stored_schedule_sets(client: &tokio_postgres::Client) -> Vec<(String, i
 /// empty one. A registration with no set and one with another set leave the row.
 #[tokio::test]
 async fn a_registration_names_its_worker_as_the_registrant_of_its_schedule_set() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let of = |code_schedules: CodeSchedules| {
         let mut request = empty_request("schedule-set-registrant");
@@ -3776,7 +3821,7 @@ fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
 /// name of another set refuses, and definitions with no set delete nothing.
 #[tokio::test]
 async fn a_registration_changes_only_the_code_schedules_of_its_own_set() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut base = empty_request("schedule-sets");
     base.retention_classes.push(RetentionClassDeclaration {

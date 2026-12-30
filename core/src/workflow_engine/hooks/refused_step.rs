@@ -30,7 +30,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// The first byte of every stored end of a refused step. It is no value codec
 /// header (0x00 plain, 0x01 custom) and not the format of a hook reference (0xE1).

@@ -4,17 +4,17 @@
 use uuid::Uuid;
 
 use super::super::statements::{OPEN_TASK_RUNS, OPEN_WORKFLOW_RUNS};
-use super::super::{
-    NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunState, RunsBefore, TaskTarget,
-    Wanted, WorkflowTarget,
-};
+use super::super::{RunFilter, RunState, RunsBefore, TaskTarget, WorkflowTarget};
 use super::{
     claim_one, claimed_waiting_and_cancelled, few_open_runs_below_many_ended_ones, four_runs, ids,
     ids_page_by_page, page_of, rows_left_out, send_plain, tick, FEW, MANY, TOP,
 };
-use crate::catalog::{EndingTaskPolicy, WorkflowRunStateCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunStateCode};
+use perennial_core_model::wire::forms::broker_ops_list_runs_filter::{
+    NothingWanted, OpenTaskState, OpenWorkflowState, Wanted,
+};
 
 fn open_tasks(target: TaskTarget, states: Vec<OpenTaskState>, before: RunsBefore) -> RunFilter {
     RunFilter::OpenTaskRuns {

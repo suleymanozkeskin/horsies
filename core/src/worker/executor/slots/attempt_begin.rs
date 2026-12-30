@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::dispatch::{AttemptLog, ClaimedTask};
 use crate::worker::executor::protocol::TaskInputText;
-use crate::worker::retry::StoredOptions;
+use perennial_core_model::core::task::retry::StoredOptions;
 
 /// The future of the begin of a task confirmation.
 pub type AttemptBeginFuture = Pin<Box<dyn Future<Output = AttemptBegin> + Send>>;

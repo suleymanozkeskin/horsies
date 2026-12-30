@@ -4,10 +4,10 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use crate::events::{
+use crate::web::event_json::{named_type, VARIANT_NAME};
+use perennial_core_model::events::{
     EventField, EventNamedValue, NamedShape, NamedType, ValueForm, WorkflowRunNotice,
 };
-use crate::web::event_json::{named_type, VARIANT_NAME};
 
 const HEADER: &str = "\
 // The events of the history of a workflow run. The core test

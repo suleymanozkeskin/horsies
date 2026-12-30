@@ -43,27 +43,19 @@ use super::{
     ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
     HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
+use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
+use crate::broker::caller_transaction::values::{read, read_opt};
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::RetentionFamily;
-use crate::broker::repeat::{
-    read_prepared_workflow_start, write_prepared_workflow_start, BinaryReader, TextFormKind,
-};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
-};
-use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
-use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
-use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::rerun::caller::CallerTransactionId;
-use crate::core::history::rerun::{
+use crate::broker::repeat::{read_prepared_workflow_start, write_prepared_workflow_start};
+use crate::history::identity::call_clock::{CallClock, IdTimeTooFar};
+use crate::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::history::partitions::range_of_id::range_of_id;
+use crate::history::rerun::caller::CallerTransactionId;
+use crate::history::rerun::{
     CallerColumn, CallerRowRefused, CallerStatement, CallerTransaction, CallerType, RowBound,
     RowShape, StatementValue, CALLER_ROWS_MAXIMUM,
 };
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::operations::caller::runner::{CallerRun, CallerTxError};
-use crate::operations::caller::values::{read, read_opt};
 use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
@@ -72,6 +64,13 @@ use crate::workflow_engine::start_statement::check_start_items;
 use crate::workflow_engine::start_statement::{
     StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
+};
+use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
 
 pub(super) const ANSWER_TAG_WORKFLOW_STARTED: u8 = 6;
 pub(super) const ANSWER_TAG_WORKFLOW_KEY_REPLAYED: u8 = 7;
@@ -538,7 +537,7 @@ pub(crate) fn test_definition_of(items: &[PreparedWorkflowStart]) -> RunDefiniti
     RunDefinition::Workflow {
         workflow_name: first.workflow_name.clone(),
         version: first.version.expect("a test start names a version"),
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     }
 }
 
@@ -1156,7 +1155,7 @@ pub(crate) async fn write_outbox_row_owned_in_caller<T: CallerTransaction>(
 /// declared-column check of the test adapter.
 pub(super) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
-        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+        crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![build(
@@ -1287,31 +1286,31 @@ mod pure_tests {
         reply_row: Vec<StatementValue>,
     }
 
-    impl crate::core::history::rerun::CallerTransaction for CaptureTx {
+    impl crate::history::rerun::CallerTransaction for CaptureTx {
         type Error = MockCaptureErr;
 
         async fn run(
             &mut self,
             statement: &CallerStatement,
-        ) -> Result<crate::core::history::rerun::caller::CallerResult, Self::Error> {
+        ) -> Result<crate::history::rerun::caller::CallerResult, Self::Error> {
             for param in statement.parameters() {
                 if let StatementValue::Bytea(bytes) = param {
                     self.captured_payload_addr = Some(bytes.as_ptr() as usize);
                 }
             }
-            let row = crate::core::history::rerun::caller::CallerRow::new(self.reply_row.clone());
-            Ok(crate::core::history::rerun::caller::CallerResult::One(row))
+            let row = crate::history::rerun::caller::CallerRow::new(self.reply_row.clone());
+            Ok(crate::history::rerun::caller::CallerResult::One(row))
         }
 
-        fn sql_state(_error: &Self::Error) -> crate::core::history::rerun::caller::SqlStateOf {
-            crate::core::history::rerun::caller::SqlStateOf::NotADatabaseError
+        fn sql_state(_error: &Self::Error) -> perennial_core_model::core::sql_state::SqlStateOf {
+            perennial_core_model::core::sql_state::SqlStateOf::NotADatabaseError
         }
     }
 
     #[tokio::test]
     async fn owned_held_write_moves_payload_into_statements_without_copy() {
-        use crate::core::config::app_databases::{AppDatabaseName, OutboxSchema};
-        use crate::operations::caller::runner::CallerRun;
+        use crate::broker::caller_transaction::runner::CallerRun;
+        use perennial_core_model::core::config::app_databases::{AppDatabaseName, OutboxSchema};
 
         let command_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
 

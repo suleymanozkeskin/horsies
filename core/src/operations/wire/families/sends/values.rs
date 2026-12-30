@@ -14,27 +14,31 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::wire_forms::sends_values::member;
+use perennial_core_model::wire::forms::sends_values::unknown_variant;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, RETENTION_PERIOD_MAXIMUM};
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
-pub use crate::core::history::enqueue::{DeclaredRunLimitBinding, TaskSendDeadline, TaskSendDue};
-use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
-pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{
+use crate::broker::registries::REGISTRY_NAME_MAX_BYTES;
+pub use crate::history::enqueue::{DeclaredRunLimitBinding, TaskSendDeadline, TaskSendDue};
+pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::codec::JsonText;
+use perennial_core_model::core::declarations::RETENTION_PERIOD_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::defaults::TRACE_CARRIER_MAXIMUM;
+use perennial_core_model::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+pub use perennial_core_model::core::task::{DeadlineScope, SendOnce, SendOnceError};
+use perennial_core_model::core::trace_carrier::log_carrier_above_bound;
+use perennial_core_model::refusal::RegisteredName;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{
     KeyTextWire, RawBytes, SmallInt, Span, Text, UserJson, UserJsonRefused,
 };
-use crate::operations::wire::shape::{
-    Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
+use perennial_core_model::wire::shape::{
+    Presence, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::RegisteredName;
-use crate::telemetry::trace_carrier::log_carrier_above_bound;
-use crate::values::{JsonText, STORED_VALUE_MAXIMUM};
-pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The member that names the variant of a tagged union.
 pub(crate) const TAG: &str = "kind";
@@ -43,15 +47,6 @@ pub(crate) const TAG: &str = "kind";
 /// holds no more (about 285 years). A protocol bound: v9 states no maximum
 /// for a delay, a deadline or a key window.
 pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
-
-/// A member `name` of the wire type `T`.
-pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
-    WireField {
-        name,
-        ty: T::SHAPE,
-        presence: T::PRESENCE,
-    }
-}
 
 /// The object of the variant `variant` of a tagged union: the tag member and
 /// then the members of the variant. Pure.
@@ -93,11 +88,6 @@ pub(crate) fn inner<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W, Rea
         Some(value) => W::read(&value),
         None => W::read_absent().ok_or_else(|| from.member_missing(name)),
     }
-}
-
-/// The failure of a tag that the union of `from` does not name.
-fn unknown_variant(from: &Reader<'_>) -> ReadFailure {
-    from.shape(ShapeCause::VariantUnknown)
 }
 
 /// The days of a period retention: 1 to [`RETENTION_PERIOD_MAXIMUM`].
@@ -274,8 +264,9 @@ impl ReadWire for OnceWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         from.only_members(&["key", "keep"])?;
         let key: Text<IDEMPOTENCY_KEY_MAX_BYTES> = inner(from, "key")?;
-        let keep: KeepWire = inner(from, "keep")
-            .map_err(|failure| failure.in_field(crate::refusal::CallField::KeyKeep))?;
+        let keep: KeepWire = inner(from, "keep").map_err(|failure| {
+            failure.in_field(perennial_core_model::refusal::CallField::KeyKeep)
+        })?;
         let once = match keep {
             KeepWire::Micros(micros) => SendOnce::from_micros(key.0, micros),
             KeepWire::Forever => SendOnce::forever(key.0),
@@ -286,7 +277,7 @@ impl ReadWire for OnceWire {
             }
             SendOnceError::KeepOverflow { .. } => from
                 .refuse(error.invalid_call(), error.to_string())
-                .in_field(crate::refusal::CallField::KeyKeep),
+                .in_field(perennial_core_model::refusal::CallField::KeyKeep),
         })
     }
 }
@@ -365,33 +356,6 @@ impl DueWire {
             TaskSendDue::At(at) => WorkflowStartDue::At(at),
             TaskSendDue::AfterDelay(delay) => WorkflowStartDue::AfterDelay(delay),
         }
-    }
-}
-
-/// The texts of [`DeadlineScope`] on the wire.
-const DEADLINE_SCOPES: &[&str] = &["first_attempt", "every_attempt"];
-
-impl WireShape for DeadlineScope {
-    const SHAPE: WireType = WireType::Choice(DEADLINE_SCOPES);
-}
-
-impl ReadWire for DeadlineScope {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match from.text()? {
-            "first_attempt" => Ok(Self::BeforeFirstAttempt),
-            "every_attempt" => Ok(Self::BeforeEveryAttempt),
-            _ => Err(unknown_variant(from)),
-        }
-    }
-}
-
-impl WriteWire for DeadlineScope {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        let text = match self {
-            Self::BeforeFirstAttempt => "first_attempt",
-            Self::BeforeEveryAttempt => "every_attempt",
-        };
-        Value::String(text.to_owned())
     }
 }
 

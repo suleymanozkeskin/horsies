@@ -11,33 +11,32 @@
     clippy::unused_result_ok
 )]
 
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::kit::{bounded_text, StoredVersion};
 use crate::broker::ops::database_time::read_database_time;
-use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::broker::repeat::WorkerIdText;
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::client::IdClock;
-use crate::core::defaults::{
-    DEFINITION_NAME_MAX_BYTES, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES,
-};
-use crate::core::history::identity::uuid7::{mint_task_id_at, Uuid7Error};
+
+use crate::client_calls::refusal_of::RefusalOf;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+
+use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
+use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_model::core::id_texts::WorkerIdText;
+
+use crate::broker::wire_forms::commands_types::VersionNumber;
+use crate::history::identity::uuid7::{mint_task_id_at, Uuid7Error};
 use crate::operations::commands::support::{invalid_call, read_site};
 use crate::operations::commands::types::{
-    CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
+    CommandApplied, CommandEffect, CommandId, OperatorReason,
 };
 use crate::operations::ops::{ReadDatabaseTime, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM};
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::operations::wire::scalars::{Int, Items, Text};
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CallName;
-use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, RegisteredName};
-use crate::{closed_choice, wire_answer_rw, wire_request};
+use perennial_core_model::refusal::{CallField, Failure, RefusalKind, RegisteredName};
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::scalars::Int;
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{closed_choice, wire_request};
 
 wire_request!(ReadDatabaseTime {});
 
@@ -137,9 +136,6 @@ closed_choice!(
 /// The largest workflow version on the wire, as a number.
 const VERSION_NUMBER_MAXIMUM: i64 = VersionNumber::MAXIMUM as i64;
 
-/// The most versions of one registered workflow.
-const VERSIONS_MAXIMUM: usize = VersionNumber::MAXIMUM as usize;
-
 /// A workflow version that a call names: 1 to [`VersionNumber::MAXIMUM`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VersionWire(pub VersionNumber);
@@ -180,38 +176,6 @@ wire_request!(RegisteredWorkflowRequest {
     name: RegisteredName => CallField::Name,
     version: Option<VersionWire> => CallField::Version,
 });
-
-closed_choice!(
-    /// The form of a workflow.
-    FormWire(WorkflowForm) {
-        WorkflowForm::Graph => "GRAPH",
-        WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
-    }
-);
-
-closed_choice!(
-    /// The execution mode of the wake-ups of a version.
-    ExecutionWire(ExecutionMode) {
-        ExecutionMode::Isolated => "ISOLATED",
-        ExecutionMode::SharedAsync => "SHARED_ASYNC",
-        ExecutionMode::SharedThread => "SHARED_THREAD",
-    }
-);
-
-wire_answer_rw!(RegisteredVersion {
-    version: StoredVersion = |version| StoredVersion(version.version),
-    queue: Text<QUEUE_NAME_MAX_BYTES> = |version| bounded_text(&version.queue),
-    execution: ExecutionWire = |version| ExecutionWire(version.execution),
-    registered_at: DateTime<Utc> = |version| version.registered_at,
-} reads RegisteredVersion { version: version.0, queue: queue.0, execution: execution.0, registered_at });
-
-wire_answer_rw!(RegisteredWorkflow {
-    name: Text<DEFINITION_NAME_MAX_BYTES> = |workflow| bounded_text(&workflow.name),
-    form: FormWire = |workflow| FormWire(workflow.form),
-    versions: Items<RegisteredVersion, VERSIONS_MAXIMUM> = |workflow| {
-        Items(workflow.versions.clone())
-    },
-} reads RegisteredWorkflow { name: name.0, form: form.0, versions: versions.0 });
 
 /// The fewest runs of a replay test on the wire.
 const REPLAY_RUNS_WIRE_MINIMUM: i64 = REPLAY_RUNS_MINIMUM as i64;

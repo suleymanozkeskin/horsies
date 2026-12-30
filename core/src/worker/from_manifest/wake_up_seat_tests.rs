@@ -29,24 +29,26 @@ use super::test_child::{
     core_test_child_command, ABORT_ONCE_TASK, ECHO_TASK, FLOW_OUTPUT, GRAPH_FLOW, LEAF_FLOW,
     LINGER_FLOW, NEIGHBOUR_FLOW, PAUSE_TASK,
 };
-use super::tests::{definitions, parsed, task_class, worker_document_on};
+use super::tests::{definitions, task_class, worker_document_on};
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, steps_of, wake_up_records,
     workflow_class, STEP_SUCCEEDED,
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    test_durable_body, ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+use crate::history::reads::detail::DecodedValue;
+use crate::test_support::TestDatabase;
+use crate::worker::linger_wakes::LingerWakeEnd;
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    test_durable_body, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     TEST_DURABLE_SEGMENT_STEPS,
 };
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::history::reads::detail::DecodedValue;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker::linger_wakes::LingerWakeEnd;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The step kinds of [`GRAPH_FLOW`], in node order: two task nodes, a join
 /// node, a child workflow node.
@@ -178,10 +180,10 @@ pub(super) struct Children {
 /// with `children` and the tasks `tasks`.
 pub(super) fn manifest_of(
     database: &TestDatabase,
-    command: &crate::worker::executor::supervisor::ChildCommand,
+    command: &perennial_core_model::core::child_command::ChildCommand,
     children: &Children,
     tasks: &[(&str, ExecutionMode)],
-) -> crate::worker_manifest::WorkerManifest {
+) -> perennial_core_model::worker_manifest::WorkerManifest {
     parsed(&manifest_document_of(
         database.url(),
         command,
@@ -194,7 +196,7 @@ pub(super) fn manifest_of(
 /// `url`, as JSON.
 pub(super) fn manifest_document_of(
     url: &str,
-    command: &crate::worker::executor::supervisor::ChildCommand,
+    command: &perennial_core_model::core::child_command::ChildCommand,
     children: &Children,
     _definitions_give_the_tasks: &[(&str, ExecutionMode)],
 ) -> Value {
@@ -267,7 +269,7 @@ pub(super) struct TestWorker {
     pub(super) pid_directory: TestDir,
     pub(super) worker: RunningWorker,
     pub(super) class: i16,
-    pub(super) pool: crate::db::CorePool,
+    pub(super) pool: perennial_core_db::db::CorePool,
 }
 
 impl TestWorker {

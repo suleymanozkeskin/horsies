@@ -21,37 +21,34 @@ use uuid::Uuid;
 use super::tests::{at, count, durable, request, send, state_of, turn, until_hour, waits_for_ask};
 use super::{SentSignalRef, SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WaitTarget;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{
-    EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
+use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
+use crate::durable::inline_step::InlineStepConfig;
+use crate::durable::recorded_calls::{
+    RecordedSend, RecordedTaskRunCancel, RecordedWorkflowCommand,
 };
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::TaskSendItem;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::durable::waits::{ChangeAnswer, ChangeOfMember, WaitFirstAnswer, WaitMember};
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
+    DurableTurnOutcome, DurableWakeUpReport,
+};
+use crate::history::enqueue::TaskSendItem;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::change_waiters::{
     run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
-use crate::workflow_engine::durable::inline_step::InlineStepConfig;
-use crate::workflow_engine::durable::recorded_calls::{
-    RecordedSend, RecordedTaskRunCancel, RecordedWorkflowCommand,
-};
-use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, ChangeOfMember, WaitFirstAnswer, WaitMember,
-};
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
-    DurableTurnOutcome, DurableWakeUpReport,
-};
 use crate::workflow_engine::lifecycle::StoredAnswer;
-use crate::workflow_engine::lifecycle::{
-    CommandAnswer, CommandRefusal, QuarantineId, WorkflowRunCommandAction,
-};
+use crate::workflow_engine::lifecycle::{CommandAnswer, CommandRefusal, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// `dur.boss` lists only `t.a` and `dur.peer` in its `step_definitions` and
 /// only `dur.peer` in its `observed_definitions`; `dur.peer` and `dur.other`
@@ -166,7 +163,7 @@ async fn an_inline_or_database_step_outside_step_definitions_quarantines_the_run
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main").expect("name"),
-        ids: crate::client::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let report = turn(&h, move |ctx| {
         Box::pin(async move {
@@ -233,7 +230,7 @@ async fn asks_and_waits_for_the_reply(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: receiver,
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             receiver_name.to_owned(),
         ),
         signal_name: "ask".to_owned(),
@@ -243,9 +240,7 @@ async fn asks_and_waits_for_the_reply(
         request_id: mint_workflow_id().expect("request id"),
     };
     let recorded = ctx.signal(ask).await?;
-    let crate::workflow_engine::durable::recorded_calls::RecordedSignal::Accepted { sent, .. } =
-        recorded
-    else {
+    let crate::durable::recorded_calls::RecordedSignal::Accepted { sent, .. } = recorded else {
         panic!("expected an accepted signal, got {recorded:?}");
     };
     let reply: SentSignalRef = sent;
@@ -490,12 +485,10 @@ async fn records_then_raises(
 async fn waits_for_ask_then_raises(
     ctx: &mut DurableContext,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    let ask = WaitMember::Signal(
-        crate::workflow_engine::durable::waits::SignalArrival::Declared {
-            name: "ask".to_owned(),
-            match_key: SignalMatchKey::NoKey,
-        },
-    );
+    let ask = WaitMember::Signal(crate::durable::waits::SignalArrival::Declared {
+        name: "ask".to_owned(),
+        match_key: SignalMatchKey::NoKey,
+    });
     let _answer = ctx.wait_first(&[ask], until_hour()).await?;
     Err(DurableBodyError::Quarantine(
         crate::workflow_engine::quarantine::QuarantineDetail::code_raised(

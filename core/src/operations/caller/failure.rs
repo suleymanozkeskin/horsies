@@ -14,15 +14,18 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, TransientCode};
-use crate::core::history::rerun::SqlStateOf;
-use crate::db::{classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION};
+use crate::client_calls::refusal_of::database::{defect, transaction_already_aborted};
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
-use crate::refusal::convert::database::{defect, transaction_already_aborted};
-use crate::refusal::{
+use perennial_core_db::db::{
+    classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION,
+};
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::refusal::{
     BoundedText, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure,
-    Refusal, RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
+    Refusal, RefusalKind, StoredWhat, UnclassifiedSqlState,
 };
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`.
@@ -246,7 +249,7 @@ impl RefusalOf for CallerTxError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::refusal::PerennialDefect;
+    use perennial_core_model::refusal::PerennialDefect;
 
     fn defect_cause_of(sqlstate: SqlStateOf) -> DefectCause {
         match driver_failure(&sqlstate, "the driver failed the statement") {

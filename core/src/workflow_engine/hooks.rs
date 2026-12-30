@@ -84,8 +84,8 @@ pub use input_text::{
     end_hook_input_text, EndHookInputTextError, EndHookInputValue, END_HOOK_INPUT_TEXT_VERSION,
 };
 pub use model::{
-    DeclaredEndHooks, EndHookList, EndHookListError, HookIndex, HookNotStartedCause, HookOwnerRun,
-    HookRun, HookStart, HookStartReport, HookSubject, HookTargetId,
+    DeclaredEndHooks, EndHookList, EndHookListError, HookIndex, HookOwnerRun, HookRun, HookStart,
+    HookStartReport, HookSubject, HookTargetId,
 };
 pub use read::{read_end_hooks, EndHooksRead, EndHooksReadError, EndHooksSubject};
 pub use reference::{EndHookReference, EndHookReferenceError, END_HOOK_REFERENCE_FORMAT};

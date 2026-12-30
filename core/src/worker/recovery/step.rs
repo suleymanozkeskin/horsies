@@ -14,7 +14,7 @@
 )]
 
 use crate::broker::BrokerError;
-use crate::core::history::errors::HistoryError;
+use crate::history::errors::HistoryError;
 use crate::worker::relay::RelayError;
 
 /// The number of steps of a reaper pass.

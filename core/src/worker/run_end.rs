@@ -304,7 +304,7 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
 mod tests {
     use super::*;
     use crate::broker::registries::RegistrationError;
-    use crate::worker::liveness::LivenessTimingError;
+    use perennial_core_model::core::worker_liveness::LivenessTimingError;
 
     #[test]
     fn worker_exit_codes_match_public_contract() {
@@ -393,9 +393,9 @@ mod tests {
             ),
             (
                 WorkerError::Registration(RegistrationError::Statement(
-                    crate::db::StatementFailure::NotSent {
+                    perennial_core_db::db::StatementFailure::NotSent {
                         statement: "registry transaction",
-                        cause: crate::db::NotSentCause::ConnectionClosed,
+                        cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
                     },
                 )),
                 WorkerBootCause::DatabaseUnavailable,
@@ -480,3 +480,5 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod check_number_tests;

@@ -19,17 +19,17 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::core::config::payload::PayloadPolicy;
-use crate::events::{LostClaimEnd, SpanEndState};
+use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
-use crate::worker::end_write_span::END_RESEND_FIRST_WAIT;
 use crate::worker::executor::protocol::{FailureDetail, ProcessId};
 use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::events::{LostClaimEnd, SpanEndState};
 
 /// No server listens on port 1: each connect is refused at once, a failure
 /// that may clear.
@@ -88,7 +88,7 @@ fn reported_value() -> AttemptEnd {
         result: ReportedResult::of_envelope_text(format!(
             r#"{{"__h_task_result__":true,"ok":"{RESULT_TEXT}","err":null}}"#
         )),
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
         },
     }
@@ -97,7 +97,7 @@ fn reported_value() -> AttemptEnd {
 /// The end of a body that saw the stop request of a worker drain and returned.
 fn returned_at_a_drain() -> AttemptEnd {
     AttemptEnd::ReleasedAtDrain {
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
         },
     }
@@ -112,7 +112,7 @@ fn failed() -> AttemptEnd {
         retry: RetryPlacement::SameClass,
         cancel: TimeoutCancel::NoSignal,
         seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
             },
         },

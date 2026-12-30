@@ -5,22 +5,21 @@ use uuid::Uuid;
 
 use super::super::statements::{ENDED_TASK_RUNS, ENDED_WORKFLOW_RUNS};
 use super::super::{
-    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
+    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, WorkflowTarget,
 };
 use super::{
     buffers_read, claimed_waiting_and_cancelled, few_open_runs_below_many_ended_ones, four_runs,
     ids, ids_page_by_page, page_of, rows_left_out, send_plain, tick, DURABLE, FEW, FREE_CHILD,
     MANY,
 };
-use crate::catalog::{EndingTaskPolicy, RunEndKind};
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::durable::{DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext};
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::partitions::covered_task_range;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
-};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};
+use perennial_core_model::wire::forms::broker_ops_list_runs_filter::Wanted;
 
 fn ended_tasks(ends: Wanted<RunEndKind>, before: RunsBefore) -> RunFilter {
     RunFilter::EndedTaskRuns {
@@ -115,7 +114,8 @@ async fn no_step(_ctx: &mut DurableContext) -> Result<DurableBodyResult, Durable
 /// runs, and a set of ends narrows both.
 #[tokio::test]
 async fn the_ended_workflow_runs_hold_child_runs_when_the_caller_includes_them() {
-    let child_of = super::WaitTarget::Workflow(FREE_CHILD.to_owned());
+    let child_of =
+        perennial_core_model::core::declarations::WaitTarget::Workflow(FREE_CHILD.to_owned());
     let cfg = HarnessConfig::default()
         .with_workflow(durable_spec(FREE_CHILD).with_step_definitions(Vec::new()))
         .with_workflow(durable_spec(DURABLE).with_step_definitions(vec![child_of]));

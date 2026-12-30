@@ -3,7 +3,7 @@
 //! run in it has time left.
 
 use super::scripted::seat_end_of;
-use crate::catalog::SeatEndCode;
+use perennial_core_model::catalog::SeatEndCode;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -18,15 +18,17 @@ use super::scripted::{
     send, send_later, serving, shared_async_init, shared_config, shared_result,
     shared_result_with_rss, shared_thread_init, shared_timed_out, shell, short_of_descriptors,
     start_shared, submit_shared, take, task, thread_work, ticket, tickets, timeout_micros, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
-    ChildFrame, ParentFrame, RefusalReason, RssMb, RssReading, SharedWork, StoredOptionsRefusal,
+    ChildFrame, ParentFrame, RefusalReason, SharedWork, StoredOptionsRefusal,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 const SHORT_MICROS: u64 = 1_000_000;
 
@@ -109,7 +111,7 @@ fn timed_out_in_child(micros: u64, retry: RetryPlacement) -> AttemptEnd {
         retry,
         cancel: TimeoutCancel::NoSignal,
         seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: super::scripted::started_at(),
             },
         },

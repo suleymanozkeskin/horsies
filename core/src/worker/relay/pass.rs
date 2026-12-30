@@ -77,7 +77,7 @@ use super::{
 };
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, read_on,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::installation::InstallationId;
@@ -87,17 +87,18 @@ use crate::broker::outbox::{
 };
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
-use crate::core::history::errors::HistoryError;
-use crate::core::history::partitions::call_ranges::{make_ranges_of_runs, RangesOfRuns};
-use crate::core::length::postgres_millis_setting;
-use crate::core::value_codec::ValueCodec;
-use crate::db::{
+use crate::feed::held_call_refused::{notice_of, verb_of};
+use crate::history::errors::HistoryError;
+use crate::history::partitions::call_ranges::{make_ranges_of_runs, RangesOfRuns};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::feed::held_call_refused::{notice_of, verb_of};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
+use perennial_core_model::core::length::postgres_millis_setting;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// The longest wait for one lock (`lock_timeout`) in the transaction that
 /// applies a relayed command: the lock of a workflow run whose database step is
@@ -1443,8 +1444,10 @@ fn existing_command_of(state: i16) -> Result<ExistingCommand, BrokerError> {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
-    use crate::events::{HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallVerbNotice};
+    use perennial_core_db::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+    use perennial_core_model::events::{
+        HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallVerbNotice,
+    };
 
     /// The failure of the command 7 at `step`.
     fn failure_at(step: RelayFailedStep, cause: RelayError) -> CommandEnd {
@@ -1465,7 +1468,9 @@ mod pure_tests {
 
     /// A refusal of the server with SQLSTATE `code`.
     async fn server_refused(code: &str) -> RelayError {
-        let error = crate::test_support::raised_server_error(code, "test refusal").await;
+        let error =
+            perennial_core_db::db_test_support::errors::raised_server_error(code, "test refusal")
+                .await;
         RelayError::Broker(BrokerError::Statement(StatementFailure::StatementRefused {
             statement: "relay_test_statement",
             cause: RefusalCause::Server(Box::new(error)),

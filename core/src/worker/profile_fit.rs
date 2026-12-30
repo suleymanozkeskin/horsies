@@ -27,11 +27,6 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{ExecutionMode, TaskDeclaration};
-use crate::catalog::BuiltInCode;
-use crate::core::config::worker_profile::{quoted_profile_name, SelectedProfile};
-use crate::core::config::PostgresConfig;
-use crate::db::CorePool;
 use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::{
     boot_connection_fit_on, boot_connection_log, log_boot_connection_fit, BootConnectionLog,
@@ -40,11 +35,17 @@ use crate::worker::connection_fit::{
 use crate::worker::memory_fit::{
     boot_memory_log, log_boot_memory_fit, read_boot_memory_fit, BootMemoryLog,
 };
-use crate::worker::retry::{stored_retry_of, StoredRetry};
+use perennial_core_db::db::CorePool;
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::config::worker_profile::{quoted_profile_name, SelectedProfile};
+use perennial_core_model::core::config::PostgresConfig;
+use perennial_core_model::core::declarations::TaskDeclaration;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::{stored_retry_of, StoredRetry};
 
 /// The codes of an attempt on a shared seat whose retry runs in an isolated
 /// child only: the attempt, or a neighbour of it, harmed the shared child
-/// ([`crate::core::lifecycle::attempt::decide_solo_probation`]).
+/// ([`perennial_core_model::core::lifecycle::attempt::decide_solo_probation`]).
 const ISOLATED_RETRY_CODES: [BuiltInCode; 4] = [
     BuiltInCode::TaskStuck,
     BuiltInCode::TaskStuckAfterReturn,

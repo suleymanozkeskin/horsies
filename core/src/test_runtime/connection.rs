@@ -14,10 +14,10 @@
 use tokio::task::JoinHandle;
 use tokio_postgres::Client;
 
-use crate::db::{
+use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS,
 };
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// Why a connection plan or a connection did not come. The text names the
 /// step and the cause.

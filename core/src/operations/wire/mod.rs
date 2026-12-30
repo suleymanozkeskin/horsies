@@ -6,7 +6,7 @@
 //! - [`ClientCore::run_wire`](crate::client::ClientCore::run_wire) and
 //!   `run_caller_wire`: the one path from a call to a typed operation.
 //! - [`WIRE_META_MAXIMUM`]: the most bytes of the metadata of a legal call.
-//! - [`OPERATION_SCHEMAS`](crate::operations::list::OPERATION_SCHEMAS): the
+//! - [`OPERATION_SCHEMAS`](crate::client::operation_list::OPERATION_SCHEMAS): the
 //!   published schema that the codegen of the Python and TypeScript clients
 //!   reads.
 
@@ -22,21 +22,21 @@
 pub mod family;
 pub mod match_key;
 pub mod operation;
-pub mod read;
-pub mod record;
+pub use perennial_core_model::wire::read;
+pub use perennial_core_model::wire::record;
 pub mod refusal_read;
 pub mod refusal_record;
 pub mod run;
-pub mod scalars;
+pub use perennial_core_model::wire::scalars;
 pub mod schema;
-pub mod shape;
+pub use perennial_core_model::wire::shape;
 pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod test_support;
-pub mod write;
+pub use perennial_core_model::wire::write;
 
-pub mod code;
-pub mod context;
+pub use crate::durable::wire_context as context;
+pub use perennial_core_model::wire::code;
 pub mod families;
 pub(crate) mod frame_bounds;
 
@@ -45,15 +45,15 @@ pub use families::attempts::relayed::read_reply;
 pub use operation::{
     BuildContext, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation, WireOperation,
 };
-pub use read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+pub use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+pub use perennial_core_model::wire::shape::{ValueSlot, WireField, WireShape, WireType};
+pub use perennial_core_model::wire::write::{WireOut, WriteWire};
 pub use run::AppCall;
 pub use schema::{OperationSchema, WireEntry};
-pub use shape::{ValueSlot, WireField, WireShape, WireType};
-pub use write::{WireOut, WriteWire};
 
 /// The most bytes of the metadata of a legal call of the operation list.
 ///
-/// It is the widest call of [`OPERATION_SCHEMAS`](crate::operations::list::OPERATION_SCHEMAS):
+/// It is the widest call of [`OPERATION_SCHEMAS`](crate::client::operation_list::OPERATION_SCHEMAS):
 /// the maximum over the operations of
 /// `{"op":"<name>","args":<request>}` = 17 bytes of frame + the bytes of the
 /// name + the bytes of the request at its widest, with every text escaped at
@@ -101,5 +101,8 @@ pub enum WireReply {
     Refused { meta: Vec<u8> },
 }
 
+pub(crate) mod forms;
+#[cfg(test)]
+mod scalar_bound_tests;
 #[cfg(test)]
 mod tests;

@@ -24,22 +24,24 @@ use super::scripted::{
     printf_bytes, read_frame, reported, result_frame, run_ref, seat_end_of, send, serving,
     serving_pid, shared_async_init, shared_config, shared_result, shared_thread_init, shell,
     start_isolated_from, start_shared_from, submit_shared, task, thread_work, ticket,
-    timeout_micros, until, wake_up_frame, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT,
-    STATE_WAIT,
+    timeout_micros, until, wake_up_frame, Shown, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
-use crate::catalog::{ChildProcessExitKind, SeatEndCode};
-use crate::core::lifecycle::ExitFacts;
-use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, CancelGraceMicros, ChildFrame, InitFrame,
-    IsolatedWork, LeftoverName, LoopCulprit, LoopHoldsTasks, ShortageErrno,
+    IsolatedWork, LoopCulprit,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
-use crate::worker::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode};
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
+use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::events::LostClaimEnd;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The kill wait of the pools of these tests, in place of the one of a
 /// worker.
@@ -221,7 +223,7 @@ fn deadline(micros: u64) -> IsolatedDeadline {
 async fn a_task_of_a_lost_child_ends_only_once_the_exit_of_the_child_is_seen() {
     let first = task(1, ExecutionMode::Isolated);
     let unsendable = ClaimedTask {
-        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
         ..task(1, ExecutionMode::Isolated)
     };
     let bad_frame = format!(
@@ -666,7 +668,7 @@ async fn a_parent_short_of_descriptors_takes_only_the_replacing_slot_down() {
             input(),
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
