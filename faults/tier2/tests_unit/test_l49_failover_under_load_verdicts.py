@@ -349,10 +349,10 @@ def test_parent_memory_bounds_both_profiles_and_variants() -> None:
 
 
 def test_held_landing_keeps_the_short_outage_inside_the_span() -> None:
-    assert l49_held_landing_s(outage_s=15.0, held_span_s=25.0) == 24.5
-    assert l49_held_landing_s(outage_s=80.0, held_span_s=95.0) == 92.0
+    assert l49_held_landing_s(outage_s=15.0, held_span_s=25.0, beat_interval_s=1.0) == 22.5
+    assert l49_held_landing_s(outage_s=80.0, held_span_s=150.0, beat_interval_s=30.0) == 92.0
     # The row definition's 20 s on fast leaves no time: confirmation at 25 s, the end of the span.
-    assert l49_held_landing_s(outage_s=20.0, held_span_s=25.0) > 25.0
+    assert l49_held_landing_s(outage_s=23.0, held_span_s=25.0, beat_interval_s=1.0) > 25.0
 
 
 def test_worker_memory_limit_derivation() -> None:
@@ -1150,17 +1150,17 @@ def test_past_span_layout_derivation_both_profiles() -> None:
     assert fast.session_restore_s == 6.0
 
     default = derive_l49_past_span_layout(DEFAULT_TIMING)
-    # fail_closed_window 150 - I 30 - min(5, I) 5 - C 3; the held span 95 binds the wave-two reads.
+    # fail_closed_window 150 - I 30 - min(5, I) 5 - C 3; the beat read bound binds the wave-two reads.
     assert (DEFAULT_TIMING.fail_closed_window_s, DEFAULT_TIMING.runner_heartbeat_s, DEFAULT_TIMING.held_span_s) == (
         150.0,
         30.0,
-        95.0,
+        150.0,
     )
     assert default.beat_read_bound_s == 112.0
-    assert default.wave_two_read_by_s == 95.0
-    assert default.read_budget_s == 24.0
-    assert default.wave_two_release_s == 71.0
-    assert default.outage_s == 119.0
+    assert default.wave_two_read_by_s == 112.0
+    assert default.read_budget_s == 32.5
+    assert default.wave_two_release_s == 79.5
+    assert default.outage_s == 182.5
     assert default.session_restore_s == 20.0
 
 
@@ -1250,7 +1250,6 @@ def test_past_span_beat_and_send_wait_mirrors_pinned_to_core() -> None:
     assert (
         f'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs({cfg.END_SEND_LONGEST_WAIT_MS // 1_000});'
     ) in span_rs
-    assert cfg.END_SEND_LONGEST_WAIT_MS == cfg.LIVENESS_PROBE_INTERVAL_MS
 
 
 def test_pgbouncer_login_mirrors_match_the_l49_config() -> None:
@@ -2493,16 +2492,16 @@ def test_past_span_self_stop_window_and_verdict_both_profiles() -> None:
     fast = derive_l49_past_span_self_stop_window(FAST_TIMING)
     assert fast.self_stop_after_s == FAST_TIMING.self_stop_after_s
     assert fast.exit_lower_bound_s == 23.0
-    assert fast.exit_upper_bound_s == 27.75
-    assert fast.outage_margin_s == 3.75
-    assert fast.outage_s == 28.75
+    assert fast.exit_upper_bound_s == 27.6
+    assert fast.outage_margin_s == 3.6
+    assert fast.outage_s == 28.6
 
     default = derive_l49_past_span_self_stop_window(DEFAULT_TIMING)
     assert default.self_stop_after_s == DEFAULT_TIMING.self_stop_after_s
     assert default.exit_lower_bound_s == 119.0
-    assert default.exit_upper_bound_s == 152.75
-    assert default.outage_margin_s == 32.75
-    assert default.outage_s == 182.75
+    assert default.exit_upper_bound_s == 152.6
+    assert default.outage_margin_s == 32.6
+    assert default.outage_s == 182.6
 
     clean = L49PastSpanSelfStopObservation(
         window=fast,

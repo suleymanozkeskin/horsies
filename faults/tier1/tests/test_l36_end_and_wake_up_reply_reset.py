@@ -1,4 +1,4 @@
-"""Fault Row L36: Downstream ``reset_peer`` on task end and workflow phase-2 replies.
+"""Fault Row L36: Downstream ``reset_peer`` on the answers to the writes of task ends and workflow wake-ups.
 
 Exercises downstream TCP resets on ``worker-pg`` across all three worker
 execution modes, a 64-row batch end, and multi-mode diamond workflows:
@@ -11,7 +11,7 @@ execution modes, a 64-row batch end, and multi-mode diamond workflows:
    - ``shared_thread_burst`` (``SHARED_THREAD`` x4)
    - ``batch64_shared_async`` (``SHARED_ASYNC`` x64, proving multi-row
      ``complete_plain_successes`` batch commit under active ``reset_peer``)
-2. Workflow phase-2 burst (``toxicity=0.75`` downstream ``reset_peer`` across
+2. Workflow burst: step ends, and the wake-ups that enqueue the next steps (``toxicity=0.75`` downstream ``reset_peer`` across
    10 diamond workflows = 40 nodes, split into two waves so downstream
    dependents never call ``start_attempt`` during the active reset window):
    - Wave 1 (promote wave): 6 diamonds (3 ``SHARED_ASYNC`` + 3 ``SHARED_THREAD``
@@ -22,7 +22,7 @@ execution modes, a 64-row batch end, and multi-mode diamond workflows:
      under active reset, with zero dependent starts during the window.
    - Wave 2 (isolated wave): 4 diamonds (``SHARED_ASYNC`` ``step_a`` ->
      ``ISOLATED`` ``step_b`` + held ``SHARED_ASYNC`` ``step_c`` -> ``ISOLATED``
-     ``step_d``). Proves ``ISOLATED`` workflow node phase-1/phase-2 completion
+     ``step_d``). Proves ``ISOLATED`` workflow step completion
      (``step_b.completed_at``) under active reset while ``step_c`` holds
      fan-in until clear.
 
@@ -50,7 +50,7 @@ from faults.tier1.harness.l36_helpers import (
     PreFaultMarkerTimeout,
     WorkflowResetBoundError,
     run_task_end_burst,
-    run_workflow_phase2_burst,
+    run_workflow_wake_up_burst,
 )
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
@@ -64,12 +64,12 @@ from faults.tier1.tests.conftest import FaultEnv
 
 @pytest.mark.fault_row('L36')
 @pytest.mark.asyncio(loop_scope='session')
-async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
+async def test_l36_end_and_wake_up_reply_reset(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     fault_label = (
         'Downstream reset_peer on worker-pg during finalize bursts '
         f'(ISOLATED, SHARED_ASYNC, SHARED_THREAD, 64-row batch; toxicity={TASK_RESET_TOXICITY:g}) '
-        f'and multi-mode workflow phase-2 burst (toxicity={WORKFLOW_RESET_TOXICITY:g})'
+        f'and multi-mode workflow step end and wake-up burst (toxicity={WORKFLOW_RESET_TOXICITY:g})'
     )
     invariant_label = (
         'Each result stored once with zero lost attempts or payloads; '
@@ -77,7 +77,7 @@ async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
         'nodes finish phase 1/2 under reset (fan-in held until clear), and worker stays up'
     )
     precondition_label = (
-        'Idempotent finalize/phase-2 retries survive downstream reply TCP RST within core '
+        'Repeated end writes and wake-ups survive downstream reply TCP RST within core '
         'retry bounds (phase-1 sends repeat within the held span, 0.5s doubled to 5s, in '
         'core/worker/src/worker/end_write_span.rs)'
     )
@@ -96,7 +96,7 @@ async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
             burst_obs.append(o)
             expected_task_ids.extend(tids)
 
-        wf_metrics, wf_obs, wf_tids, expected_workflow_ids = await run_workflow_phase2_burst(
+        wf_metrics, wf_obs, wf_tids, expected_workflow_ids = await run_workflow_wake_up_burst(
             fault_env,
         )
         expected_task_ids.extend(wf_tids)

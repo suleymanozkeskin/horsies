@@ -3,7 +3,7 @@
 L23 is retired in 0.9.0 (its online migration chain does not exist).
 
 - ``L22`` (``L4/below-tolerance``): runs two independent sub-cases shorter than
-  the worker's declared outage tolerance ``T`` (and regain bound ``RB = T + O``):
+  the outage that a worker lives through (``self_stop_after - beat_interval``):
   1. ``lock_below_tolerance``: holds ``LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE``
      (with bounded ``SET LOCAL lock_timeout`` on the harness locker); proves from
      ``pg_locks JOIN pg_stat_activity`` (filtered to ``UPDATE perennial.perennial_workers`` on
@@ -19,12 +19,9 @@ L23 is retired in 0.9.0 (its online migration chain does not exist).
      (13s fast, 18s default-bounds; ``expected_unpause_pg_epoch = pg_pre_pause_epoch + actual_pause_s``
      with clock inset absorbing ``docker pause`` latency), zero fail-closed stop, zero restarts,
      and single-attempt exact task completion.
-  Tolerance separation gate (``O < fault < T < RB``): ``default-bounds`` runs ``45s``
-  (``O = 35s < 45s < T = 60s < RB = 95s``) and proves tolerance ride-through (``GREEN``,
-  ``calibrated=True``). On ``fast`` (``T = 8s <= O = 17s``, ``RB = 25s``), no duration lies
-  strictly between ``O`` and ``T``; ``fast`` runs ``6s`` (``> CANCEL_REQUEST_BOUND = 5s``,
-  ``< T = 8s``), returns ``RED`` on any real fail-closed / cancel / resume defect, and returns
-  ``INCONCLUSIVE`` (``calibrated=False``) when otherwise passing.
+  The window is ``beat_interval < fault < self_stop_after - beat_interval``: a beat is due in the fault, and the
+  worker may not stop itself yet. ``default-bounds`` runs ``45s`` (30s to 120s), ``fast`` runs ``6s`` (1s to 24s,
+  and longer than ``CANCEL_REQUEST_BOUND``).
 
 Clock model:
 - All lock-waiter lifetimes, cancel-to-reply durations and beat windows use PostgreSQL server UTC
@@ -130,8 +127,7 @@ L22_FAULT_FAST_S: Final = 6.0
 L22_FAULT_DEFAULT_S: Final = 45.0
 L22_DURATION_TOLERANCE_S: Final = 0.35
 L22_OVERFLOW_MAX_S: Final = 5.0
-L22_DECLARED_TOLERANCE_MARGIN_S: Final = 1.0
-L22_REGAIN_BOUND_MARGIN_S: Final = 1.0
+L22_SURVIVABLE_OUTAGE_MARGIN_S: Final = 1.0
 # Bounded lock_timeout for the harness ACCESS EXCLUSIVE locker so setup never hangs indefinitely.
 L22_LOCKER_ACQUIRE_TIMEOUT_MS: Final = 10_000
 L22_LOCK_POLL_S: Final = 0.05
@@ -587,13 +583,11 @@ async def _run_l22_lock_subcase(
     obs = L22LockSubcaseObservation(
         lock_target_s=lock_target_s,
         actual_lock_s=actual_lock_s,
-        outage_tolerance_s=timing.outage_tolerance_s,
-        no_tolerance_regain_bound_s=timing.regain_overhead_s,
-        regain_bound_s=timing.liveness_regain_bound_s,
+        survivable_outage_s=timing.survivable_outage_s,
+        beat_interval_s=timing.runner_heartbeat_s,
         lock_duration_tolerance_s=L22_DURATION_TOLERANCE_S,
         lock_overflow_max_s=L22_OVERFLOW_MAX_S,
-        declared_tolerance_margin_s=L22_DECLARED_TOLERANCE_MARGIN_S,
-        regain_bound_margin_s=L22_REGAIN_BOUND_MARGIN_S,
+        survivable_outage_margin_s=L22_SURVIVABLE_OUTAGE_MARGIN_S,
         lock_granted_proven=lock_granted_proven,
         worker_blocked_on_lock=worker_blocked_on_lock,
         mode_proven=mode_proven,
@@ -625,9 +619,8 @@ async def _run_l22_lock_subcase(
         'task_id': task_id,
         'lock_target_s': lock_target_s,
         'actual_lock_s': actual_lock_s,
-        'no_tolerance_regain_bound_s': timing.regain_overhead_s,
-        'outage_tolerance_s': timing.outage_tolerance_s,
-        'regain_bound_s': timing.liveness_regain_bound_s,
+        'beat_interval_s': timing.runner_heartbeat_s,
+        'survivable_outage_s': timing.survivable_outage_s,
         'lock_granted_proven': lock_granted_proven,
         'worker_blocked_on_lock': worker_blocked_on_lock,
         'pre_fault_beats_count': pre_fault_beats_count,
@@ -842,13 +835,11 @@ async def _run_l22_pause_subcase(
     obs = L22PauseSubcaseObservation(
         pause_target_s=pause_target_s,
         actual_pause_s=actual_pause_s,
-        outage_tolerance_s=timing.outage_tolerance_s,
-        no_tolerance_regain_bound_s=timing.regain_overhead_s,
-        regain_bound_s=timing.liveness_regain_bound_s,
+        survivable_outage_s=timing.survivable_outage_s,
+        beat_interval_s=timing.runner_heartbeat_s,
         pause_duration_tolerance_s=L22_DURATION_TOLERANCE_S,
         pause_overflow_max_s=L22_OVERFLOW_MAX_S,
-        declared_tolerance_margin_s=L22_DECLARED_TOLERANCE_MARGIN_S,
-        regain_bound_margin_s=L22_REGAIN_BOUND_MARGIN_S,
+        survivable_outage_margin_s=L22_SURVIVABLE_OUTAGE_MARGIN_S,
         paused_initial=paused_initial,
         paused_before_unpause=paused_before_unpause,
         probe_initial=probe_initial,
@@ -875,9 +866,8 @@ async def _run_l22_pause_subcase(
         'task_id': task_id,
         'pause_target_s': pause_target_s,
         'actual_pause_s': actual_pause_s,
-        'no_tolerance_regain_bound_s': timing.regain_overhead_s,
-        'outage_tolerance_s': timing.outage_tolerance_s,
-        'regain_bound_s': timing.liveness_regain_bound_s,
+        'beat_interval_s': timing.runner_heartbeat_s,
+        'survivable_outage_s': timing.survivable_outage_s,
         'paused_initial': paused_initial,
         'paused_before_unpause': paused_before_unpause,
         'probe_initial': probe_initial.value,
@@ -908,18 +898,16 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
 
     fault_label = (
         f'ACCESS EXCLUSIVE lock on {BEAT_TABLE_NAME} and docker pause postgres for {fault_s:g}s '
-        f'(O={timing.regain_overhead_s:g}s, T={timing.outage_tolerance_s:g}s, '
-        f'RB={timing.liveness_regain_bound_s:g}s)'
+        f'(beat_interval={timing.runner_heartbeat_s:g}s, survivable_outage={timing.survivable_outage_s:g}s)'
     )
     invariant_label = (
-        'No fail-closed stop when O < fault < T (< RB); blocked beats cancel within [I-0.25s, I+E] '
+        'No fail-closed stop when beat_interval < fault < survivable_outage; blocked beats cancel within [I-0.25s, I+E] '
         'with cancel-to-reply recorded and resume after lock/pause ends; 0 restarts, 1 attempt per '
-        'task (tolerance claim proven at default-bounds only; fast has T <= O -> INCONCLUSIVE when passing)'
+        'task'
     )
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
-        f'(O={timing.regain_overhead_s:g}s, T={timing.outage_tolerance_s:g}s, '
-        f'RB={timing.liveness_regain_bound_s:g}s, I={timing.runner_heartbeat_s:g}s, '
+        f'(survivable_outage={timing.survivable_outage_s:g}s, I={timing.runner_heartbeat_s:g}s, '
         f'W={timing.fail_closed_window_s:g}s, E={WORST_END_AFTER_DEADLINE_S:g}s)'
     )
 
@@ -1057,7 +1045,7 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
         metrics={
             'profile': timing.name,
             'verdict_reason': decision.reason,
-            'outage_tolerance_s': timing.outage_tolerance_s,
+            'survivable_outage_s': timing.survivable_outage_s,
             'runner_heartbeat_s': timing.runner_heartbeat_s,
             'fail_closed_window_s': timing.fail_closed_window_s,
             'subcase_verdicts': subcase_verdicts,
