@@ -38,7 +38,7 @@ use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledLoop, ChildConnection, ChildFrame, ChildPool,
     NoticeForwarding, ParentFrame, PoolMaxSize, PoolMinSize, RunLease, WakeUpFrame,
 };
-use perennial_core_db::db::KeptOpen;
+use perennial_core_db::db::{Growth, KeptOpen};
 use perennial_core_durable::durable::DurableBodyResult;
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -307,6 +307,7 @@ pub(super) fn wake_up_context(
     let wake_ups = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::NoneOfTheirOwn,
