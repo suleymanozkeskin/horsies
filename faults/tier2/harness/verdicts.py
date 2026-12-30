@@ -1995,8 +1995,8 @@ L28_UNPEERED_UPPER_SLACK_S: Final = 2.0
 L28_PG_QUERY_CANCELED_SQLSTATE: Final = '57014'
 
 
-class L28SendErrorKind(str, Enum):
-    """Typed public classification of a blocked send outcome (no English text parsing)."""
+class L28ErrorKind(str, Enum):
+    """Typed public classification of the outcome of a blocked call (no English text parsing)."""
 
     SERVER_57014 = 'server_57014'
     CONNECTION_ERROR = 'connection_error'
@@ -2007,74 +2007,27 @@ class L28SendErrorKind(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class L28SendErrorClassification:
-    """Closed classification of ``TaskSendEnqueueFailed.cause`` via public core error types."""
+class L28ErrorClassification:
+    """Closed classification of the reason of a blocked call."""
 
-    kind: L28SendErrorKind
+    kind: L28ErrorKind
     retryable: bool
     cause_class: str | None = None
     cause_sqlstate: str | None = None
 
 
-def classify_l28_send_error(
-    *,
-    is_enqueue_failed: bool,
-    retryable: bool,
-    cause: object,
-) -> L28SendErrorClassification:
-    """Classify a ``TaskSendError`` using public ``CoreServerError`` / ``CoreConnectionError`` types. Pure.
+def classify_l28_outcome(outcome: object) -> L28ErrorClassification:
+    """Classify the outcome of a read or a send without parsing English error text. Pure."""
+    from perennial import LostReply, MaybeSent, NotRead, NotSent, RetryCondition, TransientError
 
-    Separates ``CancelledAfterBound`` (``CoreServerError`` with ``sqlstate == '57014'``) from
-    ``NoReplyWithinBound`` / ``OutcomeUnknown`` (``CoreConnectionError``) without parsing
-    English error text.
-    """
-    from perennial import CoreConnectionError, CoreServerError
-
-    if not is_enqueue_failed:
-        return L28SendErrorClassification(
-            kind=L28SendErrorKind.OTHER_SEND_ERROR,
-            retryable=False,
-            cause_class=type(cause).__name__ if cause is not None else None,
-        )
-    cause_cls = type(cause).__name__
-    if isinstance(cause, CoreServerError):
-        sqlstate = str(cause.sqlstate)
-        kind = (
-            L28SendErrorKind.SERVER_57014
-            if sqlstate == L28_PG_QUERY_CANCELED_SQLSTATE
-            else L28SendErrorKind.OTHER_SERVER_ERROR
-        )
-        return L28SendErrorClassification(
-            kind=kind,
-            retryable=retryable,
-            cause_class=cause_cls,
-            cause_sqlstate=sqlstate,
-        )
-    if isinstance(cause, CoreConnectionError):
-        return L28SendErrorClassification(
-            kind=L28SendErrorKind.CONNECTION_ERROR,
-            retryable=retryable,
-            cause_class=cause_cls,
-        )
-    return L28SendErrorClassification(
-        kind=L28SendErrorKind.OTHER_ENQUEUE_ERROR,
-        retryable=retryable,
-        cause_class=cause_cls,
-    )
-
-
-def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
-    """Classify a 0.9.0 ``send()`` outcome without parsing English error text. Pure."""
-    from perennial import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
-
-    if isinstance(outcome, NotSent):
+    if isinstance(outcome, (NotRead, NotSent)):
         reason = outcome.reason
         if isinstance(reason, TransientError):
             retryable = reason.retry is RetryCondition.LATER
             code_name = reason.code.name
             if code_name == 'DATABASE_STATEMENT_TIMED_OUT':
-                return L28SendErrorClassification(
-                    kind=L28SendErrorKind.SERVER_57014,
+                return L28ErrorClassification(
+                    kind=L28ErrorKind.SERVER_57014,
                     retryable=retryable,
                     cause_class=type(reason).__name__,
                     cause_sqlstate=L28_PG_QUERY_CANCELED_SQLSTATE,
@@ -2085,18 +2038,18 @@ def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
                 'DATABASE_CONNECTION_DISCARDED',
                 'DATABASE_STATEMENT_COMPLETION_UNKNOWN',
             ):
-                return L28SendErrorClassification(
-                    kind=L28SendErrorKind.CONNECTION_ERROR,
+                return L28ErrorClassification(
+                    kind=L28ErrorKind.CONNECTION_ERROR,
                     retryable=retryable,
                     cause_class=f'{type(reason).__name__}({code_name})',
                 )
-            return L28SendErrorClassification(
-                kind=L28SendErrorKind.OTHER_SERVER_ERROR,
+            return L28ErrorClassification(
+                kind=L28ErrorKind.OTHER_SERVER_ERROR,
                 retryable=retryable,
                 cause_class=f'{type(reason).__name__}({code_name})',
             )
-        return L28SendErrorClassification(
-            kind=L28SendErrorKind.OTHER_SEND_ERROR,
+        return L28ErrorClassification(
+            kind=L28ErrorKind.OTHER_SEND_ERROR,
             retryable=False,
             cause_class=type(reason).__name__,
         )
@@ -2104,19 +2057,19 @@ def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
     if isinstance(outcome, MaybeSent):
         reason = outcome.reason
         if isinstance(reason, LostReply):
-            return L28SendErrorClassification(
-                kind=L28SendErrorKind.CONNECTION_ERROR,
+            return L28ErrorClassification(
+                kind=L28ErrorKind.CONNECTION_ERROR,
                 retryable=True,
                 cause_class=f'{type(reason).__name__}({reason.retry.name})',
             )
-        return L28SendErrorClassification(
-            kind=L28SendErrorKind.OTHER_ENQUEUE_ERROR,
+        return L28ErrorClassification(
+            kind=L28ErrorKind.OTHER_ENQUEUE_ERROR,
             retryable=False,
             cause_class=type(reason).__name__,
         )
 
-    return L28SendErrorClassification(
-        kind=L28SendErrorKind.NOT_AN_ERROR,
+    return L28ErrorClassification(
+        kind=L28ErrorKind.NOT_AN_ERROR,
         retryable=False,
         cause_class=type(outcome).__name__,
     )
@@ -2173,17 +2126,21 @@ class L28PeeredObservation:
     pgbouncer_config_verified: bool
     warmup_send_ok: bool
     lock_waiter_observed: bool
-    blocked_send_new_connections: int
+    blocked_read_new_connections: int
     cancel_packets_routed_to_peer2: int
     lock_waiter_cleared_while_locked: bool
-    send_timed_out_past_safety: bool
-    send_returned_error: bool
+    read_timed_out_past_safety: bool
+    read_returned_error: bool
     error_retryable: bool
-    send_error_kind: L28SendErrorKind
+    read_error_kind: L28ErrorKind
     cause_class: str | None
     cause_sqlstate: str | None
     elapsed_s: float | None
-    committed_rows_for_cancelled_task: int
+    blocked_send_maybe_sent: bool
+    blocked_send_cancel_packets: int
+    blocked_send_elapsed_s: float | None
+    blocked_send_waiter_persisted: bool
+    blocked_send_committed_rows: int
     followup_send_ok: bool
     followup_task_completed_ok: bool
     followup_new_connections: int
@@ -2201,13 +2158,13 @@ class L28UnpeeredObservation:
     pgbouncer_config_verified: bool
     warmup_send_ok: bool
     lock_waiter_observed: bool
-    blocked_send_new_connections: int
+    blocked_read_new_connections: int
     cancel_packets_routed_to_peer2: int
     lock_waiter_persisted_after_cancel: bool
-    send_timed_out_past_safety: bool
-    send_returned_error: bool
+    read_timed_out_past_safety: bool
+    read_returned_error: bool
     error_retryable: bool
-    send_error_kind: L28SendErrorKind
+    read_error_kind: L28ErrorKind
     cause_class: str | None
     cause_sqlstate: str | None
     elapsed_s: float | None
@@ -2219,9 +2176,9 @@ class L28UnpeeredObservation:
 
 
 def decide_l28_peered_verdict(obs: L28PeeredObservation) -> Tier2VerdictDecision:
-    """Decide ``L28-peered`` verdict (cross-peer PgBouncer cancel -> 57014, 0 rows, discard). Pure.
+    """Decide ``L28-peered`` verdict (a blocked read: cross-peer cancel -> 57014, discard; a blocked send: no cancel). Pure.
 
-    SETUP_FAILED and INCONCLUSIVE gates precede RED. A send that hangs past the safety bound
+    SETUP_FAILED and INCONCLUSIVE gates precede RED. A read that hangs past the safety bound
     goes directly to RED with its elapsed time as proof.
     """
     if obs.setup_failed:
@@ -2241,13 +2198,13 @@ def decide_l28_peered_verdict(obs: L28PeeredObservation) -> Tier2VerdictDecision
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
         )
-    if obs.blocked_send_new_connections != 0:
+    if obs.blocked_read_new_connections != 0:
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN.value,
         )
-    if not obs.send_timed_out_past_safety:
-        if not obs.send_returned_error:
+    if not obs.read_timed_out_past_safety:
+        if not obs.read_returned_error:
             return Tier2VerdictDecision(
                 Verdict.INCONCLUSIVE,
                 Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
@@ -2265,27 +2222,35 @@ def decide_l28_peered_verdict(obs: L28PeeredObservation) -> Tier2VerdictDecision
 
     proof = (
         f'P={obs.bounds.send_deadline_s:g}s, peered=('
-        f'reused_warm_conn={obs.blocked_send_new_connections == 0},'
+        f'reused_warm_conn={obs.blocked_read_new_connections == 0},'
         f'cancel_peer2={obs.cancel_packets_routed_to_peer2},'
         f'cleared_locked={obs.lock_waiter_cleared_while_locked},'
-        f'hung={obs.send_timed_out_past_safety},elapsed={obs.elapsed_s}s,'
-        f'kind={obs.send_error_kind.value},cause={obs.cause_class},sqlstate={obs.cause_sqlstate},'
-        f'retryable={obs.error_retryable},committed={obs.committed_rows_for_cancelled_task},'
+        f'hung={obs.read_timed_out_past_safety},elapsed={obs.elapsed_s}s,'
+        f'kind={obs.read_error_kind.value},cause={obs.cause_class},sqlstate={obs.cause_sqlstate},'
+        f'retryable={obs.error_retryable},'
+        f'send(maybe={obs.blocked_send_maybe_sent},cancels={obs.blocked_send_cancel_packets},'
+        f'elapsed={obs.blocked_send_elapsed_s}s,persisted={obs.blocked_send_waiter_persisted},'
+        f'committed={obs.blocked_send_committed_rows}),'
         f'followup_ok={obs.followup_send_ok},followup_done={obs.followup_task_completed_ok},'
         f'followup_new_conns={obs.followup_new_connections},'
         f'worker_alive={obs.worker_alive_zero_restarts},drained={obs.all_committed_tasks_drained})'
     )
 
     peered_ok = (
-        not obs.send_timed_out_past_safety
+        not obs.read_timed_out_past_safety
         and obs.cancel_packets_routed_to_peer2 >= 1
         and obs.lock_waiter_cleared_while_locked
-        and obs.send_returned_error
+        and obs.read_returned_error
         and obs.error_retryable
-        and obs.send_error_kind is L28SendErrorKind.SERVER_57014
+        and obs.read_error_kind is L28ErrorKind.SERVER_57014
         and obs.elapsed_s is not None
         and obs.bounds.peered_lower_s <= obs.elapsed_s <= obs.bounds.peered_upper_s
-        and obs.committed_rows_for_cancelled_task == 0
+        and obs.blocked_send_maybe_sent
+        and obs.blocked_send_cancel_packets == 0
+        and obs.blocked_send_elapsed_s is not None
+        and obs.bounds.peered_lower_s <= obs.blocked_send_elapsed_s <= obs.bounds.peered_upper_s
+        and obs.blocked_send_waiter_persisted
+        and obs.blocked_send_committed_rows == 1
         and obs.followup_send_ok
         and obs.followup_task_completed_ok
         and obs.followup_new_connections >= 1
@@ -2308,7 +2273,7 @@ def decide_l28_peered_verdict(obs: L28PeeredObservation) -> Tier2VerdictDecision
 def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDecision:
     """Decide ``L28-unpeered`` verdict (unpeered PgBouncer cancel drop -> OutcomeUnknown, discard). Pure.
 
-    SETUP_FAILED and INCONCLUSIVE gates precede RED. A send that hangs past the safety bound
+    SETUP_FAILED and INCONCLUSIVE gates precede RED. A read that hangs past the safety bound
     goes directly to RED with its elapsed time as proof.
     """
     if obs.setup_failed:
@@ -2328,13 +2293,13 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
         )
-    if obs.blocked_send_new_connections != 0:
+    if obs.blocked_read_new_connections != 0:
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN.value,
         )
-    if not obs.send_timed_out_past_safety:
-        if not obs.send_returned_error:
+    if not obs.read_timed_out_past_safety:
+        if not obs.read_returned_error:
             return Tier2VerdictDecision(
                 Verdict.INCONCLUSIVE,
                 Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
@@ -2357,11 +2322,11 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
 
     proof = (
         f'P={obs.bounds.send_deadline_s:g}s, unpeered=('
-        f'reused_warm_conn={obs.blocked_send_new_connections == 0},'
+        f'reused_warm_conn={obs.blocked_read_new_connections == 0},'
         f'cancel_peer2={obs.cancel_packets_routed_to_peer2},'
         f'persisted_locked={obs.lock_waiter_persisted_after_cancel},'
-        f'hung={obs.send_timed_out_past_safety},elapsed={obs.elapsed_s}s,'
-        f'kind={obs.send_error_kind.value},cause={obs.cause_class},sqlstate={obs.cause_sqlstate},'
+        f'hung={obs.read_timed_out_past_safety},elapsed={obs.elapsed_s}s,'
+        f'kind={obs.read_error_kind.value},cause={obs.cause_class},sqlstate={obs.cause_sqlstate},'
         f'retryable={obs.error_retryable},followup_ok={obs.followup_send_ok},'
         f'followup_done={obs.followup_task_completed_ok},'
         f'followup_new_conns={obs.followup_new_connections},'
@@ -2369,12 +2334,12 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
     )
 
     unpeered_ok = (
-        not obs.send_timed_out_past_safety
+        not obs.read_timed_out_past_safety
         and obs.cancel_packets_routed_to_peer2 >= 1
         and obs.lock_waiter_persisted_after_cancel
-        and obs.send_returned_error
+        and obs.read_returned_error
         and obs.error_retryable
-        and obs.send_error_kind is L28SendErrorKind.CONNECTION_ERROR
+        and obs.read_error_kind is L28ErrorKind.CONNECTION_ERROR
         and obs.elapsed_s is not None
         and obs.bounds.unpeered_lower_s <= obs.elapsed_s <= obs.bounds.unpeered_upper_s
         and obs.followup_new_connections >= 1
@@ -5989,6 +5954,131 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
         PartitionDaysReason.ALL_CHECKS_PASSED.value,
         fault_proof=proof,
     )
+
+
+# --------------------------------------------------------------------------- #
+# B21: a result that a program read is not taken back by a failover
+# --------------------------------------------------------------------------- #
+
+# How long a reader asks for the result while the standby is away: three times the longest end write deadline.
+B21_READ_S: Final = 95.0
+# Time that the worker keeps before it stops itself: the failover and its first beat on the new primary.
+B21_FAILOVER_RESERVE_S: Final = 30.0
+
+
+def derive_b21_read_s(timing: ProfileTiming) -> float:
+    """How long the reader asks: ``B21_READ_S``, or less where the worker would stop itself first (0: no time). Pure."""
+    return round(max(0.0, min(B21_READ_S, timing.fail_closed_window_s - B21_FAILOVER_RESERVE_S)), 3)
+
+
+@dataclass(frozen=True, slots=True)
+class B21Observation:
+    """What a reader and the two servers said about one task end that no standby has."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    standby_stopped_proven: bool
+    standby_absent_during_reads: bool
+    end_wait_observed: bool
+    end_waits_ended: int
+    read_s: float
+    end_write_deadline_s: float
+    worst_end_after_deadline_s: float
+    operator_cancels: int
+    reads: int
+    reads_failed: int
+    completed_read_after_s: float | None
+    primary_killed_fenced: bool
+    standby_promoted_new_timeline: bool
+    completed_on_new_primary: bool
+    final_completed: bool
+    final_result_exact: bool
+    final_attempt_count: int
+    worker_alive_zero_restarts: bool
+
+
+def _b21_proof(obs: B21Observation) -> str:
+    return (
+        f'read_s={obs.read_s:g} (end deadline {obs.end_write_deadline_s:g}s), reads={obs.reads}'
+        f'(failed={obs.reads_failed}), end_waits_ended={obs.end_waits_ended}, '
+        f'operator_cancels={obs.operator_cancels}, completed_read_after={obs.completed_read_after_s}s, '
+        f'completed_on_new_primary={obs.completed_on_new_primary}, '
+        f'final(completed={obs.final_completed},exact={obs.final_result_exact},att={obs.final_attempt_count}), '
+        f'worker_alive={obs.worker_alive_zero_restarts}'
+    )
+
+
+def _b21_gate(obs: B21Observation) -> Tier2VerdictDecision | None:
+    """The end of a run whose fault did not hold; ``None`` when it held. Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    reason: Tier2VerdictReason | None = None
+    if obs.post_fault_error is not None:
+        reason = Tier2VerdictReason.POST_FAULT_HARNESS_ERROR
+    elif not obs.pre_sync_primary_ready:
+        reason = Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET
+    elif not obs.standby_stopped_proven or not obs.standby_absent_during_reads:
+        reason = Tier2VerdictReason.STANDBY_LOSS_NOT_PROVEN
+    elif not obs.end_wait_observed or obs.reads <= obs.reads_failed:
+        reason = Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN
+    elif not obs.primary_killed_fenced:
+        reason = Tier2VerdictReason.PRIMARY_FENCE_BROKEN
+    elif not obs.standby_promoted_new_timeline:
+        reason = Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN
+    if reason is None:
+        return None
+    return Tier2VerdictDecision(Verdict.INCONCLUSIVE, reason.value, fault_proof=_b21_proof(obs))
+
+
+def decide_b21_verdict(obs: B21Observation) -> Tier2VerdictDecision:
+    """Decide ``B21``: no reader sees an end that no standby has. Pure.
+
+    INCONCLUSIVE when the reads did not go on past the deadline of the end write and its worst end. RED when a read
+    gave the result, when the wait of the end ended without the standby, or when the run did not complete once with
+    its result after the failover.
+    """
+    gate = _b21_gate(obs)
+    if gate is not None:
+        return gate
+    proof = _b21_proof(obs)
+    ok = (
+        obs.completed_read_after_s is None
+        and obs.end_waits_ended == 0
+        and not obs.completed_on_new_primary
+        and obs.final_completed
+        and obs.final_result_exact
+        and obs.final_attempt_count == 1
+        and obs.worker_alive_zero_restarts
+    )
+    if not ok:
+        return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
+    if obs.read_s <= obs.end_write_deadline_s + obs.worst_end_after_deadline_s:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+
+
+def decide_b21_control_verdict(obs: B21Observation) -> Tier2VerdictDecision:
+    """Decide ``B21-control``: the method of ``B21`` sees a result that is taken back. Pure.
+
+    An operator cancels the wait of the end. GREEN when a read then gave the result and the new primary does not have
+    it. INCONCLUSIVE when that did not show: ``B21`` proves nothing then.
+    """
+    gate = _b21_gate(obs)
+    if gate is not None:
+        return gate
+    proof = _b21_proof(obs)
+    if obs.operator_cancels < 1 or obs.completed_read_after_s is None or obs.completed_on_new_primary:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
 
 
 # --------------------------------------------------------------------------- #
