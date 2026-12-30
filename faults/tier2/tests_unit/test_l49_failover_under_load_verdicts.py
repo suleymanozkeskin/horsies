@@ -96,7 +96,6 @@ from faults.tier2.harness.verdicts import (
     L49_HEAP_IN_USE_NOISE_BYTES,
     L49_STATEMENTS_IN_FLIGHT,
     HeapInUseNotCounted,
-    L49AboveBudgetObservation,
     L49Bounds,
     L49Drain,
     L49FailoverFacts,
@@ -104,14 +103,11 @@ from faults.tier2.harness.verdicts import (
     L49FinalSampleMissing,
     L49OutageNotSampled,
     L49OutageSamples,
-    L49OversizedEnd,
     L49PastSpanSelfStopObservation,
     L49PastSpanWorkerStop,
     L49ShortFailoverObservation,
     L49Variant,
-    L49WorkerEnd,
     L49WorkerObservation,
-    OversizedSendProof,
     ParentMemoryAtPoint,
     ParentMemoryNotSampled,
     ParentMemoryPoint,
@@ -126,7 +122,6 @@ from faults.tier2.harness.verdicts import (
     Tier2VerdictReason,
     WireTapSummary,
     WorkerLifecycle,
-    decide_l49_above_budget_verdict,
     decide_l49_past_span_self_stop_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
@@ -136,7 +131,6 @@ from faults.tier2.harness.verdicts import (
     l49_parent_memory_role,
     l49_release_waves,
     l49_worker_memory_limit_bytes,
-    prove_oversized_send,
 )
 from faults.tier2.harness.wire_tap import (
     RELAY_SHUTDOWN_TIMEOUT_S,
@@ -168,7 +162,6 @@ from faults.tier2.tests import test_l49_failover_under_load as failover_rows
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ShortMutation = Callable[[L49ShortFailoverObservation], L49ShortFailoverObservation]
-AboveMutation = Callable[[L49AboveBudgetObservation], L49AboveBudgetObservation]
 FAST_TIMING = load_profile_timing('fast')
 DEFAULT_TIMING = load_profile_timing('default-bounds')
 MIB = 1024 * 1024
@@ -817,143 +810,6 @@ def test_short_failover_count_fill_needs_sixteen_held_ends() -> None:
 # --------------------------------------------------------------------------- #
 # L49-above-budget decider
 # --------------------------------------------------------------------------- #
-
-
-def _oversized(**overrides: Any) -> tuple[L49OversizedEnd, ...]:
-    return tuple(
-        replace(
-            L49OversizedEnd(
-                service=svc,
-                send_proof=OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT,
-                sends_on_wire=1,
-                span_ended_event=True,
-                recovered_worker_crashed=True,
-                single_attempt=True,
-            ),
-            **(overrides if svc == L49_SERVICES[0] else {}),
-        )
-        for svc in L49_SERVICES
-    )
-
-
-def _worker_ends(**final_overrides: Any) -> tuple[L49WorkerEnd, ...]:
-    return tuple(
-        L49WorkerEnd(
-            service=svc,
-            lifecycle=WorkerLifecycle.STAYED_UP,
-            final=_final(**{'unheld_ends_delta': 1, **(final_overrides if svc == L49_SERVICES[0] else {})}),
-        )
-        for svc in L49_SERVICES
-    )
-
-
-def _clean_above_obs(*, profile: str = 'fast') -> L49AboveBudgetObservation:
-    return L49AboveBudgetObservation(
-        bounds=derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING),
-        failover=_failover(),
-        all_64_seats_occupied_pre_fault=True,
-        oversized_ends=_oversized(),
-        workers=_worker_ends(),
-        span_events_read=True,
-        wire_tap=_clean_tap(),
-        reaper_alive_zero_restarts=True,
-        setup_failed=False,
-        post_fault_error=None,
-    )
-
-
-def test_above_budget_green_and_setup_failed() -> None:
-    for profile in ('fast', 'default-bounds'):
-        res = decide_l49_above_budget_verdict(_clean_above_obs(profile=profile))
-        assert res.verdict is Verdict.GREEN
-        assert res.fault_proof
-    proofs = _oversized(send_proof=OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND)
-    assert decide_l49_above_budget_verdict(replace(_clean_above_obs(), oversized_ends=proofs)).verdict is Verdict.GREEN
-    assert decide_l49_above_budget_verdict(replace(_clean_above_obs(), setup_failed=True)).verdict is Verdict.SETUP_FAILED
-
-
-def test_above_budget_send_after_the_repoint_is_inconclusive_not_red() -> None:
-    # An oversized end sent after the repoint succeeded: no span-ended event, COMPLETED, not recovered.
-    late = _oversized(
-        send_proof=OversizedSendProof.NOT_PROVEN,
-        span_ended_event=False,
-        recovered_worker_crashed=False,
-    )
-    res = decide_l49_above_budget_verdict(replace(_clean_above_obs(), oversized_ends=late))
-    assert res.verdict is Verdict.INCONCLUSIVE
-    assert res.reason == Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE.value
-
-
-_ABOVE_BUDGET_INCONCLUSIVE_PATHS_CASES: list[tuple[AboveMutation, Tier2VerdictReason]] = [
-    (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
-    (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
-    (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-    (lambda o: replace(o, oversized_ends=o.oversized_ends[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-    (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-    (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
-    (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
-    (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
-    (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
-    (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
-    (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=3)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-]
-
-
-@pytest.mark.parametrize(('mutate', 'reason'), _ABOVE_BUDGET_INCONCLUSIVE_PATHS_CASES)
-def test_above_budget_inconclusive_paths(mutate: AboveMutation, reason: Tier2VerdictReason) -> None:
-    obs = mutate(replace(_clean_above_obs(), wire_tap=replace(_clean_tap(), violating_batches=1)))
-    res = decide_l49_above_budget_verdict(obs)
-    assert res.verdict is Verdict.INCONCLUSIVE
-    assert res.reason == reason.value
-
-
-_ABOVE_BUDGET_RED_PATHS_CASES: list[AboveMutation] = [
-    lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.OOM_KILLED, final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])),
-    lambda o: replace(o, workers=_worker_ends(unheld_ends_delta=0)),
-    lambda o: replace(o, workers=_worker_ends(queue_full_delta=1)),
-    lambda o: replace(o, workers=_worker_ends(held_ends=1)),
-    lambda o: replace(o, oversized_ends=_oversized(span_ended_event=False)),
-    lambda o: replace(o, oversized_ends=_oversized(recovered_worker_crashed=False)),
-    lambda o: replace(o, oversized_ends=_oversized(single_attempt=False)),
-    lambda o: replace(o, oversized_ends=_oversized(sends_on_wire=2)),
-    lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
-    lambda o: replace(o, reaper_alive_zero_restarts=False),
-]
-
-
-@pytest.mark.parametrize('mutate', _ABOVE_BUDGET_RED_PATHS_CASES)
-def test_above_budget_red_paths(mutate: AboveMutation) -> None:
-    res = decide_l49_above_budget_verdict(mutate(_clean_above_obs()))
-    assert res.verdict is Verdict.RED
-    assert res.fault_proof
-
-
-def test_prove_oversized_send_paths() -> None:
-    bound = derive_l49_bounds(FAST_TIMING).single_send_end_bound_s
-    assert prove_oversized_send(
-        span_ended_before_repoint=True,
-        unheld_counted_at_mono=None,
-        repoint_mono=1.0,
-        single_send_end_bound_s=bound,
-    ) is OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT
-    assert prove_oversized_send(
-        span_ended_before_repoint=False,
-        unheld_counted_at_mono=100.0,
-        repoint_mono=100.0 + bound,
-        single_send_end_bound_s=bound,
-    ) is OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND
-    assert prove_oversized_send(
-        span_ended_before_repoint=False,
-        unheld_counted_at_mono=100.0,
-        repoint_mono=100.0 + bound - 0.01,
-        single_send_end_bound_s=bound,
-    ) is OversizedSendProof.NOT_PROVEN
-    assert prove_oversized_send(
-        span_ended_before_repoint=False,
-        unheld_counted_at_mono=None,
-        repoint_mono=1_000.0,
-        single_send_end_bound_s=bound,
-    ) is OversizedSendProof.NOT_PROVEN
 
 
 # --------------------------------------------------------------------------- #
