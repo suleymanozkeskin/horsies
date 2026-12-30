@@ -14,8 +14,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::kit::{
-    bounded_text, catalog_choice, closed_choice, cut_text, raise_unwritable, request_union,
-    tagged_request, StoredVersion,
+    bounded_text, cut_text, raise_unwritable, request_union, tagged_request, StoredVersion,
 };
 use crate::broker::ops::list_runs::{
     ChildRuns, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor, RunListRequest,
@@ -41,7 +40,7 @@ use crate::refusal::{
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::render_quarantine_detail;
-use crate::{wire_answer_rw, wire_request, wire_union};
+use crate::{catalog_choice, closed_choice, wire_answer_rw, wire_request, wire_union};
 
 /// The most bytes of the text of a quarantine detail on the wire
 /// (`Quarantine.detail`, the first difference of a replay). The rendered

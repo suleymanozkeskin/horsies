@@ -383,3 +383,90 @@ macro_rules! wire_catalog_choice {
         }
     };
 }
+
+/// A wire choice over a closed enum of the core: one text per variant, the
+/// write and the read from one list.
+#[macro_export]
+macro_rules! closed_choice {
+    ($(#[$doc:meta])* $wire:ident($core:ty) { $($variant:path => $text:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $wire(pub $core);
+
+        impl $crate::operations::wire::shape::WireShape for $wire {
+            const SHAPE: $crate::operations::wire::shape::WireType =
+                $crate::operations::wire::shape::WireType::Choice(&[$($text),+]);
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $wire {
+            fn write(
+                &self,
+                _out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                let text: &'static str = match self.0 {
+                    $($variant => $text),+
+                };
+                serde_json::Value::String(text.to_owned())
+            }
+        }
+
+        impl $crate::operations::wire::read::ReadWire for $wire {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                match from.text()? {
+                    $($text => Ok(Self($variant)),)+
+                    _ => Err(from.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)),
+                }
+            }
+        }
+    };
+}
+
+/// A wire choice over a code of the catalog: its texts are the catalog's own
+/// (`as_str`, `from_str_code`, `ALL`).
+#[macro_export]
+macro_rules! catalog_choice {
+    ($(#[$doc:meta])* $wire:ident($code:ty)) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $wire(pub $code);
+
+        impl $wire {
+            /// The text of every code, in the order of the catalog.
+            const TEXTS: [&'static str; <$code>::ALL.len()] = {
+                let mut texts = [""; <$code>::ALL.len()];
+                let mut index = 0;
+                while index < texts.len() {
+                    texts[index] = <$code>::ALL[index].as_str();
+                    index += 1;
+                }
+                texts
+            };
+        }
+
+        impl $crate::operations::wire::shape::WireShape for $wire {
+            const SHAPE: $crate::operations::wire::shape::WireType =
+                $crate::operations::wire::shape::WireType::Choice(&Self::TEXTS);
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $wire {
+            fn write(
+                &self,
+                _out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                serde_json::Value::String(self.0.as_str().to_owned())
+            }
+        }
+
+        impl $crate::operations::wire::read::ReadWire for $wire {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                <$code>::from_str_code(from.text()?).map(Self).ok_or_else(|| {
+                    from.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)
+                })
+            }
+        }
+    };
+}
