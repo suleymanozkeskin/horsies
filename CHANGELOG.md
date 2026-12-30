@@ -43,6 +43,14 @@ and there is no migration contract between pre-1.0 versions.
   Before, the claim and its permits stayed taken until the lease ended, again
   and again, with no log line. The task run keeps its attempts and begins when
   the partition is there again.
+- **A run whose partition is missing does not hold back the deadlines of the
+  other runs.** One waiting task run with a missing partition stopped the
+  deadline of every waiting task run in the database. The pass now ends the
+  others and logs one warning for each missing partition, with the count of
+  its runs. The run waits, and ends at the next pass after the partition is
+  there. The deadline passes also read on behind a full batch of runs that
+  they cannot end, for task runs, for workflow runs that wait at a run limit,
+  and for workflow runs on a paused queue.
 
 ## [0.9.0] - 2026-12-29
 
