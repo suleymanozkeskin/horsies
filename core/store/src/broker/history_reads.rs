@@ -39,6 +39,7 @@ use crate::broker::range_absence::{
     absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
 };
 use crate::broker::schedules::ScheduleFiredBy;
+use crate::broker::step_value_home::completed_step_end_without_result;
 use crate::broker::value_tree_root::{
     owner_of_task_run, root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql,
     TaskRunTreeFacts, TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
@@ -1041,10 +1042,16 @@ fn decode_task_run_end_row_raw<'a>(row: &'a Row) -> Result<RawTaskRunEndRow<'a>,
     })?;
 
     let raw_result: Option<&'a [u8]> = decode_col(row, STMT, "result")?;
+    let task_run_id: Uuid = decode_col(row, STMT, "task_run_id")?;
+    if let (TaskRunOrigin::WorkflowStep, RunEndKind::Completed, None) =
+        (origin, outcome, raw_result)
+    {
+        return Err(completed_step_end_without_result(task_run_id).into());
+    }
     let raw_error_data: Option<&'a [u8]> = decode_col(row, STMT, "error_data")?;
     let error_code: Option<String> = decode_col(row, STMT, "error_code")?;
     let record = TaskRunEndRecord {
-        task_run_id: decode_col(row, STMT, "task_run_id")?,
+        task_run_id,
         retention_class_id: decode_col(row, STMT, "retention_class_id")?,
         xact_id: decode_col(row, STMT, "xact_id")?,
         origin,
@@ -1303,59 +1310,17 @@ pub async fn locate_task_run_in(
 // Public read entry points
 // ---------------------------------------------------------------------------
 
-/// What the read of the end of a run in one class knows about the run.
-struct EndedRunInClass {
-    task_run_id: Uuid,
-    class_id: i16,
-    meta: RetentionClassMeta,
-    facts: TaskRunTreeFacts,
-    codec_root: CodecRoot,
-}
-
-/// Puts the result, the error message and the error data of a step task run
-/// into its end record: its end row does not hold them, the outcome row of its
-/// step does. An end of another origin is left as it is.
-async fn complete_step_end_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run: &EndedRunInClass,
-    end: &mut TaskRunEndRecord,
-    codec: Option<&dyn ValueCodec>,
-    deadline: WorkDeadline,
-) -> Result<(), TaskReadError> {
-    match step_values::values_source_of(end, run.facts)? {
-        step_values::StepValuesSource::EndRow => Ok(()),
-        step_values::StepValuesSource::OutcomeRow(owner) => {
-            let row = step_values::read_step_outcome_in(
-                tx,
-                log,
-                run.task_run_id,
-                owner,
-                run.class_id,
-                run.meta,
-                deadline,
-            )
-            .await?;
-            let values = step_values::step_run_values(
-                run.task_run_id,
-                end.outcome,
-                &row,
-                codec,
-                run.codec_root,
-            )?;
-            step_values::apply_step_values(end, values);
-            Ok(())
-        }
-    }
+/// The step of the owning workflow run that a task run is the work of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StepOwner {
+    workflow_run_id: Uuid,
+    step_seq: i32,
 }
 
 /// The step that the task run `task_run_id` is the work of.
-fn step_owner_of(
-    task_run_id: Uuid,
-    facts: TaskRunTreeFacts,
-) -> Result<step_values::StepOwner, ContractBreach> {
+fn step_owner_of(task_run_id: Uuid, facts: TaskRunTreeFacts) -> Result<StepOwner, ContractBreach> {
     match (facts.workflow_run_id, facts.step_seq) {
-        (Some(workflow_run_id), Some(step_seq)) => Ok(step_values::StepOwner {
+        (Some(workflow_run_id), Some(step_seq)) => Ok(StepOwner {
             workflow_run_id,
             step_seq,
         }),
@@ -1584,29 +1549,7 @@ async fn read_stored_non_queued_task_state_in_tx(
     };
     let value_codec_root =
         tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?;
-    let (mut end, raw_result, raw_error_data) = decode_task_run_end_row_raw(&end_row)?;
-    let (stored_result, stored_error_data) = match step_values::values_source_of(&end, facts)? {
-        step_values::StepValuesSource::OutcomeRow(owner) => {
-            let outcome_row = step_values::read_step_outcome_in(
-                tx,
-                log,
-                task_run_id,
-                owner,
-                class_id,
-                meta,
-                deadline,
-            )
-            .await?;
-            let raw_values =
-                step_values::step_run_values_raw(task_run_id, end.outcome, &outcome_row)?;
-            end.error_message = raw_values.error_message;
-            (raw_values.result, raw_values.error_data)
-        }
-        step_values::StepValuesSource::EndRow => (
-            raw_result.map(<[u8]>::to_vec),
-            raw_error_data.map(<[u8]>::to_vec),
-        ),
-    };
+    let (end, raw_result, raw_error_data) = decode_task_run_end_row_raw(&end_row)?;
     let limit_place = match run.run_limit_id {
         Some(_) => LimitPlace::PlaceReleased,
         None => LimitPlace::NoRunLimit,
@@ -1618,8 +1561,8 @@ async fn read_stored_non_queued_task_state_in_tx(
         key_codec_root,
         value_codec_root,
         stored_key_text,
-        stored_result,
-        stored_error_data,
+        stored_result: raw_result.map(<[u8]>::to_vec),
+        stored_error_data: raw_error_data.map(<[u8]>::to_vec),
     })
 }
 
@@ -1722,7 +1665,6 @@ pub async fn read_task_run_input(
 mod end_read;
 pub mod in_transaction;
 mod inline_attempt;
-mod step_values;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use in_transaction::test_reads::{assert_reads_as_on_the_pool, detail_in_a_transaction};
@@ -1953,44 +1895,33 @@ pub async fn read_task_run_attempts(
                     reason,
                 });
             }
-            LeafQueryOutcome::Rows(end_rows) => {
-                let owned = EndedRunInClass {
-                    task_run_id,
-                    class_id,
-                    meta,
-                    facts,
-                    codec_root,
-                };
-                match end_rows.first() {
-                    Some(end_row) => {
-                        let mut end = decode_task_run_end_row(end_row, codec, codec_root)?;
-                        complete_step_end_in(&mut tx, log, &owned, &mut end, codec, deadline)
-                            .await?;
-                        attempts.extend(final_attempt_entry(end).map_err(BrokerError::from)?);
-                    }
-                    None => {
-                        let owner = step_owner_of(task_run_id, facts)?;
-                        let look = inline_attempt::read_inline_attempt_in(
-                            &mut tx,
-                            log,
-                            task_run_id,
-                            owner,
-                            class_id,
-                            meta,
-                            deadline,
-                        )
-                        .await?;
-                        match look {
-                            InlineLook::Attempt(inline) => attempts.extend(inline.claimed_entry()),
-                            InlineLook::Ended => {
-                                let run = format!("task run {task_run_id}");
-                                let what = "one snapshot shows no end row, and then its end";
-                                return Err(ContractBreach::impossible(run, what).into());
-                            }
+            LeafQueryOutcome::Rows(end_rows) => match end_rows.first() {
+                Some(end_row) => {
+                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    attempts.extend(final_attempt_entry(end).map_err(BrokerError::from)?);
+                }
+                None => {
+                    let owner = step_owner_of(task_run_id, facts)?;
+                    let look = inline_attempt::read_inline_attempt_in(
+                        &mut tx,
+                        log,
+                        task_run_id,
+                        owner,
+                        class_id,
+                        meta,
+                        deadline,
+                    )
+                    .await?;
+                    match look {
+                        InlineLook::Attempt(inline) => attempts.extend(inline.claimed_entry()),
+                        InlineLook::Ended => {
+                            let run = format!("task run {task_run_id}");
+                            let what = "one snapshot shows no end row, and then its end";
+                            return Err(ContractBreach::impossible(run, what).into());
                         }
                     }
                 }
-            }
+            },
         }
     }
 

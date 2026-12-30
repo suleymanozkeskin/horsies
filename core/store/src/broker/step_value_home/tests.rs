@@ -275,28 +275,39 @@ async fn a_step_with_no_work_of_its_own_has_its_value_on_the_step_row() {
 async fn a_task_step_that_failed_before_its_start_has_its_error_on_the_step_row() {
     let database = TestDatabase::create_empty().await;
     let client = tables(&database).await;
-    for (envelope, message, data) in [
-        (
-            encode_step_error_envelope("TIMED_OUT", Some("late"), Some(&[0, b'1'])),
-            Some("late".into()),
-            vec![0, b'1'],
-        ),
-        (vec![0, b'2'], None, vec![0, b'2']),
-    ] {
-        let mut step = Step::of(1, WorkflowStepState::Failed, None);
-        step.envelope = Some(envelope);
-        step.error_code_id = Some(TIMED_OUT);
-        let row = row_of(&client, step, None).await;
-        assert_eq!(
-            StepValueRead::of_row(&row, STATEMENT).expect("a value"),
-            StepValueRead::Stored(StoredStepValue::Failed(StoredStepError {
-                error_code_id: TIMED_OUT,
-                code: "TIMED_OUT".into(),
-                message,
-                data: Some(data.into()),
-            }))
-        );
-    }
+    let mut step = Step::of(1, WorkflowStepState::Failed, None);
+    step.envelope = Some(encode_step_error_envelope(
+        "TIMED_OUT",
+        Some("late"),
+        Some(&[0, b'1']),
+    ));
+    step.error_code_id = Some(TIMED_OUT);
+    let row = row_of(&client, step, None).await;
+    assert_eq!(
+        StepValueRead::of_row(&row, STATEMENT).expect("a value"),
+        StepValueRead::Stored(StoredStepValue::Failed(StoredStepError {
+            error_code_id: TIMED_OUT,
+            code: "TIMED_OUT".into(),
+            message: Some("late".into()),
+            data: Some(vec![0, b'1'].into()),
+        }))
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_step_error_that_is_not_packed_is_a_defect() {
+    let database = TestDatabase::create_empty().await;
+    let client = tables(&database).await;
+    let mut step = Step::of(4, WorkflowStepState::Failed, None);
+    step.envelope = Some(vec![0, b'2']);
+    step.error_code_id = Some(TIMED_OUT);
+    let row = row_of(&client, step, None).await;
+    let refused = StepValueRead::of_row(&row, STATEMENT).expect_err("a defect");
+    assert!(
+        refused.to_string().contains("malformed step error envelope"),
+        "{refused}"
+    );
     database.drop().await;
 }
 
@@ -314,4 +325,26 @@ async fn an_error_code_that_is_not_registered_is_never_read_as_a_success() {
         "{refused}"
     );
     database.drop().await;
+}
+
+#[test]
+fn a_held_value_keeps_every_part_and_a_clone_shares_its_bytes() {
+    let stored = StoredStepValue::Failed(StoredStepError {
+        error_code_id: TIMED_OUT,
+        code: "TIMED_OUT".into(),
+        message: Some("late".into()),
+        data: Some(vec![0, b'1'].into()),
+    });
+    let held = stored.into_held();
+    assert_eq!(
+        held,
+        HeldStepValue::Failed(HeldStepError {
+            error_code_id: TIMED_OUT,
+            code: "TIMED_OUT".to_owned(),
+            message: Some("late".to_owned()),
+            data: Some(vec![0, b'1'].into()),
+        })
+    );
+    let bytes = SharedBytes::from(vec![0, b'5']);
+    assert_eq!(bytes.clone().as_slice().as_ptr(), bytes.as_slice().as_ptr());
 }

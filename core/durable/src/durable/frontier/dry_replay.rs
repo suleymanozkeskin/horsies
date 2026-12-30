@@ -151,6 +151,7 @@ fn leaves_of(
     let leaf =
         |table: &str| retention_leaf_name(table, run.workflow_run_id, run.retention_class_id, meta);
     Ok(LeafNames {
+        task_ends_leaf: leaf("perennial_task_run_ends")?,
         run_leaf: leaf("perennial_workflow_runs")?,
         steps_leaf: leaf("perennial_workflow_run_steps")?,
         outcomes_leaf: leaf("perennial_workflow_run_step_outcomes")?,

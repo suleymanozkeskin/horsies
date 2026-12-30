@@ -1333,6 +1333,7 @@ struct InboxItemRow {
 
 #[derive(Debug, Clone)]
 pub struct LeafNames {
+    pub(super) task_ends_leaf: String,
     pub run_leaf: String,
     pub(super) steps_leaf: String,
     pub(super) outcomes_leaf: String,
@@ -6533,6 +6534,12 @@ async fn run_and_write_end(
     };
 
     let leaves = LeafNames {
+        task_ends_leaf: retention_leaf_name(
+            "perennial_task_run_ends",
+            begun.workflow_run_id,
+            begun.retention_class_id,
+            class_meta,
+        )?,
         run_leaf: retention_leaf_name(
             "perennial_workflow_runs",
             begun.workflow_run_id,

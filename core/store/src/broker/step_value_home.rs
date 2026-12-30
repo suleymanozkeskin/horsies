@@ -22,6 +22,8 @@
 )]
 
 use std::borrow::Cow;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use tokio_postgres::types::FromSql;
 use tokio_postgres::Row;
@@ -30,7 +32,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
+use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::catalog::RunEndKind;
 
@@ -169,6 +171,71 @@ pub struct StoredStepError<'row> {
     pub data: Option<Cow<'row, [u8]>>,
 }
 
+impl StoredStepValue<'_> {
+    /// The value for a use after its row is gone. Copies the stored bytes once.
+    pub fn into_held(self) -> HeldStepValue {
+        match self {
+            Self::Succeeded(result) => HeldStepValue::Succeeded(result.to_vec().into()),
+            Self::TookSignal { signal_seq } => HeldStepValue::TookSignal { signal_seq },
+            Self::Failed(error) => HeldStepValue::Failed(HeldStepError {
+                error_code_id: error.error_code_id,
+                code: error.code.into_owned(),
+                message: error.message.map(Cow::into_owned),
+                data: error.data.map(|data| data.into_owned().into()),
+            }),
+        }
+    }
+}
+
+/// The stored value of a step that a turn of a workflow run keeps in memory: read
+/// from a row, or written by the turn itself. A clone shares the bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldStepValue {
+    /// The result of the step.
+    Succeeded(SharedBytes),
+    /// The step took this signal: its payload is on the signal row.
+    TookSignal { signal_seq: i64 },
+    /// The error of the step.
+    Failed(HeldStepError),
+}
+
+/// The error of a step that a turn keeps in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldStepError {
+    pub error_code_id: i32,
+    pub code: String,
+    pub message: Option<String>,
+    pub data: Option<SharedBytes>,
+}
+
+/// Stored bytes with several holders. A clone copies no byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedBytes(Arc<Vec<u8>>);
+
+impl SharedBytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
 impl<'row> StepValueRead<'row> {
     /// Reads the value from `row` of `statement`, which selects
     /// [`STEP_VALUE_COLUMNS`]. Copies only the parts of an error envelope.
@@ -206,11 +273,7 @@ fn value_of_the_end_row<'row>(
     match outcome {
         RunEndKind::Completed => match read(row, statement, "value_result")? {
             Some(result) => Ok(StepValueRead::Stored(StoredStepValue::Succeeded(result))),
-            None => Err(ContractBreach::fact_missing(
-                format!("the completed end of task run {task_run_id}, the work of a step,"),
-                "result",
-            )
-            .into()),
+            None => Err(completed_step_end_without_result(task_run_id).into()),
         },
         RunEndKind::Failed | RunEndKind::DeadlinePassed => {
             let (error_code_id, code) = error_code(row, statement)?;
@@ -227,6 +290,16 @@ fn value_of_the_end_row<'row>(
         }
         RunEndKind::Cancelled => Ok(StepValueRead::NoneStored),
     }
+}
+
+/// The breach of the completed end of `task_run_id`, the work of a step, that
+/// holds no result. A step that returned nothing has the stored `null`, so an
+/// absent result is a lost value, and no reader fills one in. Pure.
+pub fn completed_step_end_without_result(task_run_id: Uuid) -> ContractBreach {
+    ContractBreach::fact_missing(
+        format!("the completed end of task run {task_run_id}, the work of a step,"),
+        "result",
+    )
 }
 
 /// The answer for a step whose work `task_run_id` has no end row: a step that
@@ -271,18 +344,7 @@ fn value_of_the_step_row<'row>(
     if read::<Option<i32>>(row, statement, "value_error_code_id")?.is_none() {
         return Ok(StepValueRead::Stored(StoredStepValue::Succeeded(envelope)));
     }
-    let (error_code_id, code) = error_code(row, statement)?;
-    if !is_step_error_envelope(envelope) {
-        // Error data that was stored alone: the code is in its column.
-        return Ok(StepValueRead::Stored(StoredStepValue::Failed(
-            StoredStepError {
-                error_code_id,
-                code: Cow::Borrowed(code),
-                message: None,
-                data: Some(Cow::Borrowed(envelope)),
-            },
-        )));
-    }
+    let (error_code_id, _code) = error_code(row, statement)?;
     let error = decode_step_error_envelope(envelope)
         .map_err(|cause| shape(statement, format!("malformed step error envelope: {cause}")))?;
     Ok(StepValueRead::Stored(StoredStepValue::Failed(

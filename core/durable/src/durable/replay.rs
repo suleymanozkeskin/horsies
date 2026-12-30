@@ -39,6 +39,7 @@ use perennial_core_model::core::defaults::{
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
+pub use perennial_core_store::broker::step_value_home::SharedBytes;
 use perennial_core_store::broker::run_counters::StepForCounters;
 use perennial_core_store::workflow_engine::args_merge::decode_step_error_envelope;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
@@ -244,40 +245,6 @@ impl RecordedStepRow {
 }
 
 /// Persisted outcome row loaded from `perennial_workflow_run_step_outcomes_<leaf>`.
-/// Immutable shared byte buffer for recorded step outcomes so linger turns
-/// clone a reference count rather than copying multi-kilobyte payloads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedBytes(std::sync::Arc<Vec<u8>>);
-
-impl SharedBytes {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self(std::sync::Arc::new(bytes))
-    }
-
-    pub fn as_slice(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn as_ptr(&self) -> *const u8 {
-        self.0.as_ptr()
-    }
-}
-
-impl std::ops::Deref for SharedBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-impl From<Vec<u8>> for SharedBytes {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self::new(bytes)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedStepOutcomeRow {
     pub step_seq: i32,

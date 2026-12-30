@@ -18,7 +18,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::workflow_run::{publishing_step_joins, stored_role};
+use super::workflow_run::{publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE};
 use super::{decode_col, resolve_leaf_on, PUBLISHED_CHECKOUT_TAG};
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
@@ -222,20 +222,20 @@ fn workflow_values_sql(leaves: &WorkflowRunLeaves) -> String {
                 octet_length(v.value) AS stored_bytes, \
                 CASE WHEN octet_length(v.value) <= $3 THEN v.value END AS stored_value \
          FROM (SELECT vn.name, pv.publish_count, pv.set_at AS published_at, pv.step_seq, \
-                      s.kind AS step_kind, coalesce(o.envelope, sg.payload) AS value \
+                      s.kind AS step_kind, {PUBLISHED_STEP_VALUE} AS value \
                FROM perennial.{published} pv \
                JOIN perennial.perennial_value_names vn ON vn.value_name_id = pv.value_name_id \
                {publishing_step} \
                WHERE pv.workflow_run_id = $1 AND pv.retention_class_id = $2) v \
          ORDER BY v.name",
         in_drop_order = leaves_in_drop_order(&[
+            ("perennial_task_run_ends", &leaves.task_ends),
             ("perennial_workflow_run_steps", &leaves.steps),
-            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
             ("perennial_workflow_run_signals", &leaves.signals),
             ("perennial_workflow_run_published_values", &leaves.published),
         ]),
         published = leaves.published,
-        publishing_step = publishing_step_joins(&leaves.steps, &leaves.outcomes, &leaves.signals),
+        publishing_step = publishing_step_joins(&leaves.task_ends, &leaves.steps, &leaves.signals),
     )
 }
 

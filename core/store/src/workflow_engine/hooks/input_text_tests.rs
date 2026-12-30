@@ -21,6 +21,7 @@ use super::resolve::{
     ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
 };
 use crate::broker::ops::list_runs::RunForm;
+use crate::broker::step_value_home::HeldStepError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind};
@@ -264,13 +265,14 @@ fn a_failed_run_and_a_failed_step_give_their_error_with_the_decoded_data_and_no_
         parsed["outcome"],
         serde_json::json!({"kind": "ERROR", "code": "BOOM", "message": "it broke", "data": [3]})
     );
-    let bare = encode_step_error_envelope("PLAIN", None, None);
     let failed_step = step_end(
         ResolvedStepState::Failed,
-        ResolvedStepOutcome::Failed {
+        ResolvedStepOutcome::Failed(HeldStepError {
             error_code_id: 40,
-            stored_envelope: Some(bare),
-        },
+            code: "PLAIN".to_owned(),
+            message: None,
+            data: None,
+        }),
     );
     let parsed: serde_json::Value =
         serde_json::from_str(&text(&failed_step, None)).expect("JSON text");
@@ -286,7 +288,7 @@ fn a_step_end_text_names_the_step_its_state_its_cause_its_work_its_outcome_and_i
     let succeeded = step_end(
         ResolvedStepState::Succeeded,
         ResolvedStepOutcome::Succeeded {
-            stored_envelope: Some(plain(r#""ok""#)),
+            stored_value: plain(r#""ok""#).into(),
         },
     );
     let expected = format!(
@@ -297,7 +299,7 @@ fn a_step_end_text_names_the_step_its_state_its_cause_its_work_its_outcome_and_i
         (ResolvedStepState::Cancelled, "CANCELLED"),
         (ResolvedStepState::KeptRunning, "KEPT_RUNNING"),
     ] {
-        let ended = step_end(state, ResolvedStepOutcome::NoOutcomeRow);
+        let ended = step_end(state, ResolvedStepOutcome::NoValue);
         let parsed: serde_json::Value =
             serde_json::from_str(&text(&ended, None)).expect("JSON text");
         assert_eq!(parsed["step_state"], name);
@@ -327,32 +329,19 @@ fn a_value_that_the_codec_cannot_decode_or_erased_names_the_value_and_builds_no_
 
 /// A stored end that its writers never write (a value on a cancelled end, an
 /// outcome with no envelope, an error that is no envelope) builds no text and
-/// is refused with its run or its step.
+/// is refused with its run.
 #[test]
-fn a_stored_end_that_breaks_its_contract_is_refused_with_its_run_or_step() {
+fn a_stored_end_that_breaks_its_contract_is_refused_with_its_run() {
     let (_, run, _) = ids();
-    let no_envelope = step_end(
-        ResolvedStepState::Succeeded,
-        ResolvedStepOutcome::Succeeded {
-            stored_envelope: None,
-        },
+    let resolved = run_end(RunEndKind::Cancelled, Some(plain("1")), plain("{}"));
+    let refused = end_hook_input_text(&resolved, None).expect_err("a broken end");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "workflow run {run} breaks its contract: it ended CANCELLED with a stored result or \
+             error"
+        )
     );
-    for (resolved, refusal) in [
-        (
-            run_end(RunEndKind::Cancelled, Some(plain("1")), plain("{}")),
-            format!(
-                "workflow run {run} breaks its contract: it ended CANCELLED with a stored result \
-                 or error"
-            ),
-        ),
-        (
-            no_envelope,
-            format!("the outcome of step 4 of workflow run {run} has no envelope"),
-        ),
-    ] {
-        let refused = end_hook_input_text(&resolved, None).expect_err("a broken end");
-        assert_eq!(refused.to_string(), refusal);
-    }
     let no_error = run_end(RunEndKind::Failed, Some(b"{".to_vec()), plain("{}"));
     let refused = end_hook_input_text(&no_error, None).expect_err("a broken error");
     assert_eq!(
@@ -417,7 +406,7 @@ fn each_end_cause_is_written_in_the_text_of_a_run_end_and_of_a_step_end() {
         let step = step_end_with(
             ResolvedStepState::Failed,
             ResolvedStepEndCause::WorkEnded(cause.clone()),
-            ResolvedStepOutcome::NoOutcomeRow,
+            ResolvedStepOutcome::NoValue,
         );
         let parsed: serde_json::Value =
             serde_json::from_str(&text(&step, None)).expect("JSON text");
@@ -426,7 +415,7 @@ fn each_end_cause_is_written_in_the_text_of_a_run_end_and_of_a_step_end() {
     let released = step_end_with(
         ResolvedStepState::KeptRunning,
         ResolvedStepEndCause::ChildKeptRunning,
-        ResolvedStepOutcome::NoOutcomeRow,
+        ResolvedStepOutcome::NoValue,
     );
     let parsed: serde_json::Value =
         serde_json::from_str(&text(&released, None)).expect("JSON text");
@@ -455,7 +444,7 @@ fn the_run_end_of_a_hook_run_holds_its_subjects_end_hook_input_text_as_its_input
     let step = step_end(
         ResolvedStepState::Succeeded,
         ResolvedStepOutcome::Succeeded {
-            stored_envelope: Some(plain("5")),
+            stored_value: plain("5").into(),
         },
     );
     let middle = hook_run_end(
