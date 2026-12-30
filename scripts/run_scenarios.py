@@ -149,6 +149,12 @@ def passed_tests(output: str) -> int:
     return sum(int(count) for counts in PASSED.findall(output) for count in counts if count)
 
 
+def database_prefix(client: Client, part: Part) -> str:
+    """The begin of the names of the databases of a part; the number of the file and `_` follow it. A scenario adds its own words,
+    and a name has 63 bytes at most: with a number of three digits a longer begin makes the names of some scenarios too long."""
+    return f'perennial_s{client[0]}{part.number}x'
+
+
 def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> Ended:
     """Run `file`. Its databases have a prefix of their own, so no other file sees or drops them."""
     log = logs / f'{file.name}.log'
@@ -195,7 +201,7 @@ def main() -> int:
         return 1
     logs = arguments.logs / arguments.client
     logs.mkdir(parents=True, exist_ok=True)
-    prefix = f'perennial_sc{arguments.client[0]}{part.number}x'
+    prefix = database_prefix(arguments.client, part)
     red: list[Ended] = []
     began = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(arguments.at_once) as pool:
