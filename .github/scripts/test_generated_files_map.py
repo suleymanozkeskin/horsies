@@ -122,8 +122,8 @@ class ARun(unittest.TestCase):
         self.tree, self.state = Path(made.name) / 'tree', Path(made.name) / 'state'
         self.state.mkdir()
         (self.tree / 'core').mkdir(parents=True)
-        (self.tree / 'core/codes.rs').write_text('1')
-        self.time = (self.tree / 'core/codes.rs').stat().st_mtime_ns
+        (self.tree / 'core/Cargo.toml').write_text('1')
+        self.time = (self.tree / 'core/Cargo.toml').stat().st_mtime_ns
         (self.tree / 'changed').write_text('CHANGELOG.md\n')
         self.call('begin', str(self.state), 'changed')
 
@@ -137,37 +137,37 @@ class ARun(unittest.TestCase):
 
     def test_a_file_that_a_part_changed_starts_a_later_part(self) -> None:
         self.assertTrue(self.answer().startswith('skip '))
-        (self.tree / 'core/codes.rs').write_text('2')
+        (self.tree / 'core/Cargo.toml').write_text('2')
         self.call('ran', str(self.state))
-        self.assertEqual(self.answer(), 'run core/codes.rs matches core/**\n')
+        self.assertEqual(self.answer(), 'run core/Cargo.toml matches core/**\n')
 
     def test_a_file_that_a_part_wrote_with_the_same_content_starts_nothing(self) -> None:
-        (self.tree / 'core/codes.rs').unlink()
-        (self.tree / 'core/codes.rs').write_text('1')
-        os.utime(self.tree / 'core/codes.rs', ns=(0, 0))
+        (self.tree / 'core/Cargo.toml').unlink()
+        (self.tree / 'core/Cargo.toml').write_text('1')
+        os.utime(self.tree / 'core/Cargo.toml', ns=(0, 0))
         self.call('ran', str(self.state))
         self.assertTrue(self.answer().startswith('skip '))
-        self.assertEqual((self.tree / 'core/codes.rs').stat().st_mtime_ns, self.time, 'cargo compares the time of the file')
+        self.assertEqual((self.tree / 'core/Cargo.toml').stat().st_mtime_ns, self.time, 'cargo compares the time of the file')
 
     def test_a_file_that_a_part_changed_keeps_its_new_time(self) -> None:
-        (self.tree / 'core/codes.rs').write_text('2')
-        os.utime(self.tree / 'core/codes.rs', ns=(self.time + 5, self.time + 5))
+        (self.tree / 'core/Cargo.toml').write_text('2')
+        os.utime(self.tree / 'core/Cargo.toml', ns=(self.time + 5, self.time + 5))
         self.call('ran', str(self.state))
-        self.assertEqual((self.tree / 'core/codes.rs').stat().st_mtime_ns, self.time + 5)
+        self.assertEqual((self.tree / 'core/Cargo.toml').stat().st_mtime_ns, self.time + 5)
         self.call('end', str(self.state))
 
     def test_the_end_refuses_an_unchanged_file_with_a_new_time(self) -> None:
-        os.utime(self.tree / 'core/codes.rs', ns=(self.time + 5, self.time + 5))
+        os.utime(self.tree / 'core/Cargo.toml', ns=(self.time + 5, self.time + 5))
         done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'end', str(self.state)], cwd=self.tree, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
-        self.assertIn('core/codes.rs', done.stderr)
+        self.assertIn('core/Cargo.toml', done.stderr)
         self.call('ran', str(self.state))
         self.call('end', str(self.state))
 
     def test_a_file_that_a_part_removed_or_made_starts_a_later_part(self) -> None:
-        (self.tree / 'core/codes.rs').unlink()
+        (self.tree / 'core/Cargo.toml').unlink()
         self.call('ran', str(self.state))
-        self.assertTrue(self.answer().startswith('run core/codes.rs'))
+        self.assertTrue(self.answer().startswith('run core/Cargo.toml'))
 
     def test_a_part_with_no_row_is_refused(self) -> None:
         done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'asks', str(self.state), 'no such part'], cwd=self.tree, capture_output=True, text=True)
