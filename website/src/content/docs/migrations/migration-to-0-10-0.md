@@ -59,13 +59,13 @@ A process on a database of the other release is refused, and it changes nothing 
 
 - **A match over every built-in code needs the new case.** The type checker or the compiler names the place.
 - **`PROCESS_LOSS_CODES` does not hold the code**, because the body has normally run to its end. To run such a body again, name the code in the retry policy beside `PROCESS_LOSS_CODES`. A policy is stored with the run at its send, so a changed policy holds for the runs that are sent after the change.
-- **An inline step behaves in another way than in 0.9.0.** In this state 0.9.0 ended the step with `ATTEMPT_LOST_WITH_WORKER`, and `PROCESS_LOSS_CODES` ran its body again. In 0.10.0 the durable function gets the failure, unless the policy names the new code.
+- **A task and an inline step behave in another way than in 0.9.0.** In this state 0.9.0 ended the attempt with `ATTEMPT_LOST_WITH_WORKER` when its worker stopped, and `PROCESS_LOSS_CODES` ran the body again. In 0.10.0 the caller of the task or the durable function gets the failure, unless the policy names the new code.
 
-The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. A match over every wake-up end code needs it too.
+The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. 0.9.0 gave such a turn `WORKER_LOST`, so a count of `WORKER_LOST` no longer holds these turns. A match over every wake-up end code needs the new case too.
 
 ### The Deployment Code of a Database of an Older Release
 
-`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of the deployment codes: `DeployCode` in Python and TypeScript, and `ReasonCode` and the deployment code sets of the calls in Rust (`DatabaseSchemaHasNoUpgradePath`). A match over every deployment code needs the case. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).
+`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).
 
 ## Definitions That the Check Now Refuses
 
@@ -78,7 +78,7 @@ Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](
 
 ## Step Reads After Retention
 
-Retention removes a large workflow run in parts, so the end of a task step can go before the run. 0.9.0 then answered `CANCELLED_BY_WORKFLOW_ENDING` for such a step in `app.step` and `app.steps`, a cause that the step never had. 0.10.0 gives `NotRead(RunDroppedByRetention)`, and the detail names the task run. A page of steps is refused only for a step that it holds. The text of the reason is now "Retention removed the run, or a part of its record that this read needs." A cancelled child workflow step gives the cause that it stored when the child ended.
+Retention removes a large workflow run in parts, so the end of a task step can go before the run. 0.9.0 then answered `CANCELLED_BY_WORKFLOW_ENDING` for such a step in `app.step` and `app.steps`, a cause that the step never had. 0.10.0 gives `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when another thing removed the end, and the detail names the task run. A page of steps is refused only for a step that it holds. The text of the reason is now "Retention removed the run, or a part of its record that this read needs." A cancelled child workflow step gives the cause that it stored when the child ended.
 
 ## The Limit of a Stored Value
 
@@ -122,8 +122,11 @@ On `tokio-postgres`, the server and not the adapter refuses a parameter text tha
 These items of `perennial-core` and `perennial-core-derive` changed or are gone:
 
 - The live check and the replay test run through `ClientCore::run_app_code_request`, for the trait `client::AppCodeOperation`. `ClientCore::run_request` does not take them any more.
-- `CheckLive::of_client`, `InstallOutbox::of_client`, `resolve_database`, `expected_perennial_name` and `BuildCaller::App` take the checked settings of the client in place of `CheckedClient`. The field `CallerWireRequest.core` is private to the crate.
-- Removed from `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`, `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
+- `InstallOutbox::of_client`, `resolve_database`, `expected_perennial_name` and `BuildCaller::App` take the checked settings of the client in place of `CheckedClient`. `CheckLive::of_client` takes the checked settings and the checked app of the client.
+- The field `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
+- Removed from `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`, `client::Remembered`, `client::AnyAnswer` and `Connected::names`. Nothing wrote into that cache, and no hook of the test runtime takes an `AnyAnswer` any more.
+- The re-export `refusal::RefusalOf` is gone. Use `refusal::convert::RefusalOf`.
+- Removed from the worker manifest: `partition_maintenance_interval_seconds`, `retention_sweep_interval_seconds` and `retention_delete_batch_size`, and their types `worker_manifest::MaintenanceIntervalSeconds`, `SweepIntervalSeconds` and `DeleteBatchSize`. No code read them. A manifest that sets one is refused, as with each unknown key.
 - Removed from `perennial-core-derive`: the derives `ErrorCatalog` and `ErrorClassValues`, with their attributes `error_catalog`, `error_class` and `error_slot`. Their output named a private module of `perennial-core`, so no other crate could use them.
 
 ### Log Filters That Name a Module
