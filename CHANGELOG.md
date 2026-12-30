@@ -8,6 +8,11 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Added
+- **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
+  the client goes through a transaction pooler and `statement_timeout` is 0.
+  Then nothing ends a statement whose caller waits no more.
+
 ### Fixed
 - **A commit that waits for a synchronous standby is never cancelled.** At its
   deadline the outcome is unknown, and the connection stays in its place of the

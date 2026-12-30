@@ -278,6 +278,9 @@ pub enum LiveFinding {
         idle_timeout: std::time::Duration,
         wake_up_time_limit: std::time::Duration,
     },
+    /// The connections go through a transaction pooler, and the server ends no
+    /// statement: one whose caller waits no more can keep its connection.
+    StatementTimeoutOff,
     /// A live worker registered a task with another execution mode than this
     /// build declares.
     WorkersDisagreeOnTaskMode {
