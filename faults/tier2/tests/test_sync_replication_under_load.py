@@ -3,7 +3,8 @@
 Steady work runs on live workers while the synchronous standby is lost twice:
 first by stopping ``pg-standby`` and then by disabling the ``pg-repl`` proxy.
 During each hold, staged gated task ends and a gated durable workflow advance
-must cancel their ``SyncRep`` commits inside the stated end-write deadline,
+must wait in ``SyncRep``: no such wait ends without the standby, and one is longer
+than the stated end-write deadline and its worst end,
 producer sends and workflow starts must return typed outcomes inside their
 caller deadline, and live workers must stay alive. After each return the staged
 work completes once. A final fenced failover to the promoted standby checks that
@@ -229,16 +230,14 @@ def _waiter_phase_observation(
         lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
         worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
     )
-    waits = (*worker_summary.wait_durations_s, *producer_summary.wait_durations_s)
+    waits = [record.wait_s for summary in (worker_summary, producer_summary) for record in summary.records]
     return SyncReplicationWaiterPhaseObservation(
         worker_samples=worker_summary.sample_count,
-        worker_cancelled_bounded=worker_summary.bounded_cancelled_waiters_count,
-        worker_cancelled_too_early=worker_summary.ended_too_early_count,
-        worker_exceeded_deadline=worker_summary.exceeded_deadline_plus_e_count,
+        worker_ended=worker_summary.cancelled_waiters_count,
+        worker_waits_past_bound=worker_summary.exceeded_deadline_plus_e_count,
         producer_samples=producer_summary.sample_count,
-        producer_cancelled_bounded=producer_summary.bounded_cancelled_waiters_count,
-        producer_cancelled_too_early=producer_summary.ended_too_early_count,
-        producer_exceeded_deadline=producer_summary.exceeded_deadline_plus_e_count,
+        producer_ended=producer_summary.cancelled_waiters_count,
+        producer_waits_past_bound=producer_summary.exceeded_deadline_plus_e_count,
         max_waiter_wait_s=max(waits) if waits else None,
     )
 
@@ -942,8 +941,8 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
             'and failed over'
         ),
         invariant=(
-            'every tracked worker end-write and producer SyncRep waiter cancels within its '
-            'stated deadline bounds or returns a typed outcome after the standby returns, no '
+            'no SyncRep wait of a worker end write or a producer ends while the standby is away, '
+            'each producer call returns a typed outcome inside its deadline, no '
             'worker stalls past its bound, no acknowledged write is lost after failover to the '
             'standby, and the shared invariants and history check pass'
         ),
