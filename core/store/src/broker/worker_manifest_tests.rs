@@ -14,7 +14,7 @@ use perennial_core_model::client_settings::worker_settings::{
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::config::bounded::{BoundedU32, BoundedU64};
-use perennial_core_model::core::config::child_sizing::shared_async_pool_connections;
+use perennial_core_model::core::config::child_sizing::shared_async_database_step_connections;
 use perennial_core_model::core::config::worker_profile::{
     ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES,
 };
@@ -25,7 +25,7 @@ use perennial_core_model::core::listen_address::ListenAddress;
 use perennial_core_model::manifest::core_database_url;
 use perennial_core_model::worker_manifest::sections::WakeUpCrashLimit;
 use perennial_core_model::worker_manifest::settings::{
-    micros, step_connections_of, wake_up_pool_of, DatabaseStepModes, DatabaseStepUse,
+    derived_pool_of, micros, step_connections_of, DatabaseStepModes, DatabaseStepUse,
     ProcessSettingField, WorkerManifestParts, WorkerSettingCause, WorkerSettingField,
     WorkerSettingRefused,
 };
@@ -482,14 +482,14 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
 }
 
 /// With no setting, a shared child process whose workflow versions run database
-/// steps gets as many connections for them as the pool of its wake-ups has, so
-/// open steps never take a connection from the writes of the wake-ups. A mode
+/// steps gets connections of their own for them, by its seats, so open steps never
+/// take a connection from the writes of the wake-ups. A mode
 /// with no database step gets none, and a setting is taken as it is.
 #[test]
 fn the_step_connections_follow_the_definitions_unless_the_setting_names_them() {
     let steps = DatabaseStepUse::RunsDatabaseSteps;
     let from_definitions = DatabaseStepConnectionsSetting::FromDefinitions;
-    let pool = wake_up_pool_of(20, shared_async_pool_connections);
+    let pool = derived_pool_of(20, shared_async_database_step_connections);
     assert!(pool >= 1);
     assert_eq!(step_connections_of(from_definitions, steps, pool), pool);
     assert_eq!(
@@ -500,7 +500,10 @@ fn the_step_connections_follow_the_definitions_unless_the_setting_names_them() {
         let setting = DatabaseStepConnectionsSetting::PerProcess(named);
         assert_eq!(step_connections_of(setting, steps, pool), named);
     }
-    assert_eq!(wake_up_pool_of(0, shared_async_pool_connections), 0);
+    assert_eq!(
+        derived_pool_of(0, shared_async_database_step_connections),
+        0
+    );
 }
 
 #[test]
