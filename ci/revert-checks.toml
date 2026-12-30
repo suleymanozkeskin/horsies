@@ -580,7 +580,7 @@ timeout_minutes = 45
 id = "the-linger-read-is-held-prepared-for-its-leaves"
 file = "core/durable/src/durable/linger.rs"
 find = "    let rows = match read_leaf_on("
-replace = "    let rows = match crate::broker::core_rows::read_unnamed_on("
+replace = "    let rows = match perennial_core_store::broker::core_rows::read_unnamed_on("
 command = 'cargo test -p perennial-core-durable --lib -- durable::linger_due_time_tests::the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -796,7 +796,7 @@ timeout_minutes = 45
 id = "an-inline-begin-reads-its-clock-with-its-locks"
 file = "core/durable/src/durable/inline_step.rs"
 find = "        let db_now = locked.locked_at;"
-replace = "        let db_now = crate::workflow_engine::engine_clock::read_run_locked_clock_in(&mut tx, log, deadline).await?;"
+replace = "        let db_now = perennial_core_store::workflow_engine::engine_clock::read_run_locked_clock_in(&mut tx, log, deadline).await?;"
 command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1099,7 +1099,7 @@ timeout_minutes = 45
 id = "the-read-of-the-step-hook-lists-is-held-prepared-for-its-leaf"
 file = "core/durable/src/durable/step_hooks.rs"
 find = "    let rows = query_leaf_in("
-replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+replace = "    let rows = perennial_core_store::broker::core_rows::query_unnamed_in("
 command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
