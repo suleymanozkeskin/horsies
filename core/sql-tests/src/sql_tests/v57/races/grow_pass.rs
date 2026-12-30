@@ -15,7 +15,7 @@
     clippy::unused_result_ok
 )]
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio_postgres::Client;
 use tokio_util::sync::CancellationToken;

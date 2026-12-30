@@ -153,6 +153,10 @@ enum Outcome {
 
 /// What the boss session's wake-up did.
 #[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the text of a failed check prints the value of each variant"
+)]
 enum BossOutcome {
     /// The turn ran: its outcome and the answers that the code read.
     Turned {

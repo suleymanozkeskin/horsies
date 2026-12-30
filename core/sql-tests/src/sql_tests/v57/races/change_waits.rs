@@ -39,7 +39,7 @@ use perennial_core_store::broker::terminalization::{
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 use perennial_core_store::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
-    ChangeWaiterRegistration, EndFailure, FailureMessage, MemberFactRead, ObservedFact, SeenToken,
+    ChangeWaiterRegistration, EndFailure, FailureMessage, MemberFactRead, SeenToken,
     TaskEndFailure, TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use perennial_core_store::workflow_engine::graph_runtime::{

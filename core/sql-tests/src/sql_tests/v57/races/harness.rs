@@ -86,10 +86,6 @@ impl Holder {
         self.pid
     }
 
-    pub(super) const fn client(&self) -> &Client {
-        &self.client
-    }
-
     pub(super) async fn begin(&self) {
         self.batch("BEGIN").await;
     }
@@ -132,17 +128,6 @@ impl Holder {
         let _rows = self
             .query(
                 "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
-                &[&LOCK_NS_WORKFLOW_RUN, &run],
-            )
-            .await;
-    }
-
-    /// Takes lock S of a workflow run in the open transaction, as an end
-    /// batch takes it for a step's end.
-    pub(super) async fn lock_run_shared(&self, run: Uuid) {
-        let _rows = self
-            .query(
-                "SELECT pg_advisory_xact_lock_shared($1, perennial.perennial_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &run],
             )
             .await;

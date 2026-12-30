@@ -32,7 +32,7 @@ use super::super::database::{IdleTransactionTimeout, WalkTemplate};
 use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
-use super::{database_of, error_summary, walk_plan};
+use super::{error_summary, walk_plan};
 use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_durable::durable::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
@@ -78,6 +78,10 @@ const ORDER_LIMIT: u64 = 3_000;
 
 /// What one session's wake-up did.
 #[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the text of a failed check prints the value of each variant"
+)]
 enum WakeUpResult {
     Turned(Result<DurableTurnOutcome, BrokerError>),
     /// The claim found no due wake-up of the session's run.

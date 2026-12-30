@@ -16,7 +16,6 @@ use tokio_postgres::Client;
 
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_store::test_support::schema_rules::rule_expression;
-use perennial_core_store::test_support::TestDatabase;
 
 /// A table of the schema `perennial` whose rows name a seat end.
 struct SeatEndRows {
