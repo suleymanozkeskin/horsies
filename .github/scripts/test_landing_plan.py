@@ -37,7 +37,7 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
 @pytest.mark.parametrize(
     ('paths', 'checks'),
     [
-        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness'}),
+        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['clients/python/perennial/_app.py'], {'python', 'generated'}),
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
@@ -49,9 +49,10 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
-        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['clients/typescript/codegen/src/main.rs'], {'rust', 'generated', 'typescript', 'typescript_codegen'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -131,6 +132,45 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
     assert 'run: bun run check:core-dist' in job
     # `bun run build` writes core/webui-dist, so a comparison after it finds no difference.
     assert 'run: bun run build' not in job
+
+
+def test_the_typescript_codegen_check_runs_for_the_inputs_of_its_generator_only() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    for path, runs in [
+        ('core/model/src/core/codec/strict_read.rs', 'true'),
+        ('clients/typescript/codegen/model/reason-catalogs.toml', 'true'),
+        ('clients/typescript/perennial/package.json', 'true'),
+        ('clients/typescript/perennial/src/_catalog/catalog.ts', 'true'),
+        ('clients/typescript/perennial/src/engine/reason_codes.ts', 'true'),
+        ('Cargo.lock', 'true'),
+        ('clients/typescript/perennial/src/index.ts', 'false'),
+        ('clients/python/perennial/_app.py', 'false'),
+        ('website/src/content/docs/cli.md', 'false'),
+    ]:
+        assert outputs_of(landing_plan.checks_of([path]), none)['run_typescript_codegen'] == runs, path
+
+
+def test_the_generated_files_job_checks_the_typescript_files_in_a_landing_when_the_plan_says_so() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    assert 'run_typescript_codegen: ${{ steps.landing.outputs.run_typescript_codegen }}' in workflow
+    job = workflow.partition('\n  generated-files:\n')[2].partition('\n  landing-core-tests:\n')[0]
+    step = job.partition('- name: Check the generated TypeScript files\n')[2].partition('\n\n')[0]
+    assert "if: inputs.scope == 'landing' && needs.scope.outputs.run_typescript_codegen == 'true'" in step
+    assert 'run: cargo run -p perennial-typescript-codegen -- check clients/typescript/perennial' in step
+
+
+def test_the_python_generators_with_no_rust_build_are_checked_in_both_scopes() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    job = workflow.partition('\n  generated-files:\n')[2].partition('\n  landing-core-tests:\n')[0]
+    script = (REPOSITORY / '.github/scripts/check-generated-files.sh').read_text(encoding='utf-8')
+    for command in (
+        'python3 -I clients/python/tools/gen_init.py --check spec/python/perennial clients/python/perennial',
+        'python3 -I scripts/gen_build_text.py --check',
+    ):
+        step = job.partition(f'run: {command}')[0].rpartition('- name:')[2]
+        assert "if: inputs.scope != 'landing'" in step, command
+        assert command in script, command
+    assert 'for page in metric-reference outbox-ddl changelog llms-txt; do' in script
 
 
 def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:

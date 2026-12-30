@@ -680,19 +680,19 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         vec!["perennial_end_workflow_run".to_owned()]
     );
 
-    // Verify the live rule on perennial_attempt_queue admits only states 1..7: the row rule function of
-    // the table holds the rule, and refuses a row that breaks it under the name of its constraint.
+    // Verify the live rule on perennial_attempt_queue admits only states 1..7: the function that
+    // refuses a row of the table holds the rule, and refuses a row that breaks it under the name of its constraint.
     let state_rules: String = client
         .query_one(
             "SELECT p.prosrc AS source
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'perennial'
-               AND p.proname = 'perennial_attempt_queue_row_rules'",
+               AND p.proname = 'perennial_attempt_queue_refuse_row'",
             &[],
         )
         .await
-        .expect("read the row rule function of perennial_attempt_queue")
+        .expect("read the refusing function of perennial_attempt_queue")
         .get("source");
 
     let compact_rules = compact_sql(&state_rules);
@@ -711,11 +711,11 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'perennial'
-               AND p.proname = 'perennial_wake_up_queue_row_rules'",
+               AND p.proname = 'perennial_wake_up_queue_refuse_row'",
             &[],
         )
         .await
-        .expect("read the row rule function of perennial_wake_up_queue")
+        .expect("read the refusing function of perennial_wake_up_queue")
         .get("source");
 
     let compact_wake_rules = compact_sql(&wake_rules);
