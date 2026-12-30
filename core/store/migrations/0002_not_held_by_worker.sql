@@ -1,10 +1,12 @@
--- Migration version 2: the seat end 31 NOT_HELD_BY_WORKER, for an attempt and for a wake-up.
+-- Migration version 2, in two parts: the seat end 31 NOT_HELD_BY_WORKER, for an attempt and for a wake-up, and the
+-- stored count of the open steps of a run without the step whose inline attempt is live.
 --
--- A living worker finds an attempt or a wake-up that the database shows as begun by it and that it does not hold. It
+-- Part 1. A living worker finds an attempt or a wake-up that the database shows as begun by it and that it does not hold. It
 -- ends the attempt with this seat end and the error code ATTEMPT_LOST_NOT_HELD_BY_WORKER, and the wake-up with this seat
 -- end. An inline step that was lost in such a wake-up gets the same error code.
 --
--- min_compatible_version is 2: a build of version 1 can read neither the seat end nor the error code.
+-- min_compatible_version is 2: a build of version 1 can read neither the seat end nor the error code, and it counts
+-- the open steps in another way (part 2).
 --
 -- The rules and the function below keep every other word of version 1. The checksum of version 1 pins their stored
 -- text, so this migration changes the stored text, and it stops when a part does not occur as often as it states.
@@ -63,3 +65,19 @@ BEGIN
     END LOOP;
 END
 $migration$;
+
+-- Part 2. perennial_workflow_runs.open_steps counts the open steps that have no live inline attempt. A reader adds the
+-- step with a live attempt from its step row. Version 1 counted that step too. A worker of version 1 that was killed in
+-- an inline step leaves such a run, and without this statement its count would stay one too high for good.
+-- A live attempt is on the last step of its run: a durable function makes one call after the other.
+UPDATE perennial_workflow_runs AS run
+SET open_steps = run.open_steps - 1
+WHERE run.ended_at IS NULL
+  AND (
+      SELECT step.inline_attempt_claim_generation
+      FROM perennial_workflow_run_steps AS step
+      WHERE step.workflow_run_id = run.id
+        AND step.retention_class_id = run.retention_class_id
+      ORDER BY step.step_seq DESC
+      LIMIT 1
+  ) IS NOT NULL;
