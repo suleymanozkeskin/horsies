@@ -79,10 +79,16 @@ use perennial_core_model::core::length::postgres_millis_setting;
 
 pub(crate) mod chain;
 mod schema_refusal;
+pub(crate) mod stored_chain;
 
-pub(crate) use chain::StoredMigration;
 use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigration};
-pub use schema_refusal::{LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal};
+pub use schema_refusal::{
+    LiveWorkerBelow, LiveWorkersBelow, NewestAboveBuild, SchemaContent, SchemaRefusal,
+    StoredVersions,
+};
+use stored_chain::{
+    stored_chain_of, StoredChain, READ_STORED_CHAIN, READ_STORED_CHAIN_WITH_FAMILY,
+};
 
 /// Name of the Perennial-owned migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "perennial_migrations";
@@ -354,9 +360,6 @@ pub fn expected_schema_version() -> i64 {
     shipped_chain().newest().version
 }
 
-/// Most catalog/bookkeeping rows returned by one state read.
-pub(crate) const CATALOG_ROW_LIMIT: i64 = 64;
-
 /// Shortest `lock_timeout` for a migration transaction (PostgreSQL treats 0 as unbounded).
 const LOCK_WAIT_FLOOR: Duration = Duration::from_millis(1);
 
@@ -498,25 +501,6 @@ static SET_LOCAL_SEARCH_PATH: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
-static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
-    "read_bookkeeping_with_family",
-    "SELECT m.version, m.checksum, m.min_compatible_version,
-            (SELECT f.family FROM perennial.perennial_client_family f) AS family
-     FROM perennial.perennial_migrations m
-     ORDER BY m.version DESC
-     LIMIT $1",
-    &[ParameterType::Int8],
-);
-
-static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
-    "read_bookkeeping",
-    "SELECT m.version, m.checksum, m.min_compatible_version, NULL::text AS family
-     FROM perennial.perennial_migrations m
-     ORDER BY m.version DESC
-     LIMIT $1",
-    &[ParameterType::Int8],
-);
-
 static ACQUIRE_SCHEMA_REGISTRATION_LOCK: TypedStatement = TypedStatement::new(
     "acquire_schema_registration_lock_exclusive",
     "SELECT pg_advisory_xact_lock($1::integer, 0)",
@@ -565,7 +549,7 @@ pub(crate) static SET_LOCAL_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bookkeeping {
-    applied: Vec<StoredMigration>,
+    applied: StoredChain,
     family: RecordedFamily,
 }
 
@@ -770,7 +754,7 @@ impl From<SchemaInstallError> for BrokerError {
 // ---- Pure classification ----
 
 /// The state of a database whose `perennial_migrations` table holds
-/// `bookkeeping`, for `baseline`. Pure. The chain rule is
+/// `bookkeeping`, for a build that ships `shipped`. Pure. The chain rule is
 /// [`classify_chain`]; its refusals are the refusals of the install:
 ///
 /// - rows above this build's newest version, and one of them has a
@@ -789,9 +773,9 @@ impl From<SchemaInstallError> for BrokerError {
 ///   with [`SchemaContent::NoClientFamily`] (the install writes the family
 ///   row in the transaction that writes the chain);
 /// - otherwise [`DatabaseState::Current`] with the recorded family.
-fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -> DatabaseState {
+fn classify_bookkeeping(bookkeeping: Bookkeeping, shipped: &ShippedChain) -> DatabaseState {
     let Bookkeeping { applied, family } = bookkeeping;
-    let chain = classify_chain(&applied, &shipped_chain_of(baseline));
+    let chain = classify_chain(&applied, shipped);
     let no_family = || {
         DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
             content: SchemaContent::NoClientFamily,
@@ -920,20 +904,6 @@ async fn read_catalog(
     Ok(schema_catalog_of(catalog_columns_of(&row)?))
 }
 
-fn applied_migration(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<StoredMigration, RowDecodeError> {
-    let version: i64 = column(row, statement, "version")?;
-    let checksum: Vec<u8> = column(row, statement, "checksum")?;
-    let min_compatible_version: i64 = column(row, statement, "min_compatible_version")?;
-    Ok(StoredMigration {
-        version,
-        checksum,
-        min_compatible_version,
-    })
-}
-
 /// The bookkeeping rows and the recorded family of the schema.
 ///
 /// Errors: a failed read or a row that does not decode.
@@ -944,32 +914,35 @@ fn applied_migration(
 async fn read_bookkeeping(
     connection: &mut PooledConnection,
     family_table: FamilyTable,
+    shipped: &ShippedChain,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<Bookkeeping, SchemaInstallError> {
     let statement = match family_table {
-        FamilyTable::Present => &READ_BOOKKEEPING_WITH_FAMILY,
-        FamilyTable::Absent => &READ_BOOKKEEPING,
+        FamilyTable::Present => &READ_STORED_CHAIN_WITH_FAMILY,
+        FamilyTable::Absent => &READ_STORED_CHAIN,
     };
-    let limit = CATALOG_ROW_LIMIT;
+    let bounds = shipped.read_bounds();
     let rows = read_on(
         connection,
         log,
-        &statement.bind().value(&limit).finish(),
+        &statement
+            .bind()
+            .value(&bounds.newest_shipped)
+            .value(&bounds.rows_within_build)
+            .finish(),
         deadline,
     )
     .await?;
-    let family_text: Option<String> = match rows.first() {
-        Some(row) => column(row, statement, "family")?,
-        None => None,
+    let applied = stored_chain_of(&rows, statement)?;
+    let family_text: Option<String> = match (family_table, rows.first()) {
+        (FamilyTable::Present, Some(row)) => column(row, statement, "family")?,
+        (FamilyTable::Present, None) | (FamilyTable::Absent, _) => None,
     };
-    let family = recorded_family_from(family_text);
-    let mut applied = Vec::with_capacity(rows.len());
-    for row in &rows {
-        applied.push(applied_migration(row, statement)?);
-    }
-    applied.reverse();
-    Ok(Bookkeeping { applied, family })
+    Ok(Bookkeeping {
+        applied,
+        family: recorded_family_from(family_text),
+    })
 }
 
 async fn read_state_on(
@@ -985,8 +958,9 @@ async fn read_state_on(
             content: SchemaContent::NoChainTable,
         })),
         SchemaCatalog::ChainTable { family } => {
-            let bookkeeping = read_bookkeeping(connection, family, log, deadline).await?;
-            Ok(classify_bookkeeping(bookkeeping, baseline))
+            let shipped = shipped_chain_of(baseline);
+            let bookkeeping = read_bookkeeping(connection, family, &shipped, log, deadline).await?;
+            Ok(classify_bookkeeping(bookkeeping, &shipped))
         }
     }
 }

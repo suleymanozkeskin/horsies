@@ -56,7 +56,7 @@ use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::crash_points::CrashPoint;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+    CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::core::task::DeadlineScope;
@@ -92,8 +92,8 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for PauseAfterFi
 impl TestFaultHooks for PauseAfterFirstTry {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             let tried = self.script.guard_crash(apply).await;
             let pause = self

@@ -13,11 +13,11 @@
 use std::time::Duration;
 
 use crate::telemetry::labels::{
-    CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
-    FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
-    LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact, ReaperAction,
-    RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
-    SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
+    CallResult, ClaimPassResult, ClaimReleaseReason, DeadlineStep, DeclaredSource, EventDropCause,
+    FleetQuery, FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent,
+    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact,
+    ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause,
+    RunFamily, SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -240,6 +240,7 @@ pub enum MetricId {
     EndPathSpanEnded,
     RecoveryRows,
     RecoveryPassFailures,
+    RecoveryRunsWaitingForPartition,
     WorkflowWakeUps,
     WorkflowWakeUpsUnwritten,
     WorkflowWakeUpBeginsRefused,
@@ -299,7 +300,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 71] = [
+    pub const ALL: [Self; 72] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -316,6 +317,7 @@ impl MetricId {
         Self::EndPathSpanEnded,
         Self::RecoveryRows,
         Self::RecoveryPassFailures,
+        Self::RecoveryRunsWaitingForPartition,
         Self::WorkflowWakeUps,
         Self::WorkflowWakeUpsUnwritten,
         Self::WorkflowWakeUpBeginsRefused,
@@ -392,6 +394,7 @@ impl MetricId {
             Self::EndPathSpanEnded => &END_PATH_SPAN_ENDED,
             Self::RecoveryRows => &RECOVERY_ROWS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
+            Self::RecoveryRunsWaitingForPartition => &RECOVERY_RUNS_WAITING_FOR_PARTITION,
             Self::WorkflowWakeUps => &WORKFLOW_WAKE_UPS,
             Self::WorkflowWakeUpsUnwritten => &WORKFLOW_WAKE_UPS_UNWRITTEN,
             Self::WorkflowWakeUpBeginsRefused => &WORKFLOW_WAKE_UP_BEGINS_REFUSED,
@@ -659,6 +662,20 @@ static RECOVERY_PASS_FAILURES: MetricSpec = MetricSpec {
     labels: &[LabelSpec {
         name: LabelName::Step,
         values: <PassFailure as LabelValue>::VALUES,
+    }],
+};
+
+static RECOVERY_RUNS_WAITING_FOR_PARTITION: MetricSpec = MetricSpec {
+    name: "perennial.recovery.runs.waiting_for_partition",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Runs whose timer passed and that the last pass of the worker did not settle, because a \
+           partition of the run is missing, by recovery step. Each worker \
+           counts the same runs: take the maximum over the workers.",
+    labels: &[LabelSpec {
+        name: LabelName::Step,
+        values: <DeadlineStep as LabelValue>::VALUES,
     }],
 };
 

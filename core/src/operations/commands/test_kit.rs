@@ -19,7 +19,7 @@ use crate::operations::{
 };
 use perennial_core_model::core::crash_points::CrashPoint;
 use perennial_core_model::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+    CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{Failure, PerennialDefect, Refusal};
@@ -135,9 +135,9 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for LostReplyHoo
 impl TestFaultHooks for LostReplyHooks {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
-        Box::pin(async move { Ok(CrashOr::Completed(apply.await?)) })
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
+        Box::pin(async move { apply.await.map(CrashOr::Completed) })
     }
 
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm {

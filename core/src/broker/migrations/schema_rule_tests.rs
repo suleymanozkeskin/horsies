@@ -3,6 +3,7 @@
 //! migration, and the classification of a database that is newer than the
 //! build.
 
+use super::stored_chain::store_versions_up_to;
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::test_support::TestDatabase;
@@ -322,6 +323,64 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
         ),
         "{refused:?}"
     );
+    pool.close();
+    database.drop().await;
+}
+
+/// The install of a build with the baseline alone, on a database that it does
+/// not change.
+async fn install_again(pool: &CorePool) -> Result<InstallRan, SchemaInstallError> {
+    install_with(pool, &[]).await
+}
+
+#[tokio::test]
+async fn an_older_build_runs_on_sixty_nine_versions_and_the_seventieth_refuses_it() {
+    let (database, pool) = installed_database().await;
+    store_versions_up_to(database.client(), 69, 1).await;
+    let ran = install_again(&pool)
+        .await
+        .expect("every newer version admits the build");
+    assert_eq!(ran, InstallRan::NoMigration);
+
+    store_versions_up_to(database.client(), 70, 70).await;
+    let refused = install_again(&pool)
+        .await
+        .expect_err("the newest version refuses the build");
+    assert!(
+        matches!(
+            refused,
+            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
+                stored: 70,
+                own: 1,
+                minimum: 70
+            })
+        ),
+        "{refused:?}"
+    );
+    pool.close();
+    database.drop().await;
+}
+
+/// A build that ships 70 migrations finds its own chain, and installs nothing twice.
+#[tokio::test]
+async fn a_build_of_seventy_migrations_installs_them_once() {
+    let (database, pool) = installed_database().await;
+    let migrations: Vec<LaterMigration> = (2..=70)
+        .map(|version| LaterMigration {
+            version,
+            min_compatible_version: 1,
+            description: "a later migration of the test",
+            sql: "SELECT 1;",
+        })
+        .collect();
+    let first = install_with(&pool, &migrations)
+        .await
+        .expect("the migrations apply");
+    assert_eq!(first, InstallRan::Migrations);
+    let second = install_with(&pool, &migrations)
+        .await
+        .expect("the chain is the chain of the build");
+    assert_eq!(second, InstallRan::NoMigration);
     pool.close();
     database.drop().await;
 }

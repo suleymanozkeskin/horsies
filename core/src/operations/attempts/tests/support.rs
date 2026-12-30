@@ -30,7 +30,7 @@ use crate::operations::{CallName, CallOrigin, InlineStepFence, OperationFuture};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+    CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::operation_form::sealed;
@@ -97,8 +97,8 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for LostReplies 
 impl TestFaultHooks for LostReplies {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move { apply.await.map(CrashOr::Completed) })
     }
 
