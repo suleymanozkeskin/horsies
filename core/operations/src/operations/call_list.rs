@@ -23,6 +23,7 @@ use crate::operations::wire::families::{
 use crate::operations::wire::operation::{WireAnswer, WireCallKind};
 use crate::operations::wire::run::WireRequest;
 use crate::operations::wire::schema::{OperationSchema, WireEntry};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::refusal::Refusal;
 
 /// An operation of the client, by its family.
@@ -51,6 +52,7 @@ pub(crate) fn client_operation_of(text: &str) -> Option<ClientOperation> {
 
 impl ClientOperation {
     /// Runs the operation for the call.
+    #[compiled_once]
     pub async fn run(self, request: WireRequest<'_>) -> Result<WireAnswer, Refusal> {
         match self {
             Self::Sends(name) => sends::run(name, request).await,
