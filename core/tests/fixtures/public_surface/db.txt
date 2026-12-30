@@ -139,12 +139,15 @@ use RollbackOutcome
 use RootCertificates
 use RootSource
 use Row
+use SESSION_CAPABILITY_TIMEOUT
+use SESSION_CHECK_CHANNEL_PREFIX
 use SESSION_LOCK_RECONNECT_FIRST
 use SESSION_LOCK_RECONNECT_LIMIT
 use SESSION_LOCK_STATEMENT_BOUND
 use STATEMENT_POOLING_CHECK_BOUND
 use SchemaChangeText
 use ServerVerification
+use SessionCheckUnfinished
 use SessionEnd
 use SessionLockFailure
 use SessionLocks
