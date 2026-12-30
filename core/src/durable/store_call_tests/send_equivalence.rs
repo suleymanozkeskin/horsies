@@ -1,27 +1,27 @@
 //! Each way of a send leaves the same rows: the one statement in its form for one item and in its form for a list ([`super::send_in_one_statement`]), and the transaction ([`super::enqueue_task`]).
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
-    send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskLineage,
-};
-use crate::broker::pools::transaction_mode_core_pool_for_test_url;
-use crate::broker::send_in_one_statement::{
-    send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
-    StatementForm,
-};
-use crate::history::enqueue::{
-    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
-    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem, TaskSendTrace,
-};
-use crate::test_support::owed_notices::send_every_owed_notice;
-use crate::test_support::route_doorbells::RouteDoorbells;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::ReceivedNotice;
 use chrono::{DateTime, TimeZone, Utc};
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskLineage,
+};
+use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
+use perennial_core_store::broker::send_in_one_statement::{
+    send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
+    StatementForm,
+};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
+    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem, TaskSendTrace,
+};
+use perennial_core_store::test_support::owed_notices::send_every_owed_notice;
+use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::ReceivedNotice;
 use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
@@ -125,7 +125,7 @@ async fn warm(fx: &TaskSendFixture) {
 /// The rows of the runs `ids`, as text, in the order of `ids`. An id, a key and an instant
 /// of the call are left out; the relations between them are in it.
 async fn rows_of(fx: &TaskSendFixture, ids: &[Uuid]) -> String {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .query_one(
             "SELECT jsonb_pretty(jsonb_agg(jsonb_build_object( \
@@ -166,7 +166,7 @@ async fn rows_of(fx: &TaskSendFixture, ids: &[Uuid]) -> String {
 /// The feed groups, the feed events and the notices that the database holds, and the text
 /// of the notices in order.
 async fn events_and_notices(fx: &TaskSendFixture) -> (i64, i64, Vec<(String, String)>) {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let row = client
         .query_one(
             "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM perennial.perennial_feed_pending",
@@ -395,7 +395,7 @@ async fn a_send_of_one_item_that_writes_nothing_rings_no_doorbell() {
 
 /// The defaults that the registry has for `plain_task`, with each fact changed once.
 async fn changed_defaults(fx: &TaskSendFixture) -> (TaskSendDefaults, Vec<TaskSendDefaults>) {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let row = client
         .query_one(
             "SELECT t.options_id, q.priority, t.retention_class_id \
@@ -641,7 +641,7 @@ const LEVELS: [(&str, AtTheLevel); 3] = [
 /// statement that runs alone on it has that level. The pool made one send with the
 /// transaction, so it knows the retention class of [`plain`].
 async fn pool_at_default_level(fx: &TaskSendFixture, level: &str) -> CorePool {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let database: String = client
         .query_one("SELECT quote_ident(current_database())", &[])
         .await

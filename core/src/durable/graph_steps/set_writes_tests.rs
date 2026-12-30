@@ -23,16 +23,16 @@ use uuid::Uuid;
 
 use super::execute_graph_wake_up;
 use super::step_flush::{changed_steps_update_sql, BUILT_STEPS_INSERT};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::workflow_reads::WorkflowStepState;
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::broker::workflow_reads::WorkflowStepState;
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::test_support::{CapturedEvent, LogCapture};
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
@@ -76,7 +76,9 @@ fn blueprint(after: i32) -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: APPROVAL.to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::Given { digest: MATCH_KEY },
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::Given {
+            digest: MATCH_KEY,
+        },
         until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
         publish_as: None,
     };
@@ -531,7 +533,7 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
         "{leaf} was never analyzed"
     );
     assert_probe_per_step(&observer, &leaf, "the rows of one build, never analyzed").await;
-    let _covered = crate::test_support::partitions::covered_workflow_range(
+    let _covered = perennial_core_store::test_support::partitions::covered_workflow_range(
         &h.pool,
         h.workflow_class_id,
         chrono::Utc::now(),

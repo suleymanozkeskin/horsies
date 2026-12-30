@@ -27,23 +27,23 @@ use super::{
     DurableRunOptions, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
     DurableTurnOutcome, DurableWakeUpReport, RecordBegun, RecordComputed,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::dry_replay::{dry_replay_hosted, DryReplayEnd, DryReplayInputs};
 use crate::host::hosted_steps::CodeAccess;
 use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
-use crate::workflow_engine::quarantine::UnreadableRecord;
-use crate::workflow_engine::stored_run::DurableStepKind;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::core::value_codec::{
     CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, CODEC_HEADER_CUSTOM,
 };
 use perennial_core_model::refusal::{BoundedText, DefectCause, PerennialDefect};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::quarantine::UnreadableRecord;
+use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
 /// future of the call stays pending, and the engine drops the body.
@@ -1533,7 +1533,7 @@ fn assert_due_again(report: &DurableWakeUpReport) {
 /// wake-up that a database failure ended.
 async fn rearm_after_a_failure(fx: &DurableFixture, begun: &BegunWakeUp) {
     use crate::durable::wake_up::{rearm_wake_up, RearmWakeUpRequest};
-    use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
+    use perennial_core_store::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
 
     let rearmed = rearm_wake_up(
         &fx.pool,
@@ -1545,7 +1545,8 @@ async fn rearm_after_a_failure(fx: &DurableFixture, begun: &BegunWakeUp) {
             claim_generation: begun.claim_generation,
             steps_recorded: 0,
             next_due_at: chrono::Utc::now() - chrono::Duration::seconds(1),
-            owed_work: crate::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
+            owed_work:
+                perennial_core_store::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
             next_route_id: None,
         },
     )

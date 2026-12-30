@@ -18,12 +18,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{
-    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
-};
-use crate::test_support::TestDatabase;
 use crate::worker::reconnect_flush::LastRegain;
 use crate::worker::recovery::owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, OwnerDeathTracker, ReapWorkersOptions,
@@ -45,6 +39,12 @@ use perennial_core_model::core::declarations::{
     WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
+};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The self-stop time of the workers of these tests. A machine that stands still
 /// for this long stops the worker before the fault of the test. Engine tuning: a
@@ -118,7 +118,7 @@ impl TcpFaultProxy {
     }
 
     fn proxy_url_for(&self, db_url: &str) -> String {
-        crate::test_support::proxied_url(db_url, self.addr)
+        perennial_core_store::test_support::proxied_url(db_url, self.addr)
     }
 }
 
@@ -328,7 +328,8 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -372,7 +373,8 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![
@@ -451,7 +453,7 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
 /// owned by the registered worker, decrementing their permit stripes.
 async fn seed_claimed_entries_for_worker(
     client: &tokio_postgres::Client,
-    ids: &crate::broker::registries::RegisteredIds,
+    ids: &perennial_core_store::broker::registries::RegisteredIds,
 ) -> (Uuid, Uuid) {
     let worker_id = ids.worker_id;
     let queue_id = ids.queues["fault-q"];
@@ -603,7 +605,7 @@ async fn wait_for_db_beat_count(
 /// `perennial_worker_workflow_versions`, and marks `reaped_at`.
 #[tokio::test]
 async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -699,7 +701,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     // Cut beat channel via silent TCP blackhole and begin peer liveness tracking.
     proxy.set_mode(ProxyMode::Blackhole);
-    crate::test_support::set_death_spans(db.url(), death_span).await;
+    perennial_core_store::test_support::set_death_spans(db.url(), death_span).await;
     let mut tracker = OwnerDeathTracker::new();
     let t_obs0 = Instant::now();
     let initial_declared = declare_stalled_workers_dead(
@@ -873,7 +875,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 /// `reaped_at`.
 #[tokio::test]
 async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -939,7 +941,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     let _ = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
 
     // Peer reaper records initial live observation before the table lock lands.
-    crate::test_support::set_death_spans(db.url(), death_span).await;
+    perennial_core_store::test_support::set_death_spans(db.url(), death_span).await;
     let mut tracker = OwnerDeathTracker::new();
     let t_obs0 = Instant::now();
     let init = declare_stalled_workers_dead(
@@ -1123,7 +1125,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 /// after self-stop even if connectivity returns.
 #[tokio::test]
 async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackholed() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-split-pool"))
         .await
@@ -1247,7 +1249,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
 /// `T_dead`), and clean peer reaping afterward.
 #[tokio::test]
 async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1309,7 +1311,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     // Flip proxy to ResetPeer: drops active sockets and closes reconnects immediately.
     proxy.set_mode(ProxyMode::ResetPeer);
-    crate::test_support::set_death_spans(db.url(), death_span).await;
+    perennial_core_store::test_support::set_death_spans(db.url(), death_span).await;
     let mut tracker = OwnerDeathTracker::new();
     let t_obs0 = Instant::now();
     assert!(declare_stalled_workers_dead(
@@ -1450,7 +1452,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 /// or closing the claim gate.
 #[tokio::test]
 async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-short-outage"))
         .await
@@ -1537,7 +1539,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
 /// end batcher ramps. A beat that commits after a committed one notes none.
 #[tokio::test]
 async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-regain"))
         .await
@@ -1603,7 +1605,7 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
 /// clock on `beat_count`) to declare the live worker dead.
 #[tokio::test]
 async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1685,7 +1687,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     // The death span is longer than any stand-still of the machine, and shorter than the jump
     // of the database clock: a peer that judged by that clock would declare the death.
     const PEER_DEATH_SPAN: Duration = Duration::from_secs(60 * 60);
-    crate::test_support::set_death_spans(db.url(), PEER_DEATH_SPAN).await;
+    perennial_core_store::test_support::set_death_spans(db.url(), PEER_DEATH_SPAN).await;
     let first_look = Instant::now();
     let mut tracker = OwnerDeathTracker::new();
     let init = declare_stalled_workers_dead(
@@ -1763,7 +1765,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
 async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time() {
     const CONNECT_TIMEOUT_SECONDS: u32 = 4;
     let connect_time = Duration::from_secs(u64::from(CONNECT_TIMEOUT_SECONDS));
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(
         &mut client,
@@ -1837,7 +1839,7 @@ async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time(
 /// until the session path answers too. The short outage does not self-stop.
 #[tokio::test]
 async fn fault_a_beat_commits_only_when_the_main_and_session_paths_answer() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-session-path"))
         .await

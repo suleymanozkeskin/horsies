@@ -1,19 +1,23 @@
 //! Live PostgreSQL tests for graph dataflow: `node.value()`, `values_of()`, `node.outcome()`, `outcomes_of()`, `NodeSkipped` inspection without downstream skipping, arbitrary-precision JSON byte preservation, values under a custom `ValueCodec`, and atomic `publish_as`.
 
-use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, SealingCodec, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, QuarantineDetail};
 use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::value_codec::{
     CodecContext, CodecRole, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM,
+};
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::quarantine::detail::{
+    render_quarantine_detail, QuarantineDetail,
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -291,7 +295,7 @@ async fn a_node_that_publishes_under_an_undeclared_name_refuses_the_build() {
         detail.run.quarantine_reason,
         Some(QuarantineReason::GraphBuildRefused)
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT quarantine_detail, \
@@ -349,7 +353,7 @@ async fn publish_as_records_published_value_atomically_on_step_success() {
     assert_eq!(detail.run.state, WorkflowRunState::Completed);
 
     // Verify published value row points to step_seq = 1!
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT p.step_seq, vn.name \

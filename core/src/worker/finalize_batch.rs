@@ -4,7 +4,7 @@
 //! and cancel-override settlements — enter [`FinalizeBatcher::submit`] and
 //! flush in batches of up to [`END_BATCH_MAX_ROWS`] (64) items through a single
 //! synchronous `READ COMMITTED` transaction via
-//! [`crate::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`).
+//! [`perennial_core_store::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`).
 //!
 //! Flush policy (timer-free):
 //! - Up to `FINALIZE_BATCH_FLUSHERS` steady flushers take queued items up to
@@ -60,9 +60,6 @@ use tokio::time::Instant;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-use crate::broker::terminalization::{
-    EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
-};
 use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
 use perennial_core_db::db::failure_cause::FailureCause;
 use perennial_core_db::db::{Transience, WorkDeadline, WORST_END_AFTER_DEADLINE};
@@ -70,6 +67,9 @@ use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
+use perennial_core_store::broker::terminalization::{
+    EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
+};
 
 #[cfg(test)]
 pub(super) mod row_fault_tests;

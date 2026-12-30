@@ -140,7 +140,7 @@ Encoders:
   schedule without input stores `{}` (`schedule_input_text`,
   `clients/rust/perennial/src/config/scheduler_manifest.rs`).
 - Core: none. The send checks the text with the strict read rule
-  (`core/src/history/enqueue.rs:198`, `check_json_text` at
+  (`core/store/src/history/enqueue.rs:198`, `check_json_text` at
   `core/model/src/core/codec/strict_read.rs:131`) and stores it as
   written.
 
@@ -170,7 +170,7 @@ A vector holds an `ok` typed value (the notation above) or an `err` task error
 The history storage envelope of a result (`result_envelope_version` 1, codec
 `json-utf8`, a SHA-256 digest) wraps this text byte for byte. Its vectors are
 `task_history/python-v052-codec-vectors.json` (`result_envelopes`), tested by
-`core/src/history/tests.rs`
+`core/store/src/history/tests.rs`
 (`result_vectors_match_python_bytes`).
 
 Encoders:
@@ -200,10 +200,10 @@ Decoders:
   (`core/model/src/core/task/error.rs:678`); the `ok` value and the
   error `data` decode from their own text. A result read keeps the
   stored text (`StoredEnvelopeText::parse`,
-  `core/src/broker/result_types.rs:146`). The child host
+  `core/store/src/broker/result_types.rs:146`). The child host
   (`build_task_input`, an `args_from` member and a result of the workflow
   context) and the sub-workflow child build (`merged_child_input`,
-  `core/src/workflow_engine/start_statement.rs:458`) give a
+  `core/store/src/workflow_engine/start_statement.rs:458`) give a
   dependent each envelope as its stored text; the core test passes each
   vector through both.
 - Rust client: `outcome_of_record` (`clients/rust/perennial/src/handle.rs:360`) and
@@ -267,7 +267,7 @@ Encoders:
 - Core: `TaskOptions::stored_options_text`
   (`core/model/src/core/task/options.rs`); a send with a deadline,
   `TaskOptions::stored_send_options_text`; `merge_good_until_into_options`
-  for a node (`core/src/workflow_engine/mod.rs`).
+  for a node (`core/store/src/workflow_engine/mod.rs`).
 - Rust client: its send stores `send_options_text`
   (`clients/rust/perennial/src/send/function.rs`), the core's text with the
   deadline in `good_until`, and the deadline also in the row's `good_until`
@@ -279,7 +279,7 @@ Decoders:
 
 - Python: `stored_retry_policy` (`clients/python/perennial/core/codec/task_options.py:85`),
   `stored_max_retries` (`:112`), `stored_execution` (`:147`).
-- Core: `prepare_enqueue_facts` (`core/src/history/enqueue.rs:101`,
+- Core: `prepare_enqueue_facts` (`core/store/src/history/enqueue.rs:101`,
   the execution class), `stored_max_retries`
   (`core/model/src/core/task/retry.rs:481`), `read_stored_options`
   (`:222`, the timeout and the policy at dispatch).

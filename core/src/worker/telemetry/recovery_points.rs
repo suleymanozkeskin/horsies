@@ -15,9 +15,9 @@
 )]
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::history::purge::PurgePassReport;
 use crate::worker::recovery::{ReaperPassReport, RecoveryStep};
 use perennial_core_model::core::width::u64_of_usize;
+use perennial_core_store::history::purge::PurgePassReport;
 use perennial_core_telemetry::telemetry::labels::{
     DeadlineStep, PassFailure, ReaperAction, RelaySource,
 };

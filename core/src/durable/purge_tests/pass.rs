@@ -1,21 +1,23 @@
 //! The tests of `history::purge::pass_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::durable_test_support::purge_runs::{
     harness, members_of, move_clock_past_the_period, rows_of, PinnedLeaf, KEEP, MAIN,
 };
-use crate::history::errors::HistoryError;
-use crate::history::names::WORKFLOW_RUNS_TABLE;
-use crate::history::outcomes::PartitionUnit;
-use crate::history::purge::leaf_sql::TASK_RUNS;
-use crate::history::purge::pass_tests::refuse_the_delete_of;
-use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces};
-use crate::test_support::purge_pass::leaf_of;
-use crate::test_support::purge_ranges::range_id_of;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::errors::HistoryError;
+use perennial_core_store::history::names::WORKFLOW_RUNS_TABLE;
+use perennial_core_store::history::outcomes::PartitionUnit;
+use perennial_core_store::history::purge::leaf_sql::TASK_RUNS;
+use perennial_core_store::history::purge::pass_tests::refuse_the_delete_of;
+use perennial_core_store::history::purge::{
+    run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces,
+};
+use perennial_core_store::test_support::purge_pass::leaf_of;
+use perennial_core_store::test_support::purge_ranges::range_id_of;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use std::num::NonZeroU32;
 use std::time::Duration;
 use tokio_postgres::Client;
@@ -187,7 +189,7 @@ async fn a_held_run_of_a_tree_in_chunks_keeps_the_root_of_its_tree() {
         .iter()
         .find(|id| **id != root)
         .expect("a child run");
-    let holder = crate::test_support::connect(leaf.h.db.url()).await;
+    let holder = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(

@@ -20,10 +20,10 @@ pub(crate) mod runs;
 
 // The requests of the feed and ops calls.
 pub use super::outbox::InstallOutboxRequest;
-pub use crate::broker::wire_forms::feed_ops_kit::NoArguments;
 pub use ops::{
     DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
 };
+pub use perennial_core_store::broker::wire_forms::feed_ops_kit::NoArguments;
 pub use runs::ListRunsRequest;
 
 use std::sync::Arc;

@@ -17,9 +17,6 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use crate::broker::connect_inputs::ConnectInputs;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
@@ -28,9 +25,7 @@ use crate::client_calls::call_form::CallForm;
 use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::feed::sequencer::{sequence_once, SequenceBatch};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::sql;
 use perennial_core_model::client_settings::app_settings::{
     LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
 };
@@ -42,6 +37,11 @@ use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 use perennial_core_model::core::id_texts::{FeedPositionText, WorkerIdText};
 use perennial_core_model::events::{decode_event, AnyEvent};
 use perennial_core_model::worker_manifest::MetricsEndpoint;
+use perennial_core_store::broker::connect_inputs::ConnectInputs;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::PoolProfile;
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch};
+use perennial_core_store::test_support::sql;
 
 /// The live check codes that the settings of the test server decide, not
 /// the state of the test database.

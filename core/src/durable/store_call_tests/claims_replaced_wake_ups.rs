@@ -1,14 +1,16 @@
 //! The tests of `broker::claims::replaced_wake_ups` that use the layer durable.
 
-use crate::broker::claims::replaced_wake_ups::ReplacedWakeUp;
-use crate::broker::claims::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::claims_replaced_wake_ups::{
     break_the_wake_up_record, run_lost_in_a_reused_child,
 };
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_store::broker::claims::replaced_wake_ups::ReplacedWakeUp;
+use perennial_core_store::broker::claims::{
+    read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use std::collections::HashMap;
 use uuid::Uuid;
 

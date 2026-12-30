@@ -1,23 +1,23 @@
 //! The wait for a reply wakes at the notice of the reply itself.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::good_reads::GoodReads;
-use crate::broker::process_listener::ProcessListener;
-use crate::broker::wait_wakes::{NextRead, WaitPace};
 use crate::durable::frontier::DurableContext;
 use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
 use crate::durable::{DurableBodyError, DurableBodyResult};
 use crate::durable_test_support::signals::{at, fixture, request, turn, until_hour};
-use crate::test_support::connect;
-use crate::workflow_engine::signals::replies::{
+use perennial_core_db::db::ConnectPurpose;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::good_reads::GoodReads;
+use perennial_core_store::broker::process_listener::ProcessListener;
+use perennial_core_store::broker::wait_wakes::{NextRead, WaitPace};
+use perennial_core_store::test_support::connect;
+use perennial_core_store::workflow_engine::signals::replies::{
     rereads_at_notices, wait_with, ReplyRereads, ReplySource,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, ReplyWaitAnswer, SentSignalRef, SignalDedup, SignalMatchKey,
     SignalSendRequest, SignalSender,
 };
-use perennial_core_db::db::ConnectPurpose;
-use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use std::time::Duration;
 use tokio::time::{timeout, Instant};
 

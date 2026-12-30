@@ -1,23 +1,6 @@
 //! Tests of the bounds of a workflow start and of a registration: the start key, the start input, a keyed start after its run leaf is dropped, a repeated name and version, and a run limit.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
-use crate::broker::registries::{
-    register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::history::ddl::runtime_names::period_leaf_name;
-use crate::history::identity::uuid7::MonotonicUuid7Generator;
-use crate::history::periods::aligned_range_for_date;
-use crate::test_support::partitions::covered_workflow_range;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-    WorkflowStartValidationError,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
-};
 use chrono::Utc;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::declarations::{
@@ -28,6 +11,23 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::history::ddl::runtime_names::period_leaf_name;
+use perennial_core_store::history::identity::uuid7::MonotonicUuid7Generator;
+use perennial_core_store::history::periods::aligned_range_for_date;
+use perennial_core_store::test_support::partitions::covered_workflow_range;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    WorkflowStartValidationError,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
 use uuid::Uuid;
 
 /// A start item of `workflow` whose key is `key` kept for one hour.
@@ -230,7 +230,8 @@ fn minimal_request(
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RetentionClassDeclaration {
@@ -286,8 +287,8 @@ fn version_one() -> WorkflowVersionDeclaration {
 
 #[tokio::test]
 async fn a_registration_that_repeats_a_name_and_version_is_refused() {
-    let db = crate::test_support::installed_database().await;
-    let mut client = crate::test_support::connect(db.url()).await;
+    let db = perennial_core_store::test_support::installed_database().await;
+    let mut client = perennial_core_store::test_support::connect(db.url()).await;
     let request = minimal_request(vec![version_one(), version_one()], Vec::new());
     let refused = register_worker(&mut client, &request).await;
     assert!(
@@ -307,8 +308,8 @@ async fn a_registration_that_repeats_a_name_and_version_is_refused() {
 
 #[tokio::test]
 async fn a_run_limit_of_less_than_one_place_is_refused() {
-    let db = crate::test_support::installed_database().await;
-    let mut client = crate::test_support::connect(db.url()).await;
+    let db = perennial_core_store::test_support::installed_database().await;
+    let mut client = perennial_core_store::test_support::connect(db.url()).await;
     for places in [0_i32, -1] {
         let limit = RunLimitDeclaration {
             name: "wf.limit".to_owned(),

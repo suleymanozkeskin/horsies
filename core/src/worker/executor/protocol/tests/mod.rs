@@ -35,7 +35,6 @@ use uuid::Uuid;
 
 use self::python_vectors::*;
 use super::*;
-use crate::broker::core_rows::StatementLog;
 use perennial_core_model::core::codec::StrictJsonError;
 use perennial_core_model::core::config::socket::{
     KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
@@ -44,6 +43,7 @@ use perennial_core_model::core::config::socket::{
 use perennial_core_model::core::config::{PostgresConfig, PostgresConfigError};
 use perennial_core_model::core::task::error::OutcomeCode;
 use perennial_core_model::events::{AttemptNumber, QueueName};
+use perennial_core_store::broker::core_rows::StatementLog;
 
 const T1: &str = "0190f5a2-7b1c-7d3e-8f00-000000000001";
 const T2: &str = "0190f5a2-7b1c-7d3e-8f00-000000000002";

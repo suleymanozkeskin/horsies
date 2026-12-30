@@ -23,10 +23,12 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry};
 use crate::worker::finalize_batch::RowFault;
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
 use perennial_core_model::core::task::unstorable_result::StorageRefusedBy;
+use perennial_core_store::broker::terminalization::{
+    EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
+};
 
 /// The code of an end whose reported error code is in no registered
 /// definition.

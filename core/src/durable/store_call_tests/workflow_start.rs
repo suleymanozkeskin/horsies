@@ -1,18 +1,18 @@
 //! The tests of `broker::workflow_start` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
-use crate::broker::workflow_start::tests::setup_workflow_fixture;
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartLimitDisposition, StartMode, StartWorkflowItemOutcome,
-};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
+use perennial_core_store::broker::workflow_start::tests::setup_workflow_fixture;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartLimitDisposition, StartMode, StartWorkflowItemOutcome,
+};
 use uuid::Uuid;
 
 struct XorCodec(u8);
@@ -130,7 +130,8 @@ async fn root_graph_and_durable_start_populates_runs_wake_up_feed_codec_and_noti
     let event_kind = i16::from_be_bytes([events_bytes[0], events_bytes[1]]);
     assert_eq!(event_kind, 4);
     assert_eq!(&events_bytes[2..18], graph_id.as_bytes());
-    let _typed = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _typed =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 
     // Verify owed wake-up route notice in perennial_notice_outbox.
     let expected_channel = format!("perennial_route_{graph_route_id}");

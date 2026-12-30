@@ -20,22 +20,24 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use uuid::Uuid;
 
 use super::{run_durable_wake_up, DurableRunOptions};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
-use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
-use crate::broker::queue_pauses::{
-    pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
-};
 use crate::durable::wake_up::BeginWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::lifecycle::{stop_at_the_crash_limit, CRASH_LIMIT};
 use crate::durable_test_support::run_end::{durable_spec, try_begin_wake_up_of};
-use crate::feed::event::{FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
-use crate::history::identity::uuid7::mint_task_id;
-use crate::workflow_engine::unbegun_wake_up::{
+use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::expiry_and_orphans::run_wake_up_deadline_pass;
+use perennial_core_store::broker::paused_queue_timers::{
+    run_paused_queue_timer_pass, PausedQueueTimerReport,
+};
+use perennial_core_store::broker::queue_pauses::{
+    pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
+};
+use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
     release_wake_up_unhosted, BegunWakeUp, WakeUpReleaseOutcome,
 };
-use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 
 const MAIN: &str = "dur.main";
 /// The queue of the wake-ups of `MAIN`.
@@ -75,7 +77,7 @@ async fn start_run_with_timer(h: &GraphTestHarness, timer: Timer) -> Uuid {
         Timer::EndWindow => "end_window_ends_at",
         Timer::Deadline => "deadline",
     };
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let sql = format!(
         "UPDATE perennial.perennial_workflow_runs \
          SET {column} = perennial.perennial_now() + $2::float8 * interval '1 second' \
@@ -135,7 +137,7 @@ async fn run_ending_wake_up(h: &GraphTestHarness, begun: &BegunWakeUp) {
 
 /// The ending cause that the run row stores, and the state of the run.
 async fn ending_cause_and_state(h: &GraphTestHarness, run: Uuid) -> (Option<i16>, i16) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT ending_cause, state FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -148,7 +150,7 @@ async fn ending_cause_and_state(h: &GraphTestHarness, run: Uuid) -> (Option<i16>
 
 /// The one end event of `run` in the feed, read back through the decoder.
 async fn end_in_the_feed(h: &GraphTestHarness, run: Uuid) -> (RunEndKind, WorkflowRunEndCause) {
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     let ends: Vec<(RunEndKind, WorkflowRunEndCause)> = events
         .iter()
         .filter_map(|event| match event {
@@ -311,7 +313,7 @@ async fn runs_with_a_missing_partition_wait_for_it_and_then_enter_their_ending()
     let _second_run = start_run_with_timer(&h, Timer::Deadline).await;
     pause_wake_up_queue(&h).await;
     h.advance_clock(PAST_THE_TIMER_SECONDS).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let partition: String = client
         .query_one(
             "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
@@ -426,7 +428,7 @@ fn at(seconds: i64) -> DateTime<Utc> {
 
 #[test]
 fn the_earlier_timer_decides_and_the_end_window_wins_a_tie() {
-    use crate::broker::paused_queue_timers::PassedTimer;
+    use perennial_core_store::broker::paused_queue_timers::PassedTimer;
     assert_eq!(PassedTimer::earlier_of(None, None), None);
     assert_eq!(
         PassedTimer::earlier_of(Some(at(5)), None),

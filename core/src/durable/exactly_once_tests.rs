@@ -24,7 +24,6 @@ use super::{
     DurableRunOptions, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
     DurableTurnOutcome,
 };
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{yield_wake_up, BeginWakeUpOutcome, YieldWakeUpRequest};
 use crate::durable_test_support::graph_harness::{
@@ -32,14 +31,15 @@ use crate::durable_test_support::graph_harness::{
     WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::try_begin_wake_up_of;
-use crate::history::reads::DecodedValue;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::history::reads::DecodedValue;
+use perennial_core_store::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule,
     GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
-use perennial_core_model::catalog::WorkflowRunState;
-use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// A durable function with the published value [`STATUS`].
 const DURABLE: &str = "dur.once";
@@ -715,9 +715,9 @@ async fn execute_twice(h: &GraphTestHarness, begun: &BegunWakeUp) -> Vec<GraphWa
 /// one route, and owes one notice on that route, not one per step task.
 #[tokio::test]
 async fn a_resume_that_unparks_the_step_tasks_of_a_durable_run_owes_one_notice_per_route() {
-    use crate::test_support::LogCapture;
-    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-    use crate::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
+    use perennial_core_store::test_support::LogCapture;
+    use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use perennial_core_store::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
     let h = fixture().await;
     let run = h.start_graph(FAN, 1, b"{}").await;
     let answers: AnswerCounts = Arc::default();

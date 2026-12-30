@@ -28,10 +28,10 @@ use super::tests::{
 use super::*;
 use crate::durable::DurableBodyResult;
 use crate::host::DurableBody;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The input of each task run.
 const INPUT: &[u8] = b"1";

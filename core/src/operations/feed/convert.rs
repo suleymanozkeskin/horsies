@@ -11,13 +11,13 @@
 
 use crate::client_calls::refusal_of::database::{database_failure, defect};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::feed::reader::{FeedFactsError, FeedReadError, FeedRegisterError};
 use crate::operations::commands::support::invalid_call;
 use crate::operations::CallSite;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::refusal::{
     CallField, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat,
 };
+use perennial_core_store::feed::reader::{FeedFactsError, FeedReadError, FeedRegisterError};
 
 /// The defect of a stored feed value that does not read back.
 fn stored_corrupt(what: StoredWhat) -> Failure {

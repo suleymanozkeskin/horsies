@@ -21,6 +21,6 @@
     clippy::unused_result_ok
 )]
 
-pub use crate::broker::wire_forms::reads_task_records::{
+pub use perennial_core_store::broker::wire_forms::reads_task_records::{
     text, DefinitionNameText, ErrorCodeText, ErrorMessageText, OperationKeyText, TraceIdText,
 };

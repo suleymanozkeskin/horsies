@@ -1,26 +1,30 @@
 //! The tests of `broker::history_reads` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::history_reads::in_transaction::test_reads::assert_reads_as_on_the_pool;
-use crate::broker::history_reads::read_task_run_detail;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::reads::detail::TaskReadOutcome;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::history_reads::in_transaction::test_reads::assert_reads_as_on_the_pool;
+use perennial_core_store::broker::history_reads::read_task_run_detail;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::reads::detail::TaskReadOutcome;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_task_and_a_workflow_run_carry_their_trace_id_live_and_after_their_end() {
-    use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome};
     use crate::durable_test_support::graph_harness::GraphTestHarness;
-    use crate::history::enqueue::TaskSendTrace;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome};
+    use perennial_core_store::history::enqueue::TaskSendTrace;
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::start::{prepare_workflow_start, PrepareWorkflowStartConfig};
-    use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};
-    use crate::workflow_engine::start_statement::{
+    use perennial_core_store::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig,
+    };
+    use perennial_core_store::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};
+    use perennial_core_store::workflow_engine::start_statement::{
         start_workflow, StartMode, StartWorkflowItemOutcome,
     };
 
@@ -145,7 +149,7 @@ async fn a_task_and_a_workflow_run_carry_their_trace_id_live_and_after_their_end
 #[tokio::test]
 async fn a_step_task_run_carries_its_workflow_link_and_a_standalone_run_carries_none() {
     use crate::durable_test_support::graph_harness::GraphTestHarness;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
 
@@ -193,7 +197,7 @@ async fn a_step_task_run_carries_its_workflow_link_and_a_standalone_run_carries_
     });
     let wf_id = h.start_graph("wf.main", 1, b"{}").await;
     let _dispatched = h.pump_one_wake_up(None).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let step_task_id: Uuid = sql::query_scalar(
         "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
     )

@@ -36,10 +36,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::expected_schema_version;
-use crate::broker::pools::PoolSettingsError;
-use crate::broker::schema_admission::SchemaStop;
 #[cfg(any(test, feature = "test-support"))]
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
@@ -59,6 +55,10 @@ use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 use perennial_core_model::core::PostgresConfig;
 use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::migrations::expected_schema_version;
+use perennial_core_store::broker::pools::PoolSettingsError;
+use perennial_core_store::broker::schema_admission::SchemaStop;
 
 /// The time that a beat needs to open its connections again: the longest first
 /// checkout of its pools, which connect side by side. Pure.

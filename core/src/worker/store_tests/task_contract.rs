@@ -1,25 +1,5 @@
 //! The tests of `broker::task_contract_tests` that use the layer worker.
 
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
-};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{NoticeDrain, SendItemOutcome};
-use crate::broker::error::BrokerError;
-use crate::broker::history_reads::read_task_run_end;
-use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::schedules::get_schedule;
-use crate::broker::task_contract_tests::{route_id_for, send_item, single_conn_pool};
-use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
-use crate::broker::terminalization::{
-    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-};
-use crate::history::enqueue::TaskSendItem;
-use crate::history::reads::detail::TaskReadOutcome;
-use crate::history::reads::result::TaskEndRead;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
@@ -31,6 +11,30 @@ use perennial_core_model::core::config::schedule::{IntervalSchedule, SchedulePat
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
+    ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{NoticeDrain, SendItemOutcome};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::history_reads::read_task_run_end;
+use perennial_core_store::broker::registries::code_schedules::declare_code_schedules;
+use perennial_core_store::broker::schedules::get_schedule;
+use perennial_core_store::broker::task_contract_tests::{
+    route_id_for, send_item, single_conn_pool,
+};
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::history::reads::detail::TaskReadOutcome;
+use perennial_core_store::history::reads::result::TaskEndRead;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
 
 #[tokio::test]
@@ -71,11 +75,11 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
     let cancelled = cancel_task_run(
         &fx.core,
         StatementLog::Off,
-        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+        &perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of(
             task_run_id,
             Some(fx.period_14d_class),
             CancelTaskRunCause::Operator,
-            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+            perennial_core_store::broker::task_run_cancel::CancelScope::StopIfRunning,
         ),
         None,
     )
@@ -183,7 +187,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
     .await
     .unwrap();
     let releaser = TaskEndDeadWorkerReleaser::new(
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     );
     let _reaped = reap_unreaped_workers(
         &fx.core,

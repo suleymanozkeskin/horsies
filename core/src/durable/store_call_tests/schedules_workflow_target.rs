@@ -1,12 +1,5 @@
 //! The tests of `broker::schedules::workflow_target_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
-    create_data_schedule, fire_schedule_now, fire_schedule_slot, fire_schedule_slot_with_codec,
-    get_schedule, update_data_schedule, CreateDataScheduleRequest, FireScheduleNowRequest,
-    FireScheduleSlotOutcome, FireSlotOutcome, FiredRun, ScheduleError, ScheduleTarget,
-    UpdateDataScheduleRequest,
-};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -14,12 +7,19 @@ use crate::durable_test_support::schedules_workflow_target::{
     create, every_minute, fixture, make_due, past_fire_time, the_fired_run, whole,
     ContextKeyedCodec, PLAIN_INPUT,
 };
-use crate::history::enqueue::DeclaredRunLimitBinding;
-use crate::history::identity::uuid7::mint_workflow_id;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
+    create_data_schedule, fire_schedule_now, fire_schedule_slot, fire_schedule_slot_with_codec,
+    get_schedule, update_data_schedule, CreateDataScheduleRequest, FireScheduleNowRequest,
+    FireScheduleSlotOutcome, FireSlotOutcome, FiredRun, ScheduleError, ScheduleTarget,
+    UpdateDataScheduleRequest,
+};
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -82,7 +82,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
             panic!("expected a processed fire, got {other:?}")
         }
     }
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let refusals: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_schedule_fire_refusals \
@@ -100,7 +100,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
 async fn a_workflow_schedule_stores_the_version_that_it_declares() {
     let h = fixture().await;
     let (schedule, _next_fire_at) = create(&h, "pinned.graph", "wf.sched", PLAIN_INPUT).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let stored: Option<i16> = client
         .query_one(
             "SELECT workflow_version FROM perennial.perennial_schedule_definitions \
@@ -196,7 +196,7 @@ async fn a_scheduler_fire_of_a_workflow_with_an_input_field_limit_takes_the_key_
     .await
     .expect("fire the keyed workflow");
     let (_fire_time, run) = the_fired_run(&fired);
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let stored: Option<Uuid> = client
         .query_one(
             "SELECT limit_key_digest FROM perennial.perennial_workflow_runs WHERE id = $1",

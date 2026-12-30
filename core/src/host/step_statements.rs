@@ -606,8 +606,8 @@ mod tests {
     /// allocating on the heap.
     #[tokio::test]
     async fn value_of_matches_column_type_by_reference_with_zero_allocs() {
-        use crate::test_support::TestDatabase;
         use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_store::test_support::TestDatabase;
 
         let database = TestDatabase::create_empty().await;
         let row = database

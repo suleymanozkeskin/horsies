@@ -1,7 +1,7 @@
 //! Pools behind the proxy that cuts connections.
 
-use crate::test_support::fault_proxy::TaskFaultProxy;
 use perennial_core_db::db::{CheckoutClass, CorePool};
+use perennial_core_store::test_support::fault_proxy::TaskFaultProxy;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ pub(crate) async fn warm_plaintext_proxy_pool(
     db_url: &str,
 ) -> Arc<CorePool> {
     let pool = Arc::new(
-        crate::broker::pools::session_core_pool_for_test_url_with_timeout(
+        perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout(
             &proxy.plaintext_url_for(db_url),
             1,
             5,

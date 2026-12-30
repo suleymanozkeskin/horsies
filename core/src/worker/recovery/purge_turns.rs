@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::history::purge::PurgePassReport;
 use crate::worker::recovery::pass_memory::PurgeTurnMemory;
 use crate::worker::recovery::ReaperPassReport;
 use crate::worker::worker::WorkerCoordinator;
+use perennial_core_store::history::purge::PurgePassReport;
 
 /// When the purge loop runs its next turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,9 +77,11 @@ pub(crate) async fn purge_turns(coordinator: Arc<WorkerCoordinator>, stop: Cance
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::purge::SealOutcome;
-    use crate::history::purge::{PurgeEnd, PurgedCounts, RangePurgeOutcome, RangePurged};
     use crate::worker::recovery::step::StepOutcome;
+    use perennial_core_store::history::purge::SealOutcome;
+    use perennial_core_store::history::purge::{
+        PurgeEnd, PurgedCounts, RangePurgeOutcome, RangePurged,
+    };
 
     fn turn_that_ended(end: PurgeEnd) -> ReaperPassReport {
         let range = RangePurgeOutcome::Purged(RangePurged {

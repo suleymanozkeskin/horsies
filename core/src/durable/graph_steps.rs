@@ -32,16 +32,6 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
-    query_unnamed_in, read_on, read_unnamed_on, roll_back, StatementLog,
-};
-use crate::broker::error::BrokerError;
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
-use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::durable::child_cascade::{
     deliver_child_cascades, is_pause_of_the_parent, write_change_by_parent_in, ChangeByParent,
     ParentRun,
@@ -52,53 +42,6 @@ use crate::durable::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, CleanReleaseOutcome, RearmWakeUpRequest,
     SuspendWakeUpRequest, YieldWakeUpRequest,
 };
-use crate::workflow_engine::args_merge::{
-    decode_step_error_envelope, encode_plain_null_bytes, encode_step_error_envelope,
-    plain_null_stored, NodeInputBinding, StepInputEncoding, UpstreamOutcomeRef,
-};
-use crate::workflow_engine::engine_clock::{
-    read_clock_and_stored_value_limit_in, read_engine_time,
-};
-use crate::workflow_engine::graph_runtime::{
-    encode_graph_shape, encode_static_inputs, validate_graph_blueprint, ChildAtParentEnd,
-    DecodedGraphShape, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuilderRegistry,
-    GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, DEFAULT_SHAPE_TRIES,
-};
-use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
-use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookRun};
-use crate::workflow_engine::hooks::read::shape_node_hooks;
-use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
-use crate::workflow_engine::hooks::run_end::{
-    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
-};
-use crate::workflow_engine::hooks::target_ids::{
-    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
-};
-use crate::workflow_engine::join_tree::{
-    collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
-};
-use crate::workflow_engine::leaf_answer::{end_of_failed_unit, FailedUnit, LeafAnswer};
-use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, TargetRunLimit};
-use crate::workflow_engine::quarantine::{
-    self, commit_quarantine, CodePlace, CurrentQuarantine, DetailProblem, LastWriteQuarantine,
-    QuarantineDetail, QuarantineWrite, StepCallKind, UnreadableRecord,
-};
-use crate::workflow_engine::run_ending::{
-    ending_command_policy, lock_run_state_in, EndingFacts, LockedRunState,
-};
-use crate::workflow_engine::run_events::{
-    insert_durable_workflow_event_in, lookup_error_code_id_in, stored_error_code_of,
-    DurableWorkflowEvent,
-};
-use crate::workflow_engine::signals::{workflow_run_leaves_in, WaitMatchKey};
-use crate::workflow_engine::start_statement::broken_run_deadline;
-use crate::workflow_engine::started_entries::owe_start_notices_on_routes_in;
-use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
-use crate::workflow_engine::unbegun_wake_up::{
-    BegunWakeUp, OwedWork, StepsRecorded, WakeUpReleaseOutcome,
-};
-use crate::workflow_engine::value_refusal::ValueRefusal;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
@@ -114,6 +57,70 @@ use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_PLAIN,
 };
+use perennial_core_store::broker::claims::{
+    is_undefined_table, load_retention_classes_on, retention_leaf_name,
+};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
+    query_unnamed_in, read_on, read_unnamed_on, roll_back, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::owed_notices::NoticePump;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
+use perennial_core_store::workflow_engine::args_merge::{
+    decode_step_error_envelope, encode_plain_null_bytes, encode_step_error_envelope,
+    plain_null_stored, NodeInputBinding, StepInputEncoding, UpstreamOutcomeRef,
+};
+use perennial_core_store::workflow_engine::engine_clock::{
+    read_clock_and_stored_value_limit_in, read_engine_time,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    encode_graph_shape, encode_static_inputs, validate_graph_blueprint, ChildAtParentEnd,
+    DecodedGraphShape, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuilderRegistry,
+    GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, DEFAULT_SHAPE_TRIES,
+};
+use perennial_core_store::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
+use perennial_core_store::workflow_engine::hooks::input_text::EndHookInputTextError;
+use perennial_core_store::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookRun};
+use perennial_core_store::workflow_engine::hooks::read::shape_node_hooks;
+use perennial_core_store::workflow_engine::hooks::resolve::{
+    resolve_end_hook_input_text_in, StoredHookInput,
+};
+use perennial_core_store::workflow_engine::hooks::run_end::{
+    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
+};
+use perennial_core_store::workflow_engine::hooks::target_ids::{
+    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
+};
+use perennial_core_store::workflow_engine::join_tree::{
+    collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
+};
+use perennial_core_store::workflow_engine::leaf_answer::{
+    end_of_failed_unit, FailedUnit, LeafAnswer,
+};
+use perennial_core_store::workflow_engine::limit_keying::{RegisteredLimitColumns, TargetRunLimit};
+use perennial_core_store::workflow_engine::quarantine;
+use perennial_core_store::workflow_engine::quarantine::{
+    commit_quarantine, CodePlace, CurrentQuarantine, DetailProblem, LastWriteQuarantine,
+    QuarantineDetail, QuarantineWrite, StepCallKind, UnreadableRecord,
+};
+use perennial_core_store::workflow_engine::run_ending::{
+    ending_command_policy, lock_run_state_in, EndingFacts, LockedRunState,
+};
+use perennial_core_store::workflow_engine::run_events::{
+    insert_durable_workflow_event_in, lookup_error_code_id_in, stored_error_code_of,
+    DurableWorkflowEvent,
+};
+use perennial_core_store::workflow_engine::signals::{workflow_run_leaves_in, WaitMatchKey};
+use perennial_core_store::workflow_engine::start_statement::broken_run_deadline;
+use perennial_core_store::workflow_engine::started_entries::owe_start_notices_on_routes_in;
+use perennial_core_store::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, OwedWork, StepsRecorded, WakeUpReleaseOutcome,
+};
+use perennial_core_store::workflow_engine::value_refusal::ValueRefusal;
 use root_dispatch::upstream_value_role;
 
 use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
@@ -594,7 +601,7 @@ struct Stage2BuildRow {
     origin: i16,
     input: Vec<u8>,
     schedule_name: Option<String>,
-    lineage: crate::workflow_engine::run_origin::RunLineage,
+    lineage: perennial_core_store::workflow_engine::run_origin::RunLineage,
 }
 
 /// Minimal columns read from an ended child run when recording its parent step outcome.
@@ -1255,7 +1262,7 @@ async fn build_or_run_slice(
             }
             .into());
         };
-        let origin = crate::workflow_engine::run_origin::OriginFacts {
+        let origin = perennial_core_store::workflow_engine::run_origin::OriginFacts {
             run: build_row.id,
             origin: origin_code,
             schedule_name: build_row.schedule_name.as_deref(),
@@ -1267,7 +1274,7 @@ async fn build_or_run_slice(
         let root_origin = if root_workflow_run_id == build_row.id {
             origin.clone()
         } else {
-            crate::workflow_engine::run_origin::load_root_origin_on(
+            perennial_core_store::workflow_engine::run_origin::load_root_origin_on(
                 &mut conn,
                 log,
                 &run_leaf,
@@ -1715,7 +1722,7 @@ async fn commit_stage2_build_and_dispatch_in(
     begun: &BegunWakeUp,
     version_meta: &WorkflowVersionMeta,
     blueprint: &GraphBlueprint,
-    encoded_shape: &crate::workflow_engine::graph_runtime::EncodedGraphShape,
+    encoded_shape: &perennial_core_store::workflow_engine::graph_runtime::EncodedGraphShape,
     signal_items: &[i64],
     options: GraphWakeUpOptions,
     codec: Option<&dyn ValueCodec>,
@@ -1984,7 +1991,7 @@ fn node_hook_refusal_detail(
 /// The detail of a graph build whose answered data the parse refused: one
 /// problem, with the field path in its text. Pure.
 fn graph_blueprint_data_refused_detail(
-    refused: &crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused,
+    refused: &perennial_core_store::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused,
 ) -> QuarantineDetail {
     QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
         GRAPH_BLUEPRINT_DATA_REFUSED_CODE,
@@ -2811,7 +2818,7 @@ async fn load_run_stage_probe_on(
 }
 
 fn build_stage2_build_row_sql(leaf: &str) -> String {
-    let lineage = crate::workflow_engine::run_origin::LINEAGE_COLUMNS;
+    let lineage = perennial_core_store::workflow_engine::run_origin::LINEAGE_COLUMNS;
     format!(
         "SELECT \
              r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.depth, r.origin, \
@@ -2869,7 +2876,7 @@ async fn load_stage2_build_row_on(
         origin: row.try_get("origin").map_err(col("origin"))?,
         input: row.try_get("input").map_err(col("input"))?,
         schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
-        lineage: crate::workflow_engine::run_origin::RunLineage::of_row(
+        lineage: perennial_core_store::workflow_engine::run_origin::RunLineage::of_row(
             &row,
             LOAD_STAGE2_BUILD_ROW,
         )?,
@@ -4418,7 +4425,7 @@ async fn try_consume_buffered_signal_in(
     workflow_run_id: Uuid,
     retention_class_id: i16,
     step_seq: i32,
-    sig_spec: &crate::workflow_engine::graph_runtime::GraphSignalWaitNodeSpec,
+    sig_spec: &perennial_core_store::workflow_engine::graph_runtime::GraphSignalWaitNodeSpec,
     reg: &RegistryLookup,
     due_at: DateTime<Utc>,
     db_now: DateTime<Utc>,
@@ -4760,7 +4767,9 @@ pub(crate) mod test_graphs;
 #[cfg(test)]
 mod upstream_outcome_tests {
     use super::*;
-    use crate::workflow_engine::graph_runtime::{GraphEndRule, GraphNodeKind, ShapeNodeMeta};
+    use perennial_core_store::workflow_engine::graph_runtime::{
+        GraphEndRule, GraphNodeKind, ShapeNodeMeta,
+    };
 
     const RELEASED: i16 = 8;
 

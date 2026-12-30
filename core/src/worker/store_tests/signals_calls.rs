@@ -1,17 +1,17 @@
 //! The tests of `workflow_engine::signals::calls_tests` that use the layer worker.
 
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    call_answer_perennial, start_batch_in_caller_tx, start_in_caller_tx, AppliedCommandOutcome,
-    CallAnswerOutcome, CallRefusedAtApply,
-};
 use crate::durable_test_support::signals::count;
 use crate::durable_test_support::signals_calls::{calls_fixture, keyed_start, TEST_CHECKOUT};
 use crate::worker::relay::relay_same_db_commands;
-use crate::workflow_engine::start::prepare_workflow_start;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    call_answer_perennial, start_batch_in_caller_tx, start_in_caller_tx, AppliedCommandOutcome,
+    CallAnswerOutcome, CallRefusedAtApply,
+};
+use perennial_core_store::workflow_engine::start::prepare_workflow_start;
 
 // ---------------------------------------------------------------------------
 // Held workflow starts of a caller's transaction
@@ -41,7 +41,7 @@ async fn a_held_start_writes_one_queued_command_and_the_relay_starts_the_run_aft
     )
     .await
     .expect("held");
-    crate::broker::core_rows::roll_back(tx, deadline)
+    perennial_core_store::broker::core_rows::roll_back(tx, deadline)
         .await
         .expect("rollback");
     let commands = "SELECT count(*) FROM perennial.perennial_caller_commands WHERE command_id = $1";
@@ -100,8 +100,8 @@ async fn a_held_start_batch_applies_all_or_none_and_a_key_conflict_is_stored_as_
         keyed_start(&h, "dur.peer", "batch-a", b"{}"),
         keyed_start(&h, "dur.peer", "batch-b", b"{}"),
     ];
-    let batch = crate::workflow_engine::start::prepare_workflow_start_batch(
-        &crate::workflow_engine::start::WorkflowStartBatch::new(items),
+    let batch = perennial_core_store::workflow_engine::start::prepare_workflow_start_batch(
+        &perennial_core_store::workflow_engine::start::WorkflowStartBatch::new(items),
         &Default::default(),
     )
     .expect("batch");

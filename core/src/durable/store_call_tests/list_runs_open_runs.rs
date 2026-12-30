@@ -1,12 +1,16 @@
 //! The tests of `broker::ops::list_runs::tests::open_runs` that use the layer durable.
 
-use crate::broker::ops::list_runs::statements::OPEN_WORKFLOW_RUNS;
-use crate::broker::ops::list_runs::{RunFilter, RunState, RunsBefore, WorkflowTarget};
 use crate::durable_test_support::list_runs::{few_open_runs_below_many_ended_ones, four_runs};
-use crate::test_support::list_runs::{ids, ids_page_by_page, page_of, rows_left_out, FEW, TOP};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunStateCode};
 use perennial_core_model::wire::forms::broker_ops_list_runs_filter::{OpenWorkflowState, Wanted};
+use perennial_core_store::broker::ops::list_runs::statements::OPEN_WORKFLOW_RUNS;
+use perennial_core_store::broker::ops::list_runs::{
+    RunFilter, RunState, RunsBefore, WorkflowTarget,
+};
+use perennial_core_store::test_support::list_runs::{
+    ids, ids_page_by_page, page_of, rows_left_out, FEW, TOP,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use uuid::Uuid;
 
 fn open_workflows(states: Vec<OpenWorkflowState>, before: RunsBefore) -> RunFilter {
@@ -61,7 +65,7 @@ async fn the_open_workflow_runs_are_the_runs_of_the_wanted_states() {
             "{state:?}"
         );
     }
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let bound = RunsBefore::Before(time_of(&client, third).await);
     let older = open_workflows(vec![OpenWorkflowState::Active], bound);
     assert_eq!(ids(&page_of(&h.pool, older, 10).await), [second]);

@@ -3,7 +3,7 @@
 //! A command reaches the relay after its caller committed it, and by then the
 //! id range of its run can be closed or missing. A stored refusal is the final
 //! answer of a call, so the relay gets the range back and applies the command
-//! ([`call_ranges`](crate::history::partitions::call_ranges)):
+//! ([`call_ranges`](perennial_core_store::history::partitions::call_ranges)):
 //!
 //! - A closed range opens again in the transaction that applies the command
 //!   ([`apply_in_open_ranges`]). A command that ends with a refusal leaves the
@@ -28,14 +28,14 @@ use uuid::Uuid;
 
 use super::start_of_run::StartQueues;
 use super::{apply_command_inside_locked_tx, InnerTxApplyResult, RelayError};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::outbox::CallRefusedAtApply;
-use crate::history::enqueue::PreparedTaskSend;
-use crate::history::partitions::call_ranges::{open_closed_ranges_in, RunOfCall};
-use crate::workflow_engine::start::PreparedWorkflowStart;
 use perennial_core_db::db::{SqlScript, Transaction, WorkDeadline};
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::outbox::CallRefusedAtApply;
+use perennial_core_store::history::enqueue::PreparedTaskSend;
+use perennial_core_store::history::partitions::call_ranges::{open_closed_ranges_in, RunOfCall};
+use perennial_core_store::workflow_engine::start::PreparedWorkflowStart;
 
 static SAVEPOINT_RELAY_RANGES: SqlScript =
     SqlScript::new("relay_savepoint_ranges", "SAVEPOINT perennial_relay_ranges");

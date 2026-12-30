@@ -16,8 +16,6 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::waits::{WaitMember, WaitUntil};
 use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableHandle, DurableTaskRequest,
@@ -26,19 +24,21 @@ use crate::durable::{
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
-    WorkflowRunCommandAction,
-};
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::stored_run::DurableStepKind;
-use crate::workflow_engine::version_move::MoveDifference;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 
 const WORKFLOW: &str = "dur.seg";
 const TASK: &str = "t.a";
@@ -213,7 +213,8 @@ async fn a_move_recorded_while_the_body_runs_stays_pending_over_its_new_segment(
             events_of(&h, run, WorkflowEventKind::VersionMoved).await,
             vec![moved(&h, 1, 2)]
         );
-        let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+        let _events =
+            perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
         h.teardown().await;
     }
 }
@@ -357,7 +358,8 @@ async fn a_moved_run_replays_the_refused_new_segment_that_its_move_met() {
         ],
         "the refusal has its record between the task and the wait"
     );
-    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -421,7 +423,7 @@ async fn a_refused_new_segment_before_a_recorded_step_refuses_the_move() {
 async fn buffer_the_signal(h: &GraphTestHarness, run: Uuid) {
     let request = SignalSendRequest {
         target: at(h, run),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             WORKFLOW.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

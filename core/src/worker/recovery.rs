@@ -15,35 +15,11 @@ use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, one_row, read_unnamed_on, StatementLog};
-use crate::broker::expiry_and_orphans::{
-    run_deadline_pass, run_lease_expiry_pass, run_wake_up_deadline_pass, DeadlinePassReport,
-    WakeUpDeadlinePassReport,
-};
-use crate::broker::partition_maintenance::run_partition_maintenance_pass;
-use crate::broker::pools::OpenPools;
-use crate::broker::run_limits::{
-    run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
-    ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
-};
-use crate::broker::terminalization::{
-    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-};
-use crate::broker::BrokerError;
-use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
-use crate::history::errors::HistoryError;
-use crate::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
-use crate::history::periods::sql_days;
-use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::worker::executor::slots::AttemptLog;
 use crate::worker::relay::{
     log_relay_failures, relay_held_commands, PassLimits, RelayError, RelayInputs, RelayPassReport,
     RelaySource,
 };
-use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
-use crate::workflow_engine::graph_shape_sweep::{sweep_graph_shapes, GraphShapeSweepPosition};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
@@ -56,6 +32,38 @@ use perennial_core_model::core::task::retry::{
     evaluate_retry, RetryDecision, StoredOptionsCache, RECLAIM_FLOOR,
 };
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::broker::claims::{load_retention_classes_on, retention_leaf_name};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{column, one_row, read_unnamed_on, StatementLog};
+use perennial_core_store::broker::expiry_and_orphans::{
+    run_deadline_pass, run_lease_expiry_pass, run_wake_up_deadline_pass, DeadlinePassReport,
+    WakeUpDeadlinePassReport,
+};
+use perennial_core_store::broker::partition_maintenance::run_partition_maintenance_pass;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::run_limits::{
+    run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
+    ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use perennial_core_store::broker::BrokerError;
+use perennial_core_store::history::commands::{
+    AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions,
+};
+use perennial_core_store::history::errors::HistoryError;
+use perennial_core_store::history::outcomes::{
+    MaintenancePassReport, PartitionUnitFailure, SubStepOutcome,
+};
+use perennial_core_store::history::periods::sql_days;
+use perennial_core_store::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
+use perennial_core_store::workflow_engine::change_waiters::{
+    run_change_waiter_pass, ChangeWaiterPassReport,
+};
+use perennial_core_store::workflow_engine::graph_shape_sweep::{
+    sweep_graph_shapes, GraphShapeSweepPosition,
+};
 use perennial_core_telemetry::log_targets::STALE_RUNNING_PASS;
 
 pub mod failure_log;
@@ -369,7 +377,9 @@ async fn read_lost_task_runs(
         .await
         {
             Ok(rows) => rows,
-            Err(failure) if crate::broker::claims::is_undefined_table(&failure) => continue,
+            Err(failure) if perennial_core_store::broker::claims::is_undefined_table(&failure) => {
+                continue
+            }
             Err(failure) => return Err(BrokerError::from(failure)),
         };
 
@@ -1487,18 +1497,24 @@ mod sweep_answer_tests {
 #[cfg(test)]
 mod dead_worker_releaser_tests {
     use super::*;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::test_support::sql;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
-    use crate::test_support::LogCapture;
     use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind};
+    use perennial_core_store::broker::enqueue_task::{
+        send_task, NoticeDrain, SendItemOutcome, SendMode,
+    };
+    use perennial_core_store::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendItem,
+    };
+    use perennial_core_store::test_support::sql;
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_store::test_support::LogCapture;
 
     #[tokio::test]
     async fn dead_worker_releaser_reaps_claimed_begun_retry_and_cancelling_entries() {
         let fx = TaskSendFixture::new().await;
         let releaser = TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(
+                fx.pool.url(),
+            ),
         );
         for (id, code) in [
             (6101_i32, "TASK_CANCELLED"),
@@ -1631,7 +1647,11 @@ mod dead_worker_releaser_tests {
         .await
         .unwrap();
 
-        crate::test_support::set_death_spans(fx.pool.url(), Duration::from_millis(50)).await;
+        perennial_core_store::test_support::set_death_spans(
+            fx.pool.url(),
+            Duration::from_millis(50),
+        )
+        .await;
         let mut memory = ReaperPassMemory::new();
         let t0 = Instant::now();
         let opts = ReaperPassOptions {
@@ -1802,28 +1822,30 @@ mod dead_worker_releaser_tests {
 
     #[tokio::test]
     async fn dead_worker_wake_up_reaping_holds_reaped_at_until_released_and_peer_claims_it() {
-        use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
-        use crate::broker::partition_maintenance::ensure_partition_coverage;
-        use crate::broker::pools::core_pool_for_test_url;
-        use crate::broker::registries::{
-            register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-            TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-        };
         use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-        use crate::test_support::TestDatabase;
-        use crate::workflow_engine::start::{
-            prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-        };
-        use crate::workflow_engine::start_statement::{start_workflow, StartMode};
         use perennial_core_model::core::declarations::{
             ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
             RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
             WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
         };
         use perennial_core_model::core::task::execution::ExecutionMode;
+        use perennial_core_store::broker::claims::{
+            claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
+        };
+        use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+        use perennial_core_store::broker::pools::core_pool_for_test_url;
+        use perennial_core_store::broker::registries::{
+            register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+            TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+        };
+        use perennial_core_store::test_support::TestDatabase;
+        use perennial_core_store::workflow_engine::start::{
+            prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+        };
+        use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 
-        let db = crate::test_support::installed_database().await;
-        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let db = perennial_core_store::test_support::installed_database().await;
+        let mut reg_client = perennial_core_store::test_support::connect(db.url()).await;
         let rc = RetentionClassDeclaration {
             family: RetentionFamily::Workflow,
             kind: RetentionKind::Period { days: 14 },
@@ -1837,7 +1859,8 @@ mod dead_worker_releaser_tests {
                 death_span: TEST_DEATH_SPAN,
                 settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
-                configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+                configuration:
+                    perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
             },
             prefetch_buffer: 0,
             retention_classes: vec![rc],
@@ -1897,7 +1920,7 @@ mod dead_worker_releaser_tests {
 
         let pool = Arc::new(core_pool_for_test_url(db.url()));
         let releaser = TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(db.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(db.url()),
         );
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
@@ -1932,7 +1955,7 @@ mod dead_worker_releaser_tests {
             .await
             .unwrap();
             match ans.item {
-                crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+                perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
                     workflow_run_id,
                     ..
                 } => run_ids.push(workflow_run_id),
@@ -1995,7 +2018,8 @@ mod dead_worker_releaser_tests {
 
         // Observe the dead worker, then advance past its death span, then past its settle span. The
         // reap reads one entry at a time, and one pass releases both wake-ups and stamps reaped_at.
-        crate::test_support::set_death_spans(db.url(), Duration::from_millis(50)).await;
+        perennial_core_store::test_support::set_death_spans(db.url(), Duration::from_millis(50))
+            .await;
         let mut memory = ReaperPassMemory::new();
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
@@ -2130,11 +2154,13 @@ mod dead_worker_releaser_tests {
     /// passed: no holder, no waiter, and the place reuse delay over.
     #[tokio::test]
     async fn a_recovery_turn_sweeps_a_run_limit_key_whose_idle_time_passed() {
-        use crate::history::enqueue::DeclaredRunLimitBinding;
+        use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
 
         let fx = TaskSendFixture::new().await;
         let releaser = TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(
+                fx.pool.url(),
+            ),
         );
         let mut item = TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"w".to_vec());
         item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_reuse"));
@@ -2303,9 +2329,12 @@ mod dead_worker_releaser_tests {
         let fx = TaskSendFixture::new().await;
         let (stalled_worker_id, task_run_id) = seed_stalled_worker_with_begun_attempt(&fx).await;
         let pool = reserved_reaper_test_pool(fx.pool.url());
-        let session_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
+        let session_pool =
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
         let releaser = TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(
+                fx.pool.url(),
+            ),
         );
         let held_batch = pool
             .checkout_before(CheckoutClass::Batch, pool.worker_parent_work_deadline())
@@ -2359,13 +2388,14 @@ mod dead_worker_releaser_tests {
         assert!(pass2.relay.is_done());
         assert!(pass2.change_waiter_pass.is_done());
 
-        let paused = crate::broker::paused_queue_timers::run_paused_queue_timer_pass(
-            &pool,
-            StatementLog::Off,
-            16,
-        )
-        .await
-        .expect("paused queue timer pass completes on the reserve");
+        let paused =
+            perennial_core_store::broker::paused_queue_timers::run_paused_queue_timer_pass(
+                &pool,
+                StatementLog::Off,
+                16,
+            )
+            .await
+            .expect("paused queue timer pass completes on the reserve");
         assert_eq!(paused.entered_ending_by_deadline, 0);
 
         let live: i64 = sql::query_scalar(

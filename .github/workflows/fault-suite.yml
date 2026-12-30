@@ -98,7 +98,7 @@ jobs:
           PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           .github/scripts/cargo-test.sh -p perennial-core --lib -- worker::liveness::fault_tests::
-          .github/scripts/cargo-test.sh -p perennial-core --lib -- broker::partition_maintenance::tests::
+          .github/scripts/cargo-test.sh -p perennial-core-store --lib -- broker::partition_maintenance::tests::
 
       - name: Run core baseline guarantees through faults/run
         env:

@@ -30,11 +30,6 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::broker::incident_suspects::{
-    IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
-};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
@@ -46,6 +41,13 @@ use perennial_core_model::core::lifecycle::{
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::worker_bounds::{
     MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS,
+};
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, one_row, query_on, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::incident_suspects::{
+    IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
 };
 
 /// Minimum number of suspects required to record a shared child process incident.
@@ -1178,8 +1180,8 @@ fn build_wake_up_incident_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::sql;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_store::test_support::sql;
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     fn sample_occ(
         id: u128,
@@ -1685,17 +1687,18 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(pending_count, 1);
-        let events = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
+        let events =
+            perennial_core_store::feed::support::assert_pending_events_known(fx.pool.url()).await;
         assert!(
             matches!(
                 events.as_slice(),
-                [crate::feed::event::FeedEvent::ChildProcessIncident(incident)]
+                [perennial_core_store::feed::event::FeedEvent::ChildProcessIncident(incident)]
                     if incident.worker_id == fx.ids.worker_id
                         && incident.exit_value == Some(11)
                         && incident.suspect_count == 2
                         && matches!(
                             &incident.suspects,
-                            crate::feed::event::IncidentSuspects::Groups(groups)
+                            perennial_core_store::feed::event::IncidentSuspects::Groups(groups)
                                 if groups.iter().map(|group| group.count()).sum::<u32>() == 2
                         )
             ),
@@ -1708,16 +1711,17 @@ mod tests {
             .execute(&fx.pool)
             .await
             .unwrap();
-        let after_sweep = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
+        let after_sweep =
+            perennial_core_store::feed::support::assert_pending_events_known(fx.pool.url()).await;
         assert!(
             matches!(
                 after_sweep.as_slice(),
-                [crate::feed::event::FeedEvent::ChildProcessIncident(incident)]
+                [perennial_core_store::feed::event::FeedEvent::ChildProcessIncident(incident)]
                     if incident.worker_id == fx.ids.worker_id
                         && incident.exit_value == Some(11)
                         && incident.suspect_count == 2
                         && incident.suspects
-                            == crate::feed::event::IncidentSuspects::DroppedByRetention
+                            == perennial_core_store::feed::event::IncidentSuspects::DroppedByRetention
             ),
             "a swept row answers DroppedByRetention for its suspects only: {after_sweep:?}"
         );

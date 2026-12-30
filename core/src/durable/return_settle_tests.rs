@@ -28,21 +28,21 @@ use super::claim_fence_tests::steal_the_claim;
 use super::engine_failure_tests::release_as;
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::step_attempts::{turn, turn_of};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::args_merge::decode_step_error_envelope;
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
-    WorkflowRunCommandAction,
-};
-use crate::workflow_engine::quarantine::UnreadableRecord;
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     EndingTaskPolicy, SeatEndCode, WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
 };
 use perennial_core_model::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::args_merge::decode_step_error_envelope;
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::quarantine::UnreadableRecord;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// The output that the body returns after the command.
 const BODY_OUTPUT: &[u8] = b"\"the output of the body\"";
@@ -58,7 +58,7 @@ pub(super) async fn operator_command(
     action: WorkflowRunCommandAction,
 ) {
     let command = WorkflowRunCommand {
-        target: crate::broker::workflow_reads::WorkflowRunLocation {
+        target: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: run,
             retention_class_id: class,
         },

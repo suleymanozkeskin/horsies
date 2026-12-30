@@ -21,12 +21,12 @@ use super::test_child::{LEAF_FLOW, PAUSE_TASK};
 use super::tests::{ended_run, registered_class, send_named_when_open, until, END_WAIT};
 use super::wake_up_seat_tests::{Children, TestWorker, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open};
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The state codes of the two claim queues that these tests read.
 const WAITING: i16 = 1;

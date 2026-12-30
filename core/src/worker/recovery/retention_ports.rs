@@ -23,24 +23,28 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::partition_maintenance::run_partition_maintenance_pass;
-use crate::broker::registries::{
-    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
-};
-use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use crate::worker::recovery::{
     run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperRelayInputs,
     TaskEndDeadWorkerReleaser,
 };
 use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::partition_maintenance::run_partition_maintenance_pass;
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
+};
+use perennial_core_store::history::commands::{
+    AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// One day on the test clock.
 const DAY: Duration = Duration::from_secs(86_400);
@@ -56,7 +60,8 @@ fn declaring_nothing() -> RegistrationRequest {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -80,7 +85,9 @@ fn declaring_nothing() -> RegistrationRequest {
     }
 }
 
-async fn maintenance_pass(fx: &TaskSendFixture) -> crate::history::outcomes::MaintenancePassReport {
+async fn maintenance_pass(
+    fx: &TaskSendFixture,
+) -> perennial_core_store::history::outcomes::MaintenancePassReport {
     run_partition_maintenance_pass(
         &fx.core,
         StatementLog::Off,
@@ -188,7 +195,7 @@ async fn the_pass_opens_the_leaves_of_the_declared_periods() {
 /// A registration that declares nothing registers no class.
 #[tokio::test]
 async fn declaring_nothing_registers_nothing_extra() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let mut client = database.connect().await;
     let _ids = register_worker(&mut client, &declaring_nothing())
         .await
@@ -265,7 +272,7 @@ async fn send_keyed(fx: &TaskSendFixture, once: SendOnce) -> Uuid {
 /// One full reaper pass with its default options.
 async fn full_reaper_pass(fx: &TaskSendFixture) {
     let releaser = TaskEndDeadWorkerReleaser::new(
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     );
     let _report = run_reaper_pass(
         ReaperPassContext {

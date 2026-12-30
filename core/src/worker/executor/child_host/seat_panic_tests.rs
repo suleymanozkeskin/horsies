@@ -31,12 +31,12 @@ use super::seats::{
 use super::stuck_hold_tests::{begun_wake_up, until_reported, wake_up_context, wake_up_frame};
 use crate::host::running_body::wake_up_host::BodyHosting;
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
-use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{ChildFrame, ParentFrame, RunLease, RunRef};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
+use perennial_core_store::test_support::LogCapture;
 
 /// The seats of the child of a test.
 const SEATS: usize = 2;

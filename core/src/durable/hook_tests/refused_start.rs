@@ -5,7 +5,7 @@ use crate::durable::{DurableBodyResult, DurableStepOutcome};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{harness, hook_task_runs, task_target};
 use crate::durable_test_support::hooks_refused_start::{hold_the_place, late_task, run_of};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use uuid::Uuid;

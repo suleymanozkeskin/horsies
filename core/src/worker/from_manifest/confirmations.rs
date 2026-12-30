@@ -32,7 +32,6 @@ use super::wake_ups::{
     after_settled, count_release, count_steps_of_end, forget_settled, log_left_to_the_reaper,
     record_of, settle_end, withdraw_version_of, WakeUpDispatch,
 };
-use crate::broker::claims::ClaimedWakeUp;
 use crate::worker::cancel_router::WakeUpFenceKey;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{
@@ -41,6 +40,7 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::held_ends::EndSubject;
 use crate::worker::worker::{KeptWakeUpBegin, WorkerCoordinator, WorkerCoordinatorError};
+use perennial_core_store::broker::claims::ClaimedWakeUp;
 
 /// A fresh-process confirmation that this worker holds and has not begun.
 #[derive(Debug, Clone)]

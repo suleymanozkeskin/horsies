@@ -29,9 +29,9 @@ use crate::operations::reads::definition::WorkflowOfRun;
 
 use perennial_core_model::wire_answer_rw;
 
-use crate::broker::wire_forms::reads_codes::{small_of, smallint, StoredSmallint};
-use crate::broker::wire_forms::reads_task_records::{text, DefinitionNameText};
 use perennial_core_model::wire::code::Code;
+use perennial_core_store::broker::wire_forms::reads_codes::{small_of, smallint, StoredSmallint};
+use perennial_core_store::broker::wire_forms::reads_task_records::{text, DefinitionNameText};
 
 wire_answer_rw!(WorkflowOfRun {
     workflow_name: DefinitionNameText = |found| text(&found.workflow_name),

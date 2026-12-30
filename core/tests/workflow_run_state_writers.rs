@@ -7,7 +7,7 @@
 //! 2. owe the notice `run_change` (`perennial_owe_run_change(run_id)`, or a Rust
 //!    call that runs it) in the same function.
 //!
-//! The scan covers the baseline functions in `core/baseline/*.sql` (one unit per
+//! The scan covers the baseline functions in `core/store/baseline/*.sql` (one unit per
 //! function; one statement per `;`) and the production functions of
 //! `core/src/` (one unit per `fn`, the statement texts and the called names of
 //! its body). A new writer that forgets either part fails here.
@@ -255,7 +255,7 @@ fn judge_rust(units: &[(String, Unit)]) -> Findings {
 
 fn baseline_files(baseline_dir: &Path) -> Vec<(String, String)> {
     let mut paths: Vec<PathBuf> = fs::read_dir(baseline_dir)
-        .expect("read core/baseline")
+        .expect("read core/store/baseline")
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
         .collect();
@@ -279,7 +279,7 @@ fn baseline_files(baseline_dir: &Path) -> Vec<(String, String)> {
 #[test]
 fn every_statement_that_sets_the_state_of_a_workflow_run_raises_the_counter_and_owes_the_notice() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let baseline = judge_baseline(&baseline_files(&manifest.join("baseline")));
+    let baseline = judge_baseline(&baseline_files(&manifest.join("store/baseline")));
     let rust = judge_rust(&production_units(production_sources_of_the_core()));
     assert!(
         baseline.writers.len() >= 6,

@@ -2,11 +2,11 @@
 
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::signals::{durable, request};
-use crate::workflow_engine::signals::{
-    prepare_signal, PreparedSignal, SignalSendRequest, SignalSender,
-};
 use perennial_core_db::db::TypedStatement;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, PreparedSignal, SignalSendRequest, SignalSender,
+};
 use uuid::Uuid;
 
 pub(crate) static TEST_CHECKOUT: TypedStatement =

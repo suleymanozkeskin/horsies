@@ -33,20 +33,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{
-    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
-    SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::broker::terminalization::EndBatchOptions;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, AttemptConfirmation, BeginRoom, ClaimPassEnd,
@@ -65,9 +52,6 @@ use crate::worker::worker::{
     WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
 use crate::worker_test_support::telemetry::{counted_series_of, WatchedTelemetry};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -77,6 +61,26 @@ use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::AttemptLineage;
 use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use perennial_core_store::broker::claims::{
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
+    SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
+use perennial_core_store::broker::pools::{
+    open_pools_for_test_url, session_core_pool_for_test_url,
+};
+use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 use perennial_core_telemetry::telemetry::registry::SampleValue;
@@ -236,7 +240,7 @@ async fn entry_state(client: &tokio_postgres::Client, run: Uuid) -> i16 {
 #[tokio::test]
 async fn a_claim_turn_whose_begin_loses_its_reply_begins_the_same_attempt_again() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let url = proxy.proxy_url_for(fx.pool.url());
     let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1));
@@ -280,12 +284,12 @@ fn assert_only_the_refused_is_given_back(turn: &WorkerClaimTurn, good: Uuid, ref
 #[tokio::test]
 async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_with_it() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let coordinator = direct_coordinator(&fx);
     let unreadable = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     // allow a rerun epoch outside its CHECK
-    crate::test_support::broken_rows::lift_checks(
+    perennial_core_store::test_support::broken_rows::lift_checks(
         &client,
         "perennial_task_runs",
         &["perennial_task_runs_rerun_pair"],
@@ -342,7 +346,7 @@ async fn refuse_the_begin_of(client: &tokio_postgres::Client, run: Uuid, sqlstat
 #[tokio::test]
 async fn an_attempt_whose_begin_is_refused_does_not_hold_back_the_tasks_claimed_with_it() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let coordinator = direct_coordinator(&fx);
     let refused = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
@@ -361,7 +365,7 @@ async fn an_attempt_whose_begin_is_refused_does_not_hold_back_the_tasks_claimed_
 #[tokio::test]
 async fn a_claim_pass_sends_no_more_release_after_a_failure_that_may_clear() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let pool = session_core_pool_for_test_url(&proxy.proxy_url_for(fx.pool.url()), 1);
     for _attempt in 0..2 {
@@ -412,7 +416,7 @@ async fn a_claim_pass_sends_no_more_release_after_a_failure_that_may_clear() {
 #[tokio::test]
 async fn a_release_of_a_claim_that_did_not_begin_counts_once_with_its_reason() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let coordinator = direct_coordinator(&fx);
     refuse_the_begin_of(&client, run, "42501").await;
@@ -482,7 +486,7 @@ fn read_of(claimed: ClaimedAttempt, held_claims: &HeldClaims) -> ReadAttempt {
         rerun_root_task_run_id: None,
         lineage: AttemptLineage::of_plain_send(),
         tree_root: CodecRoot::task_run(claimed.task_run_id),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         step_seq: None,
         replaced_attempt: ReplacedAttempt::FirstAttempt,
         claimed,
@@ -585,7 +589,7 @@ async fn bound_the_lock_waits(client: &tokio_postgres::Client) {
 
 /// A session that holds the lock of the workflow run `run` until it is dropped.
 async fn session_that_locks(url: &str, run: Uuid) -> tokio_postgres::Client {
-    let session = crate::test_support::connect(url).await;
+    let session = perennial_core_store::test_support::connect(url).await;
     session.batch_execute("BEGIN").await.expect("begin");
     let _locked = session
         .query_one(
@@ -696,7 +700,7 @@ const FIRST_REFUSAL_BOUND: Duration = Duration::from_secs(20);
 async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_nothing() {
     for sqlstate in ["55P03", "23514"] {
         let fx = TaskSendFixture::new().await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         let watched = WatchedTelemetry::new();
         let coordinator = coordinator_of(
             &fx,
@@ -745,7 +749,7 @@ async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_noth
 #[tokio::test]
 async fn a_confirmation_whose_begin_loses_its_reply_begins_on_its_fresh_child() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let url = proxy.proxy_url_for(fx.pool.url());
     let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1));
@@ -773,7 +777,7 @@ async fn a_confirmation_whose_begin_loses_its_reply_begins_on_its_fresh_child() 
 async fn a_claim_skips_the_run_of_an_attempt_that_the_worker_holds_for_a_seat() {
     let no_free_seat = BeginRoom::for_direct_modes(0, 0, 0);
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let coordinator = direct_coordinator(&fx);
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let held = claim_turn(&coordinator, no_free_seat).await;
@@ -848,7 +852,7 @@ async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_w
     let encoding = PrepareSendConfig::default().with_codec(&ErasedKeyCodec);
     let erased = sent_with(&fx.core, "plain_task", class, &encoding).await;
     let readable = sent(&fx.core, "plain_task", class).await;
-    let holder = crate::test_support::connect(fx.pool.url()).await;
+    let holder = perennial_core_store::test_support::connect(fx.pool.url()).await;
     holder
         .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_run_ends IN SHARE MODE")
         .await

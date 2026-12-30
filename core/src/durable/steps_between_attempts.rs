@@ -21,15 +21,17 @@ use std::fmt::Display;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_in, query_unnamed_in, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::{lookup_engine_error_code_id_in, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING};
-use crate::workflow_engine::stored_run::DurableStepState;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind};
 use perennial_core_model::core::lifecycle::AttemptEndOutcome;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{
+    first_row, query_in, query_unnamed_in, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::stored_run::DurableStepState;
 
 /// Ends the task run of a step that has no attempt in flight. The end names
 /// no attempt; its invocation, its task and its workflow run are those of the
@@ -137,7 +139,7 @@ async fn end_task_run_in(
     let Some(row) = first_row(rows) else {
         return Err(defect(run, step, "its task run has no row"));
     };
-    let answer = crate::broker::terminalization::attempt_end_of_row(&row)
+    let answer = perennial_core_store::broker::terminalization::attempt_end_of_row(&row)
         .map_err(|refused| defect(run, step, refused))?;
     match answer {
         AttemptEndOutcome::Applied { ended_at, .. } => Ok(ended_at),

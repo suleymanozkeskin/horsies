@@ -1,10 +1,10 @@
-use crate::broker::registries::RegistrationError;
-use crate::broker::worker_state::WorkerStateError;
-use crate::broker::{
-    is_retryable_statement_failure, BrokerError, ListenError, SessionCheckFailure,
-};
 use crate::worker::liveness::BeatError;
 use perennial_core_model::core::worker_liveness::LivenessTimingError;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::broker::worker_state::WorkerStateError;
+use perennial_core_store::broker::{
+    is_retryable_statement_failure, BrokerError, ListenError, SessionCheckFailure,
+};
 
 /// Message emitted when a child process's `child_process_start` hook fails.
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str =
@@ -19,7 +19,7 @@ pub enum WorkerError {
 
     /// Task-history coverage or partition contract error.
     #[error("task-history error: {0}")]
-    History(#[from] crate::history::errors::HistoryError),
+    History(#[from] perennial_core_store::history::errors::HistoryError),
 
     /// Registry registration conflict or failure during worker boot.
     #[error("worker registration failed: {0}")]

@@ -34,10 +34,10 @@ use uuid::Uuid;
 
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The longest that one side of the two-session database step test waits
 /// for the other.
@@ -636,12 +636,12 @@ async fn queued_step_turn(fx: &DurableFixture) -> DurableTurnOutcome {
 /// Claims the step entry of the fixture's task route with the claim lease
 /// [`STEP_CLAIM_LEASE`], as the fixture's worker.
 async fn claim_the_step(fx: &DurableFixture) {
-    let claimed = crate::broker::claims::claim_attempts(
+    let claimed = perennial_core_store::broker::claims::claim_attempts(
         &fx.pool,
         StatementLog::Off,
-        &crate::broker::claims::ClaimAttemptsRequest {
+        &perennial_core_store::broker::claims::ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
-            routes: vec![crate::broker::claims::ClaimRouteInput {
+            routes: vec![perennial_core_store::broker::claims::ClaimRouteInput {
                 route_id: fx.task_route_id,
                 queue_id: fx.queue_id,
                 queue_priority: 50,
@@ -650,7 +650,7 @@ async fn claim_the_step(fx: &DurableFixture) {
             }],
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: STEP_CLAIM_LEASE,
-            skipped_task_name_ids: crate::broker::claims::SkippedTaskNameIds::none(),
+            skipped_task_name_ids: perennial_core_store::broker::claims::SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
         },
     )
@@ -688,7 +688,7 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
         .await
         .expect("pass the claim lease");
 
-    let returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
+    let returned = perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass(
         &fx.pool,
         StatementLog::Off,
         perennial_core_model::core::config::bounded::PassBatchSize::try_from(LEASE_EXPIRY_BATCH)

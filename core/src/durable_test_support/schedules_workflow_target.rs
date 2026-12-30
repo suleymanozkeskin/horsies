@@ -1,18 +1,18 @@
 //! Helpers of the tests of `broker::schedules::workflow_target_tests`.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
-    create_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest,
-    FireScheduleSlotOutcome, FireSlotOutcome, FiredRun, ScheduleTarget,
-};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
+    create_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest,
+    FireScheduleSlotOutcome, FireSlotOutcome, FiredRun, ScheduleTarget,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -102,7 +102,7 @@ pub(crate) async fn create(
 
 /// Moves the schedule's next fire time to `at`, so that it is due.
 pub(crate) async fn make_due(h: &GraphTestHarness, schedule_name_id: i32, at: DateTime<Utc>) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
             "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
@@ -139,7 +139,9 @@ pub(crate) fn the_fired_run(outcome: &FireScheduleSlotOutcome) -> (DateTime<Utc>
 /// Fires `fire_time` of schedule `name` by a ‹fire_slot› command: the run
 /// and the command id.
 /// The fire time `time`, as a request holds it.
-pub(crate) fn whole(time: DateTime<Utc>) -> crate::broker::schedules::ScheduleFireTime {
-    crate::broker::schedules::ScheduleFireTime::new(time)
+pub(crate) fn whole(
+    time: DateTime<Utc>,
+) -> perennial_core_store::broker::schedules::ScheduleFireTime {
+    perennial_core_store::broker::schedules::ScheduleFireTime::new(time)
         .expect("a fire time in whole microseconds")
 }

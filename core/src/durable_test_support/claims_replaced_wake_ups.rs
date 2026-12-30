@@ -1,8 +1,8 @@
 //! Helpers of the tests of `broker::claims::replaced_wake_ups`.
 
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::test_support::broken_rows::{change_one_row, lift_checks};
 use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_store::test_support::broken_rows::{change_one_row, lift_checks};
 use uuid::Uuid;
 
 /// A run whose last begun wake-up was lost in a reused child process.

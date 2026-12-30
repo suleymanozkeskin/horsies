@@ -1,6 +1,5 @@
 //! Helpers of the tests of `workflow_engine::signals::calls_tests`.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::{DurableContext, DurableTaskRequest};
 use crate::durable::waits::{ChangeOfMember, SignalArrival, WaitMember};
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
@@ -10,13 +9,14 @@ use crate::durable_test_support::graph_harness::{
 use crate::durable_test_support::signals::{
     at, durable, request, send, turn, until_hour, BodyFuture,
 };
-use crate::workflow_engine::change_waiters::{
-    run_change_waiter_pass, SeenToken, WatchedFact, WorkflowRunFact,
-};
-use crate::workflow_engine::signals::SignalMatchKey;
-use crate::workflow_engine::start::WorkflowStartItem;
 use perennial_core_db::db::TypedStatement;
 use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::change_waiters::{
+    run_change_waiter_pass, SeenToken, WatchedFact, WorkflowRunFact,
+};
+use perennial_core_store::workflow_engine::signals::SignalMatchKey;
+use perennial_core_store::workflow_engine::start::WorkflowStartItem;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -47,7 +47,7 @@ pub(crate) async fn calls_fixture() -> GraphTestHarness {
 }
 
 pub(crate) async fn execute(h: &GraphTestHarness, sql: &str, run: Uuid) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _rows = client.execute(sql, &[&run]).await.expect("execute");
 }
 
@@ -165,7 +165,7 @@ pub(crate) fn second_ask() -> WaitMember {
 
 /// Waits (bounded) until one session of the test database waits on a lock.
 pub(crate) async fn wait_for_lock_waiter(h: &GraphTestHarness) -> bool {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     for _poll in 0..100 {
         let waiting: i64 = client
             .query_one(

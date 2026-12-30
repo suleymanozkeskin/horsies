@@ -22,25 +22,25 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task_batch, NoticeDrain, SendMode};
-use crate::broker::pools::{
-    open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url_with_timeout,
-};
-use crate::broker::run_limits::{
-    run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest, DEFAULT_GROW_BATCH,
-};
-use crate::history::enqueue::{
-    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
-    TaskSendItem,
-};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::{
     run_reaper_pass, PassEnd, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
     ReaperPassReport, ReaperRelayInputs, StepOutcome, TaskEndDeadWorkerReleaser,
 };
 use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{send_task_batch, NoticeDrain, SendMode};
+use perennial_core_store::broker::pools::{
+    open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url_with_timeout,
+};
+use perennial_core_store::broker::run_limits::{
+    run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest, DEFAULT_GROW_BATCH,
+};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
+    TaskSendItem,
+};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The run limit of the tests: one place for each tenant at the start, and a
 /// run of a tenant with no free place waits.
@@ -154,7 +154,7 @@ async fn recovery_turn(fx: &TaskSendFixture, stop: &CancellationToken) -> Reaper
 #[tokio::test]
 async fn one_recovery_turn_starts_every_run_that_a_raise_allows_on_more_keys_than_one_batch() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let tenants = 2 * DEFAULT_GROW_BATCH + 1;
     send_runs(&fx, tenants, 2).await;
     raise_to(&fx, 2).await;
@@ -182,7 +182,7 @@ async fn one_recovery_turn_starts_every_run_that_a_raise_allows_on_more_keys_tha
 #[tokio::test]
 async fn the_worker_stop_cuts_a_grow_pass_and_the_next_turn_goes_on_with_the_raise() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     send_runs(&fx, 1, 2).await;
     raise_to(&fx, 2).await;
     let gate = gate_on_the_last_key(&fx).await;
@@ -210,7 +210,7 @@ async fn the_worker_stop_cuts_a_grow_pass_and_the_next_turn_goes_on_with_the_rai
 #[tokio::test]
 async fn a_newer_raise_beside_a_grow_pass_starts_the_sweep_again() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     send_runs(&fx, 2, 3).await;
     raise_to(&fx, 2).await;
     let gate = gate_on_the_last_key(&fx).await;
@@ -245,7 +245,7 @@ async fn a_newer_raise_beside_a_grow_pass_starts_the_sweep_again() {
 #[tokio::test]
 async fn a_grow_pass_beside_an_open_arrival_grows_every_key_that_it_sees_and_keeps_the_raise() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     send_runs(&fx, 3, 2).await;
     raise_to(&fx, 2).await;
     let arrival = Holder::connect(fx.pool.url()).await;
@@ -301,7 +301,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION perennial.test_slow_place();";
 #[tokio::test]
 async fn a_raise_that_needs_more_time_than_one_pass_has_grows_over_several_passes() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     send_runs(&fx, SLOW_TENANTS, 2).await;
     raise_to(&fx, 2).await;
     let _made = sql::raw_sql(SLOW_PLACES)

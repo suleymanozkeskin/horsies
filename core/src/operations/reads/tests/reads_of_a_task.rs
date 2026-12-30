@@ -16,15 +16,17 @@ use super::support::{
     begin_attempt, connect_app, connect_plain, refusal_of, run, send_task_run, send_task_run_with,
     ErasableCodec, NO_RUN,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::history::commands::{CloseOptions, DropOptions};
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, drop_expired_ranges,
+};
+use perennial_core_store::history::commands::{CloseOptions, DropOptions};
 
 use crate::operations::reads::*;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::refusal::{NameKind, RefusalKind, RegisteredName, TaskRunId};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 fn named(text: &str) -> ExpectedDefinition {
     ExpectedDefinition::Named(RegisteredName::new(text.to_owned()).expect("a name"))
@@ -121,7 +123,7 @@ async fn a_state_read_of_an_absent_id_born_before_the_kept_history_is_run_not_fo
         .expect("drop the ranges");
     fx.ensure_coverage_now().await;
     let now = fx.db_now().await;
-    let before_all_history = crate::history::identity::uuid7::mint_task_id_at(
+    let before_all_history = perennial_core_store::history::identity::uuid7::mint_task_id_at(
         (now - chrono::Duration::days(400)).timestamp_millis(),
     )
     .expect("an id of a time long before the history");

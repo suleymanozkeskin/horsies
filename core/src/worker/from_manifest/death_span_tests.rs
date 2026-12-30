@@ -29,14 +29,6 @@ use super::serve_tests::RunningWorker;
 use super::tests::{
     definitions, ended_run, registered_class, until, worker_document_on, BOOT_WAIT,
 };
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, SkippedTaskNameIds,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::RunEndKind;
@@ -45,6 +37,14 @@ use perennial_core_model::core::config::recovery::RecoveryConfig;
 use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
+    ClaimAttemptsRequest, SkippedTaskNameIds,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The recovery config of the live test that found the long wait: a claim
 /// lease of 3 s, a beat every second, a self-stop after 3 s and a margin of
@@ -135,7 +135,7 @@ async fn scene_with_a_begun_attempt(recovery: &RecoveryConfig, lost: LostWorker)
     let _first_stopped = first.stop().await;
     pause_the_default_queue(&database, false).await;
     let lost_worker_id = register_lost_worker(&database).await;
-    crate::test_support::set_death_spans(
+    perennial_core_store::test_support::set_death_spans(
         database.url(),
         Duration::from_micros(recovery.death_span_micros()),
     )
@@ -143,10 +143,14 @@ async fn scene_with_a_begun_attempt(recovery: &RecoveryConfig, lost: LostWorker)
     begin_the_run_on(&database, &pool, lost_worker_id, run).await;
     match lost {
         LostWorker::Beats => {
-            crate::test_support::set_settle_spans(database.url(), short_settle_span()).await;
+            perennial_core_store::test_support::set_settle_spans(
+                database.url(),
+                short_settle_span(),
+            )
+            .await;
         }
         LostWorker::DeclaredDead { settle_span } => {
-            crate::test_support::set_settle_spans(database.url(), settle_span).await;
+            perennial_core_store::test_support::set_settle_spans(database.url(), settle_span).await;
             declare_dead(&database, lost_worker_id).await;
         }
     }

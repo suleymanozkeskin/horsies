@@ -15,7 +15,6 @@ use std::pin::Pin;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
 use crate::client_calls::attempt::AttemptHandle;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::connect_stage::ConnectWait;
@@ -31,6 +30,7 @@ use perennial_core_model::refusal::{
 };
 use perennial_core_model::wire::read::ReadWire;
 use perennial_core_model::wire::write::WriteWire;
+use perennial_core_store::broker::connected::Connected;
 
 /// Who may run an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

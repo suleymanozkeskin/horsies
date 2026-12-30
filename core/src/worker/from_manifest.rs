@@ -204,17 +204,8 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::connect::ProcessConnectError;
-use crate::broker::connect_inputs::ConnectInputsRefused;
-use crate::broker::installation::InstallationId;
-use crate::broker::outbox::AppDatabaseInstallationCheck;
-use crate::broker::pools::{CloseOutcome, PoolSettingsError};
-use crate::broker::process_listener::ChannelSubscriptionRefused;
-use crate::broker::registries::RegistrationError;
-use crate::broker::schema_admission::SchemaStop;
 use crate::client_calls::attempt::AttemptApp;
 use crate::durable::wake_up::WakeUpPolicyError;
-use crate::history::errors::HistoryError;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
 use crate::worker::cancel_router::StopRoutes;
 use crate::worker::children::ChildrenStopped;
@@ -235,6 +226,15 @@ use perennial_core_model::core::served_app::ServedApp;
 use perennial_core_model::core::worker_liveness::LivenessTimingError;
 use perennial_core_model::core::PostgresConfigError;
 use perennial_core_model::worker_manifest::WorkerManifest;
+use perennial_core_store::broker::connect::ProcessConnectError;
+use perennial_core_store::broker::connect_inputs::ConnectInputsRefused;
+use perennial_core_store::broker::installation::InstallationId;
+use perennial_core_store::broker::outbox::AppDatabaseInstallationCheck;
+use perennial_core_store::broker::pools::{CloseOutcome, PoolSettingsError};
+use perennial_core_store::broker::process_listener::ChannelSubscriptionRefused;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::broker::schema_admission::SchemaStop;
+use perennial_core_store::history::errors::HistoryError;
 
 /// The log target of the boot step records: the worker logger of the clients.
 pub const WORKER_BOOT: &str = "perennial.worker";
@@ -596,7 +596,7 @@ pub(crate) fn log_boot_report(report: &WorkerBootReport) {
     for check in &report.app_databases {
         let outcome = check.outcome.as_str();
         match &check.outcome {
-            crate::broker::outbox::AppDatabaseInstallationOutcome::Unreachable { cause } => {
+            perennial_core_store::broker::outbox::AppDatabaseInstallationOutcome::Unreachable { cause } => {
                 tracing::warn!(
                     target: WORKER_BOOT,
                     database = %check.database,
@@ -605,12 +605,12 @@ pub(crate) fn log_boot_report(report: &WorkerBootReport) {
                     "worker boot: app database installation-id check: {outcome}"
                 );
             }
-            crate::broker::outbox::AppDatabaseInstallationOutcome::Distinct
-            | crate::broker::outbox::AppDatabaseInstallationOutcome::NotRecorded
-            | crate::broker::outbox::AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation {
+            perennial_core_store::broker::outbox::AppDatabaseInstallationOutcome::Distinct
+            | perennial_core_store::broker::outbox::AppDatabaseInstallationOutcome::NotRecorded
+            | perennial_core_store::broker::outbox::AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation {
                 ..
             }
-            | crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. } => {
+            | perennial_core_store::broker::outbox::AppDatabaseInstallationOutcome::Same { .. } => {
                 tracing::info!(
                     target: WORKER_BOOT,
                     database = %check.database,

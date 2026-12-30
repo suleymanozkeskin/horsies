@@ -1,7 +1,5 @@
 //! The spans that a wake-up gives to a span sink.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{
@@ -11,22 +9,24 @@ use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
-    SignalSender, WaitMatchKey,
-};
-use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use chrono::{DateTime, Utc};
 use opentelemetry::trace::Status;
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
+    SignalSender, WaitMatchKey,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_telemetry::telemetry::hierarchy::{
     capture_into, parent_span_of_carrier, SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM,
 };
@@ -156,7 +156,7 @@ async fn send_test_signal(
             workflow_run_id: run,
             retention_class_id: harness.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: signal_name.to_owned(),
@@ -289,7 +289,9 @@ async fn child_run_span_is_under_the_parent_step_span() {
             nodes: vec![GraphNodeSpec::child(
                 1,
                 "call",
-                crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.child"),
+                perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec::new(
+                    "wf.child",
+                ),
                 vec![],
             )],
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
@@ -763,7 +765,8 @@ async fn wake_up_and_step_spans_are_emitted_before_the_run_ends() {
                     GraphSignalWaitNodeSpec {
                         signal_name: "approval".to_owned(),
                         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                        match_key:
+                            perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                         until: GraphTimerTarget::after_duration(std::time::Duration::from_secs(
                             3_600,
                         )),
@@ -896,10 +899,12 @@ async fn deadline_immediate_failure_with_no_started_at_has_a_step_span() {
     let mut harness = GraphTestHarness::new(cfg).await;
     harness.register_builder("wf.late", 1, |_| {
         let mut spec = GraphTaskNodeSpec::new("t.echo");
-        spec.deadline = Some(crate::history::enqueue::TaskSendDeadline::At {
-            instant: chrono::DateTime::from_timestamp(1, 0).expect("a past time"),
-            scope: perennial_core_model::core::task::DeadlineScope::BeforeFirstAttempt,
-        });
+        spec.deadline = Some(
+            perennial_core_store::history::enqueue::TaskSendDeadline::At {
+                instant: chrono::DateTime::from_timestamp(1, 0).expect("a past time"),
+                scope: perennial_core_model::core::task::DeadlineScope::BeforeFirstAttempt,
+            },
+        );
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(1, "late", spec, vec![])],
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),

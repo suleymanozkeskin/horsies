@@ -83,7 +83,7 @@
 use crate::durable::context_database::NoPendingEnd;
 use crate::durable::run_stop_watch::RunStopWatch;
 use crate::durable::step_definitions::ListedTask;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -93,19 +93,6 @@ use tokio_postgres::error::SqlState;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, execute_unnamed_in, query_leaf_in, query_leaf_on, query_unnamed_in, roll_back,
-    StatementLog,
-};
-use crate::broker::error::BrokerError;
-use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx,
-    end_direct_step_task_with_writes_unnamed_in_tx, DirectStepTaskEnd, EndBatchTime,
-    EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{
     held_run_state, look_for_an_accepted_stop_in, stop_accepted_expression, stop_pending_signal,
     HeldRunState, StepAtCall, StopLook,
@@ -117,17 +104,10 @@ use crate::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, DeferredCallCause, DurableBodyError,
     HeldRunNotActive,
 };
-use crate::history::ddl::classes::class_partition_name;
 use crate::host::running_body::run_work::{CancelCause, Fire, InlineAttemptScope};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
-use crate::workflow_engine::hooks::model::DeclaredEndHooks;
-use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::run_events::lookup_error_code_id_in;
-use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     runs_at_read_committed, CorePool, IsolationLevel, ParameterType, PooledConnection,
@@ -154,6 +134,30 @@ use perennial_core_model::core::value_codec::{
 };
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 use perennial_core_model::refusal::{RunId, WorkflowRunId};
+use perennial_core_store::broker::claims::{
+    is_undefined_table, load_retention_classes_on, retention_leaf_name,
+};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, execute_unnamed_in, query_leaf_in, query_leaf_on, query_unnamed_in, roll_back,
+    StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::terminalization::{
+    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx,
+    end_direct_step_task_with_writes_unnamed_in_tx, DirectStepTaskEnd, EndBatchTime,
+    EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::ddl::classes::class_partition_name;
+use perennial_core_store::workflow_engine::args_merge::encode_step_error_envelope;
+use perennial_core_store::workflow_engine::graph_runtime::mint_step_task_run_id;
+use perennial_core_store::workflow_engine::hooks::model::DeclaredEndHooks;
+use perennial_core_store::workflow_engine::hooks::steps::StepHookPlan;
+use perennial_core_store::workflow_engine::run_events::lookup_error_code_id_in;
+use perennial_core_store::workflow_engine::stored_run::{
+    DurableStepKind, DurableStepMetadata, DurableStepState,
+};
 
 #[cfg(test)]
 mod begin_statement_tests;
@@ -321,7 +325,7 @@ pub struct InlineStepConfig {
     /// Optional per-attempt timeout (independent of the enclosing wake-up limit).
     pub attempt_timeout: Option<Duration>,
     /// The definitions that the call can start.
-    pub candidates: crate::workflow_engine::call_candidates::CallCandidates,
+    pub candidates: perennial_core_store::workflow_engine::call_candidates::CallCandidates,
 }
 
 impl Default for InlineStepConfig {
@@ -329,7 +333,8 @@ impl Default for InlineStepConfig {
         Self {
             retry: StepRetry::NoRetry,
             attempt_timeout: None,
-            candidates: crate::workflow_engine::call_candidates::CallCandidates::NotDeclared,
+            candidates:
+                perennial_core_store::workflow_engine::call_candidates::CallCandidates::NotDeclared,
         }
     }
 }

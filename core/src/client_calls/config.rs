@@ -16,9 +16,6 @@
 
 use std::collections::BTreeMap;
 
-pub use crate::broker::connect_inputs::{
-    ConnectInputs, ConnectInputsRefused, DatabaseDurationField, DurationSettingRefused,
-};
 use crate::client_calls::give_up::GiveUpAfter;
 pub use perennial_core_model::client_settings::app_settings::{
     ConfigSites, DatabaseSettings, LogFormat, NamedSite, OtlpEndpoint, OtlpEndpointRefused,
@@ -32,6 +29,9 @@ use perennial_core_model::core::config::app_databases::{
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::process_exit::ProcessExit;
 use perennial_core_model::worker_manifest::WorkerManifest;
+pub use perennial_core_store::broker::connect_inputs::{
+    ConnectInputs, ConnectInputsRefused, DatabaseDurationField, DurationSettingRefused,
+};
 
 /// Whether the client has a worker (v9 `Config.worker`).
 #[derive(Debug, Clone, PartialEq, Eq)]

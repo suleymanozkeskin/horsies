@@ -19,14 +19,14 @@ use uuid::Uuid;
 use super::step_run_read_tests::wait_once;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
-use crate::broker::task_waits::TaskWaitOutcome;
 use crate::durable_test_support::step_attempts::{
     give_back, long_wake_up, turn, turn_of, WAKE_UP_LIMIT,
 };
 use crate::host::running_body::run_work::run_cancel_signal;
-use crate::test_support::pass_time;
 use perennial_core_model::catalog::{BuiltInCode, TaskRunStateCode};
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::task_waits::TaskWaitOutcome;
+use perennial_core_store::test_support::pass_time;
 
 /// How long an inline body runs after a worker stop before returning its result.
 const AFTER_STOP_WORK: Duration = Duration::from_millis(200);

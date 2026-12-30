@@ -1,15 +1,15 @@
 //! Helpers of the tests of `broker::ops::list_runs`.
 
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::list_runs::{plan_of_page, tick, MANY};
-use crate::test_support::partitions::covered_workflow_range;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::TypedStatement;
 use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::list_runs::{plan_of_page, tick, MANY};
+use perennial_core_store::test_support::partitions::covered_workflow_range;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use uuid::Uuid;
 
 pub(crate) fn one_task_graph() -> GraphBlueprint {
@@ -79,7 +79,7 @@ pub(crate) async fn few_open_runs_below_many_ended_ones(
     let newer: Vec<Uuid> = (0..MANY)
         .map(|_| mint_workflow_id().expect("a run id"))
         .collect();
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let copied = client
         .execute(
             "INSERT INTO perennial.perennial_workflow_runs \

@@ -1,21 +1,21 @@
 //! Live PostgreSQL tests of the two workflow run events of the step engine: the change of a step with no task run, and an inbox item dropped as a duplicate.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::{
-    StepSelector, WorkflowRunEventRecord, WorkflowStepReadOutcome, WorkflowStepState,
-};
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
-};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use chrono::{TimeDelta, Utc};
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowRunState};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowRunEventRecord, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use serde_json::json;
 
@@ -248,7 +248,7 @@ async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() 
         None,
     )
     .await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let written = client
         .execute(
             "INSERT INTO perennial.perennial_workflow_run_inbox ( \
@@ -309,7 +309,7 @@ async fn an_inbox_item_of_either_end_kind_for_an_unknown_step_fails_loud() {
             None,
         )
         .await;
-        let client = crate::test_support::connect(h.db.url()).await;
+        let client = perennial_core_store::test_support::connect(h.db.url()).await;
         client
             .execute(
                 "INSERT INTO perennial.perennial_workflow_run_inbox ( \

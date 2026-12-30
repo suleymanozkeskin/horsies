@@ -15,7 +15,6 @@ use serde_json::Value;
 use std::time::Duration;
 
 use super::workflow_world::{completes, durable_turn, run_id, world};
-use crate::broker::public_state::{PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep};
 use crate::operations::commands::ListLimitRuns;
 use crate::operations::ops::public_runs::{PublicLimitRunsPage, PublicRunPage};
 use crate::operations::ops::ListRuns;
@@ -28,7 +27,10 @@ use crate::operations::reads::{
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::CoreOperation;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::broker::public_state::{
+    PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The facts of a task run that exist only inside the database.
 pub(super) const TASK_DATABASE_ONLY_FACTS: [&str; 15] = [
@@ -174,7 +176,7 @@ fn every_read_and_wait_that_holds_a_stored_record_answers_its_public_type() {
     answers::<ReadStep, PublicWorkflowStep>();
     answers::<ListRuns, PublicRunPage>();
     answers::<ListLimitRuns, PublicLimitRunsPage>();
-    answers::<ReadTaskState, crate::broker::public_state::PublicTaskRunState>();
+    answers::<ReadTaskState, perennial_core_store::broker::public_state::PublicTaskRunState>();
     answers::<ReadWorkflowState, PublicWorkflowRunState>();
 }
 

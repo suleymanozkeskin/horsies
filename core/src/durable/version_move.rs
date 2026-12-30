@@ -13,13 +13,13 @@
 
 mod replay;
 
-use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 #[cfg(any(test, feature = "test-support"))]
-use crate::workflow_engine::version_move::{
+use perennial_core_store::workflow_engine::version_move::{
     decide_version_move, encode_version_move_event_data, refuse_dropped_signal, MoveDecision,
     MoveTransition, TargetVersion,
 };
-use crate::workflow_engine::version_move::{
+use perennial_core_store::workflow_engine::version_move::{
     BufferedSignals, PendingMove, RunVersions, VersionMoveEvent, VersionRunLimit,
 };
 pub(super) use replay::{end_wake_up_of_unsettled_move, UnsettledMove};

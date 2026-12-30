@@ -1,15 +1,15 @@
 //! The tests of `workflow_engine::port_tests::graph_shapes` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::gated_wake_ups::overtaken_before;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::graph_shapes::{
     completed_run_of, delete_run, harness, shape_of_run, GRAPH,
 };
-use crate::workflow_engine::graph_shape_sweep::{
+use perennial_core_model::core::defaults::LOCK_NS_SHAPE;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_shape_sweep::{
     sweep_graph_shapes, GraphShapeSweepPosition, SHAPES_PER_TRANSACTION,
 };
-use perennial_core_model::core::defaults::LOCK_NS_SHAPE;
 
 /// The statement with which a build locks the shape that it found.
 const LOCK_FOUND_SHAPE: &str = "graph_shapes_lock_shared";

@@ -22,22 +22,24 @@ use uuid::Uuid;
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{limited_item, plain_item, sent, take_entry};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode,
-};
-use crate::broker::outbox::{
-    call_answer_perennial, send_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
-    CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
-};
-use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
-use crate::broker::BrokerError;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::relay::relay_same_db_commands;
 use perennial_core_db::db::{IsolationLevel, StatementFailure};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{
+    apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode,
+};
+use perennial_core_store::broker::outbox::{
+    call_answer_perennial, send_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
+    CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::broker::BrokerError;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The key of the sends of these races.
 const KEY: &str = "held.key";
@@ -109,7 +111,7 @@ async fn queued_commands(observer: &Client) -> i64 {
 async fn a_held_keyed_send_holds_no_key_row_and_its_apply_after_the_commit_stores_the_key_conflict()
 {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let other = keyed(plain_item(&fx, "other request"));
     let (call, (taken, _limit)) = held_in_a_caller_tx(
         &fx,
@@ -137,7 +139,7 @@ async fn a_held_keyed_send_holds_no_key_row_and_its_apply_after_the_commit_store
 async fn a_held_keyed_send_of_a_limited_task_takes_no_limit_key_lock_and_the_end_of_the_keys_holder_does_not_wait(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, holds) = sent(&fx, &limited_item(&fx, "holder")).await;
     assert!(
         matches!(holds, SendLimitDisposition::HoldsPlace { .. }),
@@ -213,7 +215,7 @@ async fn relay_beside_a_held_send_of_the_key(
 async fn a_relayed_apply_that_waits_for_a_held_send_of_its_key_stores_the_key_conflict_for_another_request(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = keyed(plain_item(&fx, "first request"));
     let other = keyed(plain_item(&fx, "other request"));
     let (taken, call) = relay_beside_a_held_send_of_the_key(&fx, &observer, &first, &other).await;
@@ -233,7 +235,7 @@ async fn a_relayed_apply_that_waits_for_a_held_send_of_its_key_stores_the_key_co
 async fn a_relayed_apply_that_waits_for_a_held_send_of_its_key_replays_that_run_for_the_same_request(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = keyed(plain_item(&fx, "one request"));
     let again = keyed(plain_item(&fx, "one request"));
     let (taken, call) = relay_beside_a_held_send_of_the_key(&fx, &observer, &first, &again).await;
@@ -254,7 +256,7 @@ async fn a_relayed_apply_that_waits_for_a_held_send_of_its_key_replays_that_run_
 #[tokio::test]
 async fn a_keyed_send_that_waits_for_a_first_send_that_rolls_back_is_sent() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let config = PrepareSendConfig::default();
     let first = prepare_task_send(&keyed(plain_item(&fx, "one request")), &config).expect("a send");
     let second =
@@ -328,7 +330,7 @@ async fn a_keyed_send_that_waits_for_a_first_send_that_rolls_back_is_sent() {
 async fn a_repeatable_read_keyed_send_that_waits_for_a_committed_first_send_is_a_serialization_failure(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let config = PrepareSendConfig::default();
     let first = prepare_task_send(&keyed(plain_item(&fx, "one request")), &config).expect("a send");
     let second =
@@ -374,7 +376,7 @@ async fn a_repeatable_read_keyed_send_that_waits_for_a_committed_first_send_is_a
     );
 
     let refused = answer.expect_err("the second send is refused");
-    let crate::broker::enqueue_task::SendTaskError::Broker(BrokerError::Statement(
+    let perennial_core_store::broker::enqueue_task::SendTaskError::Broker(BrokerError::Statement(
         StatementFailure::StatementRefused { cause, .. },
     )) = &refused
     else {

@@ -16,7 +16,6 @@ use serde_json::Value;
 
 use perennial_core_model::wire::forms::feed_ops_kit::raise_unwritable;
 
-use crate::feed::reader::{FeedMaxLag, FeedReaderName};
 use crate::operations::feed::{
     FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt,
     FeedWindow, ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
@@ -32,6 +31,7 @@ use perennial_core_model::wire::scalars::{Items, Text};
 use perennial_core_model::wire::shape::{WireField, WireShape, WireType, WireVariant};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
 use perennial_core_model::{wire_answer_rw, wire_request, wire_union_rw};
+use perennial_core_store::feed::reader::{FeedMaxLag, FeedReaderName};
 
 /// The tag of a start after a position.
 const START_AFTER: &str = "after";

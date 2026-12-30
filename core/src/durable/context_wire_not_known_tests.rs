@@ -25,25 +25,8 @@ use super::{
     run_hosted_wake_up, DurableBodyResult, DurableRunOptions, DurableSleepRequest,
     DurableTurnOutcome, DurableWakeUpReport,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::registries::{
-    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
-};
-use crate::history::commands::CoverageOptions;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::mint_task_id;
 use crate::host::{AppCode, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowItemOutcome,
-};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
@@ -51,6 +34,25 @@ use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::id_texts::ChangeTokenText;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::wire::write::WireOut;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
+};
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const WAKE_UP_WAIT: Duration = Duration::from_secs(30);
 
@@ -71,7 +73,7 @@ impl NotKnownEnv {
             family: RetentionFamily::Task,
             kind: RetentionKind::Period { days: 30 },
         };
-        let mut client = crate::test_support::connect(fx.db.url()).await;
+        let mut client = perennial_core_store::test_support::connect(fx.db.url()).await;
         let ids = register_worker(
             &mut client,
             &RegistrationRequest {
@@ -83,7 +85,8 @@ impl NotKnownEnv {
                     death_span: TEST_DEATH_SPAN,
                     settle_span: TEST_SETTLE_SPAN,
                     claim_lease: TEST_CLAIM_LEASE,
-                    configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+                    configuration:
+                        perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![wf_30, task_30],
@@ -196,8 +199,9 @@ impl NotKnownEnv {
             .await
             .expect("mark range purged");
         if retention_class_id == self.wf_other_rc_id {
-            let lower_date = crate::history::periods::uuid_utc_date(lower_id).expect("date");
-            let leaf = crate::history::ddl::runtime_names::period_leaf_name(
+            let lower_date =
+                perennial_core_store::history::periods::uuid_utc_date(lower_id).expect("date");
+            let leaf = perennial_core_store::history::ddl::runtime_names::period_leaf_name(
                 "perennial_workflow_runs",
                 retention_class_id,
                 lower_date,
@@ -847,7 +851,7 @@ async fn a_wait_after_a_token_that_is_not_of_its_run_and_fact_is_refused_at_once
 async fn the_start_of_a_refused_child_tells_the_refusal_and_a_replay_tells_the_same() {
     let env = NotKnownEnv::new().await;
     let parent = env.fx.start_parent(b"{}").await;
-    crate::test_support::set_run_depth(env.fx.db.client(), parent, 32).await;
+    perennial_core_store::test_support::set_run_depth(env.fx.db.client(), parent, 32).await;
     let answers: Arc<Mutex<Vec<Value>>> = Arc::default();
     let body = {
         let answers = Arc::clone(&answers);

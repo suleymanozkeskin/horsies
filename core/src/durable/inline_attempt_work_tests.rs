@@ -30,8 +30,8 @@ use crate::host::running_body::run_work::{
     current_run, run_cancel_signal, run_cancel_state, spawn_in_run, CancelCause, HostWork,
     RunCancelState,
 };
-use crate::test_support::pass_time;
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::test_support::pass_time;
 
 /// The timeout of an attempt whose body does not end.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(50);
@@ -371,7 +371,7 @@ struct StepNow {
 
 impl StepNow {
     async fn read(url: &str, run: Uuid) -> Self {
-        let client = crate::test_support::connect(url).await;
+        let client = perennial_core_store::test_support::connect(url).await;
         let row = client
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_steps s \

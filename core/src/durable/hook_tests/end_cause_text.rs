@@ -1,7 +1,5 @@
 //! Live PostgreSQL tests of the end cause, the step end time and the superseded attempt count in the end hook input text: each end of a run and of a step, given to a task target and to a workflow target.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::expiry_and_orphans::run_deadline_pass;
 use crate::durable::frontier::{DurableChildRequest, DurableContext, DurableTaskRequest};
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::graph_harness::{
@@ -11,16 +9,20 @@ use crate::durable_test_support::hooks::{
     harness_config, one_task_graph, run_state_and_reason, task_target, workflow_target, BodyFuture,
 };
 use crate::durable_test_support::hooks_end_promise::{begin_at_crash_limit, durable_turn};
-use crate::workflow_engine::graph_runtime::{
-    ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec,
-};
-use crate::workflow_engine::hooks::model::HookRun;
-use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use chrono::{DateTime, SecondsFormat, Utc};
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use perennial_core_model::core::declarations::{HookTargetSpec, WorkflowForm};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::expiry_and_orphans::run_deadline_pass;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::hooks::model::HookRun;
+use perennial_core_store::workflow_engine::hooks::resolve::{
+    resolve_end_hook_input_text, StoredHookInput,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
@@ -72,7 +74,7 @@ async fn text_of(h: &GraphTestHarness, stored: &[u8]) -> Value {
 /// The input text that the hooks of `owner` receive: the hook task run's and
 /// the hook workflow run's are the same text.
 async fn hook_text(h: &GraphTestHarness, owner: Uuid) -> Value {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let task_inputs = client
         .query(
             "SELECT input FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin IN (5, 6)",
@@ -108,7 +110,7 @@ fn instant(at: DateTime<Utc>) -> String {
 }
 
 async fn step_ended_at(h: &GraphTestHarness, run: Uuid, step_seq: i32) -> String {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let at: DateTime<Utc> = client
         .query_one(
             "SELECT ended_at FROM perennial.perennial_workflow_run_steps \
@@ -122,7 +124,7 @@ async fn step_ended_at(h: &GraphTestHarness, run: Uuid, step_seq: i32) -> String
 }
 
 async fn execute(h: &GraphTestHarness, sql: &str, run: Uuid) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let changed = client.execute(sql, &[&run]).await.expect("statement");
     assert_eq!(changed, 1, "{sql}");
 }
@@ -302,7 +304,7 @@ async fn a_run_whose_deadline_passes_while_quarantined_gives_both_hook_targets_t
 
 /// The codes of the state change events of `run`, oldest first.
 async fn state_change_codes(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query(
             "SELECT code FROM perennial.perennial_workflow_run_events \
@@ -483,7 +485,7 @@ async fn a_child_step_whose_child_run_an_operator_cancels_gives_both_hook_target
     let parent = h.start_graph("wf.plain", 1, b"{}").await;
     let first = h.drive_until_quiescent(None, 20).await;
     assert_eq!(first.running_attempts.len(), 1, "the child's task runs");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let child: Uuid = client
         .query_one(
             "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",

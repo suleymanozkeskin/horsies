@@ -1,21 +1,23 @@
 //! A wake-up of a graph run with more work than one slice takes: the slice commits a part, and the next wake-up, due at once, goes on.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::test_support::LogCapture;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;
+use perennial_core_store::test_support::LogCapture;
+use perennial_core_store::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::slice_work::{PIECES_WITH_STATEMENTS_MAXIMUM, SET_ROWS_MAXIMUM};
-use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
-use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::slice_work::{
+    PIECES_WITH_STATEMENTS_MAXIMUM, SET_ROWS_MAXIMUM,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -53,7 +55,7 @@ fn wait_for_go(step_seq: i32, after: Vec<GraphEdge>) -> GraphNodeSpec {
     let spec = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(WAIT_SECONDS)),
         publish_as: None,
     };

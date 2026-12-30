@@ -39,8 +39,6 @@ use uuid::Uuid;
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::freed_seats::{FreedSeats, LeftOfRun};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::wake_up::WakeUpRecordKey;
 use crate::host::running_body::wake_up_report::WakeUpEndedFrame;
 use crate::worker::cancel_router::WakeUpFenceKey;
@@ -54,9 +52,11 @@ use crate::worker::executor::slots::{
 use crate::worker::held_ends::EndSubject;
 use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::{VersionWithdrawn, WorkerCoordinator, WorkerCoordinatorError};
-use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 
 /// What the worker did with the begun wake-ups that no child took (the
 /// stop or the failure of the pools), each released unhosted: its run is
@@ -316,7 +316,7 @@ pub(super) fn after_settled(
 /// of the run: the claim skipped the run while this worker held it
 /// ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its entry may be due now.
 ///
-/// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
+/// [`ClaimWakeUpsRequest::runs_held_by_worker`]: perennial_core_store::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
 pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid, left: LeftOfRun) {
     dispatch.dispatched.wake_ups.forget(run);
     dispatch.coordinator.note_wake_up_run_forgotten(run);
@@ -537,7 +537,7 @@ pub(super) fn log_left_to_the_reaper(key: WakeUpFenceKey, error: &WorkerCoordina
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::LogCapture;
+    use perennial_core_store::test_support::LogCapture;
 
     /// The release gives the entry of such a run back, so the worker counts it
     /// and goes on with its other runs.

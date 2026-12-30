@@ -18,12 +18,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::workflow_world::{durable_turn, raises, run_id, world, yields};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::public_state::{PublicStepOutcome, PublicWorkflowRunEnd};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::history::reads::RunKeyText;
 use crate::operations::reads::answers::ReplyAnswer;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::reply::WaitReply;
@@ -36,14 +32,6 @@ use crate::operations::reads::tests::support::{
 use crate::operations::reads::workflow_wait::WaitWorkflowRun;
 use crate::operations::wire::families::reads::{MaxWait, PageSize, StepAddress, StepDefinition};
 use crate::operations::wire::run::encode_answer;
-use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
-use crate::workflow_engine::expected_run::ExpectedForm;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::signals::{request_end, EndRequestCommand};
 use perennial_core_model::catalog::{
     CancelCause, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowRunState,
     WorkflowRunStateCode,
@@ -53,6 +41,20 @@ use perennial_core_model::core::value_codec::{
     CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
 };
 use perennial_core_model::refusal::{RefusalKind, RegisteredName};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::public_state::{PublicStepOutcome, PublicWorkflowRunEnd};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::reads::RunKeyText;
+use perennial_core_store::workflow_engine::args_merge::{
+    decode_step_error_envelope, encode_step_error_envelope,
+};
+use perennial_core_store::workflow_engine::expected_run::ExpectedForm;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::signals::{request_end, EndRequestCommand};
 
 fn state_of(id: Uuid) -> ReadWorkflowState {
     ReadWorkflowState {
@@ -156,7 +158,7 @@ async fn parent_with_end_join_failed_child() -> (GraphTestHarness, Uuid, Uuid) {
     });
     let parent_id = h.start_graph("wf.main", 1, b"{}").await;
     let _ = h.drive_until_quiescent(None, 40).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let child_id: Uuid = client
         .query_one(
             "SELECT child_workflow_run_id FROM perennial.perennial_workflow_run_steps \
@@ -175,7 +177,7 @@ async fn store_codec_encoded_end_join(
     child_id: Uuid,
     codec: &ErasableCodec,
 ) {
-    let client = crate::test_support::connect(db_url).await;
+    let client = perennial_core_store::test_support::connect(db_url).await;
     let child_raw: Vec<u8> = client
         .query_one(
             "SELECT result_or_error FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -441,7 +443,8 @@ async fn an_end_request_reads_back_the_time_it_was_recorded() {
                 retention_class_id: h.workflow_class_id,
             },
             window: Duration::from_secs(3_600),
-            command_id: crate::history::identity::uuid7::mint_workflow_id().expect("a command id"),
+            command_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+                .expect("a command id"),
             operator_reason: "typed read".to_owned(),
             issuer: EndRequestIssuer::Operator,
         },
@@ -463,7 +466,7 @@ async fn a_run_reads_back_the_text_of_its_idempotency_key() {
     assert_eq!(none.run.idempotency_key, None);
     let mut stored = vec![perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN];
     stored.extend_from_slice(b"invoice-9");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .execute(
             "UPDATE perennial.perennial_workflow_runs SET key_digest = $2, key_text = $3 \
@@ -510,8 +513,8 @@ async fn a_signal_answer_gives_the_receiver_and_the_digest_that_a_reply_wait_nee
 
 #[tokio::test]
 async fn graph_build_context_carries_typed_origin_and_root_origin_for_parent_and_child() {
-    use crate::workflow_engine::run_origin::WorkflowRunOrigin;
     use perennial_core_model::refusal::{RunId, WorkflowRunId};
+    use perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin;
     use std::sync::{Arc, Mutex};
 
     let mut h = GraphTestHarness::default_harness().await;

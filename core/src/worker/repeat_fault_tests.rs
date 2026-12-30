@@ -16,35 +16,35 @@
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::broker::repeat::{
-    repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
-    WorkflowRunCommandAction,
-};
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendError,
-    SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;
+use perennial_core_store::broker::repeat::{
+    repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendError,
+    SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
 
 /// A durable function with the signal [`ASK`].
 const DURABLE: &str = "dur.repeat";
@@ -182,9 +182,10 @@ async fn a_signal_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_rep
                 workflow_run_id: run,
                 retention_class_id: h.workflow_class_id,
             },
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                DURABLE.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    DURABLE.to_owned(),
+                ),
             signal_name: ASK.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

@@ -791,7 +791,7 @@ async fn a_cancel_frame_is_ignored_and_the_stop_after_it_ends_the_service() {
 /// event of the same frame reaches its handler.
 #[tokio::test]
 async fn an_event_that_does_not_decode_is_skipped_and_logged_and_the_next_event_is_delivered() {
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _default = capture.set_default();
     let (ours, _theirs) = UnixStream::pair().unwrap();
     let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();

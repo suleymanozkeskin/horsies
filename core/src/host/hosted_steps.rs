@@ -25,8 +25,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
 use crate::client_calls::attempt::{AttemptApp, AttemptAppFacts, AttemptHandle};
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx};
 use crate::durable::frontier::refused_input::StepAboveStoredMaximum;
@@ -49,7 +47,6 @@ use crate::host::step_statements::{
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::HookTargetSpec;
@@ -61,6 +58,9 @@ use perennial_core_model::core::task::{
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 use perennial_core_model::refusal::ids::{TaskRunId, WorkflowRunId};
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 
 /// The code that the wire calls of a wake-up run, the app database entry that
 /// its database steps send on, and what the calls of its inline steps run with.

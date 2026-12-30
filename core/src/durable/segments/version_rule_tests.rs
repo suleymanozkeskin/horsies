@@ -10,19 +10,19 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::DurableTurnOutcome;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
-};
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 
 const WORKFLOW: &str = "dur.seam";
@@ -86,7 +86,7 @@ async fn a_new_segment_does_not_move_a_run_to_a_version_that_drops_its_buffered_
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             WORKFLOW.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

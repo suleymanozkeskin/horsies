@@ -1,17 +1,17 @@
 //! The tests of `workflow_engine::signals::bounds_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::signals::bounds_tests::request_with;
-use crate::workflow_engine::signals::{
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::signals::bounds_tests::request_with;
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalRefusal, SignalSendError,
     SignalSender,
 };
-use perennial_core_model::core::declarations::WorkflowForm;
-use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use uuid::Uuid;
 
 /// A harness with a durable function `dur.sig` that declares the signal `approved`.
@@ -30,7 +30,7 @@ async fn send_payload(
     h: &GraphTestHarness,
     run: Uuid,
     payload: Vec<u8>,
-) -> Result<crate::workflow_engine::signals::SignalSendAnswer, SignalSendError> {
+) -> Result<perennial_core_store::workflow_engine::signals::SignalSendAnswer, SignalSendError> {
     let mut request = request_with(SignalMatchKey::NoKey, SignalDedup::ByRequestId);
     request.target = WorkflowRunLocation {
         workflow_run_id: run,

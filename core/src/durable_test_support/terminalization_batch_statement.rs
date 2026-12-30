@@ -1,11 +1,11 @@
 //! Helpers of the tests of `broker::terminalization::batch_statement_tests`.
 
-use crate::broker::terminalization::EndTaskRunItem;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::terminalization::EndTaskRunItem;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use perennial_core_model::core::lifecycle::AttemptFence;
 use uuid::Uuid;
 
 /// A run of one step, begun `times` times: the ends of the steps.

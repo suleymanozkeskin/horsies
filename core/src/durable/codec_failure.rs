@@ -13,8 +13,8 @@
 )]
 
 use super::{DeferredCallCause, DurableBodyError};
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use perennial_core_model::core::value_codec::ValueCodecError;
+use perennial_core_store::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 
 /// The end of the call at `step_seq` whose value `what` met the failed codec.
 /// Writes one log line with the cause; the end of the wake-up names the run.

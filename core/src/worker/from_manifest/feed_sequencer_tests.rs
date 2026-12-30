@@ -10,22 +10,22 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::feed_sequencer::{count_heads, FeedSequencerLoop, StallClock};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::{
-    open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
-};
-use crate::feed::health::{PendingGroups, PendingSnapshot};
-use crate::feed::packed::PackedEvent;
-use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
-use crate::feed::support::{
-    counter_next_position, event_of, feed_fixture, pending_groups, write_group,
-};
-use crate::test_support::LogCapture;
 use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowOrigin};
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::owed_notices::NoticePump;
+use perennial_core_store::broker::pools::{
+    open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
+};
+use perennial_core_store::feed::health::{PendingGroups, PendingSnapshot};
+use perennial_core_store::feed::packed::PackedEvent;
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::feed::support::{
+    counter_next_position, event_of, feed_fixture, pending_groups, write_group,
+};
+use perennial_core_store::test_support::LogCapture;
 use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::labels::{RunFamily, SignalOutcome};
 use perennial_core_telemetry::telemetry::registry::SampleValue;
@@ -125,7 +125,7 @@ async fn write_groups_of_different_widths(observer: &tokio_postgres::Client) {
 #[tokio::test]
 async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_exactly() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let pump = open_pools_with_held_pump_for_test_url(fx.pool.url());
     write_groups_of_different_widths(&observer).await;
 
@@ -182,7 +182,7 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
 #[tokio::test]
 async fn the_heads_of_a_pass_name_the_started_end_hooks_and_the_signals() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let with_code = |kind: FeedEventKind, code: i16| PackedEvent {
         code,
         ..event_of(kind, Uuid::new_v4(), Utc::now())
@@ -232,7 +232,7 @@ async fn the_heads_of_a_pass_name_the_started_end_hooks_and_the_signals() {
 #[tokio::test]
 async fn a_pass_that_finds_the_sequencer_lock_held_moves_nothing_and_says_so() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let pump = open_pools_with_held_pump_for_test_url(fx.pool.url());
     write_group(
         &observer,
@@ -243,7 +243,7 @@ async fn a_pass_that_finds_the_sequencer_lock_held_moves_nothing_and_says_so() {
         )],
     )
     .await;
-    let holder = crate::test_support::connect(fx.pool.url()).await;
+    let holder = perennial_core_store::test_support::connect(fx.pool.url()).await;
     holder
         .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(1213354831, 0)")
         .await
@@ -281,7 +281,7 @@ fn counter_total(watched: &WatchedTelemetry, metric: MetricId) -> u64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_stop() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for _ in 0..4 {
         write_group(
             &observer,
@@ -360,7 +360,7 @@ const SEQUENCE: &str = "feed_sequencer_sequence";
 #[tokio::test]
 async fn an_idle_loop_makes_no_transaction_and_a_group_without_a_poke_moves_in_one() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let capture = LogCapture::new();
     let _installed = capture.set_default();
     let pools = open_pools_with_held_pump_for_test_url(fx.pool.url());

@@ -34,15 +34,6 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::connected::ListenerAccess;
-use crate::broker::core_rows::{column, read_on, StatementLog};
-use crate::broker::outbox::CallerCommandKind;
-use crate::feed::packed::PackedEvent;
-use crate::feed::position::{FeedPosition, FeedPositionTextError};
-use crate::feed::reader::{
-    check_window_position, current_position, decode_groups, window_events, Doorbell, DoorbellWatch,
-    FeedFactsError, FeedReadError, PositionedEvent, WindowBounds,
-};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
@@ -50,6 +41,15 @@ use perennial_core_db::db::{
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::connected::ListenerAccess;
+use perennial_core_store::broker::core_rows::{column, read_on, StatementLog};
+use perennial_core_store::broker::outbox::CallerCommandKind;
+use perennial_core_store::feed::packed::PackedEvent;
+use perennial_core_store::feed::position::{FeedPosition, FeedPositionTextError};
+use perennial_core_store::feed::reader::{
+    check_window_position, current_position, decode_groups, window_events, Doorbell, DoorbellWatch,
+    FeedFactsError, FeedReadError, PositionedEvent, WindowBounds,
+};
 
 use super::app::{open_pools_of, WebState};
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -223,7 +223,7 @@ fn window_error(error: &FeedReadError) -> ApiError {
         }
         FeedReadError::Gap { .. } => ApiError::conflict(ApiCode::FeedGap, error.to_string()),
         FeedReadError::Statement(failure) => {
-            match crate::broker::error::is_retryable_statement_failure(failure) {
+            match perennial_core_store::broker::error::is_retryable_statement_failure(failure) {
                 true => ApiError::unavailable(error.to_string()),
                 false => ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -361,7 +361,7 @@ async fn start_here(pool: &CorePool) -> Result<Response, ApiError> {
 fn facts_error(error: &FeedFactsError) -> ApiError {
     match error {
         FeedFactsError::Statement(failure) => {
-            match crate::broker::error::is_retryable_statement_failure(failure) {
+            match perennial_core_store::broker::error::is_retryable_statement_failure(failure) {
                 true => ApiError::unavailable(error.to_string()),
                 false => ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -543,11 +543,11 @@ mod tests {
 
     // ---- the window with its listener down ----
 
-    use crate::broker::process_listener::ProcessListener;
-    use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
-    use crate::feed::support::{event_of, write_group};
-    use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::web::time_text::{task_run_text, workflow_run_text};
+    use perennial_core_store::broker::process_listener::ProcessListener;
+    use perennial_core_store::feed::sequencer::{sequence_until_idle, SequenceBatch};
+    use perennial_core_store::feed::support::{event_of, write_group};
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
     use uuid::Uuid;
 
     const POLL_LIMITS: StreamLimits = StreamLimits {
@@ -559,7 +559,7 @@ mod tests {
     /// Writes one group after `delay` and moves it into the feed.
     async fn move_one_group_after(fx: &TaskSendFixture, delay: Duration) {
         tokio::time::sleep(delay).await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         write_group(
             &client,
             &[event_of(

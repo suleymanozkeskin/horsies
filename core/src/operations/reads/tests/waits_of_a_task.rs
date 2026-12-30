@@ -17,15 +17,8 @@ use super::support::{
     send_owed_notices, send_task_run, send_task_run_with, ErasableCodec, LONG_WAIT, NO_RUN,
 };
 use super::task_values::{publish_again, publish_progress, register_progress};
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::output_chunks::{
-    append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
-};
-use crate::broker::workflow_waits::ChangeAfter;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::MaxWait;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db_test_support::listening::until_the_wait_listens;
 use perennial_core_model::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
 use perennial_core_model::core::id_texts::ChangeToken;
@@ -34,6 +27,13 @@ use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::refusal::{
     CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId,
 };
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::output_chunks::{
+    append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
+};
+use perennial_core_store::broker::workflow_waits::ChangeAfter;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The slice that the waits of the family use between two reads (the default
 /// of the broker wait): a notice answers well before it.
@@ -326,9 +326,11 @@ async fn publish_with_codec(
     generation: i64,
     codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
 ) {
-    use crate::broker::enqueue_task::NoticeDrain;
-    use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
-    let value_name_id: i32 = crate::test_support::sql::query_scalar(
+    use perennial_core_store::broker::enqueue_task::NoticeDrain;
+    use perennial_core_store::broker::published_values::{
+        publish_task_value, PublishTaskValueRequest,
+    };
+    let value_name_id: i32 = perennial_core_store::test_support::sql::query_scalar(
         "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 1 AND name = 'progress'",
     )
     .fetch_one(&fx.pool)
@@ -469,7 +471,7 @@ async fn a_published_value_read_after_two_publishes_counts_both() {
     let id = send_task_run(&fx, "plain_task").await;
     register_progress(&fx).await;
     publish_progress(&fx, id, b"1").await;
-    let generation: i64 = crate::test_support::sql::query_scalar(
+    let generation: i64 = perennial_core_store::test_support::sql::query_scalar(
         "SELECT claim_generation FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(id.uuid())
@@ -511,7 +513,7 @@ async fn assert_cut_after(on: &Connected, id: TaskRunId, after: i32, marker: i32
 
 /// Ends the begun attempt of `run` as completed.
 async fn end_begun_attempt(fx: &TaskSendFixture, run: TaskRunId, generation: i64) {
-    let _ = crate::test_support::sql::query(
+    let _ = perennial_core_store::test_support::sql::query(
         "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 1::smallint, \
              p_outcome => 1::smallint, p_worker_id => $3, p_claim_generation => $4, \

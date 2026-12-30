@@ -1,8 +1,5 @@
 //! Live PostgreSQL tests of end hooks: run hooks and step hooks, task and workflow targets, the depth bound, run limits at the hook target, repeated ends, the `end_hooks` read and the resolved input.
 
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::workflow_reads::StepSelector;
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
 use crate::durable::frontier::{
     run_durable_wake_up, DurableChildRequest, DurableContext, DurableRunOptions,
@@ -19,26 +16,6 @@ use crate::durable_test_support::hooks::{
     step_count, step_hook_target, task_target, try_start_once, workflow_target, BodyFuture,
     TEST_CHECKOUT,
 };
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::hooks::model::{
-    DeclaredEndHooks, EndHookList, HookIndex, HookOwnerRun, HookRun, HookStart, HookSubject,
-};
-use crate::workflow_engine::hooks::read::{EndHooksRead, EndHooksSubject};
-use crate::workflow_engine::hooks::reference::EndHookReference;
-use crate::workflow_engine::hooks::resolve::{
-    resolve_end_hook_input, ResolvedEndHookInput, ResolvedStepOutcome, ResolvedStepState,
-};
-use crate::workflow_engine::hooks::target_ids::{resolve_end_hook_targets, HookTargetCache};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::dropped_leaf::drop_leaf;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowItemOutcome,
-};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{
     EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowRunState,
@@ -46,6 +23,31 @@ use perennial_core_model::catalog::{
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::workflow_reads::StepSelector;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::hooks::model::{
+    DeclaredEndHooks, EndHookList, HookIndex, HookOwnerRun, HookRun, HookStart, HookSubject,
+};
+use perennial_core_store::workflow_engine::hooks::read::{EndHooksRead, EndHooksSubject};
+use perennial_core_store::workflow_engine::hooks::reference::EndHookReference;
+use perennial_core_store::workflow_engine::hooks::resolve::{
+    resolve_end_hook_input, ResolvedEndHookInput, ResolvedStepOutcome, ResolvedStepState,
+};
+use perennial_core_store::workflow_engine::hooks::target_ids::{
+    resolve_end_hook_targets, HookTargetCache,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::port_tests::dropped_leaf::drop_leaf;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -58,7 +60,7 @@ pub(super) async fn hook_runs_with_the_trace_of_their_owner(
     h: &GraphTestHarness,
     owner: Uuid,
 ) -> ((i64, i64), (i64, i64)) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT \
@@ -135,7 +137,8 @@ async fn a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input
     };
     assert_eq!(end.end, RunEndKind::Completed);
     assert_eq!(end.run, at(&h, run));
-    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -228,7 +231,8 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
     };
     assert_eq!(end.step_state, ResolvedStepState::Succeeded);
     assert!(matches!(end.outcome, ResolvedStepOutcome::Succeeded { .. }));
-    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -305,7 +309,8 @@ async fn a_hook_workflow_run_past_the_depth_bound_starts_nothing_and_writes_the_
         hook_workflow_runs(&h, run).await.first().map(|r| r.0),
         Some(32)
     );
-    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -330,7 +335,7 @@ async fn a_full_refuse_limit_starts_no_hook_run_and_writes_the_event_while_a_ful
     assert!(matches!(starts[2], HookStart::Started { .. }));
     assert!(matches!(starts[3], HookStart::Started { .. }));
     assert_eq!(not_started_events(&h, run).await, vec![(None, 2, 2)]);
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let states: Vec<i16> = client
         .query(
             "SELECT q.state FROM perennial.perennial_attempt_queue q JOIN perennial.perennial_task_runs t ON t.id = q.task_run_id \
@@ -359,7 +364,7 @@ async fn redeploy_the_hook_task_as_a_database_step_task(h: &GraphTestHarness) {
     redeploy.workflows.clear();
     let registered = h.register(redeploy).await;
     assert!(registered.is_ok(), "{registered:?}");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let kind: i16 = client
         .query_one(
             "SELECT kind FROM perennial.perennial_task_names WHERE name = 't.hook'",
@@ -560,7 +565,7 @@ async fn end_hooks_answers_not_recorded_for_a_durable_step_and_absent_for_an_unk
         read(&h, run, by_node).await,
         EndHooksRead::NodeIdOnDurableFunctionRun
     );
-    let unknown = crate::history::identity::uuid7::mint_workflow_id().expect("id");
+    let unknown = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("id");
     assert!(matches!(
         read(&h, unknown, EndHooksSubject::Run).await,
         EndHooksRead::Absent(_)
@@ -576,7 +581,7 @@ async fn end_hooks_answers_not_recorded_for_a_durable_step_and_absent_for_an_unk
 /// Sets the range that covers `id` in the workflow class to `state` (2 closed,
 /// 4 dropped), with the stamps that its CHECK needs.
 async fn set_covering_range(h: &GraphTestHarness, id: Uuid, state: i16) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
             "UPDATE perennial.perennial_partition_ranges SET state = $3::smallint, closed_at = now(), \
@@ -596,9 +601,9 @@ async fn absent_answers(
     h: &GraphTestHarness,
     absent: Uuid,
 ) -> (
-    crate::broker::workflow_reads::WorkflowAbsenceReason,
+    perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason,
     crate::durable::recorded_calls::RecordedRead,
-    crate::workflow_engine::change_waiters::MemberFactRead,
+    perennial_core_store::workflow_engine::change_waiters::MemberFactRead,
 ) {
     (
         signal_answer(h, absent).await,
@@ -610,21 +615,21 @@ async fn absent_answers(
 async fn signal_answer(
     h: &GraphTestHarness,
     absent: Uuid,
-) -> crate::broker::workflow_reads::WorkflowAbsenceReason {
-    use crate::workflow_engine::signals::{
+) -> perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason {
+    use perennial_core_store::workflow_engine::signals::{
         prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendError,
         SignalSendRequest, SignalSender,
     };
     let request = SignalSendRequest {
         target: at(h, absent),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "wf.plain".to_owned(),
         ),
         signal_name: "ping".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
         dedup: SignalDedup::ByRequestId,
-        request_id: crate::history::identity::uuid7::mint_workflow_id().expect("id"),
+        request_id: perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("id"),
     };
     let prepared = prepare_signal(request, SignalSender::Caller).expect("valid signal");
     match send_signal(&h.pool, StatementLog::Off, None, None, &prepared).await {
@@ -669,8 +674,8 @@ async fn recorded_read_answer(
 async fn member_answer(
     h: &GraphTestHarness,
     absent: Uuid,
-) -> crate::workflow_engine::change_waiters::MemberFactRead {
-    use crate::workflow_engine::change_waiters::{
+) -> perennial_core_store::workflow_engine::change_waiters::MemberFactRead {
+    use perennial_core_store::workflow_engine::change_waiters::{
         read_change_fact_in_tx, SeenToken, WatchedFact, WorkflowRunFact,
     };
     let deadline = h.pool.caller_work_deadline();
@@ -689,7 +694,7 @@ async fn member_answer(
     let member = read_change_fact_in_tx(&mut tx, StatementLog::Off, watched, token, deadline)
         .await
         .expect("member fact");
-    crate::broker::core_rows::roll_back(tx, deadline)
+    perennial_core_store::broker::core_rows::roll_back(tx, deadline)
         .await
         .expect("end the read transaction");
     member
@@ -698,12 +703,14 @@ async fn member_answer(
 #[tokio::test]
 async fn an_absent_id_in_an_open_range_answers_may_still_commit_on_the_signal_the_recorded_read_and_the_change_member(
 ) {
-    use crate::broker::workflow_reads::WorkflowAbsenceReason;
     use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
-    use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, MemberFactRead};
+    use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
+    use perennial_core_store::workflow_engine::change_waiters::{
+        ChangeMemberRefusal, MemberFactRead,
+    };
     let h = harness().await;
     let _reader = h.start_graph("dur.main", 1, b"{}").await;
-    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("id");
+    let absent = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("id");
     let (signal, recorded, member) = absent_answers(&h, absent).await;
     assert_eq!(signal, WorkflowAbsenceReason::RunNotFoundMayStillCommit);
     assert_eq!(
@@ -720,12 +727,14 @@ async fn an_absent_id_in_an_open_range_answers_may_still_commit_on_the_signal_th
 #[tokio::test]
 async fn an_absent_id_in_a_closed_range_answers_run_not_found_on_the_signal_the_recorded_read_and_the_change_member(
 ) {
-    use crate::broker::workflow_reads::WorkflowAbsenceReason;
     use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
-    use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, MemberFactRead};
+    use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
+    use perennial_core_store::workflow_engine::change_waiters::{
+        ChangeMemberRefusal, MemberFactRead,
+    };
     let h = harness().await;
     let _reader = h.start_graph("dur.main", 1, b"{}").await;
-    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("id");
+    let absent = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("id");
     set_covering_range(&h, absent, 2).await;
     let (signal, recorded, member) = absent_answers(&h, absent).await;
     assert_eq!(signal, WorkflowAbsenceReason::RunNotFound);
@@ -743,12 +752,14 @@ async fn an_absent_id_in_a_closed_range_answers_run_not_found_on_the_signal_the_
 #[tokio::test]
 async fn an_absent_id_in_a_dropped_range_answers_dropped_by_retention_on_the_signal_the_recorded_read_and_the_change_member(
 ) {
-    use crate::broker::workflow_reads::WorkflowAbsenceReason;
     use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
-    use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, MemberFactRead};
+    use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
+    use perennial_core_store::workflow_engine::change_waiters::{
+        ChangeMemberRefusal, MemberFactRead,
+    };
     let h = harness().await;
     let _reader = h.start_graph("dur.main", 1, b"{}").await;
-    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("id");
+    let absent = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("id");
     set_covering_range(&h, absent, 4).await;
     let (signal, recorded, member) = absent_answers(&h, absent).await;
     assert_eq!(signal, WorkflowAbsenceReason::RunDroppedByRetention);
@@ -778,12 +789,12 @@ async fn database_time(client: &tokio_postgres::Client) -> chrono::DateTime<chro
 async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_a_time_with_nothing_recorded(
 ) {
     use crate::durable::DurableTurnOutcome;
-    use crate::history::enqueue::TaskSendItem;
     use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+    use perennial_core_store::history::enqueue::TaskSendItem;
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
-    let now_id = crate::history::identity::uuid7::mint_task_id().expect("id");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let now_id = perennial_core_store::history::identity::uuid7::mint_task_id().expect("id");
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
             "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = now() \
@@ -924,8 +935,10 @@ async fn assert_the_ends_are_events_with_their_causes(
     completed: Uuid,
     failed: Uuid,
 ) {
-    use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    use perennial_core_store::feed::event::{
+        DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent,
+    };
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     let end_of = |run: Uuid| {
         events.iter().find_map(|event| match event {
             FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
@@ -1021,7 +1034,7 @@ pub(super) type TargetRow = (
 );
 
 pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query(
             "SELECT hook_target_id, kind, task_name_id, workflow_version_id, deadline_kind, \
@@ -1042,7 +1055,7 @@ pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
 }
 
 async fn hook_target_sequence_value(h: &GraphTestHarness) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT last_value FROM perennial.perennial_hook_target_id",
@@ -1055,7 +1068,7 @@ async fn hook_target_sequence_value(h: &GraphTestHarness) -> i64 {
 
 /// (deadline - due_at) of a workflow run in seconds, or none.
 async fn run_deadline_seconds(h: &GraphTestHarness, run: Uuid) -> Option<f64> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT EXTRACT(EPOCH FROM deadline - due_at)::float8 FROM perennial.perennial_workflow_runs \
@@ -1287,7 +1300,7 @@ async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_name
 
 /// The run that `column` of `perennial_workflow_runs` names as `owner`.
 async fn run_named_by(h: &GraphTestHarness, column: &str, owner: Uuid) -> Uuid {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             &format!("SELECT id FROM perennial.perennial_workflow_runs WHERE {column} = $1"),

@@ -22,7 +22,7 @@
 //! # The bound of a slice
 //!
 //! The phases that do work for each item stop at the first piece with no room
-//! ([`crate::workflow_engine::slice_work::PhaseRoom`]). The other phases send a
+//! ([`perennial_core_store::workflow_engine::slice_work::PhaseRoom`]). The other phases send a
 //! fixed number of statements. Every state that a slice commits is one that an
 //! earlier wake-up with less work could have committed:
 //!
@@ -68,29 +68,31 @@ use super::{
     StepRow, WorkflowRunLeafRow, WorkflowVersionMeta, DELETE_INBOX_ITEMS,
     EMIT_PUBLISH_CHANGE_NOTICES, LOCK_WORKFLOW_RUN_EXCL,
 };
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{execute_in, query_in, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::child_cascade::ChildCascades;
-use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
-use crate::workflow_engine::graph_runtime::{
-    load_graph_shape_in, persist_and_lock_graph_shape_in, DecodedGraphShape, EncodedGraphShape,
-    GraphBlueprint, ShapePersistOutcome,
-};
-use crate::workflow_engine::hooks::model::HookOwnerRun;
-use crate::workflow_engine::hooks::steps::{EndedSteps, StepHookPlan};
-use crate::workflow_engine::join_tree::JoinEval;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::quarantine::{
-    quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite,
-};
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, OwedWork, StepsRecorded};
 use perennial_core_db::db::{Transaction, WorkDeadline};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{execute_in, query_in, StatementLog};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    load_graph_shape_in, persist_and_lock_graph_shape_in, DecodedGraphShape, EncodedGraphShape,
+    GraphBlueprint, ShapePersistOutcome,
+};
+use perennial_core_store::workflow_engine::hooks::model::HookOwnerRun;
+use perennial_core_store::workflow_engine::hooks::steps::{EndedSteps, StepHookPlan};
+use perennial_core_store::workflow_engine::join_tree::JoinEval;
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::quarantine::{
+    quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, OwedWork, StepsRecorded,
+};
 
 /// The stored states of a graph run that a slice tells apart.
 pub(super) const RUN_ACTIVE: i16 = WorkflowRunState::Active.to_db_code();

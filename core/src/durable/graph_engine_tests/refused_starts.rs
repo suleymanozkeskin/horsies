@@ -1,22 +1,22 @@
 //! A node that cannot start quarantines its run.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowStepState;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::gated_wake_ups::{overtaken_before, with_commits_counted};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::{send_test_signal, step_of};
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::BEGIN_STATEMENT_NAME;
 use perennial_core_model::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowStepState;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
@@ -59,7 +59,7 @@ fn two_nodes_after_a_gate() -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
         publish_as: None,
     };

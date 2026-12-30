@@ -11,8 +11,8 @@
 )]
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
-use crate::broker::claims::{waiting_isolated_route, IsolatedRoutes};
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claims::{waiting_isolated_route, IsolatedRoutes};
 
 /// What waits on an isolated route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

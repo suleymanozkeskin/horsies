@@ -1214,7 +1214,6 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::core_rows::StatementLog;
     use crate::durable::StepPool;
     use crate::worker::executor::protocol::{
         DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
@@ -1225,6 +1224,7 @@ mod tests {
         TcpUserTimeoutMicros,
     };
     use perennial_core_model::core::config::socket::{Keepalives, SocketSettings, TcpUserTimeout};
+    use perennial_core_store::broker::core_rows::StatementLog;
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
     const SESSION_URL: &str = "postgresql://user:secret@direct:5432/db";
@@ -2104,11 +2104,11 @@ mod tests {
     use std::io::{Read, Write};
 
     use crate::operations::wire::frame_bounds::MAX_META_BYTES;
-    use crate::test_support::LogCapture;
     use crate::worker::executor::protocol::{
         decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, PROTOCOL_MISMATCH_EXIT_CODE,
         PROTOCOL_VERSION,
     };
+    use perennial_core_store::test_support::LogCapture;
 
     /// A frame of `meta` and `body`, with its header.
     fn frame_bytes(meta: &str, body: &[u8]) -> Vec<u8> {

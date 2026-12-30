@@ -1,8 +1,5 @@
 //! Tests of the end rules of a graph run: skip chains, the cancel and the pause of a run, a child's failure in its parent step, cancels at any depth, joins over child nodes, and limits at a child node.
 
-use crate::broker::claims::BeginAttemptOutcome;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowStepState;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable::wake_up::{rearm_wake_up, RearmWakeUpRequest};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
@@ -14,19 +11,22 @@ use crate::durable_test_support::run_end::{
     begin_claimed, claim_without_begin, durable_spec, failed_code, pump_graph_of,
     pump_graph_until_idle, queue_entry_of, refuse_end_writes, send_test_signal, step_of,
 };
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
 use chrono::{TimeDelta, Utc};
 use perennial_core_model::catalog::{EndingTaskPolicy, LimitPlace, WorkflowRunState};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
+use perennial_core_store::broker::claims::BeginAttemptOutcome;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowStepState;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -381,7 +381,8 @@ async fn a_resume_that_comes_while_a_wake_up_with_a_timer_ends_is_taken_at_once(
             claim_generation: begun.claim_generation,
             steps_recorded: 0,
             next_due_at: Utc::now() + TimeDelta::days(1),
-            owed_work: crate::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
+            owed_work:
+                perennial_core_store::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
             next_route_id: None,
         },
     )
@@ -623,7 +624,7 @@ fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
         publish_as: None,
     }
@@ -996,29 +997,30 @@ async fn a_paused_graph_run_whose_deadline_passes_ends_expired() {
     h.install_test_clock().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
     h.register_builder("wf.main", 1, |_| Ok(sleep_then_task_graph()));
-    let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
+    let mut item = perennial_core_store::workflow_engine::start::WorkflowStartItem::new(
         "wf.main",
         Some(1),
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.deadline =
-        crate::workflow_engine::start::WorkflowStartDeadline::AfterDue(Duration::from_secs(30));
-    let prepared = crate::workflow_engine::start::prepare_workflow_start(
+    item.deadline = perennial_core_store::workflow_engine::start::WorkflowStartDeadline::AfterDue(
+        Duration::from_secs(30),
+    );
+    let prepared = perennial_core_store::workflow_engine::start::prepare_workflow_start(
         &item,
-        &crate::workflow_engine::start::PrepareWorkflowStartConfig::default(),
+        &perennial_core_store::workflow_engine::start::PrepareWorkflowStartConfig::default(),
     )
     .expect("a valid start");
-    let started = crate::workflow_engine::start_statement::start_workflow(
+    let started = perennial_core_store::workflow_engine::start_statement::start_workflow(
         &h.pool,
-        crate::broker::core_rows::StatementLog::Off,
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::core_rows::StatementLog::Off,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::workflow_engine::start_statement::StartMode::Fresh,
+        perennial_core_store::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await
     .expect("the start");
-    let crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+    let perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
         workflow_run_id: run,
         ..
     } = started.item
@@ -1061,29 +1063,30 @@ async fn a_run_ending_by_its_deadline_has_no_wake_up_due() {
             end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1)]),
         })
     });
-    let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
+    let mut item = perennial_core_store::workflow_engine::start::WorkflowStartItem::new(
         "wf.main",
         Some(1),
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.deadline =
-        crate::workflow_engine::start::WorkflowStartDeadline::AfterDue(Duration::from_secs(30));
-    let prepared = crate::workflow_engine::start::prepare_workflow_start(
+    item.deadline = perennial_core_store::workflow_engine::start::WorkflowStartDeadline::AfterDue(
+        Duration::from_secs(30),
+    );
+    let prepared = perennial_core_store::workflow_engine::start::prepare_workflow_start(
         &item,
-        &crate::workflow_engine::start::PrepareWorkflowStartConfig::default(),
+        &perennial_core_store::workflow_engine::start::PrepareWorkflowStartConfig::default(),
     )
     .expect("a valid start");
-    let started = crate::workflow_engine::start_statement::start_workflow(
+    let started = perennial_core_store::workflow_engine::start_statement::start_workflow(
         &h.pool,
-        crate::broker::core_rows::StatementLog::Off,
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::core_rows::StatementLog::Off,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::workflow_engine::start_statement::StartMode::Fresh,
+        perennial_core_store::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await
     .expect("the start");
-    let crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+    let perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
         workflow_run_id: run,
         ..
     } = started.item
@@ -1100,7 +1103,7 @@ async fn a_run_ending_by_its_deadline_has_no_wake_up_due() {
         h.read_run(run, None).await.run.state,
         WorkflowRunState::Ending
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let due: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_wake_up_queue \

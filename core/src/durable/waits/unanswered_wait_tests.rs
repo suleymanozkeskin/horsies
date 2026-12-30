@@ -20,10 +20,10 @@ use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest, Dura
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
 };
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
 /// The durable function of these tests, its step task, and how many of them it
 /// starts.

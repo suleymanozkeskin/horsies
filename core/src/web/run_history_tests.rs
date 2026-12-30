@@ -11,7 +11,7 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 
 /// Publishes once and goes on in a new segment.
 fn publishes_and_goes_on(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {

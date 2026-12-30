@@ -14,25 +14,27 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::workflow_world::{name_of, run_id};
-use crate::broker::public_state::PublicStepOutcome;
-use crate::broker::workflow_reads::{StepFailureCode, StepSelector, WorkflowStepState};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::history::reads::detail::DecodedValue;
 use crate::operations::reads::steps::ReadStep;
 use crate::operations::reads::target::ExpectedDefinition;
 use crate::operations::reads::tests::support::{connect_plain, refusal_of, run};
 use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
-use crate::workflow_engine::expected_run::ExpectedForm;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{BuiltInCode, CancelCause, EndingTaskPolicy, InvalidCallCode};
+use perennial_core_model::refusal::{CallField, RefusalKind};
+use perennial_core_store::broker::public_state::PublicStepOutcome;
+use perennial_core_store::broker::workflow_reads::{
+    StepFailureCode, StepSelector, WorkflowStepState,
+};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::expected_run::ExpectedForm;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use perennial_core_model::catalog::{BuiltInCode, CancelCause, EndingTaskPolicy, InvalidCallCode};
-use perennial_core_model::refusal::{CallField, RefusalKind};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
 /// One hour: the time limit of each wait.
 const WAIT_LIMIT: Duration = Duration::from_secs(3_600);
@@ -42,7 +44,7 @@ fn wait_for(step_seq: i32, signal: &str) -> GraphNodeSpec {
     let spec = GraphSignalWaitNodeSpec {
         signal_name: signal.to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(WAIT_LIMIT),
         publish_as: None,
     };

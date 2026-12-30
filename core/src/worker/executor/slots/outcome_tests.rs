@@ -14,17 +14,6 @@ use super::dispatch::{
     TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
-use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::history_reads::read_task_run_attempts;
-use crate::broker::terminalization::RunKey;
-use crate::feed::event::TaskRunEndCause;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
-use crate::test_support::partitions::covered_task_range;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::ReportedResult;
 use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::held_ends::test_held_ends_with;
@@ -36,6 +25,19 @@ use perennial_core_model::core::task::retry::read_stored_options;
 use perennial_core_model::core::trace_carrier::StoredTraceId;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 use perennial_core_model::events::{AttemptStart, RunTrace};
+use perennial_core_store::broker::claims::{read_task_run_inputs, TaskRunInputKey};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::history_reads::read_task_run_attempts;
+use perennial_core_store::broker::terminalization::RunKey;
+use perennial_core_store::feed::event::TaskRunEndCause;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
+use perennial_core_store::test_support::partitions::covered_task_range;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 pub(super) async fn seed_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
@@ -113,7 +115,7 @@ pub(super) async fn make_claimed_task(
     ClaimedTask {
         task_id,
         tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(task_id),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         operation_chain_root: task_id,
         lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "plain_task".to_owned(),
@@ -157,14 +159,13 @@ async fn a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_co
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            6,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 6),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         test_held_ends_with(LockRegains::new(), Duration::from_secs(4)),
     )
     .with_codec_and_routes(Some(Arc::new(RefusingCodec)), HashMap::new());
@@ -224,16 +225,15 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
 
     let mut routes = HashMap::new();
     routes.insert("default".to_owned(), isolated_route_id);
-    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-        fx.pool.url(),
-        6,
-    ));
+    let writer_pool = Arc::new(
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 6),
+    );
     let writer = OutcomeWriter::new(
         writer_pool,
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     )
     .with_codec_and_routes(None, routes);
@@ -375,14 +375,13 @@ async fn a_timeout_stores_an_exit_of_its_killed_child_that_was_not_seen() {
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     for (seen, exit_kind) in [
@@ -432,14 +431,13 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     for stop_cause in [3_i16, 7_i16] {
@@ -504,14 +502,13 @@ async fn an_error_with_no_message_is_stored_with_no_message() {
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let task = make_claimed_task(&fx, 3, 1, None).await;
@@ -619,14 +616,13 @@ async fn a_body_that_returned_at_a_drain_releases_its_begun_attempt_with_no_retr
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let retry_opts = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["TASK_TIMEOUT","UNHANDLED_EXCEPTION"]}}"#;
@@ -737,14 +733,13 @@ async fn the_same_attempt_released_at_two_drains_then_ended_reads_two_releases_t
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let mut task = make_claimed_task(&fx, 3, 1, None).await;
@@ -810,19 +805,18 @@ async fn the_same_attempt_released_at_two_drains_then_ended_reads_two_releases_t
 /// fails the read closed and names the run.
 #[tokio::test]
 async fn a_run_with_more_drain_releases_than_the_bound_fails_the_attempts_read_closed() {
-    use crate::broker::history_reads::{TaskReadError, MAX_DRAIN_RELEASES_PER_RUN};
+    use perennial_core_store::broker::history_reads::{TaskReadError, MAX_DRAIN_RELEASES_PER_RUN};
 
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let task = make_claimed_task(&fx, 3, 1, None).await;
@@ -911,7 +905,7 @@ async fn a_run_with_more_drain_releases_than_the_bound_fails_the_attempts_read_c
 /// it meets, and returns the permits of a released attempt.
 #[tokio::test]
 async fn the_release_of_a_begun_attempt_answers_each_state_of_its_row() {
-    use crate::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
+    use perennial_core_store::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
 
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
@@ -993,10 +987,9 @@ async fn an_oversized_result_warns_once_and_writes_completed() {
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let unique_name = format!("oversized_result_task_{}", Uuid::new_v4().simple());
-    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-        fx.pool.url(),
-        2,
-    ));
+    let writer_pool = Arc::new(
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+    );
     let writer = OutcomeWriter::new(
         writer_pool,
         StatementLog::Off,
@@ -1005,14 +998,14 @@ async fn an_oversized_result_warns_once_and_writes_completed() {
             warn_bytes: Some(64),
             reject_bytes: None,
         },
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let envelope = format!(
         r#"{{"__h_task_result__":true,"ok":{{"big":"{}"}},"err":null}}"#,
         "x".repeat(256)
     );
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _default = capture.set_default();
 
     let mut first = make_claimed_task(&fx, 3, 1, None).await;
@@ -1063,16 +1056,15 @@ async fn an_oversized_result_warns_once_and_writes_completed() {
 async fn a_plain_success_settle_stays_within_the_end_batch_round_trip_ceiling() {
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
-    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-        fx.pool.url(),
-        1,
-    ));
+    let writer_pool = Arc::new(
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 1),
+    );
     let writer = OutcomeWriter::new(
         Arc::clone(&writer_pool),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let ok_end = |started_at| AttemptEnd::Result {
@@ -1134,19 +1126,18 @@ async fn the_end_takes_the_key_from_the_input_read_and_reads_no_task_run() {
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            1,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 1),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     let plain = make_claimed_task(&fx, 3, 1, None).await;
     let keyed = make_claimed_task(&fx, 3, 1, None).await;
-    let locker = crate::test_support::connect(fx.pool.url()).await;
+    let locker = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let digest = keyed.task_id;
     locker
         .batch_execute(&format!(
@@ -1250,7 +1241,7 @@ async fn seed_plain_begun_tasks(
             lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_id,
             tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(task_id),
-            key: crate::broker::terminalization::RunKey::NotRead,
+            key: perennial_core_store::broker::terminalization::RunKey::NotRead,
             operation_chain_root: task_id,
             task_name: "t.echo".to_owned(),
             queue_name: "default".to_owned(),
@@ -1288,7 +1279,7 @@ fn step_claimed_tasks(
                 tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
                     wf_run_id,
                 ),
-                key: crate::broker::terminalization::RunKey::NotRead,
+                key: perennial_core_store::broker::terminalization::RunKey::NotRead,
                 operation_chain_root: c.task_run_id,
                 task_name: "t.slow".to_owned(),
                 queue_name: "default".to_owned(),
@@ -1318,7 +1309,7 @@ fn step_claimed_tasks(
 #[tokio::test]
 async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlock() {
     use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
 
@@ -1349,10 +1340,9 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
     let mut all_tasks = seed_plain_begun_tasks(&h, plain_count).await;
     all_tasks.extend(step_claimed_tasks(wf_run_id, &report.running_attempts));
 
-    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-        h.db.url(),
-        6,
-    ));
+    let writer_pool = Arc::new(
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(h.db.url(), 6),
+    );
     let cap = std::num::NonZeroUsize::new(256).expect("256");
     let held_ends = crate::worker::held_ends::test_held_ends_bounded(
         cap,
@@ -1365,7 +1355,7 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
         StatementLog::Off,
         h.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(h.db.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(h.db.url()),
         held_ends,
     ));
 

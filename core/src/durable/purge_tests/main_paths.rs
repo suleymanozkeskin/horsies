@@ -1,30 +1,34 @@
 //! The purge on PostgreSQL 18.2, over the pinned range of [`super::test_fixture`]: the ended trees go, the live tree and a tree that ended inside its period stay.
 
-use crate::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::workflow_reads::{
-    read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
-};
 use crate::durable_test_support::graph_harness::TaskHandlerOutcome;
 use crate::durable_test_support::purge_runs::{
     absence_of, harness, members_of, move_clock_past_the_day, move_clock_past_the_period,
     purge_until_idle, purged_counts, range_of, rows_of, seconds_past_the_day, valid_purge_indexes,
     Members, PinnedLeaf, DAY_SECONDS, KEEP, MAIN, PASS_LIMIT, PAST_PERIOD_DAYS,
 };
-use crate::history::commands::{CloseOptions, DropOptions};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::purge::{
-    run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, RangePurgeOutcome, SealOutcome,
-};
-use crate::test_support::purge::plain_rows_of;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_store::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, drop_expired_ranges,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::workflow_reads::{
+    read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
+};
+use perennial_core_store::history::commands::{CloseOptions, DropOptions};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::purge::{
+    run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, RangePurgeOutcome, SealOutcome,
+};
+use perennial_core_store::test_support::purge::plain_rows_of;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
@@ -144,7 +148,7 @@ async fn live_tree_kept_ended_purged() {
 async fn first_purging_pass(
     pool: &CorePool,
     options: &PurgeOptions,
-) -> crate::history::purge::RangePurged {
+) -> perennial_core_store::history::purge::RangePurged {
     let mut places = PurgePlaces::default();
     for _ in 0..PASS_LIMIT {
         let report = run_purge_pass(pool, StatementLog::Off, options, &mut places)
@@ -386,7 +390,7 @@ async fn plain_task_runs_of_a_pinned_leaf_purge_and_the_waiting_one_stays() {
     .await;
     fx.end_task_run_completed(fresh, class).await;
 
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     assert!(plain_rows_of(&client, &ended).await >= 6);
     let kept_rows = plain_rows_of(&client, &[waiting, fresh]).await;
 

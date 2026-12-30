@@ -185,15 +185,6 @@ mod workflow_state_tests;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, execute_in, execute_unnamed_in, query_in, StatementLog};
-use crate::broker::error::BrokerError;
-#[cfg(any(test, feature = "test-support"))]
-use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
-use crate::workflow_engine::quarantine::{
-    render_quarantine_detail, QuarantineDetail, UnreadableRecord,
-};
-use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -203,17 +194,28 @@ use perennial_core_model::core::task::error::ErrorCodeText;
 use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
-
-use crate::workflow_engine::call_candidates::CallCandidates;
-
-use crate::workflow_engine::run_events::{lookup_error_code_id_in, stored_error_code_of};
-use crate::workflow_engine::run_origin as origin;
-use crate::workflow_engine::run_origin::WorkflowRunOrigin;
-
-use crate::workflow_engine::stored_run::{
-    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{
+    column, execute_in, execute_unnamed_in, query_in, StatementLog,
 };
-use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_store::broker::error::BrokerError;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::workflow_engine::graph_runtime::ChildAtParentEnd;
+use perennial_core_store::workflow_engine::quarantine::{
+    render_quarantine_detail, QuarantineDetail, UnreadableRecord,
+};
+use perennial_core_store::workflow_engine::step_events::{
+    record_durable_step_change_in, StepEventScope,
+};
+
+use perennial_core_store::workflow_engine::call_candidates::CallCandidates;
+
+use perennial_core_store::workflow_engine::run_events::{
+    lookup_error_code_id_in, stored_error_code_of,
+};
+use perennial_core_store::workflow_engine::run_origin as origin;
+use perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin;
+
 pub use call_input::CallInput;
 pub(crate) use database_step::{
     database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
@@ -238,6 +240,10 @@ pub use inline_step::{
 };
 pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow, NextDue};
+use perennial_core_store::workflow_engine::stored_run::{
+    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
+};
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
@@ -484,7 +490,7 @@ pub enum DurableBodyResult {
     /// Workflow explicitly yielded its seat back to the immediate queue.
     Yield,
     /// The code ends its run cancelled after a wait took the run's end request.
-    CancelledByEndRequest(crate::workflow_engine::signals::EndRunCancelled),
+    CancelledByEndRequest(perennial_core_store::workflow_engine::signals::EndRunCancelled),
 }
 
 /// Top-level result produced by [`run_durable_wake_up`].

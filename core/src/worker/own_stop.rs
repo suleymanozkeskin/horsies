@@ -28,9 +28,9 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{column, first_row, StatementLog};
-use crate::broker::BrokerError;
 use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_store::broker::core_rows::{column, first_row, StatementLog};
+use perennial_core_store::broker::BrokerError;
 
 static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
     "write_worker_own_stop",
@@ -112,16 +112,20 @@ mod tests {
     use uuid::Uuid;
 
     use super::{write_own_stop, OwnStopWrite};
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::liveness::{write_worker_beat, BeatOutcome};
     use crate::worker::recovery::owner_gone::{declare_stalled_workers_dead, OwnerDeathTracker};
     use perennial_core_db::db::WorkDeadline;
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::enqueue_task::{
+        send_task, NoticeDrain, SendItemOutcome, SendMode,
+    };
+    use perennial_core_store::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendItem,
+    };
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     async fn row_of(fixture: &TaskSendFixture) -> (bool, bool) {
-        let client = crate::test_support::connect(fixture.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fixture.pool.url()).await;
         let row = client
             .query_one(
                 "SELECT stopped_at IS NOT NULL, dead_at IS NOT NULL \
@@ -148,7 +152,7 @@ mod tests {
         let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
             panic!("expected Sent, got {:?}", sent.item);
         };
-        let client = crate::test_support::connect(fixture.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fixture.pool.url()).await;
         let held = client
             .execute(
                 "UPDATE perennial.perennial_attempt_queue \
@@ -192,7 +196,11 @@ mod tests {
         let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
         assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
-        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        perennial_core_store::test_support::set_death_spans(
+            fixture.pool.url(),
+            Duration::from_millis(100),
+        )
+        .await;
         let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         let first = declare_stalled_workers_dead(
@@ -221,7 +229,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_that_the_reaper_declared_dead_writes_no_stop() {
         let fixture = TaskSendFixture::new().await;
-        let client = crate::test_support::connect(fixture.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fixture.pool.url()).await;
         client
             .execute(
                 "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
@@ -238,12 +246,17 @@ mod tests {
     #[tokio::test]
     async fn a_failed_write_leaves_the_row_to_the_reaper() {
         let fixture = TaskSendFixture::new().await;
-        let closed = crate::broker::pools::core_pool_for_test_url(fixture.pool.url());
+        let closed =
+            perennial_core_store::broker::pools::core_pool_for_test_url(fixture.pool.url());
         closed.close();
         let written = write_own_stop(&closed, StatementLog::Off, fixture.ids.worker_id).await;
         assert!(matches!(written, OwnStopWrite::Failed(_)), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
-        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        perennial_core_store::test_support::set_death_spans(
+            fixture.pool.url(),
+            Duration::from_millis(100),
+        )
+        .await;
         let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         let _first = declare_stalled_workers_dead(
@@ -276,7 +289,11 @@ mod tests {
             matches!(written, OwnStopWrite::Written { .. }),
             "{written:?}"
         );
-        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        perennial_core_store::test_support::set_death_spans(
+            fixture.pool.url(),
+            Duration::from_millis(100),
+        )
+        .await;
         let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         for offset in [0_u64, 150, 300] {
@@ -308,7 +325,7 @@ mod tests {
     #[tokio::test]
     async fn a_row_cannot_be_stopped_and_dead_and_cannot_stop_before_its_last_beat() {
         let fixture = TaskSendFixture::new().await;
-        let client = crate::test_support::connect(fixture.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fixture.pool.url()).await;
         let both = client
             .execute(
                 "UPDATE perennial.perennial_workers \

@@ -3,8 +3,8 @@
 use crate::durable::graph_steps::run_steps::StepEnd;
 use crate::durable::graph_steps::test_graphs::{built_run_of, run_step, shape_of, task, test_time};
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
-use crate::workflow_engine::graph_runtime::GraphEdge;
-use crate::workflow_engine::join_tree::GraphJoinTree;
+use perennial_core_store::workflow_engine::graph_runtime::GraphEdge;
+use perennial_core_store::workflow_engine::join_tree::GraphJoinTree;
 use std::collections::BTreeSet;
 use std::time::Instant;
 

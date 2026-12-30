@@ -12,22 +12,6 @@ use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{
-    has_due_unclaimed_attempt, has_due_unclaimed_wake_up, renew_attempt_leases,
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, LeftInRoutes,
-    NextDue, WakeUpClaimRouteInput,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::error::BrokerError;
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
-use crate::broker::terminalization::{
-    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-};
-use crate::broker::worker_state::{
-    write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
-};
 use crate::durable::wake_up::{
     reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
     WakeUpPolicy,
@@ -70,7 +54,6 @@ use crate::worker::relay::{
     RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
-use crate::workflow_engine::unbegun_wake_up::{give_back_unbegun_wake_up, WakeUpReleaseOutcome};
 use perennial_core_db::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -81,6 +64,25 @@ use perennial_core_model::core::lifecycle::ExitFacts;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::events::SpanEndState;
+use perennial_core_store::broker::claims::{
+    has_due_unclaimed_attempt, has_due_unclaimed_wake_up, renew_attempt_leases,
+    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, LeftInRoutes,
+    NextDue, WakeUpClaimRouteInput,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::owed_notices::NoticePump;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::terminalization::{
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use perennial_core_store::broker::worker_state::{
+    write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    give_back_unbegun_wake_up, WakeUpReleaseOutcome,
+};
 
 /// How many renewals of a held claim fit in its claim lease.
 const CLAIM_RENEWALS_PER_LEASE: u32 = 3;
@@ -1918,23 +1920,27 @@ fn attempt_fence_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::broker::output_chunks::{
-        append_output_chunk, read_output_chunks, AppendOutputChunkRequest, OutputChunkData,
-        ReadOutputChunksRequest, ReadOutputOutcome,
-    };
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::broker::published_values::{
-        publish_task_value, read_published_value, PublishTaskValueRequest, PublishedValueData,
-        ReadPublishedValueOutcome,
-    };
-    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::test_support::sql;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit};
     use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind};
     use perennial_core_model::core::task::retry::read_stored_options;
     use perennial_core_model::core::value_codec::CodecRoot;
+    use perennial_core_store::broker::enqueue_task::{
+        send_task, NoticeDrain, SendItemOutcome, SendMode,
+    };
+    use perennial_core_store::broker::output_chunks::{
+        append_output_chunk, read_output_chunks, AppendOutputChunkRequest, OutputChunkData,
+        ReadOutputChunksRequest, ReadOutputOutcome,
+    };
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::broker::published_values::{
+        publish_task_value, read_published_value, PublishTaskValueRequest, PublishedValueData,
+        ReadPublishedValueOutcome,
+    };
+    use perennial_core_store::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendItem,
+    };
+    use perennial_core_store::test_support::sql;
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     /// A wake-up whose begin or end write failed while the worker still
     /// held it is reconciled only after the worker forgets the run: the
@@ -2028,7 +2034,7 @@ mod tests {
             session_pool,
             StatementLog::Off,
             None,
-            crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+            perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: fx.ids.worker_id,
@@ -2134,7 +2140,7 @@ mod tests {
         let _ = publish_task_value(
             &fx.core,
             StatementLog::Off,
-            crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+            perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence: fence0,
                 retention_class_id: fx.period_14d_class,
@@ -2255,7 +2261,7 @@ mod tests {
                 let task = ClaimedTask {
                     task_id: attempt.task_run_id,
                     tree_root: attempt.tree_root,
-                    key: crate::broker::terminalization::RunKey::NotRead,
+                    key: perennial_core_store::broker::terminalization::RunKey::NotRead,
                     operation_chain_root: attempt.task_run_id,
                     lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                     task_name: attempt.task_name.clone(),
@@ -2354,26 +2360,26 @@ mod tests {
 
     #[tokio::test]
     async fn worker_coordinator_wake_up_claim_probation_and_reconnect() {
-        use crate::broker::partition_maintenance::ensure_partition_coverage;
-        use crate::broker::registries::{
-            register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-            TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-        };
-        use crate::history::commands::CoverageOptions;
-        use crate::test_support::TestDatabase;
         use crate::worker::cancel_router::{CancelBell, WakeUpFenceKey};
-        use crate::workflow_engine::start::{
-            prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-        };
-        use crate::workflow_engine::start_statement::{start_workflow, StartMode};
         use perennial_core_model::core::declarations::{
             ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
             RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
             WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
         };
+        use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+        use perennial_core_store::broker::registries::{
+            register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+            TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+        };
+        use perennial_core_store::history::commands::CoverageOptions;
+        use perennial_core_store::test_support::TestDatabase;
+        use perennial_core_store::workflow_engine::start::{
+            prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+        };
+        use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 
-        let db = crate::test_support::installed_database().await;
-        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let db = perennial_core_store::test_support::installed_database().await;
+        let mut reg_client = perennial_core_store::test_support::connect(db.url()).await;
         let rc = RetentionClassDeclaration {
             family: RetentionFamily::Workflow,
             kind: RetentionKind::Period { days: 14 },
@@ -2389,7 +2395,8 @@ mod tests {
                     death_span: TEST_DEATH_SPAN,
                     settle_span: TEST_SETTLE_SPAN,
                     claim_lease: TEST_CLAIM_LEASE,
-                    configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+                    configuration:
+                        perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![rc],
@@ -2478,7 +2485,7 @@ mod tests {
             session_pool,
             StatementLog::Off,
             None,
-            crate::broker::pools::open_pools_for_test_url(db.url()),
+            perennial_core_store::broker::pools::open_pools_for_test_url(db.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: ids.worker_id,
@@ -2539,7 +2546,7 @@ mod tests {
             .await
             .unwrap();
             match ans.item {
-                crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+                perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
                     workflow_run_id,
                     ..
                 } => run_ids.push(workflow_run_id),
@@ -2695,7 +2702,7 @@ mod tests {
     /// wake-up record, and no entry holds a permit after it.
     async fn assert_a_wake_up_that_no_child_took_leaves_no_record(
         coord: &WorkerCoordinator,
-        db: &crate::test_support::TestDatabase,
+        db: &perennial_core_store::test_support::TestDatabase,
         run: Uuid,
         stop: &CancellationToken,
     ) {
@@ -2743,7 +2750,7 @@ mod tests {
     /// more: another worker would run it beside that child.
     async fn assert_no_reconcile_releases_a_wake_up_that_may_still_run(
         coord: &WorkerCoordinator,
-        db: &crate::test_support::TestDatabase,
+        db: &perennial_core_store::test_support::TestDatabase,
         run: Uuid,
         stop: &CancellationToken,
     ) {
@@ -2787,7 +2794,7 @@ mod tests {
             pool(),
             StatementLog::Off,
             None,
-            crate::broker::pools::open_pools_for_test_url(
+            perennial_core_store::broker::pools::open_pools_for_test_url(
                 "postgresql://perennial@127.0.0.1:1/perennial",
             ),
             AppOutboxRelays::none(),
@@ -2890,7 +2897,7 @@ mod tests {
             session_pool,
             StatementLog::Off,
             None,
-            crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+            perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: fx.ids.worker_id,
@@ -3005,7 +3012,7 @@ mod tests {
             tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
                 attempt.task_run_id,
             ),
-            key: crate::broker::terminalization::RunKey::NotRead,
+            key: perennial_core_store::broker::terminalization::RunKey::NotRead,
             operation_chain_root: attempt.task_run_id,
             task_name: attempt.task_name.clone(),
             queue_name: "default".to_owned(),

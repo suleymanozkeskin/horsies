@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN, OWNER_SETTLE_SPAN};
-use crate::history::purge::{PurgePassReport, RangePurgeOutcome};
+use perennial_core_store::history::purge::{PurgePassReport, RangePurgeOutcome};
 use tokio_util::sync::CancellationToken;
 
 use crate::worker::recovery::owner_gone::WorkerReapOutcome;
@@ -167,7 +167,7 @@ pub(crate) async fn recovery_turn_without_failed_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
+    use perennial_core_store::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
 
     fn purged_range(seal: SealOutcome, rows: u64) -> RangePurgeOutcome {
         RangePurgeOutcome::Purged(RangePurged {

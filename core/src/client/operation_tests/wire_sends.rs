@@ -18,24 +18,14 @@ use futures::FutureExt;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
-};
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::client::operation_tests::wire_sends_test_support::{
     assert_batch_item_refused, call, class_code_field, client_on, client_with, failed_task_run,
     key, refused_item_members, run_of, slot, task, task_item, task_runs_of, whole, with_members,
     DUE_MICROS,
 };
 use crate::client::operation_tests::wire_support::{answered, refused, slot_bytes};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
 use crate::operations::CallName;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::task_send_fixture::RETRYING_TASK;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -43,6 +33,16 @@ use perennial_core_model::core::config::app_databases::{
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::task_send_fixture::RETRYING_TASK;
+use perennial_core_store::test_support::TestDatabase;
 
 fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
     let (got_class, got_code, got_field) = class_code_field(record);
@@ -831,7 +831,7 @@ async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_tha
 async fn a_rerun_of_a_source_that_is_not_there_is_refused_as_a_run_that_may_still_commit() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
-    let absent = crate::history::identity::uuid7::mint_task_id().expect("an id");
+    let absent = perennial_core_store::history::identity::uuid7::mint_task_id().expect("an id");
     let record = refused(call(&client, "rerun_task_run", rerun_args(absent), &[]).await);
     // The id is new, so its id window is still open.
     assert_eq!(record["class"], "RunNotFoundMayStillCommit", "{record}");
@@ -871,10 +871,10 @@ async fn a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_
 
 #[tokio::test]
 async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its_chain_root() {
-    use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
-    use crate::broker::core_rows::StatementLog;
     use perennial_core_model::core::task::{AttemptOrigin, RerunEpoch};
     use perennial_core_model::refusal::{RunId, TaskRunId};
+    use perennial_core_store::broker::claims::{read_task_run_inputs, TaskRunInputKey};
+    use perennial_core_store::broker::core_rows::StatementLog;
 
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());

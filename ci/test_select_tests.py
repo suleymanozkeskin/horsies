@@ -31,7 +31,7 @@ class SelectionTests(unittest.TestCase):
         return [group.name for group in selection.groups]
 
     def test_every_selection_contains_the_smoke_set(self) -> None:
-        selection = self.select("core/src/broker/claims/take.rs")
+        selection = self.select("core/store/src/broker/claims/take.rs")
         for name in self.test_map.smoke:
             self.assertIn(name, self.names(selection))
 
@@ -69,7 +69,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(set(self.test_map.smoke), expected)
 
     def test_core_claims_change_selects_the_claims_group_and_no_fallback(self) -> None:
-        selection = self.select("core/src/broker/claims/take.rs")
+        selection = self.select("core/store/src/broker/claims/take.rs")
         names = self.names(selection)
         self.assertIn("core-claims", names)
         self.assertNotIn("core-broker", names)
@@ -96,7 +96,7 @@ class SelectionTests(unittest.TestCase):
             self.assertLessEqual(suites, set(self.names(self.select(path))), path)
         self.assertIn("body-ends-python", self.names(self.select("clients/python/bridge/src/run_tasks.rs")))
         self.assertIn("body-ends-typescript", self.names(self.select("clients/typescript/bridge/src/run_work.rs")))
-        self.assertNotIn("body-ends-rust", self.names(self.select("core/src/workflow_engine/start.rs")))
+        self.assertNotIn("body-ends-rust", self.names(self.select("core/store/src/workflow_engine/start.rs")))
 
     def test_a_change_of_what_the_clients_read_selects_the_record_of_the_answers_and_its_readers(self) -> None:
         readers = {"answer-record-python", "answer-record-typescript", "answer-record-rust"}
@@ -212,7 +212,7 @@ class SelectionTests(unittest.TestCase):
             'version = 1\n'
             'entries = [{ test = "broker::claims::tests::one_claim_test", owner = "the claim fix", date = "2026-12-21", evidence = "run id" }]\n'
         )
-        selection = self.select("core/src/broker/claims/take.rs", quarantine=quarantine)
+        selection = self.select("core/store/src/broker/claims/take.rs", quarantine=quarantine)
         command = next(group.command for group in selection.groups if group.name == "core-claims")
         self.assertIn("--skip broker::claims::tests::one_claim_test", command)
 
@@ -244,7 +244,7 @@ class SelectionTests(unittest.TestCase):
         python = {"python-pyright", "python-kein-slop", "python-ruff"}
         all_lint = {rust, "rust-e2e-clippy"} | typescript | python
         cases = {
-            "core/src/broker/claims/take.rs": {rust},
+            "core/store/src/broker/claims/take.rs": {rust},
             "clients/rust/perennial/src/lib.rs": {rust, "rust-e2e-clippy"},
             "clients/rust/tests/e2e/tests/ctl_07_refunds.rs": {rust, "rust-e2e-clippy"},
             "clients/python/bridge/src/lib.rs": {rust} | python,

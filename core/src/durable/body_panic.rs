@@ -29,8 +29,8 @@ use std::task::{Context, Poll};
 use crate::durable::{DurableBodyError, DurableBodyResult};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::host::{DurableContextHandle, DurableSuspendToken, HostBodyEnd};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use perennial_core_model::refusal::BoundedText;
+use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 
 /// The future of one run of a durable function body.
 pub(super) type BodyFuture<'a> =
@@ -348,7 +348,9 @@ mod tests {
         match legacy_result(CaughtBody::new(panicking).await) {
             Err(DurableBodyError::Quarantine(detail)) => {
                 let rendered =
-                    crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+                    perennial_core_store::workflow_engine::quarantine::render_quarantine_detail(
+                        &detail,
+                    );
                 assert!(rendered.contains("the input was 7"), "{rendered}");
                 assert_eq!(
                     detail.reason(),
@@ -394,7 +396,9 @@ mod tests {
         match after_a_panic_in_the_drop(returned, &text) {
             Err(DurableBodyError::Quarantine(detail)) => {
                 let rendered =
-                    crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+                    perennial_core_store::workflow_engine::quarantine::render_quarantine_detail(
+                        &detail,
+                    );
                 assert!(rendered.contains("the file did not close"), "{rendered}");
             }
             other => panic!("the panic quarantines: {other:?}"),

@@ -10,9 +10,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::attempt_writes::write_attempt_output_chunk;
-use crate::broker::connected::Connected;
-use crate::broker::output_chunks::{AppendOutputChunkRequest, AppendOutputOutcome};
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::attempts::convert::{acknowledged, output_answer};
 use crate::operations::attempts::facts::{AttemptRun, OutputChunk};
@@ -24,6 +21,9 @@ use crate::operations::{
 };
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget};
+use perennial_core_store::broker::attempt_writes::write_attempt_output_chunk;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::output_chunks::{AppendOutputChunkRequest, AppendOutputOutcome};
 
 /// One output chunk of the attempt that holds `run`.
 ///

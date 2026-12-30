@@ -152,7 +152,7 @@ fn serve_refusal(failure: Failure) -> Refusal {
 impl ClientCore {
     /// Runs the worker of this client until `stop` is cancelled or an
     /// operator drains it, and stops it gracefully ([`run_worker`]). The
-    /// worker connects on its own ([`crate::broker::connect::ConnectingProcess::Worker`]),
+    /// worker connects on its own ([`perennial_core_store::broker::connect::ConnectingProcess::Worker`]),
     /// installs the schema and registers the definitions.
     ///
     /// Steps, in order: the guards; the stage (a closed client is a defect);

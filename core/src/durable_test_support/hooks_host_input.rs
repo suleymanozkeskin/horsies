@@ -1,10 +1,10 @@
 //! Helpers of the tests of `workflow_engine::hooks::host_input_tests`.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{begin_durable, BodyFuture};
+use perennial_core_store::broker::core_rows::StatementLog;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 

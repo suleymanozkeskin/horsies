@@ -14,7 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::outbox::AppliedCommandOutcome;
+use perennial_core_store::broker::outbox::AppliedCommandOutcome;
 
 use crate::operations::sends::keyed::CallAnswerState;
 

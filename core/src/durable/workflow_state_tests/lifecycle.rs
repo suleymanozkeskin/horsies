@@ -1,9 +1,5 @@
 //! Live PostgreSQL tests of the commands on a workflow run: the state rules, the follow-ups of the wake-up, the records and the refusals.
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::wake_up::{
     begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
     WakeUpCrashRecordRequest, WakeUpFailureKind,
@@ -12,21 +8,6 @@ use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::lifecycle::{stop_at_the_crash_limit, CRASH_LIMIT};
-use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::{
-    decode_command_event_data, run_workflow_run_command, CommandAnswer, CommandError,
-    CommandEventData, CommandIssuer, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::quarantine::{
-    quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite,
-};
-use crate::workflow_engine::start::WorkflowStartDue;
-use crate::workflow_engine::unbegun_wake_up::{
-    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
-};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{
     ChildProcessExitKind, EndingTaskPolicy, PauseReason, QuarantineReason, SeatEndCode,
@@ -37,6 +18,25 @@ use perennial_core_model::core::declarations::{
 };
 use perennial_core_model::core::id_texts::QuarantineId;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::{
+    decode_command_event_data, run_workflow_run_command, CommandAnswer, CommandError,
+    CommandEventData, CommandIssuer, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::quarantine::{
+    quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite,
+};
+use perennial_core_store::workflow_engine::start::WorkflowStartDue;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -163,7 +163,7 @@ pub(crate) async fn quarantine_by_wake_up(
     reason: QuarantineReason,
 ) -> CurrentQuarantine {
     let begun = begin_for(h, run).await;
-    let detail = crate::test_support::quarantine_detail::sample_detail(reason);
+    let detail = perennial_core_store::test_support::quarantine_detail::sample_detail(reason);
     let request = QuarantineRequest {
         run: at(h, run),
         detail: &detail,
@@ -171,7 +171,8 @@ pub(crate) async fn quarantine_by_wake_up(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
+        steps_recorded:
+            perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -205,30 +206,32 @@ async fn start_limited(h: &GraphTestHarness) -> Uuid {
 }
 
 async fn start_limited_due(h: &GraphTestHarness, due: WorkflowStartDue) -> Uuid {
-    let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
+    let mut item = perennial_core_store::workflow_engine::start::WorkflowStartItem::new(
         "wf.limited",
         Some(1),
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.declared_run_limit = Some(crate::history::enqueue::DeclaredRunLimitBinding::whole(
-        "commands.wait",
-    ));
+    item.declared_run_limit = Some(
+        perennial_core_store::history::enqueue::DeclaredRunLimitBinding::whole("commands.wait"),
+    );
     item.due = due;
-    let config = crate::workflow_engine::start::PrepareWorkflowStartConfig::default();
+    let config =
+        perennial_core_store::workflow_engine::start::PrepareWorkflowStartConfig::default();
     let prepared =
-        crate::workflow_engine::start::prepare_workflow_start(&item, &config).expect("prepare");
-    let started = crate::workflow_engine::start_statement::start_workflow(
+        perennial_core_store::workflow_engine::start::prepare_workflow_start(&item, &config)
+            .expect("prepare");
+    let started = perennial_core_store::workflow_engine::start_statement::start_workflow(
         &h.pool,
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::workflow_engine::start_statement::StartMode::Fresh,
+        perennial_core_store::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await
     .expect("start");
     match started.item {
-        crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+        perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
             workflow_run_id,
             ..
         } => workflow_run_id,
@@ -237,14 +240,14 @@ async fn start_limited_due(h: &GraphTestHarness, due: WorkflowStartDue) -> Uuid 
 }
 
 async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&run]).await.expect("count").get(0)
 }
 
 async fn last_event(
     h: &GraphTestHarness,
     run: Uuid,
-) -> crate::broker::workflow_reads::WorkflowRunEventRecord {
+) -> perennial_core_store::broker::workflow_reads::WorkflowRunEventRecord {
     h.read_events(run)
         .await
         .into_iter()
@@ -323,12 +326,12 @@ async fn a_pause_writes_its_typed_event_and_command_row_and_a_repeat_or_a_second
     );
     assert_eq!(count(&h, COMMAND_ROWS, run).await, 1);
 
-    let packed = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let packed = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         packed.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::StateChanged {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::StateChanged {
                     state: perennial_core_model::catalog::WorkflowRunStateCode::Paused,
                     command: Some(_),
                     ..
@@ -542,12 +545,12 @@ async fn resume_of_a_run_quarantined_while_paused_keeps_its_quarantine_and_row_u
 
 /// An end event of a run names the state after it.
 async fn assert_an_end_event_names_its_state(h: &GraphTestHarness) {
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::Ended { .. }
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::Ended { .. }
             )
         )),
         "an end event is the end of the run: {events:?}"
@@ -675,7 +678,7 @@ async fn a_cancel_widens_the_policy_of_an_ending_once_and_otherwise_finds_the_ru
         Some(STOP)
     );
     while h.pump_one_wake_up(None).await.is_some() {}
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let stop: (i16, Option<i16>) = client
         .query_one(
             "SELECT state, stop_cause FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
@@ -849,7 +852,7 @@ async fn a_command_from_a_run_takes_the_run_cause_and_a_run_cannot_command_itsel
 async fn a_repeat_whose_row_the_sweep_may_have_deleted_answers_that_the_record_is_lost() {
     let h = harness().await;
     let run = h.start_graph("wf.main", 1, b"{}").await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _marked = client
         .execute(
             "UPDATE perennial.perennial_sweep_marks SET deleted_below = now() - interval '1 hour' WHERE record_kind = 2",
@@ -1147,10 +1150,10 @@ async fn end_in_the_feed(
     run: Uuid,
 ) -> (
     perennial_core_model::catalog::RunEndKind,
-    crate::feed::event::WorkflowRunEndCause,
+    perennial_core_store::feed::event::WorkflowRunEndCause,
 ) {
-    use crate::feed::event::{FeedEvent, WorkflowRunEvent};
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEvent};
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     let ends: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
@@ -1173,7 +1176,7 @@ async fn end_in_the_feed(
 
 /// The `ending_cause` that the row of `run` stores.
 async fn stored_ending_cause_of(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT ending_cause FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -1222,7 +1225,7 @@ async fn lift_the_quarantine_of_an_ending_run(
     WorkflowRunState,
     (
         perennial_core_model::catalog::RunEndKind,
-        crate::feed::event::WorkflowRunEndCause,
+        perennial_core_store::feed::event::WorkflowRunEndCause,
     ),
 ) {
     let run = h.start_graph("wf.main", 1, b"{}").await;
@@ -1264,8 +1267,8 @@ fn by_a_run() -> CommandIssuer {
 #[tokio::test]
 async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_and_the_run_ends_failed_with_the_fail_cause(
 ) {
-    use crate::feed::event::WorkflowRunEndCause;
     use perennial_core_model::catalog::{RunEndKind, WorkflowFailureCause};
+    use perennial_core_store::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,
@@ -1295,8 +1298,8 @@ async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_
 #[tokio::test]
 async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_with_the_run_cause_and_the_run_ends_failed_with_the_fail_cause(
 ) {
-    use crate::feed::event::WorkflowRunEndCause;
     use perennial_core_model::catalog::{RunEndKind, WorkflowFailureCause};
+    use perennial_core_store::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,
@@ -1325,8 +1328,8 @@ async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quaran
 #[tokio::test]
 async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_that_entered_its_ending(
 ) {
-    use crate::feed::event::WorkflowRunEndCause;
     use perennial_core_model::catalog::{CancelCause, RunEndKind};
+    use perennial_core_store::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,
@@ -1354,8 +1357,8 @@ async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_t
 #[tokio::test]
 async fn a_cancel_by_a_run_of_a_run_that_an_operator_cancel_sent_to_ending_ends_it_with_the_operator_cause(
 ) {
-    use crate::feed::event::WorkflowRunEndCause;
     use perennial_core_model::catalog::{CancelCause, RunEndKind};
+    use perennial_core_store::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
         &h,

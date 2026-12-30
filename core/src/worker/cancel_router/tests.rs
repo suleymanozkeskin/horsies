@@ -7,8 +7,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::claims::StopRequestFacts;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claims::StopRequestFacts;
 
 #[test]
 fn parse_cancel_notice_accepts_two_and_three_field_forms_and_rejects_bad_payloads() {

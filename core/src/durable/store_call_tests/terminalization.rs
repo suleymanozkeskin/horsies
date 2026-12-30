@@ -1,14 +1,14 @@
 //! The tests of `broker::terminalization` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::terminalization::tests::a_backend_waits_for_a_lock;
-use crate::broker::terminalization::{
-    end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
-    EndTaskRunItemOutcome,
-};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::terminalization::tests::a_backend_waits_for_a_lock;
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
+    EndTaskRunItemOutcome,
+};
 
 /// The same wait for a step task of a workflow run: the end of a step
 /// takes the shared advisory lock of its workflow run, then its row. A
@@ -17,7 +17,7 @@ use perennial_core_model::core::lifecycle::AttemptFence;
 #[tokio::test]
 async fn a_step_end_waits_for_a_recovery_end_that_holds_its_row_and_then_does_not_apply() {
     use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
 
@@ -121,7 +121,7 @@ async fn a_step_end_waits_for_a_recovery_end_that_holds_its_row_and_then_does_no
 #[tokio::test]
 async fn a_capped_workflow_step_end_owes_its_free_permit_and_wake_up_route_notices() {
     use crate::durable_test_support::graph_harness::GraphTestHarness;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
 
@@ -137,7 +137,7 @@ async fn a_capped_workflow_step_end_owes_its_free_permit_and_wake_up_route_notic
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let qid = h.default_queue_id();
     client
         .execute(

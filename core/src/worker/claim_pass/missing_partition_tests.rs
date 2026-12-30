@@ -22,10 +22,10 @@ use super::unreadable_record_tests::{
     begun, entry_of, pass_of, pass_with_room, sent, sent_run, PLAIN_TASK,
 };
 use super::{due_after_a_failure, route_begin_outcome, BeginRoom, ClaimPassOutcome, ReadyForBegin};
-use crate::broker::claims::{BeginAttemptOutcome, ReleaseDue};
-use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::LogCapture;
+use perennial_core_store::broker::claims::{BeginAttemptOutcome, ReleaseDue};
+use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::LogCapture;
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// The table name that a partition has while a test takes it away.
@@ -72,7 +72,7 @@ fn given_back(pass: &ClaimPassOutcome) -> Vec<(Uuid, ClaimReleaseReason, Release
 #[tokio::test]
 async fn a_run_whose_partition_is_missing_goes_back_and_begins_when_the_partition_is_there() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let waiting = [
         sent_run(&fx, PLAIN_TASK).await,
         sent_run(&fx, PLAIN_TASK).await,

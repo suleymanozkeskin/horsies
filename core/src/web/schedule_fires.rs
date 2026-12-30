@@ -22,13 +22,13 @@ use super::ops_routes::StateView;
 use super::routes::{cursor_text, page_error};
 use super::time_text::{utc, RunIdView};
 use super::view::PageView;
-use crate::broker::schedules::{
-    FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
-    ScheduleFiresPageRequest, ScheduleFiringState, ScheduleRecord,
-};
 use crate::operations::commands::ListScheduleFires;
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use perennial_core_model::core::schedule_times::next_fire_time_after;
+use perennial_core_store::broker::schedules::{
+    FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
+    ScheduleFiresPageRequest, ScheduleFiringState, ScheduleRecord,
+};
 
 const FIRE_LIST_PARAMETERS: &[&str] = &["since", "size", "after"];
 
@@ -77,7 +77,7 @@ pub(crate) enum ScheduleFireView {
     Refused {
         #[serde(serialize_with = "utc")]
         fire_time: DateTime<Utc>,
-        /// Why the fire time made no run: [`crate::broker::schedules::ScheduleRefusalCause`].
+        /// Why the fire time made no run: [`perennial_core_store::broker::schedules::ScheduleRefusalCause`].
         cause: &'static str,
         skipped_before: i32,
     },

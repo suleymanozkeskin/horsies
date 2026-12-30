@@ -1,16 +1,20 @@
 //! The tests of `workflow_engine::port_tests::error_handling::lost_and_failed_steps` that use the layer durable.
 
-use crate::broker::workflow_reads::{StepFailureCode, WorkflowStepOutcomeRead, WorkflowStepState};
 use crate::durable_test_support::error_handling_lost_and_failed_steps::held_task;
 use crate::durable_test_support::held_graph::HeldGraph;
-use crate::workflow_engine::graph_runtime::{GraphEdge, GraphEndRule};
 use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
+use perennial_core_store::broker::workflow_reads::{
+    StepFailureCode, WorkflowStepOutcomeRead, WorkflowStepState,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{GraphEdge, GraphEndRule};
 
 /// The code of the primary error of a failed run: a run whose end join is
 /// not met fails with the code `END_JOIN_NOT_MET` and carries, in its
 /// detail, the error code of the first failed step in node order.
-fn primary_error_code_of(detail: &crate::broker::workflow_reads::WorkflowRunDetail) -> String {
-    use crate::history::reads::DecodedValue;
+fn primary_error_code_of(
+    detail: &perennial_core_store::broker::workflow_reads::WorkflowRunDetail,
+) -> String {
+    use perennial_core_store::history::reads::DecodedValue;
 
     let failure = detail
         .failure

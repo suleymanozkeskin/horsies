@@ -1,15 +1,15 @@
 //! The tests of `broker::outbox` that use the layer operations.
 
-use crate::broker::outbox::{
-    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, RunDefinition,
-};
 use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-use crate::history::identity::uuid7::mint_task_id;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, TEXT_FORM_MAX_DEFERRED_CALL};
+use perennial_core_store::broker::outbox::{
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    Keying, RunDefinition,
+};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
 
 #[test]
 fn deferred_call_record_text_round_trip_up_to_1000_items_within_32kib() {

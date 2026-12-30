@@ -30,9 +30,6 @@ use super::worker_pass_tests::{
     RelayWorld, WorldWake, RELAY_WAIT_BOUND,
 };
 use super::{AppOutboxRelayRefusal, AppOutboxRelayRefused, RELAY_LISTEN_SAFETY_PASS_EVERY};
-use crate::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
-use crate::broker::process_listener::ProcessListener;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::ConnectPurpose;
 use perennial_core_db::db_test_support::gated_server::GatedServer;
 use perennial_core_db::db_test_support::silent_server::SilentServer;
@@ -40,6 +37,9 @@ use perennial_core_model::core::config::app_databases::{
     AppDatabaseLocation, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
 };
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
+use perennial_core_store::broker::process_listener::ProcessListener;
+use perennial_core_store::test_support::TestDatabase;
 
 /// A URL with nothing listening on its port.
 const UNREACHABLE_URL: &str = "postgresql://user@127.0.0.1:1/none";
@@ -295,8 +295,10 @@ async fn an_app_database_that_cannot_be_reached_starts_its_relay_without_its_lis
 #[tokio::test]
 async fn an_app_database_that_does_not_exist_refuses_the_start_of_a_relay_that_listens() {
     let app_db = TestDatabase::create_empty().await;
-    let missing =
-        crate::test_support::with_database(app_db.url(), "perennial_no_such_app_database");
+    let missing = perennial_core_store::test_support::with_database(
+        app_db.url(),
+        "perennial_no_such_app_database",
+    );
     let refused = start_relays(
         &orders_at(&missing, RelayWake::ListenOnDatabaseUrl),
         app_db.url(),
@@ -481,7 +483,7 @@ fn through_transaction_pooler(database: &str) -> String {
         .unwrap_or_else(|| {
             panic!("{TRANSACTION_POOLER_URL_VARIABLE} is not set to the transaction pooler URL")
         });
-    crate::test_support::with_database(
+    perennial_core_store::test_support::with_database(
         &pooler.replacen("postgresql+psycopg://", "postgresql://", 1),
         database,
     )

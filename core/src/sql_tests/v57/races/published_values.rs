@@ -22,7 +22,6 @@ use uuid::Uuid;
 use super::change_waits::{pass_delivers, register, registration_first, waiters_and_notices};
 use super::harness::{wait_until_blocked_by, wait_until_blocked_count, Holder, LockWait};
 use super::support::{at, durable, hand_off, HandOff, APPROVAL, DURABLE};
-use crate::broker::core_rows::StatementLog;
 use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome, DurableWakeUpReport,
@@ -31,16 +30,17 @@ use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::workflow_engine::change_waiters::{
+use perennial_core_model::core::value_codec::CodecRole;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::change_waiters::{
     MemberFactRead, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::stored_run::StoredObservedFact;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_model::core::value_codec::CodecRole;
+use perennial_core_store::workflow_engine::stored_run::StoredObservedFact;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// A durable function that publishes [`PROGRESS`].
 const PUBLISHER: &str = "dur.pub";
@@ -218,7 +218,7 @@ async fn a_value_wait_registration_that_waits_for_a_publish_answers_the_new_publ
         matches!(
             &read,
             MemberFactRead::Changed(
-                crate::workflow_engine::stored_run::StoredObservedFact::WorkflowPublished {
+                perennial_core_store::workflow_engine::stored_run::StoredObservedFact::WorkflowPublished {
                     step_seq,
                     value_name_id,
                     ..
@@ -252,7 +252,7 @@ async fn publishing_graph() -> GraphTestHarness {
         let wait = GraphSignalWaitNodeSpec {
             signal_name: APPROVAL.to_owned(),
             match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-            match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+            match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: Some(DECISION.to_owned()),
         };

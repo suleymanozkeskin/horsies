@@ -20,7 +20,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
   test("ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal", async () => {
     // Python strict xfail (raises PerennialDefect): app.history of a durable run that ended with an unconsumed buffered
     // signal raises PerennialDefect (conversion: HistoryReadContract). Suspected: the decode of the
-    // UnconsumedSignalAtEnd event (core/src/feed/decode.rs, signal_name_of) or the history read that builds it
+    // UnconsumedSignalAtEnd event (core/store/src/feed/decode.rs, signal_name_of) or the history read that builds it
     // (core/src/operations/reads, read_contract_broken).
     await harness.withScenario("bug_ctl05_unconsumed", async ({ url, workers }) => {
       const prog = claims.program("isolated");
@@ -96,7 +96,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
     // Python strict xfail (AssertionError): EndHookNotStartedEvent.hook of a refused run end hook is 3 where the run
     // has two run end hooks and the refused one is the second (the event says the 1-based position of the hook in its
     // list; the core unit test expects 2 for the second). Suspected: the index that
-    // core/src/workflow_engine/hooks/start.rs writes for a durable run, or the list that the client sends for a
+    // core/store/src/workflow_engine/hooks/start.rs writes for a durable run, or the list that the client sends for a
     // definition with `endHooks` (all three clients share the core).
     await harness.withScenario("bug_hok01_position", async ({ url, workers }) => {
       const prog = notifications.program("shared_async");

@@ -4,14 +4,16 @@ use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, QuarantineDetail};
 use perennial_core_model::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::declarations::WaitTarget;
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::quarantine::detail::{
+    render_quarantine_detail, QuarantineDetail,
+};
 use serde_json::json;
 
 fn graph_of(tasks: &[&str]) -> GraphBlueprint {
@@ -39,7 +41,7 @@ fn graph_of(tasks: &[&str]) -> GraphBlueprint {
 
 /// Asserts that `run` has no step row and returns its stored detail.
 async fn assert_no_step_and_read_detail(h: &GraphTestHarness, run: uuid::Uuid) -> QuarantineDetail {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let steps: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",

@@ -25,13 +25,13 @@ default = []
 # `serde_json` number handling for the whole build graph, so it is opt-in:
 # with it on, every `#[serde(flatten)]`, `#[serde(tag)]` and
 # `#[serde(untagged)]` container in the graph rejects typed floats.
-arbitrary-precision = ["serde_json/arbitrary_precision", "perennial-core-db/arbitrary-precision", "perennial-core-telemetry/arbitrary-precision", "perennial-core-model/arbitrary-precision"]
+arbitrary-precision = ["serde_json/arbitrary_precision", "perennial-core-store/arbitrary-precision", "perennial-core-db/arbitrary-precision", "perennial-core-telemetry/arbitrary-precision", "perennial-core-model/arbitrary-precision"]
 # Test code only; it adds nothing to the library. The tests that need the
 # PgBouncer fixture of clients/python/tests/fixtures/pgbouncer/ run with it
 # on and are ignored with it off (src/broker/pgbouncer_contract_tests.rs,
 # tests/db_statement_layer.rs). The rust-pgbouncer job of
 # .github/workflows/tests-full.yml turns it on.
-pgbouncer-fixture-tests = []
+pgbouncer-fixture-tests = ["perennial-core-store/pgbouncer-fixture-tests", ]
 # Test code only; it adds nothing to the library. The tests of
 # tests/db_statement_layer.rs that need a server with a synchronous standby
 # that is not connected (PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY) run with it
@@ -39,7 +39,7 @@ pgbouncer-fixture-tests = []
 sync-standby-fixture-tests = []
 # Test code only: the counters and the fixtures of this crate that the tests of
 # another crate use. No released build turns it on.
-test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support", "perennial-core-db/test-support", "dep:futures", "tokio/test-util"]
+test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support", "perennial-core-db/test-support", "dep:futures", "tokio/test-util", "perennial-core-store/test-support"]
 # The HTTP server of a metrics endpoint: `perennial metrics` serves the fleet
 # collector's `GET /metrics` with it (`telemetry::endpoint`,
 # the fleet collector of a later step). The server runs each connection
@@ -68,6 +68,7 @@ web = [
 perennial-core-model = { version = "0.9.0", path = "model" }
 perennial-core-telemetry = { version = "0.9.0", path = "telemetry" }
 perennial-core-db = { version = "0.9.0", path = "db" }
+perennial-core-store = { version = "0.9.0", path = "store" }
 perennial-core-derive = { version = "0.9.0", path = "derive" }
 async-stream = { version = "0.3", optional = true }
 async-trait = { version = "0.1", optional = true }
@@ -144,6 +145,7 @@ libc = "0.2"
 workspace = true
 
 [dev-dependencies]
+perennial-core-store = { version = "0.9.0", path = "store", features = ["test-support"] }
 perennial-core-db = { version = "0.9.0", path = "db", features = ["test-support"] }
 perennial-core-telemetry = { version = "0.9.0", path = "telemetry", features = ["test-support"] }
 perennial-core-model = { version = "0.9.0", path = "model", features = ["test-support"] }

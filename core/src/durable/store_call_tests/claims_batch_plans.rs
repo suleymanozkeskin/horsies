@@ -1,9 +1,11 @@
 //! The tests of `broker::claims::tests::batch_plans` that use the layer durable.
 
-use crate::broker::claims::begin_update_steps_sql;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::run_end::durable_spec;
-use crate::test_support::queue_plans::{plan_in_a_core_session, whole_relation_reads};
+use perennial_core_store::broker::claims::begin_update_steps_sql;
+use perennial_core_store::test_support::queue_plans::{
+    plan_in_a_core_session, whole_relation_reads,
+};
 
 /// The workflow runs that grow the leaf of the plan test of the begin of step
 /// attempts.

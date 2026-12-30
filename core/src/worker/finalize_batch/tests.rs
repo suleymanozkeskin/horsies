@@ -9,17 +9,19 @@ use chrono::Utc;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::terminalization::{
-    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::terminalization::{
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 struct MockWriter {
     batch_sizes: Arc<Mutex<Vec<usize>>>,
@@ -305,16 +307,15 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
     .await
     .unwrap();
 
-    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-        fx.pool.url(),
-        6,
-    ));
+    let writer_pool = Arc::new(
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 6),
+    );
     let writer = CoreEndBatchWriter::new(
         writer_pool,
         StatementLog::Off,
         None,
         EndBatchOptions::default(),
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     );
     let batcher = FinalizeBatcher::new(
         writer,

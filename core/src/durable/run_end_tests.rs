@@ -22,37 +22,15 @@ use super::{
     DurableRunOptions, DurableStepOutcome, DurableTaskBatch, DurableTaskBatchItem,
     DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
 };
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::run_limits::run_workflow_arrival_pass;
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
 };
 use crate::durable_test_support::run_end::{
     durable_spec, queue_entry_of, send_test_signal, try_begin_wake_up_of,
 };
-use crate::history::enqueue::DeclaredRunLimitBinding;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::history::rerun::caller::OwnTransaction;
-use crate::history::rerun::{
-    rerun_workflow_run, CallerWorkflowRerunOutcome, RerunKey, WorkflowRerunRequest,
-};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::workflow_start::RerunWorkflowRunInCaller;
 use crate::operations::dispatch_caller;
-use crate::workflow_engine::graph_runtime::GraphBuildUserError;
-use crate::workflow_engine::lifecycle::{
-    CommandAnswer, CommandError, CommandRefusal, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartLimitDisposition, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
-};
-use crate::workflow_engine::stored_run::DurableStepState;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{BuiltInCode, WorkflowEventKind, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -61,6 +39,28 @@ use perennial_core_model::core::declarations::{
     RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::rerun::caller::OwnTransaction;
+use perennial_core_store::history::rerun::{
+    rerun_workflow_run, CallerWorkflowRerunOutcome, RerunKey, WorkflowRerunRequest,
+};
+use perennial_core_store::workflow_engine::graph_runtime::GraphBuildUserError;
+use perennial_core_store::workflow_engine::lifecycle::{
+    CommandAnswer, CommandError, CommandRefusal, WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartLimitDisposition, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
+use perennial_core_store::workflow_engine::stored_run::DurableStepState;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 type Seen<T> = Arc<Mutex<Vec<T>>>;
 
@@ -233,13 +233,13 @@ async fn begin_next_attempt(h: &GraphTestHarness) -> RunningTestAttempt {
 }
 
 async fn scalar_i64(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&run]).await.expect("count").get(0)
 }
 
 /// The state of the wake-up entry of a run; `None` with no entry.
 async fn wake_up_entry_state(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
@@ -263,7 +263,7 @@ async fn start_item(
     start_workflow(
         &h.pool,
         StatementLog::Off,
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
     )
@@ -300,7 +300,7 @@ fn disposition_of(outcome: &StartWorkflowItemOutcome) -> (Uuid, StartLimitDispos
 
 /// The rows of a run, its steps and its published values, as text.
 async fn source_snapshot(h: &GraphTestHarness, run: Uuid) -> (String, String, String) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT \
@@ -340,7 +340,7 @@ async fn a_workflow_rerun_leaves_its_source_run_unchanged() {
 
     let request = WorkflowRerunRequest {
         command_id: mint_workflow_id().expect("command id"),
-        source: crate::broker::workflow_reads::WorkflowRunLocation {
+        source: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: source,
             retention_class_id: h.workflow_class_id,
         },
@@ -420,7 +420,7 @@ async fn a_return_with_a_running_step_requests_its_stop() {
         returned.outcome
     );
     assert_eq!(state_of(&h, run).await, WorkflowRunState::Ending);
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let entry = client
         .query_one(
             "SELECT state, stop_cause FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
@@ -451,7 +451,8 @@ async fn sends_a_run_and_returns_with_an_open_step(
     class: i16,
     sent: Seen<Uuid>,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    let item = crate::history::enqueue::TaskSendItem::new("t.echo", class, b"1".to_vec());
+    let item =
+        perennial_core_store::history::enqueue::TaskSendItem::new("t.echo", class, b"1".to_vec());
     let super::recorded_calls::RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await?
     else {
         panic!("expected a sent task run");
@@ -576,7 +577,7 @@ async fn a_stop_of_a_step_whose_end_waits_in_the_inbox_waits_until_the_step_ende
 // ---------------------------------------------------------------------------
 
 async fn limit_counts(h: &GraphTestHarness, limit_name: &str) -> (i32, i32) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT coalesce(sum(k.holders), 0)::int, coalesce(sum(k.waiters), 0)::int \
@@ -775,7 +776,7 @@ fn batch_turn(
                 task_name: task_name.to_owned(),
                 items: hooked_items(count),
                 items_after: 0,
-                candidates: crate::workflow_engine::call_candidates::CallCandidates::NotDeclared,
+                candidates: perennial_core_store::workflow_engine::call_candidates::CallCandidates::NotDeclared,
             };
             let handles = ctx.start_tasks(batch).await?;
             // The last step first: a refused one has its end at once.
@@ -851,7 +852,7 @@ async fn the_items_of_a_batch_at_a_waiting_limit_take_its_places_in_item_order()
         parked.outcome
     );
     assert_eq!(limit_counts(&h, "lim.fan").await, (2, 2));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let entries: Vec<(i32, i16)> = client
         .query(
             "SELECT t.step_seq, q.state FROM perennial.perennial_attempt_queue q \
@@ -985,7 +986,7 @@ async fn a_per_key_limit_of_a_workflow_keeps_one_line_per_key_value() {
         matches!(first_us, StartLimitDisposition::HoldsPlace { .. }),
         "another key value has its own place"
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let keys: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_run_limit_keys",
@@ -1230,8 +1231,8 @@ async fn a_signal_to_a_paused_run_is_buffered() {
         .expect("a paused run accepts a signal");
     assert!(matches!(
         answer,
-        crate::workflow_engine::signals::SignalSendAnswer::Accepted {
-            delivery: crate::workflow_engine::signals::SignalDelivery::Buffered,
+        perennial_core_store::workflow_engine::signals::SignalSendAnswer::Accepted {
+            delivery: perennial_core_store::workflow_engine::signals::SignalDelivery::Buffered,
             buffered: 1,
             ..
         }
@@ -1249,10 +1250,10 @@ async fn waits_for_approval(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let member = super::waits::WaitMember::Signal(super::waits::SignalArrival::Declared {
         name: "approval".to_owned(),
-        match_key: crate::workflow_engine::signals::SignalMatchKey::NoKey,
+        match_key: perennial_core_store::workflow_engine::signals::SignalMatchKey::NoKey,
     });
     let until = super::waits::WaitUntil::Bound(
-        crate::workflow_engine::graph_runtime::GraphTimerTarget::after_duration(
+        perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget::after_duration(
             Duration::from_secs(3600),
         ),
     );
@@ -1279,8 +1280,8 @@ async fn a_signal_resolves_the_open_wait_of_a_paused_run() {
         .expect("a paused run accepts a signal");
     assert!(matches!(
         answer,
-        crate::workflow_engine::signals::SignalSendAnswer::Accepted {
-            delivery: crate::workflow_engine::signals::SignalDelivery::Delivered,
+        perennial_core_store::workflow_engine::signals::SignalSendAnswer::Accepted {
+            delivery: perennial_core_store::workflow_engine::signals::SignalDelivery::Delivered,
             ..
         }
     ));
@@ -1402,7 +1403,7 @@ static CALLER_CHECKOUT: TypedStatement =
 async fn rerun_inline(h: &GraphTestHarness, source: Uuid) -> (Uuid, StartLimitDisposition) {
     let request = WorkflowRerunRequest {
         command_id: mint_workflow_id().expect("command id"),
-        source: crate::broker::workflow_reads::WorkflowRunLocation {
+        source: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: source,
             retention_class_id: h.workflow_class_id,
         },

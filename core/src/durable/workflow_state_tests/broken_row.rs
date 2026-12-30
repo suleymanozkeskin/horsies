@@ -1,36 +1,36 @@
 //! Live PostgreSQL tests of the commands, the starts, the app's reads and a graph wake-up that meet a stored row that breaks its contract: each is refused by an error that names the row and what is wrong with it.
 
-use crate::broker::caller_transaction::runner::CallerRun;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::history_reads::{read_task_run_input, TaskReadError};
-use crate::broker::workflow_reads::{
-    read_workflow_run_input, WorkflowReadError, WorkflowRunLocation,
-};
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::caller_transaction::runner::CallerRun;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::history_reads::{read_task_run_input, TaskReadError};
+use perennial_core_store::broker::workflow_reads::{
+    read_workflow_run_input, WorkflowReadError, WorkflowRunLocation,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::lifecycle::{
+use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::start::{
+use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
-use crate::workflow_engine::start_statement::inline::{
+use perennial_core_store::workflow_engine::start_statement::inline::{
     apply_start_inline_in_caller, InlineStartError,
 };
-use crate::workflow_engine::start_statement::{
+use perennial_core_store::workflow_engine::start_statement::{
     start_workflow, StartLineage, StartMode, StartWorkflowError,
 };
-use perennial_core_model::core::declarations::WorkflowForm;
 use uuid::Uuid;
 
 /// A durable function of two versions.

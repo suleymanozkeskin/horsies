@@ -1,16 +1,18 @@
 //! Live PostgreSQL tests for graph operator commands: pause/resume parking, cancel with `WaitingOrClaimedOnly` vs `IncludeRunning`, cancelling an unbuilt `build_stage = 2` graph without invoking its builder, `fail` refusing paused and active runs and failing a quarantined run, a command between the last slice of a graph and the write of its end, and the refusal of a command on an ended run.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::gated_wake_ups::overtaken_after_commit;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal, WorkflowRunCommandAction};
 use perennial_core_model::catalog::{
     EndingTaskPolicy, GraphBuildStage, QuarantineReason, WorkflowRunState,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::{
+    CommandError, CommandRefusal, WorkflowRunCommandAction,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,7 +122,7 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
         );
 
         // Verify stop_cause on running attempt matches policy (IncludeRunning sets state=5/stop_cause=4; WaitingOrClaimedOnly keeps state=3)!
-        let client = crate::test_support::connect(h.db.url()).await;
+        let client = perennial_core_store::test_support::connect(h.db.url()).await;
         let row = client
             .query_one(
                 "SELECT state, stop_cause FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",

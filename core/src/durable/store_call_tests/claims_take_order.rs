@@ -1,12 +1,12 @@
 //! The tests of `broker::claims::take::order_tests` that use the layer durable.
 
-use crate::broker::claims::take::order_tests::{bindings, first_due, Form};
-use crate::broker::claims::take::{ClaimKind, WakeUpsPass};
-use crate::broker::claims::ClaimWakeUpsRequest;
-use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection};
 use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_store::broker::claims::take::order_tests::{bindings, first_due, Form};
+use perennial_core_store::broker::claims::take::{ClaimKind, WakeUpsPass};
+use perennial_core_store::broker::claims::ClaimWakeUpsRequest;
+use perennial_core_store::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use uuid::Uuid;
 
 /// How many entries one take asks for.
@@ -57,7 +57,7 @@ macro_rules! with_open_take {
         assert!(taken.flags.worker_found, "the worker is live");
         let $ids: Vec<Uuid> = taken.claimed.iter().map(|entry| entry.$id).collect();
         $after;
-        crate::broker::core_rows::roll_back(tx, deadline)
+        perennial_core_store::broker::core_rows::roll_back(tx, deadline)
             .await
             .expect("roll back");
     }};
@@ -66,7 +66,7 @@ macro_rules! with_open_take {
 async fn connection(pool: &CorePool) -> PooledConnection {
     checkout_batch(
         pool,
-        &crate::broker::claims::take::LOCK_LIVE_WORKER_FOR_SHARE,
+        &perennial_core_store::broker::claims::take::LOCK_LIVE_WORKER_FOR_SHARE,
         pool.worker_parent_work_deadline(),
     )
     .await
@@ -82,7 +82,7 @@ async fn due_wake_ups(
 ) -> (ClaimWakeUpsRequest, Vec<(Uuid, i16)>) {
     let mut routes = h.all_wake_up_routes();
     routes.sort_by_key(|route| std::cmp::Reverse(route.route_id));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let mut due = Vec::new();
     for _round in 0..rounds {
         for route in &routes {
@@ -103,10 +103,12 @@ async fn due_wake_ups(
         worker_id: h.ids.worker_id,
         routes: routes
             .into_iter()
-            .map(|route| crate::broker::claims::WakeUpClaimRouteInput {
-                queue_priority: QUEUE_PRIORITY,
-                ..route
-            })
+            .map(
+                |route| perennial_core_store::broker::claims::WakeUpClaimRouteInput {
+                    queue_priority: QUEUE_PRIORITY,
+                    ..route
+                },
+            )
             .collect(),
         limit: limit(),
         runs_held_by_worker: Vec::new(),

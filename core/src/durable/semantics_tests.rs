@@ -20,17 +20,8 @@ use uuid::Uuid;
 
 use super::tests::{database_step_attempts, flaky_attempts, flaky_retry_options, DurableFixture};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
-};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::unbegun_wake_up::{
-    StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
 use perennial_core_model::catalog::{
     ChildProcessExitKind, EndingTaskPolicy, QuarantineReason, SeatEndCode, WorkflowRunState,
@@ -41,6 +32,15 @@ use perennial_core_model::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, ERROR_MESSAGE_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
 };
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
+};
 
 /// Runs one wake-up of the next due run of the parent route with `body`.
 macro_rules! wake_up {
@@ -688,30 +688,30 @@ async fn a_record_above_the_stored_maximum_ends_its_step_and_the_next_call_works
 #[tokio::test]
 async fn a_start_of_an_unregistered_version_is_refused_and_writes_no_run() {
     let fx = DurableFixture::new().await;
-    let item = crate::workflow_engine::start::WorkflowStartItem::new(
+    let item = perennial_core_store::workflow_engine::start::WorkflowStartItem::new(
         "dur.parent",
         Some(9),
         fx.wf_rc_id,
         b"{}".to_vec(),
     );
-    let prepared = crate::workflow_engine::start::prepare_workflow_start(
+    let prepared = perennial_core_store::workflow_engine::start::prepare_workflow_start(
         &item,
-        &crate::workflow_engine::start::PrepareWorkflowStartConfig::default(),
+        &perennial_core_store::workflow_engine::start::PrepareWorkflowStartConfig::default(),
     )
     .expect("the item prepares");
-    let refused = crate::workflow_engine::start_statement::start_workflow(
+    let refused = perennial_core_store::workflow_engine::start_statement::start_workflow(
         &fx.pool,
         StatementLog::Off,
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
-        crate::workflow_engine::start_statement::StartMode::Fresh,
+        perennial_core_store::workflow_engine::start_statement::StartMode::Fresh,
     )
     .await;
     assert!(
         matches!(
             refused,
             Err(
-                crate::workflow_engine::start_statement::StartWorkflowError::WorkflowVersionNotRegistered { .. }
+                perennial_core_store::workflow_engine::start_statement::StartWorkflowError::WorkflowVersionNotRegistered { .. }
             )
         ),
         "{refused:?}"
@@ -763,8 +763,8 @@ async fn operator_command(
     run: Uuid,
     action: WorkflowRunCommandAction,
 ) -> Result<
-    crate::workflow_engine::lifecycle::CommandAnswer,
-    crate::workflow_engine::lifecycle::CommandError,
+    perennial_core_store::workflow_engine::lifecycle::CommandAnswer,
+    perennial_core_store::workflow_engine::lifecycle::CommandError,
 > {
     let command = WorkflowRunCommand {
         target: WorkflowRunLocation {
@@ -1422,7 +1422,7 @@ async fn a_child_of_a_parent_on_an_older_version_runs_the_called_or_the_newest_v
 /// that time; the wake-up at that time answers that the time was reached.
 async fn assert_wait_returns_at_its_until(member: crate::durable::waits::WaitMember) {
     use crate::durable::waits::{WaitFirstAnswer, WaitUntil};
-    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let until = database_now(&fx).await + chrono::Duration::hours(1);
@@ -1492,7 +1492,7 @@ async fn assert_wait_returns_at_its_until(member: crate::durable::waits::WaitMem
 #[tokio::test]
 async fn a_signal_wait_arms_its_wake_up_at_its_until() {
     use crate::durable::waits::{SignalArrival, WaitMember};
-    use crate::workflow_engine::signals::SignalMatchKey;
+    use perennial_core_store::workflow_engine::signals::SignalMatchKey;
     assert_wait_returns_at_its_until(WaitMember::Signal(SignalArrival::Declared {
         name: "approval".to_owned(),
         match_key: SignalMatchKey::NoKey,
@@ -1514,14 +1514,16 @@ fn approval_for(
     fx: &DurableFixture,
     run: Uuid,
     workflow: &str,
-) -> crate::workflow_engine::signals::SignalSendRequest {
-    use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
+) -> perennial_core_store::workflow_engine::signals::SignalSendRequest {
+    use perennial_core_store::workflow_engine::signals::{
+        SignalDedup, SignalMatchKey, SignalSendRequest,
+    };
     SignalSendRequest {
         target: WorkflowRunLocation {
             workflow_run_id: run,
             retention_class_id: fx.wf_rc_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: "approval".to_owned(),
@@ -1548,12 +1550,12 @@ async fn signals_of(fx: &DurableFixture, run: Uuid) -> i64 {
 /// The caller sends the signal `approval` to the run `parent`; it is
 /// accepted.
 pub(super) async fn send_approval(fx: &DurableFixture, parent: Uuid) {
-    let prepared = crate::workflow_engine::signals::prepare_signal(
+    let prepared = perennial_core_store::workflow_engine::signals::prepare_signal(
         approval_for(fx, parent, "dur.parent"),
-        crate::workflow_engine::signals::SignalSender::Caller,
+        perennial_core_store::workflow_engine::signals::SignalSender::Caller,
     )
     .expect("a valid signal");
-    crate::workflow_engine::signals::send_signal(
+    perennial_core_store::workflow_engine::signals::send_signal(
         &fx.pool,
         StatementLog::Off,
         None,
@@ -1583,8 +1585,8 @@ async fn child_run_of(fx: &DurableFixture, parent: Uuid) -> Uuid {
 /// wake-up. Returns the parent and its child.
 async fn parent_with_child_and_signal(fx: &DurableFixture, forward: bool) -> (Uuid, Uuid) {
     use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
-    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-    use crate::workflow_engine::signals::SignalMatchKey;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+    use perennial_core_store::workflow_engine::signals::SignalMatchKey;
     let parent = fx.start_parent(b"{}").await;
     let until = database_now(fx).await + chrono::Duration::hours(1);
     let rc = fx.wf_rc_id;
@@ -1608,19 +1610,19 @@ async fn parent_with_child_and_signal(fx: &DurableFixture, forward: bool) -> (Uu
                     if let (true, WaitFirstAnswer::SignalReceived { .. }, Some(child_run)) =
                         (forward, &answer, child_run)
                     {
-                        let request = crate::workflow_engine::signals::SignalSendRequest {
+                        let request = perennial_core_store::workflow_engine::signals::SignalSendRequest {
                             target: WorkflowRunLocation {
                                 workflow_run_id: child_run,
                                 retention_class_id: rc,
                             },
                             expected:
-                                crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                                     "dur.child".to_owned(),
                                 ),
                             signal_name: "approval".to_owned(),
                             payload: b"1".to_vec(),
                             match_key: SignalMatchKey::NoKey,
-                            dedup: crate::workflow_engine::signals::SignalDedup::ByRequestId,
+                            dedup: perennial_core_store::workflow_engine::signals::SignalDedup::ByRequestId,
                             request_id: mint_workflow_id().expect("a request id"),
                         };
                         let _ = ctx.signal(request).await?;
@@ -1663,11 +1665,11 @@ async fn a_recorded_forward_reaches_the_child() {
 async fn fire_hourly_durable_schedule(
     h: &crate::durable_test_support::graph_harness::GraphTestHarness,
 ) -> DateTime<Utc> {
-    use crate::broker::schedules::{
+    use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+    use perennial_core_store::broker::schedules::{
         create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome,
         CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, ScheduleTarget,
     };
-    use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
     let created = create_data_schedule(
         &h.pool,
         StatementLog::Off,
@@ -1700,7 +1702,7 @@ async fn fire_hourly_durable_schedule(
         None,
         &FireScheduleNowRequest {
             name: "hourly.durable".to_owned(),
-            fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+            fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(next_fire_at)
                 .expect("a fire time in whole microseconds"),
             command_id: mint_workflow_id().expect("a command id"),
             operator_reason: "fire by hand".to_owned(),

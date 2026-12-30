@@ -23,7 +23,7 @@ use std::time::Duration;
 #[cfg(feature = "metrics-endpoint")]
 use std::sync::Arc;
 
-use crate::broker::worker_state::TelemetryState;
+use perennial_core_store::broker::worker_state::TelemetryState;
 
 #[cfg(feature = "metrics-endpoint")]
 mod serve;

@@ -33,13 +33,13 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::step_attempts::turn;
-use crate::test_support::isolation::answer_after_a_lock_wait;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
 };
+use perennial_core_store::test_support::isolation::answer_after_a_lock_wait;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
 /// The seconds between the failure of an attempt of [`flaky_step`] and the
 /// next attempt.
@@ -47,7 +47,7 @@ const RETRY_DELAY_SECONDS: u32 = 60;
 
 /// Lets the deadline of `run` pass.
 async fn pass_the_deadline(url: &str, run: Uuid) {
-    let client = crate::test_support::connect(url).await;
+    let client = perennial_core_store::test_support::connect(url).await;
     let changed = client
         .execute(
             "UPDATE perennial.perennial_workflow_runs \
@@ -61,7 +61,7 @@ async fn pass_the_deadline(url: &str, run: Uuid) {
 
 /// Whether the next wake-up of `run` waits and is due.
 async fn next_wake_up_is_due(url: &str, run: Uuid) -> bool {
-    let client = crate::test_support::connect(url).await;
+    let client = perennial_core_store::test_support::connect(url).await;
     client
         .query_one(
             "SELECT due_at <= perennial.perennial_now() FROM perennial.perennial_wake_up_queue \

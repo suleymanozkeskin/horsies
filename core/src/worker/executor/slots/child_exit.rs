@@ -36,11 +36,11 @@ use crate::durable::wake_up::FreshConfirmationOutcome;
 use crate::worker::executor::protocol::FailureDetail;
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger, WakeUpStuck};
-use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
 use perennial_core_model::catalog::ChildProcessExitKind;
 use perennial_core_model::core::lifecycle::ExitFacts;
 use perennial_core_model::core::reported_work::BlockedWhere;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
 
 /// One occupant of an exited child, as its slot saw it at the exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

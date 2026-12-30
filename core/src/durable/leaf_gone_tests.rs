@@ -41,8 +41,6 @@ use super::step_batch_tests::{batch, item};
 use super::tests::DurableFixture;
 use super::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::frontier::dry_replay::{
     dry_replay_run, DryReplayEnd, DryReplayInputs, NotReplayableKind,
@@ -54,19 +52,21 @@ use crate::durable_test_support::run_end::{durable_spec, send_test_signal};
 use crate::durable_test_support::step_attempts::{
     flaky_inline_failure, long_wake_up, pass_a_minute, retry_in_a_minute, turn, turn_of,
 };
-use crate::history::enqueue::{TaskSendDeadline, TaskSendItem};
 use crate::host::hosted_steps::CodeAccess;
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::dropped_leaf::{
-    assert_no_read_of_the_leaves, drop_leaf, is_of_a_step_change_with_no_table,
-    repeat_the_end_of_a_step, take_the_feed_table_away, RUNS,
-};
-use crate::workflow_engine::signals::SignalMatchKey;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::{TaskSendDeadline, TaskSendItem};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::port_tests::dropped_leaf::{
+    assert_no_read_of_the_leaves, drop_leaf, is_of_a_step_change_with_no_table,
+    repeat_the_end_of_a_step, take_the_feed_table_away, RUNS,
+};
+use perennial_core_store::workflow_engine::signals::SignalMatchKey;
 
 const STEPS: &str = "perennial_workflow_run_steps";
 const OUTCOMES: &str = "perennial_workflow_run_step_outcomes";
@@ -1553,8 +1553,8 @@ async fn a_durable_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_i
 #[tokio::test]
 async fn a_durable_drain_whose_task_run_ends_leaf_is_not_made_yet_suspends_and_ends_after_maintenance(
 ) {
-    use crate::broker::partition_maintenance::ensure_partition_coverage;
-    use crate::history::commands::CoverageOptions;
+    use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+    use perennial_core_store::history::commands::CoverageOptions;
 
     let (h, run) = harness_with_cancelled_durable_queued_task().await;
     let begun = h.begin_next_wake_up_of(WAITS).await;
@@ -1633,8 +1633,8 @@ async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_gone_answers_that_the_
 #[tokio::test]
 async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_not_made_yet_defers_and_succeeds_after_maintenance(
 ) {
-    use crate::broker::partition_maintenance::ensure_partition_coverage;
-    use crate::history::commands::CoverageOptions;
+    use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+    use perennial_core_store::history::commands::CoverageOptions;
 
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;

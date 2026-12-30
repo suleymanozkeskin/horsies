@@ -57,7 +57,7 @@ const TEST_WAIT: Duration = Duration::from_secs(20);
 ///   <thread id>` to `<file>`, and reports the thread id as the forked
 ///   child. A pidfd of a thread that leads no process cannot open.
 ///
-/// `{script_shell}` stands for [`crate::test_support::SCRIPT_SHELL`], the
+/// `{script_shell}` stands for [`perennial_core_store::test_support::SCRIPT_SHELL`], the
 /// program of the forked child; [`plan`] puts it in.
 const SCRIPTED_PRELOAD: &str = r#"
 import ctypes, json, os, signal, socket, struct, sys, threading, time
@@ -201,7 +201,7 @@ const EXEC_MARK: &[u8; 6] = b"exec__";
 
 fn exec_command() -> ChildCommand {
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), EXEC_CHILD.into()],
     }
 }
@@ -242,7 +242,10 @@ fn plan(behaviour: &str) -> PreloadPlan {
             args: vec![
                 "-c".into(),
                 SCRIPTED_PRELOAD
-                    .replace("{script_shell}", crate::test_support::SCRIPT_SHELL)
+                    .replace(
+                        "{script_shell}",
+                        perennial_core_store::test_support::SCRIPT_SHELL,
+                    )
                     .into(),
                 behaviour.into(),
             ],
@@ -614,7 +617,7 @@ fn every_exit_of_both_paths_is_reaped_once() {
             let mut children = Vec::new();
             for index in 0..4_u32 {
                 let command = ChildCommand {
-                    program: crate::test_support::SCRIPT_SHELL.into(),
+                    program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
                     args: vec![
                         "-c".into(),
                         format!(

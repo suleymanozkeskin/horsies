@@ -1,7 +1,5 @@
 //! Live PostgreSQL tests of the stop notice: when an ending run or a `stop_steps` requests the stop of a begun step attempt, the transaction owes the worker of the attempt one notice that names the attempt and the cause, as the cancel of one task run does.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::durable::frontier::{
     run_durable_wake_up, DurableContext, DurableRunOptions, DurableTaskRequest,
 };
@@ -10,12 +8,14 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::{AttemptEndedBy, EndingTaskPolicy};
 use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::process_listener::CANCEL_CHANNEL;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use std::sync::Arc;
 
 const GRAPH: &str = "wf.main";

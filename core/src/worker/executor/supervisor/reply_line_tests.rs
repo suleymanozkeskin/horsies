@@ -52,7 +52,7 @@ async fn sleeping_child(spawner: &Spawner) -> SpawnedChild {
     spawner
         .handle()
         .spawn(ChildCommand {
-            program: crate::test_support::SCRIPT_SHELL.into(),
+            program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
             args: vec!["-c".into(), "exec sleep 60".into()],
         })
         .await

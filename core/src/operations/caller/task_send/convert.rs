@@ -12,7 +12,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::outbox::OutboxError;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::CallSite;
@@ -20,6 +19,7 @@ use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
 use perennial_core_model::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat,
 };
+use perennial_core_store::broker::outbox::OutboxError;
 
 /// The defect of a stored record of the kind `what` that does not read.
 fn stored_defect(what: StoredWhat) -> Failure {

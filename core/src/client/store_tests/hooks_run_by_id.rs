@@ -1,7 +1,5 @@
 //! Live PostgreSQL tests of the calls that name a step task run or a hook task run by its id: the reads, the wait and the cancel of a durable function, and the rerun.
 
-use crate::broker::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
-use crate::broker::task_run_cancel::CancelScope;
 use crate::client::operation_tests::wire_sends_test_support::{call, client_on};
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
 use crate::durable::frontier::DurableContext;
@@ -21,12 +19,16 @@ use crate::durable_test_support::hooks_run_by_id::{
     ended_runs, failed_hook_run, failure, EndedRuns,
 };
 use crate::operations::wire::{WireCall, WireReply};
-use crate::workflow_engine::change_waiters::{ObservedFact, SeenToken, TaskEndOutcome};
-use crate::workflow_engine::expected_run::RefDefinition;
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_store::broker::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
+use perennial_core_store::broker::task_run_cancel::CancelScope;
+use perennial_core_store::workflow_engine::change_waiters::{
+    ObservedFact, SeenToken, TaskEndOutcome,
+};
+use perennial_core_store::workflow_engine::expected_run::RefDefinition;
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -167,7 +169,7 @@ async fn cancelled_by_id(h: &GraphTestHarness, run: Uuid) -> Option<RecordedTask
 /// The task run of the workflow run `run` with the origin `origin` (4 a step
 /// run, 6 a run hook).
 async fn task_run_of(h: &GraphTestHarness, run: Uuid, origin: i16) -> Uuid {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin = $2",
@@ -208,7 +210,7 @@ async fn a_durable_cancel_by_id_names_the_workflow_run_of_a_step_run_and_cancels
 /// The retention class of the one rerun of `source`; `None` when no rerun of
 /// it was written.
 async fn class_of_rerun(h: &GraphTestHarness, source: Uuid) -> Option<i16> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE rerun_of_task_run_id = $1",

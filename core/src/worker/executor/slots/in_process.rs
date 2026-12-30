@@ -35,7 +35,6 @@ use super::route::{dispatch_route, DispatchRoute, IsolatedCancelStop, IsolatedDe
 use super::seat_runs::SharedChildKind;
 use super::shared::shared_run_frame_of;
 use super::{isolated, shared_slot};
-use crate::broker::claim_plan::ClaimPlan;
 use crate::host::running_body::wake_up_host::SeatThreadRefused;
 use crate::host::AppCode;
 use crate::worker::cancel_router::{
@@ -59,6 +58,7 @@ use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::OutputLimit;
+use perennial_core_store::broker::claim_plan::ClaimPlan;
 
 /// How often a slot reads whether a stop request reached its run. Engine
 /// tuning: a stop reaches a body this long after its commit at most. A shorter

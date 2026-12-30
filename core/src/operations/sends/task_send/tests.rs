@@ -17,32 +17,11 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
-    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer, SendTaskError,
-};
-use crate::broker::partition_maintenance::close_eligible_ranges;
-use crate::broker::pools::open_pools_for_test_url;
-use crate::broker::repeat::{
-    OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::history::commands::CloseOptions;
-use crate::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, SendValidationError,
-    TaskSendBatch, TaskSendItem,
-};
-use crate::history::identity::uuid7::Uuid7Error;
-use crate::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
 use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::value_codec::NoValueCodec;
@@ -50,6 +29,27 @@ use perennial_core_model::core::SendOnce;
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{CallField, Failure};
 use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, RunId, TaskRunId};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer, SendTaskError,
+};
+use perennial_core_store::broker::partition_maintenance::close_eligible_ranges;
+use perennial_core_store::broker::pools::open_pools_for_test_url;
+use perennial_core_store::broker::repeat::{
+    OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+};
+use perennial_core_store::history::commands::CloseOptions;
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, SendValidationError,
+    TaskSendBatch, TaskSendItem,
+};
+use perennial_core_store::history::identity::uuid7::Uuid7Error;
+use perennial_core_store::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 
 const REPEAT_MODE: CallMode = CallMode {
     origin: CallOrigin::App,
@@ -141,13 +141,14 @@ async fn a_task_attempt_send_records_sender_task_run_and_decodes_sent_by_task_ru
             step: None,
         }
     );
-    let events = crate::feed::support::assert_pending_events_known(fixture.pool.url()).await;
+    let events =
+        perennial_core_store::feed::support::assert_pending_events_known(fixture.pool.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
+            perennial_core_store::feed::event::FeedEvent::TaskRun(perennial_core_store::feed::event::TaskRunEvent::Sent {
                 run,
-                origin: crate::feed::event::RunOrigin::SentByRun {
+                origin: perennial_core_store::feed::event::RunOrigin::SentByRun {
                     run: RunId::Task(sender),
                     step: None,
                 },
@@ -509,7 +510,7 @@ async fn the_same_keyed_send_again_answers_sent_and_another_request_with_the_key
 
 #[tokio::test]
 async fn a_repaired_keyed_send_answers_the_first_limit_disposition_after_the_queue_changes() {
-    use crate::broker::enqueue_task::SendLimitDisposition;
+    use perennial_core_store::broker::enqueue_task::SendLimitDisposition;
 
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
@@ -556,7 +557,8 @@ async fn a_repaired_keyed_send_answers_the_first_limit_disposition_after_the_que
     // the entry to state 1, and the repair still answers ArrivesWhenDue.
     let mut delayed = item(&fixture, "wait_delayed_task", b"{\"delayed\":1}");
     delayed.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_delayed"));
-    delayed.due = crate::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(60));
+    delayed.due =
+        perennial_core_store::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(60));
     delayed.once = Some(SendOnce::new("k-delayed-first-answer", 60).expect("a key"));
     let delayed = SendTask::prepare(&delayed, &config()).expect("delayed send prepares");
     let delayed_id = delayed.task_run_id().uuid();
@@ -841,7 +843,7 @@ async fn a_rerun_of_a_run_that_has_not_ended_is_refused_source_not_ended() {
 async fn a_rerun_of_a_run_that_does_not_exist_is_refused_run_not_found_or_may_still_commit() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
-    let missing = crate::history::identity::uuid7::mint_task_id().expect("an id");
+    let missing = perennial_core_store::history::identity::uuid7::mint_task_id().expect("an id");
     let request = TaskRerunRequest::new(missing, fixture.period_14d_class, "missing");
     let kind = refused_kind(run_rerun(&on, request).await);
     assert!(
@@ -876,7 +878,8 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
     request.queue_override = Some("secondary".to_owned());
     request.priority = Some(10);
     request.once = Some(SendOnce::new("k", 5).expect("a key"));
-    request.due = crate::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(3));
+    request.due =
+        perennial_core_store::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(3));
     let text = OutcomeUnknownTaskRerun {
         request: request.clone(),
         task_name: "billing_task".to_owned(),

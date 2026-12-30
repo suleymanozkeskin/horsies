@@ -28,8 +28,6 @@ use super::tests::{
     worker_manifest_on, END_WAIT, TASK_NAME,
 };
 use super::*;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_slow_to_ready,
@@ -39,6 +37,8 @@ use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCod
 use perennial_core_model::core::declarations::TaskOptionsSpec;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while a
@@ -137,7 +137,7 @@ async fn sent_and_ended(
     pool: &perennial_core_db::db::CorePool,
     class: i16,
     max_attempts: i16,
-) -> crate::history::reads::detail::TaskRunEndRecord {
+) -> perennial_core_store::history::reads::detail::TaskRunEndRecord {
     let sent = send_tasks(pool, class, 1, max_attempts).await;
     ended_run(pool, sent[0]).await
 }

@@ -1,6 +1,5 @@
 //! The tests of `workflow_engine::hooks::end_promise_tests` that use the layer worker.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{
     begin_durable, harness, run_one_task_graph, run_state_and_reason,
@@ -8,6 +7,7 @@ use crate::durable_test_support::hooks::{
 use crate::durable_test_support::hooks_end_promise::{one_id, scalar};
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_store::broker::core_rows::StatementLog;
 
 #[tokio::test]
 async fn a_hook_task_run_whose_worker_dies_ends_by_the_crash_rules_of_a_plain_task_run_and_leaves_its_subject_as_it_ended(
@@ -26,7 +26,7 @@ async fn a_hook_task_run_whose_worker_dies_ends_by_the_crash_rules_of_a_plain_ta
         StatementLog::Off,
         ReapWorkersOptions::default(),
         Some(&TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
         )),
     )
     .await
@@ -49,7 +49,7 @@ async fn a_hook_task_run_whose_worker_dies_ends_by_the_crash_rules_of_a_plain_ta
 }
 
 async fn mark_the_worker_dead(h: &GraphTestHarness) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _marked = client
         .execute(
             "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
@@ -80,7 +80,7 @@ async fn a_hook_workflow_run_whose_worker_dies_in_its_wake_up_is_released_by_the
         StatementLog::Off,
         ReapWorkersOptions::default(),
         Some(&TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
         )),
     )
     .await

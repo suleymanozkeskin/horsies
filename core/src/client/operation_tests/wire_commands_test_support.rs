@@ -14,9 +14,6 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::ClientCore;
 use crate::client_calls::call_form::CallForm;
@@ -26,13 +23,6 @@ use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::operations::wire::{WireCall, WireReply};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::quarantine::{
-    quarantine_run_in, CodePlace, QuarantineDetail, QuarantineRequest, QuarantineWrite,
-};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -40,6 +30,16 @@ use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
 use perennial_core_model::core::id_texts::QuarantineId;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 use perennial_core_model::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject};
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::quarantine::{
+    quarantine_run_in, CodePlace, QuarantineDetail, QuarantineRequest, QuarantineWrite,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The reason that the commands of the tests give.
 pub(crate) const REASON: &str = "a wire test";
@@ -189,7 +189,8 @@ pub(crate) async fn quarantine(harness: &GraphTestHarness, run: Uuid) -> Quarant
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
+        steps_recorded:
+            perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = harness.pool.caller_work_deadline();
     let mut connection = harness

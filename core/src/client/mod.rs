@@ -39,13 +39,13 @@ pub use crate::client_calls::config::{
     OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings, WorkerChoice,
     OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
-pub use crate::history::rerun::{
-    BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
-    CallerType, RowBound, RowShape, StatementValue,
-};
 pub use app_code::AppCodeOperation;
 pub use client_core::ClientCore;
 pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+pub use perennial_core_store::history::rerun::{
+    BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
+    CallerType, RowBound, RowShape, StatementValue,
+};
 // The metrics endpoint of the telemetry settings: the worker manifest holds the
 // same value.
 pub use perennial_core_model::worker_manifest::MetricsEndpoint;
@@ -59,11 +59,11 @@ pub use perennial_core_model::client_settings::worker_settings::{
 };
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
-pub use crate::broker::PoolProfile;
 pub use crate::client_calls::config::{ConfigSites, NamedSite};
 pub use perennial_core_model::core::client_family::ClientFamily;
 pub use perennial_core_model::core::config::socket::input::SocketValueRefused;
 pub use perennial_core_model::core::PostgresConfigError;
+pub use perennial_core_store::broker::PoolProfile;
 
 // The app databases of a client (v9 `AppDatabase`), as boundary data.
 pub use perennial_core_model::core::config::app_databases::{
@@ -72,11 +72,10 @@ pub use perennial_core_model::core::config::app_databases::{
     RelayWakeManifest, APP_DATABASE_NAME_MAX_BYTES,
 };
 // What the close of the pools of a client found.
-pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
+pub use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 // The process-exit choice of a self-stopping worker on `ClientConfigData`.
 pub use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
-use crate::broker::connected::{ConnectedScope, ListenerAccess};
 pub use crate::client_calls::connect_stage::ConnectWait;
 pub use crate::client_calls::creating::{run_creation_of, RunCreation};
 pub use crate::client_calls::give_up::{
@@ -95,6 +94,7 @@ pub use perennial_core_model::core::fault_seam::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
     TestFaultHooks,
 };
+use perennial_core_store::broker::connected::{ConnectedScope, ListenerAccess};
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
 
@@ -107,7 +107,7 @@ pub enum CloseOutcome {
     AlreadyClosed,
     /// The client closed its connection; `pools` says what the pools found.
     Closed {
-        pools: crate::broker::pools::CloseOutcome,
+        pools: perennial_core_store::broker::pools::CloseOutcome,
     },
 }
 

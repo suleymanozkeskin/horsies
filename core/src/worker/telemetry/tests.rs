@@ -196,7 +196,7 @@ fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
             uuid::Uuid::from_u128(7),
         ),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         operation_chain_root: uuid::Uuid::from_u128(7),
         lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.send_email".to_owned(),
@@ -687,15 +687,17 @@ fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
 
 #[test]
 fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_counts_once() {
-    use crate::broker::contract_breach::ContractBreach;
-    use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
-    use crate::broker::paused_queue_timers::PausedQueueTimerReport;
-    use crate::broker::run_limits::ArrivalPassReport;
-    use crate::broker::BrokerError;
-    use crate::history::errors::HistoryError;
-    use crate::history::outcomes::{MaintenancePassReport, SubStepOutcome};
     use crate::worker::recovery::StepOutcome;
     use crate::worker::relay::RelayError;
+    use perennial_core_store::broker::contract_breach::ContractBreach;
+    use perennial_core_store::broker::expiry_and_orphans::{
+        DeadlinePassReport, WakeUpDeadlinePassReport,
+    };
+    use perennial_core_store::broker::paused_queue_timers::PausedQueueTimerReport;
+    use perennial_core_store::broker::run_limits::ArrivalPassReport;
+    use perennial_core_store::broker::BrokerError;
+    use perennial_core_store::history::errors::HistoryError;
+    use perennial_core_store::history::outcomes::{MaintenancePassReport, SubStepOutcome};
     let watched = WatchedTelemetry::new();
     let breach = || HistoryError::from(ContractBreach::fact_missing("id range 4", "leaf"));
     let report = ReaperPassReport {
@@ -775,9 +777,11 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
 /// did not reach the steps changes nothing, and a pass that left no run sets 0.
 #[test]
 fn the_runs_that_wait_for_a_partition_are_a_gauge_that_goes_back_to_zero() {
-    use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
-    use crate::broker::paused_queue_timers::PausedQueueTimerReport;
     use crate::worker::recovery::StepOutcome;
+    use perennial_core_store::broker::expiry_and_orphans::{
+        DeadlinePassReport, WakeUpDeadlinePassReport,
+    };
+    use perennial_core_store::broker::paused_queue_timers::PausedQueueTimerReport;
     let watched = WatchedTelemetry::new();
     let waiting = |tasks, limit_waiters, paused_runs| ReaperPassReport {
         deadline_pass: StepOutcome::Done(DeadlinePassReport {
@@ -815,12 +819,12 @@ fn the_runs_that_wait_for_a_partition_are_a_gauge_that_goes_back_to_zero() {
 }
 
 fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> ReaperPassReport {
-    use crate::broker::contract_breach::ContractBreach;
-    use crate::broker::BrokerError;
-    use crate::history::errors::HistoryError;
-    use crate::history::outcomes::{MaintenancePassReport, SubStepOutcome};
     use crate::worker::recovery::{RecoveryStep, StepOutcome};
     use crate::worker::relay::RelayError;
+    use perennial_core_store::broker::contract_breach::ContractBreach;
+    use perennial_core_store::broker::BrokerError;
+    use perennial_core_store::history::errors::HistoryError;
+    use perennial_core_store::history::outcomes::{MaintenancePassReport, SubStepOutcome};
 
     let broker_err = || BrokerError::ConnectionFailed("x".to_owned());
     let history_err = || HistoryError::from(ContractBreach::fact_missing("id range 4", "leaf"));
@@ -1116,7 +1120,7 @@ fn a_refused_schedule_fire_counts_under_its_schedule_and_cause() {
 #[test]
 fn a_wake_up_lost_with_its_child_counts_under_its_settled_seat_end_and_not_as_unwritten() {
     use crate::worker::executor::slots::WakeUpSettlement;
-    use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
+    use perennial_core_store::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
     let watched = declaring_telemetry();
     let wake_up = begun_wake_up(
         "wf.orders",

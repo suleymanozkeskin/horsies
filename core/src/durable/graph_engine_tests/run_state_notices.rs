@@ -1,6 +1,5 @@
 //! Live PostgreSQL tests of the writers that change the state of a workflow run outside the lifecycle commands: each one raises `state_change_seq`, owes the notice `run_change` and wakes the durable runs that wait for the state, in its own transaction, and the begin of a wake-up ends an active run whose deadline or end window is due.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::DurableContext;
 use crate::durable::wake_up::BeginWakeUpOutcome;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
@@ -11,12 +10,13 @@ use crate::durable_test_support::run_end::pump_graph_of;
 use crate::durable_test_support::run_state_notices::{
     send_parent_command, PARENT_PAUSE_COMMAND, PARENT_RESUME_COMMAND,
 };
-use crate::workflow_engine::change_waiters::run_change_waiter_pass;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::catalog::{WorkflowRunState, WorkflowStateChangeCause};
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::change_waiters::run_change_waiter_pass;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use uuid::Uuid;
 
 /// A graph of one task step.
@@ -58,7 +58,7 @@ struct ChangeFacts {
 }
 
 async fn facts_of(h: &GraphTestHarness, run: Uuid) -> ChangeFacts {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let seq: i32 = client
         .query_one(
             "SELECT state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -91,7 +91,7 @@ fn one_change_after(before: ChangeFacts) -> ChangeFacts {
 
 /// The doorbells of `run` that no drain sent yet.
 async fn owed_doorbells(h: &GraphTestHarness, run: Uuid) -> i64 {
-    crate::test_support::connect(h.db.url())
+    perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_notice_outbox \
@@ -127,7 +127,7 @@ async fn an_arm_of_a_held_wake_up_owes_the_notice_of_a_held_wake_up_and_no_doorb
     let doorbells = owed_doorbells(&h, run).await;
     send_parent_command(&h, run, PARENT_PAUSE_COMMAND).await;
     assert_eq!(owed_doorbells(&h, run).await, doorbells);
-    let held_notices: i64 = crate::test_support::connect(h.db.url())
+    let held_notices: i64 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_notice_outbox \
@@ -311,7 +311,7 @@ async fn the_release_of_a_wake_up_at_the_crash_limit_quarantines_the_run_raises_
         Some(BeginWakeUpOutcome::Begun(begun)) => begun,
         other => panic!("the wake-up begins, got {other:?}"),
     };
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let released: String = client
         .query_one(
             "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, 9::smallint, NULL, NULL, 0, \
@@ -382,7 +382,7 @@ async fn the_begin_of_a_wake_up_ends_an_active_run_at_the_earlier_due_timer_and_
         let h = durable_harness().await;
         h.install_test_clock().await;
         let run = h.start_graph("dur.w", 1, b"{}").await;
-        let client = crate::test_support::connect(h.db.url()).await;
+        let client = perennial_core_store::test_support::connect(h.db.url()).await;
         client
             .execute(
                 "UPDATE perennial.perennial_workflow_runs \
@@ -420,7 +420,7 @@ async fn the_begin_of_a_wake_up_ends_an_active_run_at_the_earlier_due_timer_and_
 #[tokio::test]
 async fn an_insert_of_a_workflow_run_must_name_the_state_change_seq() {
     let h = graph_harness().await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let column = client
         .query_one(
             "SELECT column_default, is_nullable FROM information_schema.columns \

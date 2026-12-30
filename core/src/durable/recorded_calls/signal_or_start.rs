@@ -35,29 +35,29 @@ use super::{
     decode_record, encode_record, signal_digest, signal_send_failure, RecordedOutcome,
     RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
 };
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{DurableContext, StopCheck};
 use crate::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::durable::{DeferredCallCause, DurableBodyError};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::operations::CallName;
-use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
-use crate::workflow_engine::quarantine::{SentCall, StepCallKind};
-use crate::workflow_engine::signals::{
+use perennial_core_db::db::{IsolationLevel, Transaction, WorkDeadline};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
+use perennial_core_store::workflow_engine::quarantine::{SentCall, StepCallKind};
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal_or_start, read_key_unlocked_in, signal_or_start_by_read_in_tx, RunLockMode,
     SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer,
     SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry,
     SignalRefusal, SignalSendAnswer, SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartItem};
-use crate::workflow_engine::start_statement::StartWorkflowError;
-use crate::workflow_engine::stored_run::DurableStepKind;
-use perennial_core_db::db::{IsolationLevel, Transaction, WorkDeadline};
-use perennial_core_model::catalog::DeployCode;
-use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
-use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartItem};
+use perennial_core_store::workflow_engine::start_statement::StartWorkflowError;
+use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
 
 /// One recorded signal-or-start call, as the durable function gives it. The
 /// start must carry its key (`once`); the frontier mints the new run's id.
@@ -166,7 +166,7 @@ fn signal_or_start_digest(request: &DurableSignalOrStartRequest) -> Result<Uuid,
             workflow_run_id: Uuid::nil(),
             retention_class_id: request.start.retention_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             request.start.workflow_name.clone(),
         ),
         signal_name: request.signal_name.clone(),
@@ -266,7 +266,7 @@ impl DurableContext {
     async fn apply_signal_or_start_tries(
         &mut self,
         step: &NewRecordedStep,
-        prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
+        prepared: &perennial_core_store::workflow_engine::signals::PreparedSignalOrStart,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
@@ -306,7 +306,7 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         step: &NewRecordedStep,
-        prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
+        prepared: &perennial_core_store::workflow_engine::signals::PreparedSignalOrStart,
         deadline: WorkDeadline,
     ) -> Result<Option<RecordedSignalOrStart>, DurableBodyError> {
         let read = read_key_unlocked_in(tx, self.log, prepared.key_digest, deadline)

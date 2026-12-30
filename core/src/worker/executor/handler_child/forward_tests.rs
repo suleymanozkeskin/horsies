@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::feed::support::{feed_fixture, send_plain, PLAIN_TASK};
 use crate::worker::executor::protocol::NoticeBatch;
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
 use crate::worker::telemetry::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
 use crate::worker_test_support::telemetry::counted_series_of;
 use perennial_core_model::events::{FeedEventNotice, FeedNotice, OriginNotice, TaskRunNotice};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::feed::support::{feed_fixture, send_plain, PLAIN_TASK};
 use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use perennial_core_telemetry::telemetry::registry::{

@@ -1,27 +1,29 @@
 //! Tests of each end kind of a task run (`ended_by`), the statements of an end batch, and its lock order.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::terminalization::{
-    end_task_run, end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
-};
 use crate::durable::{
     ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
 };
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::run_end::{claim_without_begin, pump_graph_of, step_of};
-use crate::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
-};
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
+};
+use perennial_core_store::test_support::{CapturedEvent, LogCapture};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -104,7 +106,10 @@ async fn begun_fence(h: &GraphTestHarness) -> AttemptFence {
     fence_of(h, &running.claimed)
 }
 
-fn fence_of(h: &GraphTestHarness, claimed: &crate::broker::claims::ClaimedAttempt) -> AttemptFence {
+fn fence_of(
+    h: &GraphTestHarness,
+    claimed: &perennial_core_store::broker::claims::ClaimedAttempt,
+) -> AttemptFence {
     AttemptFence {
         task_run_id: claimed.task_run_id,
         claim_generation: claimed.claim_generation,
@@ -128,7 +133,7 @@ async fn end_one(h: &GraphTestHarness, item: &EndTaskRunItem) -> EndTaskRunItemO
 
 /// The end row of a task run: its outcome code, `ended_by` code and error code.
 async fn end_row(h: &GraphTestHarness, task_run_id: Uuid) -> (i16, i16, Option<String>) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT e.outcome, e.ended_by, ec.code \
@@ -143,7 +148,7 @@ async fn end_row(h: &GraphTestHarness, task_run_id: Uuid) -> (i16, i16, Option<S
 }
 
 async fn has_end_row(h: &GraphTestHarness, task_run_id: Uuid) -> bool {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let count: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
@@ -494,7 +499,7 @@ async fn a_failed_attempt_with_a_retry_and_a_completed_attempt_write_with_the_sa
     .expect("the send");
     assert!(matches!(retried.item, SendItemOutcome::Sent { .. }));
     let fence = begun_fence(&h).await;
-    let retry = crate::broker::terminalization::EndTaskRunRetry {
+    let retry = perennial_core_store::broker::terminalization::EndTaskRunRetry {
         delay: Duration::from_secs(5),
         retry_route_id: None,
         next_suspect_count: None,
@@ -587,7 +592,7 @@ async fn assert_end_waits_for_the_lock_before_the_entry(
     task: Uuid,
     item: EndTaskRunItem,
 ) {
-    let holder = crate::test_support::connect(h.db.url()).await;
+    let holder = perennial_core_store::test_support::connect(h.db.url()).await;
     holder.batch_execute("BEGIN").await.expect("begin");
     take_lock(&holder, &lock).await;
     let pool = std::sync::Arc::clone(&h.pool);
@@ -602,7 +607,7 @@ async fn assert_end_waits_for_the_lock_before_the_entry(
         )
         .await
     });
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let mut blocked = false;
     for _ in 0..BLOCK_POLLS {
         if a_backend_waits_for_an_advisory_lock(&observer).await {
@@ -632,7 +637,7 @@ async fn assert_end_waits_for_the_lock_before_the_entry(
 async fn an_end_batch_takes_the_workflow_run_lock_before_it_locks_a_queue_entry() {
     let h = harness().await;
     let step = waiting_step_task_run(&h).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let run: Uuid = client
         .query_one(
             "SELECT workflow_run_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
@@ -656,7 +661,7 @@ async fn an_end_batch_takes_the_workflow_run_lock_before_it_locks_a_queue_entry(
 async fn an_end_batch_takes_the_limit_key_lock_before_it_locks_a_queue_entry() {
     let h = harness().await;
     let limited = send_plain(&h, "t.limited", TaskSendDue::Immediate).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT run_limit_id, limit_key_digest FROM perennial.perennial_attempt_queue \

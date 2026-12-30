@@ -23,16 +23,16 @@ use super::root_dispatch::{
     ROOT_ATTEMPT_QUEUE_INSERT, ROOT_CHILD_RUNS_INSERT, ROOT_LIMIT_ARRIVE_BATCH,
     ROOT_ROUTE_PRIORITIES_UPSERT, ROOT_TASK_RUNS_INSERT, ROOT_WAKE_UP_QUEUE_INSERT,
 };
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::{CapturedEvent, LogCapture};
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
-use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
+use perennial_core_store::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
 
 /// The roots of one start: task roots, then child roots.
 #[derive(Debug, Clone, Copy)]
@@ -559,23 +559,31 @@ async fn step_of_subject(observer: &Client, run: Uuid) -> BTreeMap<Uuid, i32> {
 /// The step task runs and the child runs of a graph start pack the step
 /// that started them.
 async fn assert_the_starts_pack_their_steps(h: &GraphTestHarness) {
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
-                origin: crate::feed::event::RunOrigin::SentByRun { step: Some(_), .. },
-                ..
-            })
+            perennial_core_store::feed::event::FeedEvent::TaskRun(
+                perennial_core_store::feed::event::TaskRunEvent::Sent {
+                    origin: perennial_core_store::feed::event::RunOrigin::SentByRun {
+                        step: Some(_),
+                        ..
+                    },
+                    ..
+                }
+            )
         )),
         "a graph step task run packs its step: {events:?}"
     );
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::Started {
-                    origin: crate::feed::event::RunOrigin::SentByRun { step: Some(_), .. },
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::Started {
+                    origin: perennial_core_store::feed::event::RunOrigin::SentByRun {
+                        step: Some(_),
+                        ..
+                    },
                     ..
                 }
             )
@@ -635,7 +643,7 @@ async fn a_start_of_many_roots_at_once_writes_the_rows_of_the_start_of_one_root_
 /// route, and owes one notice on that route, not one notice per step task.
 #[tokio::test]
 async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
-    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
     let h = harness().await;
     let run = h.start_graph(FEW_ROOTS, 1, b"{}").await;
     let _built = logged_wake_up(&h, FEW_ROOTS).await;
@@ -677,9 +685,9 @@ async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
 fn deadlines_blueprint() -> GraphBlueprint {
     use std::time::Duration;
 
-    use crate::history::enqueue::TaskSendDeadline;
-    use crate::workflow_engine::start::ChildRunDeadline;
     use perennial_core_model::core::task::DeadlineScope;
+    use perennial_core_store::history::enqueue::TaskSendDeadline;
+    use perennial_core_store::workflow_engine::start::ChildRunDeadline;
 
     let mut timed_task = GraphTaskNodeSpec::new("t.a");
     timed_task.deadline = Some(TaskSendDeadline::AfterDue {
@@ -766,9 +774,9 @@ async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
 fn late_node_blueprint(is_child: bool) -> GraphBlueprint {
     use std::time::Duration;
 
-    use crate::history::enqueue::TaskSendDeadline;
-    use crate::workflow_engine::start::ChildRunDeadline;
     use perennial_core_model::core::task::DeadlineScope;
+    use perennial_core_store::history::enqueue::TaskSendDeadline;
+    use perennial_core_store::workflow_engine::start::ChildRunDeadline;
 
     let length = Duration::from_secs(300 * 366 * 86_400);
     let node = if is_child {
@@ -795,8 +803,10 @@ fn late_node_blueprint(is_child: bool) -> GraphBlueprint {
 /// whose deadline passed.
 #[tokio::test]
 async fn a_node_with_a_deadline_that_no_client_reads_quarantines_its_run() {
-    use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
     use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
+    use perennial_core_store::workflow_engine::quarantine::{
+        render_quarantine_detail, QuarantineDetail,
+    };
 
     for (workflow, is_child) in [("wf.late_task", false), ("wf.late_child", true)] {
         let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph(workflow));

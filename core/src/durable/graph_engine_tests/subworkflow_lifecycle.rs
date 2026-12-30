@@ -1,22 +1,22 @@
 //! Live PostgreSQL tests for child workflow lifecycle: bidirectional skip propagation across child nodes, child `WhenFull::Refuse` (`RUN_LIMIT_FULL`), child builder quarantine while parent waits + `unblock_workflow_run`, and atomic child-end inbox delivery in `perennial_end_workflow_run`.
 
-use crate::broker::workflow_reads::{
-    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
-};
 use crate::durable_test_support::graph_harness::{
     retrying_task_options, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
-    GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 
 #[tokio::test]
@@ -179,7 +179,7 @@ async fn child_refuse_run_limit_fails_parent_step_with_run_limit_full() {
     match c2.outcome {
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
-                crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                perennial_core_store::broker::workflow_reads::StepFailureCode::BuiltIn(
                     perennial_core_model::catalog::BuiltInCode::RunLimitFull,
                 ),
             ..
@@ -288,7 +288,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
         WorkflowRunState::Completed
     );
 
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let inbox_count: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
@@ -332,8 +332,8 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
 /// seconds and a sleep, so it is active and asleep. Returns the harness, the
 /// parent run and the child run. The test clock is installed.
 async fn parent_of_an_expiring_child() -> (GraphTestHarness, uuid::Uuid, uuid::Uuid) {
-    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
     use perennial_core_model::core::declarations::WorkflowRunDeadline;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
     use std::time::Duration;
 
     let cfg = HarnessConfig::default().with_workflow(
@@ -460,7 +460,7 @@ async fn the_expiry_of_a_child_run_delivers_to_its_parent_before_the_parent_wake
         h.read_run(child, None).await.run.state,
         WorkflowRunState::Expired
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let inbox: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
@@ -584,7 +584,7 @@ async fn a_failure_while_a_wake_up_starts_a_child_run_rolls_the_whole_wake_up_ba
         )],
     )
     .await;
-    let client = crate::test_support::connect(graph.h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(graph.h.db.url()).await;
     client
         .batch_execute(
             "CREATE FUNCTION perennial.refuse_a_run() RETURNS trigger LANGUAGE plpgsql AS $body$ \

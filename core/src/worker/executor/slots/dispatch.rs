@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
-use crate::broker::claims::ClaimedAttempt;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ReportedResult, RunEnd, TaskInputText,
     TaskTimeoutMicros,
@@ -22,6 +21,7 @@ use perennial_core_model::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
 };
+use perennial_core_store::broker::claims::ClaimedAttempt;
 
 /// Where a failed attempt's retry should be placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,7 +125,7 @@ pub struct ClaimedTask {
     /// value that the attempt's end writes.
     pub tree_root: CodecRoot,
     /// The idempotency key of the task run, for its end.
-    pub key: crate::broker::terminalization::RunKey,
+    pub key: perennial_core_store::broker::terminalization::RunKey,
     /// The first task run of the operation chain of the run
     /// ([`perennial_core_model::core::task::fencing::operation_chain_root`]): the run frame
     /// carries it to the body, which gives it as its operation key.

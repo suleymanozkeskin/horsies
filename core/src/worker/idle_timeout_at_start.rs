@@ -13,12 +13,14 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::server_settings::{read_server_settings, IdleTimeoutFinding};
 use crate::client_calls::idle_timeout::idle_timeout_problem;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::check_words::report::format_warning_line;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::server_settings::{
+    read_server_settings, IdleTimeoutFinding,
+};
 
 /// What the start of a worker logged about the timeout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,14 +68,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     const LIMIT: Duration = Duration::from_secs(60);
 
     /// What a start logs on the database of `fx` when its sessions have `timeout`.
     async fn logged_with(fx: &TaskSendFixture, timeout: &str) -> IdleTimeoutAtStart {
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         client
             .batch_execute(&format!(
                 "DO $do$ BEGIN EXECUTE format( \

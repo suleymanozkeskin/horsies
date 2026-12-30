@@ -34,13 +34,15 @@ use crate::host::body_end::{
 use crate::host::call_name::ContextCallName;
 use crate::host::hosted_steps::{CodeAccess, HostServices};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
-use crate::workflow_engine::quarantine::detail::DetailText;
-use crate::workflow_engine::quarantine::live_call::CodeAtStep;
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, UnreadableRecord};
-use crate::workflow_engine::run_origin::WorkflowRunOrigin;
 use perennial_core_model::refusal::{
     BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
 };
+use perennial_core_store::workflow_engine::quarantine::detail::DetailText;
+use perennial_core_store::workflow_engine::quarantine::live_call::CodeAtStep;
+use perennial_core_store::workflow_engine::quarantine::{
+    CodePlace, QuarantineDetail, UnreadableRecord,
+};
+use perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin;
 
 /// A context call began while another call of the same body runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

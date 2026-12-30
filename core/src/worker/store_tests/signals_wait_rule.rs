@@ -11,7 +11,7 @@ use crate::durable_test_support::signals_wait_rule::{
     early_approval, send_approval, suspends, told, FIRST_APPROVAL, WAITER,
 };
 use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
-use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
+use perennial_core_store::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
 use std::sync::Arc;
 use uuid::Uuid;
 

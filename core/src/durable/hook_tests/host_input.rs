@@ -1,7 +1,5 @@
 //! The tests of `workflow_engine::hooks::host_input_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::RegistrationError;
 use crate::durable::frontier::{
     run_durable_wake_up, DurableContext, DurableRunOptions, DurableTaskRequest,
 };
@@ -14,12 +12,14 @@ use crate::durable_test_support::hooks::{
     run_state_and_reason, step_count, task_target, workflow_target, BodyFuture,
 };
 use crate::durable_test_support::hooks_host_input::{parsed, Inputs};
-use crate::workflow_engine::graph_runtime::GraphTaskNodeSpec;
-use crate::workflow_engine::hooks::target_ids::{
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec;
+use perennial_core_store::workflow_engine::hooks::target_ids::{
     resolve_end_hook_targets, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
     HOOK_TARGET_ROWS_MAXIMUM,
 };
-use perennial_core_model::catalog::QuarantineReason;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
@@ -136,7 +136,7 @@ async fn each_wake_up_of_a_step_hook_workflow_run_gives_its_body_the_step_end_as
 /// Fills `perennial_hook_targets` to [`HOOK_TARGET_ROWS_MAXIMUM`] rows: task
 /// targets of `t.hook` with deadlines of 1, 2, ... microseconds.
 async fn fill_hook_targets_to_the_maximum(h: &GraphTestHarness) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let task_name_id = h.ids.task_names["t.hook"];
     let _filled = client
         .execute(
@@ -154,7 +154,7 @@ async fn fill_hook_targets_to_the_maximum(h: &GraphTestHarness) {
 }
 
 async fn hook_target_count(h: &GraphTestHarness) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one("SELECT count(*) FROM perennial.perennial_hook_targets", &[])
         .await
@@ -163,7 +163,7 @@ async fn hook_target_count(h: &GraphTestHarness) -> i64 {
 }
 
 async fn quarantine_detail(h: &GraphTestHarness, run: Uuid) -> Vec<u8> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT quarantine_detail FROM perennial.perennial_workflow_runs WHERE id = $1",

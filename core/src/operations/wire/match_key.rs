@@ -17,13 +17,13 @@
 use perennial_core_model::wire::forms::match_key::{NOT_TAKEN, REQUIRED};
 use serde_json::{json, Value};
 
-use crate::workflow_engine::signals::SignalMatchKey;
 use perennial_core_model::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
 use perennial_core_model::core::keys::MatchKeyRule;
 use perennial_core_model::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader};
 use perennial_core_model::wire::scalars::Text;
 use perennial_core_model::wire::shape::{WireField, WireShape, WireType};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_store::workflow_engine::signals::SignalMatchKey;
 
 /// The text of a match key.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;

@@ -24,8 +24,6 @@ use super::test_child::{core_test_child_command, PAUSE_TASK};
 use super::tests::{ended_run, registered_class, BOOT_WAIT, POLL};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::start_when_open;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::declarations::AppDefinitions;
@@ -35,6 +33,8 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The holder of the one permit is on the async route, the task that waits on the thread route.
 const TASKS: [(&str, ExecutionMode); 2] = [
@@ -270,7 +270,7 @@ impl OnePermit {
     /// The time from the moment at which another session lets go of the row of the only permit,
     /// which is free, to the claim of a task that was sent while the row was held.
     async fn wait_for_the_row_of_the_permit(&self) -> i64 {
-        let mut client = crate::test_support::connect(self.database.url()).await;
+        let mut client = perennial_core_store::test_support::connect(self.database.url()).await;
         let holder = client.transaction().await.expect("begin");
         let free: i32 = holder
             .query_one(

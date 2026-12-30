@@ -29,7 +29,7 @@
 //! than an end.
 //!
 //! All terminal and retry writes go exclusively through
-//! [`crate::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`);
+//! [`perennial_core_store::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`);
 //! this module never executes direct SQL against `perennial_task_run_ends` or
 //! `perennial_task_run_superseded_attempts`.
 
@@ -43,17 +43,6 @@ use uuid::Uuid;
 use super::dispatch::{
     AttemptEnd, AttemptLog, ClaimedTask, NotRunCause, RetryPlacement, Settlement, TerminalState,
     WrittenEnd,
-};
-use crate::broker::claims::{
-    release_begun_attempt, release_unreached_attempt, ClaimedAttempt, ReleaseBegunAttemptOutcome,
-    ReleaseDue, ReleaseUnreachedAttemptOutcome,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::OpenPools;
-use crate::broker::terminalization::{
-    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::worker::claim_release::{
     log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
@@ -75,6 +64,17 @@ use perennial_core_model::core::lifecycle::{decide_solo_probation, AttemptFence,
 use perennial_core_model::core::task::error::TaskError;
 use perennial_core_model::core::task::retry::{admit_retry, RetryAdmission};
 use perennial_core_model::core::value_codec::{PlainStoredValue, ValueCodec};
+use perennial_core_store::broker::claims::{
+    release_begun_attempt, release_unreached_attempt, ClaimedAttempt, ReleaseBegunAttemptOutcome,
+    ReleaseDue, ReleaseUnreachedAttemptOutcome,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::terminalization::{
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// Default flusher concurrency for an `OutcomeWriter`-owned batcher.
@@ -833,7 +833,7 @@ mod unit_tests {
         ClaimedTask {
             task_id: Uuid::new_v4(),
             tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
-            key: crate::broker::terminalization::RunKey::NotRead,
+            key: perennial_core_store::broker::terminalization::RunKey::NotRead,
             operation_chain_root: Uuid::new_v4(),
             lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_name: "demo.task".to_owned(),

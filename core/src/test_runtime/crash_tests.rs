@@ -26,8 +26,8 @@ use super::tests::{
 use super::*;
 use crate::client::operation_tests::wire_sends_test_support::{run_of, whole, workflow_item};
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::test_support::TestDatabase;
 
 /// What a crash point is tested with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

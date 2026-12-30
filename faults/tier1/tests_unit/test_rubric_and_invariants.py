@@ -5634,7 +5634,7 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     liveness_rs = (repo_root / 'core/src/worker/liveness.rs').read_text(encoding='utf-8')
     assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
 
-    migrations_rs = (repo_root / 'core/src/broker/migrations.rs').read_text(encoding='utf-8')
+    migrations_rs = (repo_root / 'core/store/src/broker/migrations.rs').read_text(encoding='utf-8')
     assert '"migration_1_baseline_row_rules"' in migrations_rs
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
@@ -6703,7 +6703,7 @@ def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
     assert _parse_iso_epoch('not-a-timestamp') is None
 
     # Pin the current L1-lock target tables against the baseline schema.
-    schema_sql = (REPO_ROOT / 'core' / 'baseline' / '0001_schema.sql').read_text(encoding='utf-8')
+    schema_sql = (REPO_ROOT / 'core' / 'store' / 'baseline' / '0001_schema.sql').read_text(encoding='utf-8')
     assert 'CREATE TABLE perennial_attempt_queue (' in schema_sql
     assert 'CREATE TABLE perennial_task_run_ends (' in schema_sql
 
@@ -8744,17 +8744,17 @@ def test_lost_attempt_end_span_follows_the_core() -> None:
 
 
 def test_caller_work_bound_pinned_to_core() -> None:
-    """Pin CALLER_WORK_BOUND_MS against core/src/broker/pools.rs."""
+    """Pin CALLER_WORK_BOUND_MS against core/store/src/broker/pools.rs."""
     from faults.tier1.app.config import CALLER_WORK_BOUND_MS
 
     pools_rs = (
-        Path(__file__).resolve().parents[3] / 'core/src/broker/pools.rs'
+        Path(__file__).resolve().parents[3] / 'core/store/src/broker/pools.rs'
     ).read_text(encoding='utf-8')
     bound_match = re.search(
         r'const CALLER_WORK_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
         pools_rs,
     )
-    assert bound_match is not None, 'CALLER_WORK_BOUND not found in core/src/broker/pools.rs'
+    assert bound_match is not None, 'CALLER_WORK_BOUND not found in core/store/src/broker/pools.rs'
     assert int(bound_match.group(1)) * 1_000 == CALLER_WORK_BOUND_MS
 
 

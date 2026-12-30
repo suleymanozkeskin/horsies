@@ -1,18 +1,20 @@
 //! The tests of `broker::migrations` that use the layer operations.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::stored_chain::StoredMigration;
-use crate::broker::migrations::tests::{perennial_schema_contents, perennial_schema_objects};
-use crate::broker::migrations::{
-    install_schema_on, InstallLockPlan, NewestAboveBuild, SchemaContent, SchemaInstallError,
-    SchemaRefusal, StoredVersions, BASELINE_MIGRATION_VERSION,
-};
-use crate::broker::pools::core_pool_for_test_url;
 use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::migrations::stored_chain::StoredMigration;
+use perennial_core_store::broker::migrations::tests::{
+    perennial_schema_contents, perennial_schema_objects,
+};
+use perennial_core_store::broker::migrations::{
+    install_schema_on, InstallLockPlan, NewestAboveBuild, SchemaContent, SchemaInstallError,
+    SchemaRefusal, StoredVersions, BASELINE_MIGRATION_VERSION,
+};
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::test_support::TestDatabase;
 use rand::RngExt;
 use sha2::Digest;
 

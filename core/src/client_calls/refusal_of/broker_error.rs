@@ -14,9 +14,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::error::InstallLockFailure;
-use crate::broker::pools::PoolSettingsError;
-use crate::broker::BrokerError;
 use crate::client_calls::refusal_of::database::{database_failure, defect};
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::CallSite;
@@ -26,6 +23,9 @@ use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, RefusalKind, StoredWhat,
 };
+use perennial_core_store::broker::error::InstallLockFailure;
+use perennial_core_store::broker::pools::PoolSettingsError;
+use perennial_core_store::broker::BrokerError;
 
 /// The defect of a stored value or a row that broke `what`.
 fn stored_corrupt(what: StoredWhat) -> Failure {

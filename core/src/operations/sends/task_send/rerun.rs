@@ -16,14 +16,7 @@
 
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::enqueue_task::{SendMode, SendTaskError};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id};
-use crate::history::rerun::{
-    rerun_send_config, rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunError,
-    TaskRerunRequest,
-};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::rerun_refusal_failure;
@@ -33,11 +26,18 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{
     CallField, Failure, Refusal, RefusalCode, RunId, SubjectTarget, TaskRunId,
 };
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::enqueue_task::{SendMode, SendTaskError};
+use perennial_core_store::history::identity::uuid7::{is_client_uuid7, mint_task_id};
+use perennial_core_store::history::rerun::{
+    rerun_send_config, rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunError,
+    TaskRerunRequest,
+};
+use perennial_core_store::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 
 /// One rerun of a task run (v9 `rerun` and `rerun_keyed`, call `RERUN`).
 #[derive(Debug, Clone)]
@@ -133,9 +133,9 @@ impl RerunTaskRun {
 /// new ones. The run id is the command id when the request names neither.
 pub(crate) fn assigned_ids(
     request: &TaskRerunRequest,
-) -> Result<(Uuid, Uuid), crate::history::rerun::TaskRerunError> {
-    use crate::history::enqueue::SendValidationError;
-    use crate::history::rerun::TaskRerunError;
+) -> Result<(Uuid, Uuid), perennial_core_store::history::rerun::TaskRerunError> {
+    use perennial_core_store::history::enqueue::SendValidationError;
+    use perennial_core_store::history::rerun::TaskRerunError;
     validate_operator_reason(&request.operator_reason)?;
     let command_id = match request.command_id {
         Some(id) if is_client_uuid7(id) => id,

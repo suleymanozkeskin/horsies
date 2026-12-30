@@ -1,11 +1,11 @@
 //! Tests for `g.end(output, completes_when)` output-reachability and sink-node validation rules (eliminating unreachable/skipped workflow outputs at build and `check_inputs` time) plus outputless `AnyOf`/`QuorumOf` end-join runs.
 
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, GraphValidationProblem,
 };
-use perennial_core_model::catalog::WorkflowRunState;
 use serde_json::json;
 
 #[test]
@@ -95,10 +95,10 @@ async fn outputless_graph_with_any_of_end_join_completes_cleanly_with_no_output(
 /// `rule`. Runs it until nothing is ready and returns the state of `gate`.
 async fn state_of_a_join_over_a_sibling_and_a_failed_child(
     sibling_task: &'static str,
-    rule: crate::workflow_engine::graph_runtime::GraphJoinRule,
-) -> crate::broker::workflow_reads::WorkflowStepState {
-    use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-    use crate::workflow_engine::graph_runtime::GraphChildNodeSpec;
+    rule: perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule,
+) -> perennial_core_store::broker::workflow_reads::WorkflowStepState {
+    use perennial_core_store::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
+    use perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.fail", |_| TaskHandlerOutcome::fail("USER_ERR", "failed"));
@@ -147,14 +147,14 @@ async fn state_of_a_join_over_a_sibling_and_a_failed_child(
 /// its sibling failed too, the any-of node is skipped.
 #[tokio::test]
 async fn an_any_of_node_does_not_count_a_failed_child_step() {
-    use crate::workflow_engine::graph_runtime::GraphJoinRule;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule;
 
     let state =
         state_of_a_join_over_a_sibling_and_a_failed_child("t.fail", GraphJoinRule::AnyOf).await;
 
     assert_eq!(
         state,
-        crate::broker::workflow_reads::WorkflowStepState::Skipped
+        perennial_core_store::broker::workflow_reads::WorkflowStepState::Skipped
     );
 }
 
@@ -162,7 +162,7 @@ async fn an_any_of_node_does_not_count_a_failed_child_step() {
 /// succeeded and a quorum of two, the quorum node is skipped.
 #[tokio::test]
 async fn a_quorum_node_does_not_count_a_failed_child_step() {
-    use crate::workflow_engine::graph_runtime::GraphJoinRule;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule;
 
     let state = state_of_a_join_over_a_sibling_and_a_failed_child(
         "t.b",
@@ -172,7 +172,7 @@ async fn a_quorum_node_does_not_count_a_failed_child_step() {
 
     assert_eq!(
         state,
-        crate::broker::workflow_reads::WorkflowStepState::Skipped
+        perennial_core_store::broker::workflow_reads::WorkflowStepState::Skipped
     );
 }
 
@@ -181,11 +181,11 @@ async fn a_quorum_node_does_not_count_a_failed_child_step() {
 /// completes with `null`.
 #[tokio::test]
 async fn an_outputless_child_completes_its_parent_step_with_a_null_value() {
-    use crate::broker::workflow_reads::{
+    use perennial_core_store::broker::workflow_reads::{
         StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
     };
-    use crate::history::reads::DecodedValue;
-    use crate::workflow_engine::graph_runtime::GraphChildNodeSpec;
+    use perennial_core_store::history::reads::DecodedValue;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("ignored")));

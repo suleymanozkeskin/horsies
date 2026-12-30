@@ -24,33 +24,35 @@ use super::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest,
     DurableTurnOutcome,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
 };
 use crate::durable_test_support::run_end::{durable_spec, try_begin_wake_up_of};
-use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::hooks::run_end::{
-    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowItemOutcome,
-};
 use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, QuarantineReason, RunEndKind,
     WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
 };
 use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::feed::event::{
+    DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::hooks::run_end::{
+    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
 
 const MAIN: &str = "dur.main";
 /// A result over the stored value limit.
@@ -135,7 +137,7 @@ async fn run_with_a_running_step(
     let started = start_workflow(
         &h.pool,
         StatementLog::Off,
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
     )
@@ -187,7 +189,7 @@ async fn finish_late(h: &GraphTestHarness, running: &RunningTestAttempt) {
 /// The end of `run` as the feed holds it: every pending event decodes (a
 /// terminal event that holds the cause `ENDED` fails the decode).
 async fn end_in_the_feed(h: &GraphTestHarness, run: Uuid) -> (RunEndKind, WorkflowRunEndCause) {
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     let ends: Vec<(RunEndKind, WorkflowRunEndCause)> = events
         .iter()
         .filter_map(|event| match event {
@@ -408,7 +410,7 @@ async fn ending_facts_of(
     h: &GraphTestHarness,
     run: Uuid,
 ) -> (Option<i16>, Option<chrono::DateTime<chrono::Utc>>) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT ending_cause, ending_started_at FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -531,7 +533,7 @@ async fn end_by_sql(
     policy: Option<i16>,
     cause: Option<i16>,
 ) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT write_status FROM perennial.perennial_end_workflow_run( \
@@ -603,7 +605,7 @@ async fn the_database_refuses_an_ending_cause_that_does_not_belong_with_the_endi
     const CHECK: &str = "perennial_workflow_runs_ending_cause_shape";
     let h = graph_harness().await;
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let set_cause_only = client
         .execute(
             "UPDATE perennial.perennial_workflow_runs SET ending_cause = 8 WHERE id = $1",
@@ -719,7 +721,7 @@ async fn an_end_to_cancelled_or_expired_with_the_default_cause_on_a_run_that_is_
 async fn the_end_function_refuses_that_end_with_its_own_sqlstate_and_writes_nothing() {
     let h = graph_harness().await;
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let refused = client
         .query_one(
             "SELECT write_status FROM perennial.perennial_end_workflow_run( \
@@ -766,7 +768,7 @@ async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, Workfl
     let (run, _running) = run_with_a_running_step(&h, None, first_turn).await;
     h.advance_clock(PAST_THE_SLEEP_SECONDS).await;
     let returned = h.durable_turn_of(MAIN, body_ending(first_turn)).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let unknown_codes: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_error_codes \

@@ -14,19 +14,12 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::history::identity::uuid7::Uuid7Error;
+use perennial_core_store::history::identity::uuid7::Uuid7Error;
 
-use crate::broker::repeat::{
-    LeftOutOptions, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
-};
-use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable::operation_tests::sends_workflow_start_fixture::{
     connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
     rerun_request, GRAPH,
-};
-use crate::history::rerun::{
-    RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
 };
 use crate::operations::dispatch::dispatch;
 use crate::operations::sends::workflow_start::answered::CopyOutcome;
@@ -37,17 +30,26 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::text_forms::workflow_rerun::LostWorkflowRerun;
-use crate::workflow_engine::start::{
-    PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem, WorkflowStartValidationError,
-};
-use crate::workflow_engine::start_statement::{StartWorkflowError, StartWorkflowItemOutcome};
 use perennial_core_model::catalog::{RetryCondition, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, WorkflowRunId};
+use perennial_core_store::broker::repeat::{
+    LeftOutOptions, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
+use perennial_core_store::history::rerun::{
+    RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
+};
+use perennial_core_store::text_forms::workflow_rerun::LostWorkflowRerun;
+use perennial_core_store::workflow_engine::start::{
+    PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem, WorkflowStartValidationError,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    StartWorkflowError, StartWorkflowItemOutcome,
+};
 
 const REPEAT: CallMode = CallMode {
     origin: CallOrigin::App,
@@ -100,14 +102,14 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
             step: None,
         }
     );
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::Started {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::Started {
                     run,
-                    origin: crate::feed::event::RunOrigin::SentByRun {
+                    origin: perennial_core_store::feed::event::RunOrigin::SentByRun {
                         run: perennial_core_model::refusal::RunId::Task(sender),
                         step: None,
                     },
@@ -150,7 +152,7 @@ fn key_conflict(item_index: usize) -> StartWorkflowError {
         item_index,
         key_digest: Uuid::nil(),
         existing_workflow_run_id: Uuid::from_u128(5),
-        existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::NotEnded,
+        existing_end_kind: perennial_core_store::broker::enqueue_task::ReplayedRunEnd::NotEnded,
         kept_until: None,
     }
 }
@@ -488,7 +490,8 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
             WorkflowRerunRefusal::KeyConflict {
                 key_digest: Uuid::nil(),
                 existing_workflow_run_id: Uuid::from_u128(4),
-                existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::NotEnded,
+                existing_end_kind:
+                    perennial_core_store::broker::enqueue_task::ReplayedRunEnd::NotEnded,
                 kept_until: None,
             },
             RefusalCode::KeyConflict,
@@ -536,10 +539,12 @@ fn a_rerun_whose_record_is_lost_to_retention_names_the_new_run() {
     assert_eq!(run_ids.ids().len(), 1);
 }
 
-fn rerun_request_for_unit(command: Uuid) -> crate::history::rerun::WorkflowRerunRequest {
-    crate::history::rerun::WorkflowRerunRequest {
+fn rerun_request_for_unit(
+    command: Uuid,
+) -> perennial_core_store::history::rerun::WorkflowRerunRequest {
+    perennial_core_store::history::rerun::WorkflowRerunRequest {
         command_id: command,
-        source: crate::broker::workflow_reads::WorkflowRunLocation {
+        source: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: Uuid::from_u128(9),
             retention_class_id: 1,
         },
@@ -655,7 +660,8 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
 fn the_lost_reply_of_a_keyed_workflow_rerun_repeats_the_same_call_and_of_an_unkeyed_one_only_as_a_repeat(
 ) {
     let retry_of = |key: RerunKey| {
-        let command = crate::history::identity::uuid7::mint_workflow_id().expect("an id");
+        let command =
+            perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("an id");
         let mut request = rerun_request_for_unit(command);
         request.key = key;
         let rerun = RerunWorkflowRun::new(request, rerun_definition()).expect("a rerun");
@@ -702,7 +708,7 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
         request.key = key;
         let text = LostWorkflowRerun {
             request: request.clone(),
-            definition: crate::broker::outbox::WorkflowDefinition {
+            definition: perennial_core_store::broker::outbox::WorkflowDefinition {
                 workflow_name: "wf.rerun".to_owned(),
                 version: 1,
                 form: perennial_core_model::core::declarations::WorkflowForm::Graph,
@@ -736,9 +742,9 @@ impl TextFormKindCap {
     }
 }
 
-fn prepared_for_text() -> crate::workflow_engine::start::PreparedWorkflowStart {
+fn prepared_for_text() -> perennial_core_store::workflow_engine::start::PreparedWorkflowStart {
     let item = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
-    crate::workflow_engine::start::prepare_workflow_start(
+    perennial_core_store::workflow_engine::start::prepare_workflow_start(
         &item,
         &PrepareWorkflowStartConfig::default(),
     )
@@ -797,7 +803,7 @@ async fn a_repeat_of_a_call_that_did_not_commit_commits_it_now() {
 /// of the first start is the same call: it answers `Started` of `run`.
 async fn assert_same_call_by_run_id_is_started(
     h: &crate::durable_test_support::graph_harness::GraphTestHarness,
-    on: &crate::broker::connected::Connected,
+    on: &perennial_core_store::broker::connected::Connected,
     run: Uuid,
 ) {
     let mut same_call_item = WorkflowStartItem::new(
@@ -810,7 +816,7 @@ async fn assert_same_call_by_run_id_is_started(
     same_call_item.once =
         Some(perennial_core_model::core::SendOnce::new("k-same-start", 60).expect("a key"));
     let same_call = StartWorkflow::of_prepared(
-        crate::workflow_engine::start::prepare_workflow_start(
+        perennial_core_store::workflow_engine::start::prepare_workflow_start(
             &same_call_item,
             &PrepareWorkflowStartConfig::default(),
         )
@@ -850,7 +856,7 @@ async fn the_same_keyed_start_again_answers_started_and_another_request_with_the
         );
         item.once = Some(perennial_core_model::core::SendOnce::new(key, 60).expect("a key"));
         StartWorkflow::of_prepared(
-            crate::workflow_engine::start::prepare_workflow_start(
+            perennial_core_store::workflow_engine::start::prepare_workflow_start(
                 &item,
                 &PrepareWorkflowStartConfig::default(),
             )
@@ -948,7 +954,7 @@ async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
         "perennial_workflow_runs",
     )
     .await;
-    let batch = crate::workflow_engine::start::PreparedWorkflowStartBatch {
+    let batch = perennial_core_store::workflow_engine::start::PreparedWorkflowStartBatch {
         total_stored_bytes: 0,
         items: vec![
             prepared_start(&h, "{\"d\":2}"),
@@ -978,7 +984,7 @@ async fn a_repeat_after_the_id_window_closed_answers_first_call_not_committed_th
     let start = StartWorkflow::of_prepared(prepared_start(&h, "{\"e\":1}"), WorkflowForm::Graph)
         .expect("a start");
     let run = start.prepared().workflow_run_id;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .execute(
             "UPDATE perennial.perennial_partition_ranges \
@@ -1015,7 +1021,7 @@ async fn a_repeat_of_a_rerun_whose_id_window_closed_answers_first_call_not_commi
     let on = connected(&h).await;
     let source = failed_run(&h).await;
     let request = rerun_request(&h, source, RerunKey::Unkeyed);
-    let closed = crate::test_support::connect(h.db.url())
+    let closed = perennial_core_store::test_support::connect(h.db.url())
         .await
         .execute(
             "UPDATE perennial.perennial_partition_ranges \
@@ -1094,7 +1100,8 @@ async fn a_rerun_of_a_run_that_is_not_over_or_not_there_is_refused() {
     .expect_err("the source has not ended");
     assert_eq!(refusal.code(), RefusalCode::RerunRefusedSourceNotEnded);
     assert_eq!(refusal.subject.call, CallName::Rerun);
-    let missing = crate::history::identity::uuid7::mint_workflow_id().expect("an id");
+    let missing =
+        perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("an id");
     let missing_op = RerunWorkflowRun::new(
         rerun_request(&h, missing, RerunKey::Unkeyed),
         rerun_definition(),
@@ -1130,8 +1137,8 @@ async fn a_rerun_with_a_bad_reason_is_refused_before_dispatch() {
 }
 
 /// The definition of the workflow that the rerun tests rerun.
-fn rerun_definition() -> crate::broker::outbox::WorkflowDefinition {
-    crate::broker::outbox::WorkflowDefinition {
+fn rerun_definition() -> perennial_core_store::broker::outbox::WorkflowDefinition {
+    perennial_core_store::broker::outbox::WorkflowDefinition {
         workflow_name: "wf.rerun".to_owned(),
         version: 1,
         form: WorkflowForm::Graph,

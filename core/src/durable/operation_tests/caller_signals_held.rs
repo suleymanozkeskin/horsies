@@ -4,27 +4,12 @@
 
 use uuid::Uuid;
 
-use crate::broker::caller_transaction::held_signal::SignalCallerError;
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::outbox::{
-    decode_held_signal_payload, ensure_app_outbox_schema, AppOutbox, DeferredCallRecord,
-    DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldCallOrigin, HeldPayloadTooLarge,
-    HeldSignalCommand, HeldSignalKind, APP_OUTBOX_TABLE,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::history::rerun::caller::OwnTransaction;
-use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::signals::{SignalInCallerAnswer, SignalWorkflowInCaller};
 use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
 use crate::operations::{dispatch_caller, CallName, CallerOperation};
-use crate::workflow_engine::signals::{
-    SignalDedup, SignalMatchKey, SignalSendRequest, SignalTargetKnowledge,
-};
 use perennial_core_db::db::{IsolationLevel, ParameterType, TypedStatement};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -32,6 +17,21 @@ use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::refusal::{CallerStatementCause, RefusalCode, RefusalKind};
+use perennial_core_store::broker::caller_transaction::held_signal::SignalCallerError;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::broker::outbox::{
+    decode_held_signal_payload, ensure_app_outbox_schema, AppOutbox, DeferredCallRecord,
+    DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldCallOrigin, HeldPayloadTooLarge,
+    HeldSignalCommand, HeldSignalKind, APP_OUTBOX_TABLE,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::rerun::caller::OwnTransaction;
+use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
+use perennial_core_store::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalSendRequest, SignalTargetKnowledge,
+};
 
 static CHECKOUT: TypedStatement =
     TypedStatement::new("held_signal_tests_checkout", "SELECT 1", &[]);
@@ -53,7 +53,7 @@ fn request(h: &GraphTestHarness, run: Uuid, class: Option<i16>) -> SignalSendReq
             workflow_run_id: run,
             retention_class_id: class.unwrap_or(h.workflow_class_id),
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.sig".to_owned(),
         ),
         signal_name: "approval".to_owned(),
@@ -69,7 +69,7 @@ fn app_name() -> AppDatabaseName {
 }
 
 async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1 AND kind = 2 AND state = 1",
@@ -178,7 +178,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
             .await
             .expect("own");
     }
-    let rows = crate::broker::core_rows::query_unnamed_in(
+    let rows = perennial_core_store::broker::core_rows::query_unnamed_in(
         &mut tx,
         StatementLog::Off,
         "held_signal_tests_read",
@@ -246,8 +246,9 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
         .await
         .expect("the outbox payload")
         .get(0);
-    let (command, origin) = crate::broker::outbox::decode_outbox_signal_payload(&payload)
-        .expect("the outbox signal row has the one form that the relay reads");
+    let (command, origin) =
+        perennial_core_store::broker::outbox::decode_outbox_signal_payload(&payload)
+            .expect("the outbox signal row has the one form that the relay reads");
     assert_eq!(origin, HeldCallOrigin::Caller);
     assert!(
         matches!(
@@ -260,7 +261,7 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
         "the prepared call found its run: {command:?}"
     );
     caller.rollback().await;
-    let after: i64 = crate::test_support::connect(h.db.url())
+    let after: i64 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(&sql, &[&command_id])
         .await

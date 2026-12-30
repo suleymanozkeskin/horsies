@@ -20,22 +20,22 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::repeat::{
-    repeat_workflow_start, RepeatOutcome, RepeatStartError, UnsettledFirstCopy,
-};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::history::identity::uuid7::mint_task_id_at;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_in_one_statement, start_workflow, ClassCompare, NotWritten, OneStatementStart,
-    StartLineage, StartMode, StartWorkflowAnswer, StartWorkflowError,
-};
 use perennial_core_model::core::defaults::{
     LOCK_NS_CALL, LOCK_NS_ID_RANGE, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::repeat::{
+    repeat_workflow_start, RepeatOutcome, RepeatStartError, UnsettledFirstCopy,
+};
+use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_in_one_statement, start_workflow, ClassCompare, NotWritten, OneStatementStart,
+    StartLineage, StartMode, StartWorkflowAnswer, StartWorkflowError,
 };
 
 const LOG: StatementLog = StatementLog::Off;
@@ -142,7 +142,7 @@ async fn advisory_locks_of(observer: &Client, pid: i32, class: i32) -> i64 {
 #[tokio::test]
 async fn a_refused_repeat_of_a_start_waits_for_the_first_copy_that_runs() {
     let h = warm_harness().await;
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let holder = Holder::connect(h.db.url()).await;
     let start = call_of_one(&h, &observer).await;
     holder.begin().await;
@@ -195,7 +195,7 @@ async fn a_refused_repeat_of_a_start_waits_for_the_first_copy_that_runs() {
 #[tokio::test]
 async fn a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start() {
     let h = warm_harness().await;
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let start = call_of_one(&h, &observer).await;
     let called_at = db_now(&observer).await;
     observer
@@ -253,7 +253,7 @@ async fn a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_st
 #[tokio::test]
 async fn a_refusal_of_a_start_that_took_the_transaction_is_final_at_once() {
     let h = warm_harness().await;
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let now = db_now(&observer).await;
     let mut item = WorkflowStartItem::new(WORKFLOW, None, h.workflow_class_id, b"{}".to_vec());
     item.workflow_run_id = Some(mint_task_id_at(now.timestamp_millis()).expect("an id"));
@@ -283,7 +283,7 @@ async fn a_refusal_of_a_start_that_took_the_transaction_is_final_at_once() {
 #[tokio::test]
 async fn the_statement_of_a_start_writes_nothing_while_another_copy_holds_the_call_lock() {
     let h = warm_harness().await;
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let holder = Holder::connect(h.db.url()).await;
     let start = call_of_one(&h, &observer).await;
     holder.begin().await;
@@ -312,7 +312,7 @@ async fn the_statement_of_a_start_writes_nothing_while_another_copy_holds_the_ca
 #[tokio::test]
 async fn the_statement_of_a_start_takes_the_call_lock_then_the_root_start_lock_then_the_id_range() {
     let h = warm_harness().await;
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let holder = Holder::connect(h.db.url()).await;
     let start = call_of_one(&h, &observer).await;
     holder.begin().await;

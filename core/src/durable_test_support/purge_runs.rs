@@ -1,37 +1,39 @@
 //! Helpers of the tests of `history::purge::test_fixture`.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::workflow_reads::{
-    read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
-};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::commands::{CloseOptions, CoverageOptions};
-use crate::history::errors::HistoryError;
-use crate::history::identity::uuid7::mint_task_id_at;
-use crate::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES};
-use crate::history::purge::leaf_upkeep::{ensure_leaf_indexes, LeafIndexes};
-use crate::history::purge::range::{list_purge_ranges, RangeLeaves};
-use crate::history::purge::seal::{seal_range, SealStep};
-use crate::history::purge::{
-    run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, PurgedCounts, RangePurgeOutcome,
-};
-use crate::test_support::purge_ranges::range_id_of;
-use crate::workflow_engine::graph_runtime::{
-    ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec,
-};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 use chrono::{DateTime, Utc};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, ensure_partition_coverage,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::workflow_reads::{
+    read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
+};
+use perennial_core_store::history::commands::{CloseOptions, CoverageOptions};
+use perennial_core_store::history::errors::HistoryError;
+use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES};
+use perennial_core_store::history::purge::leaf_upkeep::{ensure_leaf_indexes, LeafIndexes};
+use perennial_core_store::history::purge::range::{list_purge_ranges, RangeLeaves};
+use perennial_core_store::history::purge::seal::{seal_range, SealStep};
+use perennial_core_store::history::purge::{
+    run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, PurgedCounts, RangePurgeOutcome,
+};
+use perennial_core_store::test_support::purge_ranges::range_id_of;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -498,8 +500,8 @@ impl BlockedPurge {
     pub(crate) async fn start(leaf: &PinnedLeaf) -> BlockedPurge {
         leaf.seal_and_index().await;
         let victim = members_of(leaf.client(), leaf.ended[0]).await.task_runs[0];
-        let holder = crate::test_support::connect(leaf.h.db.url()).await;
-        let observer = crate::test_support::connect(leaf.h.db.url()).await;
+        let holder = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
+        let observer = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
         holder.batch_execute("BEGIN").await.expect("begin");
         holder
             .query(

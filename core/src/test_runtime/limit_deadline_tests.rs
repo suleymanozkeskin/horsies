@@ -26,11 +26,11 @@ use crate::check::{
 };
 use crate::client::operation_tests::wire_sends_test_support::run_of;
 use crate::client::operation_tests::wire_support::answered;
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::{
     PlaceReuseStart, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
 };
+use perennial_core_store::test_support::TestDatabase;
 
 const HOURLY_LIMIT: &str = "limit.hourly";
 const REUSE_DELAY: Duration = Duration::from_secs(3_600);

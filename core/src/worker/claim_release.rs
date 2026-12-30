@@ -16,8 +16,8 @@
 
 use uuid::Uuid;
 
-use crate::broker::claims::ReleaseAttemptOutcome;
 use crate::worker::executor::slots::{AttemptLog, Settlement, WrittenEnd};
+use perennial_core_store::broker::claims::ReleaseAttemptOutcome;
 
 /// What the release of the claim of one attempt came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,7 @@ pub enum EndOfSends {
 
 impl ClaimRelease {
     /// What `answer` says, the answer of the release of an attempt that did not
-    /// begin ([`crate::broker::claims::release_attempt`]). Pure.
+    /// begin ([`perennial_core_store::broker::claims::release_attempt`]). Pure.
     pub fn of_unbegun(answer: ReleaseAttemptOutcome) -> Self {
         match answer {
             ReleaseAttemptOutcome::Released => Self::Released,
@@ -179,8 +179,8 @@ fn end_of_a_stop(end: Settlement) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::LogCapture;
     use perennial_core_model::core::logged_step::LoggedStep;
+    use perennial_core_store::test_support::LogCapture;
 
     const RUN: Uuid = Uuid::from_u128(7);
     const WORKFLOW_RUN: Uuid = Uuid::from_u128(8);

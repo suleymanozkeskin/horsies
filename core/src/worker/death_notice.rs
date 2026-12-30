@@ -20,9 +20,11 @@
 
 use tokio::task::JoinHandle;
 
-use crate::broker::process_listener::{fixed_channel, ChannelSubscriptionRefused, ProcessListener};
 use crate::worker::runner_beats::BeatNow;
 use perennial_core_db::db::{PayloadFilter, WakeEvent, WakeSubscription};
+use perennial_core_store::broker::process_listener::{
+    fixed_channel, ChannelSubscriptionRefused, ProcessListener,
+};
 
 /// The start of the notice channel of a worker; its worker id follows it. The
 /// statement of the declaration writes the same name.

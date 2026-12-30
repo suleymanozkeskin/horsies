@@ -1,6 +1,5 @@
 //! The tests of `workflow_engine::signals::wait_rule_tests` that use the layer core.
 
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{DurableContext, DurableTaskRequest};
 use crate::durable::recorded_calls::RecordedSignal;
 use crate::durable::waits::{
@@ -15,10 +14,13 @@ use crate::durable_test_support::signals::{
 use crate::durable_test_support::signals_wait_rule::{
     early_approval, suspends, told, FIRST_APPROVAL, WAITER,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
 use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
-use crate::workflow_engine::change_waiters::{SeenToken, WatchedFact, WorkflowRunFact};
-use crate::workflow_engine::signals::{
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::change_waiters::{
+    SeenToken, WatchedFact, WorkflowRunFact,
+};
+use perennial_core_store::workflow_engine::signals::{
     SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendRequest,
 };
 use std::sync::Arc;
@@ -85,9 +87,10 @@ async fn asks(
     let recorded = ctx
         .signal(SignalSendRequest {
             target: peer,
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                PEER.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    PEER.to_owned(),
+                ),
             signal_name: "ask".to_owned(),
             payload: b"\"ping\"".to_vec(),
             match_key: SignalMatchKey::NoKey,
@@ -287,7 +290,7 @@ async fn first_step_ends(h: &GraphTestHarness) {
 
 /// Writes the inbox item of the first step's end a second time.
 async fn first_step_end_arrives_again(h: &GraphTestHarness, run: Uuid) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let written = client
         .execute(
             "INSERT INTO perennial.perennial_workflow_run_inbox ( \

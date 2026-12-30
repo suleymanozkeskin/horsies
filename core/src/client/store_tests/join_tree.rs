@@ -1,13 +1,13 @@
 //! The tests of `workflow_engine::join_tree` that use the layer core.
 
 use crate::check::rules::{route_of, BlueprintProblemRoute};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::check_words::problem_code::CheckProblemCode;
+use perennial_core_model::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
+use perennial_core_store::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, GraphValidationProblem,
 };
-use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
-use perennial_core_model::check_words::problem_code::CheckProblemCode;
-use perennial_core_model::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
+use perennial_core_store::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 
 fn nested_chain(depth: usize, leaf: GraphJoinMember) -> GraphJoinTree {
     let mut tree = GraphJoinTree::all_of_members(vec![leaf]);

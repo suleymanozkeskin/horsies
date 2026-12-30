@@ -17,10 +17,10 @@ use std::sync::Arc;
 use super::claim_fence_tests::database_target;
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::pools::handle_for_test_url;
 use crate::durable_test_support::step_attempts::long_wake_up;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::pools::handle_for_test_url;
 
 /// The settings as one text; the search path stands last.
 const READ_SETTINGS: &str = "concat_ws(' ', current_setting('jit'), \

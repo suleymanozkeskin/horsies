@@ -20,15 +20,15 @@ use uuid::Uuid;
 
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
-use crate::broker::core_rows::StatementLog;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, EngineStopCause, WakeUpCrashRecordRequest,
     WakeUpFailureKind,
 };
 use crate::durable_test_support::step_attempts::turn_of;
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 
 /// Why the wake-up of the attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +261,8 @@ async fn an_inline_attempt_that_its_wake_up_left_ends_with_the_cause_of_that_wak
             "{cause:?}: {read:?}"
         );
     }
-    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 /// The two codes are retried by one rule: another attempt follows only when
@@ -288,7 +289,8 @@ async fn a_retry_policy_names_a_failed_database_call_and_a_time_limit_each_by_it
             );
         }
     }
-    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 /// The record of the wake-up that left the attempt has a seat end that no build

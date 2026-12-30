@@ -37,12 +37,12 @@ use std::task::Poll;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::doorbells::{route_doorbell_channel, HELD_WAKE_UP_PAYLOAD};
-use crate::broker::process_listener::{
-    default_payload_capacity, ChannelSubscriptionRefused, ProcessListener,
-};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpSignalRouting};
 use perennial_core_db::db::{PayloadEvent, PayloadSubscription};
+use perennial_core_store::broker::doorbells::{route_doorbell_channel, HELD_WAKE_UP_PAYLOAD};
+use perennial_core_store::broker::process_listener::{
+    default_payload_capacity, ChannelSubscriptionRefused, ProcessListener,
+};
 
 /// The payload subscriptions of the wake-up routes that a worker serves.
 pub(crate) struct LingerWakeNotices {
@@ -279,10 +279,10 @@ mod tests {
     /// directly with 0 `Vec` / 0 `Box::pin` allocations per wake.
     #[tokio::test(flavor = "current_thread")]
     async fn next_event_polls_subscriptions_with_zero_heap_allocs() {
-        use crate::test_support::TestDatabase;
         use perennial_core_db::db::{ConnectPurpose, PayloadFilter, WakeEvent};
         use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
         use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_store::test_support::TestDatabase;
         use std::time::Duration;
 
         let database = TestDatabase::create_empty().await;
@@ -297,7 +297,9 @@ mod tests {
             .expect("subscribe 8 routes");
         let marker = listener
             .subscribe_wake(
-                crate::broker::process_listener::fixed_channel("perennial_linger_wk08_marker"),
+                perennial_core_store::broker::process_listener::fixed_channel(
+                    "perennial_linger_wk08_marker",
+                ),
                 PayloadFilter::AnyPayload,
             )
             .await

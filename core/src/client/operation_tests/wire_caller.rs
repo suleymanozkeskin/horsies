@@ -14,9 +14,6 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::client::operation_tests::wire_sends_test_support::{
     call, call_in, class_code_field, client_on, client_with_definitions, failed_task_run, key,
     outbox_definitions, run_of, slot, task, task_item, task_runs_of, whole, workflow_item,
@@ -27,16 +24,19 @@ use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, 
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_task_id_at;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::wire::WireCall;
-use crate::test_support::partitions::covered_workflow_range;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use crate::worker::relay::relay_same_db_commands;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::test_support::partitions::covered_workflow_range;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 fn on_perennial(call: Value) -> Value {
     let mut args = json!({ "database": { "kind": "engine" } });
@@ -290,7 +290,7 @@ fn on_graph(member: &str, value: Value) -> Value {
 }
 
 async fn workflow_runs_of(h: &GraphTestHarness, runs: &[Uuid]) -> i64 {
-    crate::test_support::connect(h.db.url())
+    perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = ANY($1)",
@@ -446,7 +446,7 @@ async fn an_unkeyed_wire_workflow_rerun_in_the_callers_transaction_is_written_in
     );
     assert_eq!(answer["kind"], "written");
     caller.commit().await;
-    let reader = crate::test_support::connect(h.db.url()).await;
+    let reader = perennial_core_store::test_support::connect(h.db.url()).await;
     let runs: i64 = reader
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -494,7 +494,7 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
 async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_found_at_apply() {
     let h = harness().await;
     let client = client_on(h.db.url());
-    let run = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let run = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let payload = b"\"yes\"";
     let args = on_perennial(json!({
         "run": run.to_string(),
@@ -518,7 +518,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
         .as_str()
         .and_then(|text| text.parse().ok())
         .expect("the command id of the held call");
-    let stored: Vec<u8> = crate::test_support::connect(h.db.url())
+    let stored: Vec<u8> = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1",
@@ -527,12 +527,12 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
         .await
         .expect("the held row")
         .get(0);
-    let decoded = crate::broker::outbox::decode_held_signal_payload(
-        crate::broker::outbox::HeldSignalKind::Signal,
+    let decoded = perennial_core_store::broker::outbox::decode_held_signal_payload(
+        perennial_core_store::broker::outbox::HeldSignalKind::Signal,
         &stored,
     )
     .expect("the held signal decodes");
-    let crate::broker::outbox::HeldSignalCommand::Signal {
+    let perennial_core_store::broker::outbox::HeldSignalCommand::Signal {
         target,
         target_knowledge,
         ..
@@ -543,7 +543,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
     assert_eq!(target.workflow_run_id, run);
     assert_eq!(
         target_knowledge,
-        crate::workflow_engine::signals::SignalTargetKnowledge::NotYetLocated
+        perennial_core_store::workflow_engine::signals::SignalTargetKnowledge::NotYetLocated
     );
 }
 
@@ -551,7 +551,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
 async fn dropped_run(h: &GraphTestHarness) -> Uuid {
     let old_day = chrono::Utc::now() - chrono::TimeDelta::days(60);
     let range = covered_workflow_range(&h.pool, h.workflow_class_id, old_day).await;
-    let purged = crate::test_support::connect(h.db.url())
+    let purged = perennial_core_store::test_support::connect(h.db.url())
         .await
         .execute(
             "UPDATE perennial.perennial_partition_ranges \
@@ -763,7 +763,7 @@ async fn a_lock_wait_timeout_on_the_callers_connection_answers_caller_transactio
         .batch_execute("SET LOCAL lock_timeout = '200ms'")
         .await
         .expect("set the lock timeout of the caller's transaction");
-    let holder = crate::test_support::connect(fixture.pool.url()).await;
+    let holder = perennial_core_store::test_support::connect(fixture.pool.url()).await;
     holder
         .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE")
         .await

@@ -13,12 +13,12 @@
 
 use uuid::Uuid;
 
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::tests::DurableFixture;
 use crate::durable::{DurableBodyResult, DurableRunOptions};
 use crate::durable_test_support::step_attempts::turn_of;
-use crate::test_support::broken_rows::{breach_text, change_one_row};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
 #[tokio::test]
 async fn a_recorded_command_whose_id_names_another_command_stops_the_wake_up_with_the_command() {
@@ -32,7 +32,7 @@ async fn a_recorded_command_whose_id_names_another_command_stops_the_wake_up_wit
         retention_class_id: fx.wf_rc_id,
     };
     let another = Uuid::from_u128(1);
-    let client = crate::test_support::connect(fx.db.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.db.url()).await;
     let options = DurableRunOptions::for_test_url(fx.db.url());
 
     let turn = turn_of(&fx, &begun, &options, move |ctx| {

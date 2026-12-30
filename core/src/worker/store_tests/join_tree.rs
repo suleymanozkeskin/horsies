@@ -1,8 +1,8 @@
 //! The tests of `workflow_engine::join_tree` that use the layer worker.
 
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };

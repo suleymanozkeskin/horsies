@@ -27,18 +27,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claim_plan::ClaimPlan;
-use crate::broker::claims::ClaimRouteInput;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::broker::registries::{
-    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::broker::terminalization::EndBatchOptions;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::held_ends::test_held_ends_watched;
@@ -57,6 +45,22 @@ use perennial_core_model::core::declarations::{
 };
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use perennial_core_store::broker::claim_plan::ClaimPlan;
+use perennial_core_store::broker::claims::ClaimRouteInput;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::pools::{
+    open_pools_for_test_url, session_core_pool_for_test_url,
+};
+use perennial_core_store::broker::registries::{
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::registry::SampleValue;
 
@@ -108,7 +112,7 @@ async fn sent(fx: &TaskSendFixture) -> Uuid {
 /// Registers a worker of the later build, whose only task is [`TASK`] as a
 /// blocking shared task.
 async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
-    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let mut client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let request = RegistrationRequest {
         worker: WorkerIdentity {
             pid: 9002,
@@ -118,7 +122,8 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RetentionClassDeclaration {
@@ -299,7 +304,7 @@ async fn entry_of(client: &tokio_postgres::Client, run: Uuid) -> Entry {
 async fn a_run_whose_new_body_does_not_fit_its_route_moves_to_the_isolated_route_and_begins_there()
 {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let run = sent(&fx).await;
     let later = register_the_later_build(&fx).await;
     let watched = WatchedTelemetry::new();
@@ -345,7 +350,7 @@ async fn a_run_whose_new_body_does_not_fit_its_route_moves_to_the_isolated_route
 #[tokio::test]
 async fn a_worker_with_no_isolated_child_skips_the_task_only_on_the_route_of_its_old_mode() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let old_run = sent(&fx).await;
     let later = register_the_later_build(&fx).await;
     let new_run = sent(&fx).await;

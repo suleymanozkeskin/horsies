@@ -32,14 +32,14 @@ use super::root_dispatch::derive_whole_value_limit_keys_in;
 use super::run_steps::{SIGNAL_WAIT_STEP, STEP_PENDING, STEP_READY};
 use super::slice::{SliceContext, SliceState, RUN_ENDING};
 use super::{InboxRow, RegistryLookup};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::error::BrokerError;
-use crate::workflow_engine::graph_runtime::{GraphNodeKind, ShapeNodeMeta};
-use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::limit_keying::TargetRunLimit;
 use perennial_core_db::db::Transaction;
 use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::graph_runtime::{GraphNodeKind, ShapeNodeMeta};
+use perennial_core_store::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::limit_keying::TargetRunLimit;
 
 /// The most limit keys that a slice locks for its nodes and its task runs: the target
 /// runs that one frontier transaction locks. The lock budget of a seat

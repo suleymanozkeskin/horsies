@@ -343,10 +343,10 @@ unit = "version"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The version of the end hook input text that the core writes (`end_hook_input`); the client reads exactly this version."
-reason_source = "core/src/workflow_engine/hooks.rs (END_HOOK_INPUT_TEXT_VERSION)"
+reason_source = "core/store/src/workflow_engine/hooks.rs (END_HOOK_INPUT_TEXT_VERSION)"
 uses = [
   { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
-  { language = "core", file = "core/src/workflow_engine/hooks/input_text.rs", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
+  { language = "core", file = "core/store/src/workflow_engine/hooks/input_text.rs", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -589,10 +589,10 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest declared error code: the SQL check of the stored code and the terminalization write accept 64 bytes, one constant of the core."
-reason_source = "core/model/src/core/defaults.rs `DECLARED_ERROR_CODE_MAX_BYTES` (the terminalization write reads it: core/src/broker/terminalization.rs)"
+reason_source = "core/model/src/core/defaults.rs `DECLARED_ERROR_CODE_MAX_BYTES` (the terminalization write reads it: core/store/src/broker/terminalization.rs)"
 uses = [
   { language = "core", file = "core/model/src/core/defaults.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "64" },
-  { language = "core", file = "core/src/broker/terminalization.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "code.len() > DECLARED_ERROR_CODE_MAX_BYTES" },
+  { language = "core", file = "core/store/src/broker/terminalization.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "code.len() > DECLARED_ERROR_CODE_MAX_BYTES" },
 ]
 
 [[bound]]
@@ -881,7 +881,7 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest registered name (task, workflow, schedule, queue, run limit, signal, value): the stored names are 1 to 255 bytes."
-reason_source = "core/baseline/0001_schema.sql (`perennial_task_names_name_length`, `perennial_workflows_name_length`, `perennial_schedule_names_name_length`: `octet_length(name) BETWEEN 1 AND 255`); core/model/src/core/defaults.rs `DEFINITION_NAME_MAX_BYTES`"
+reason_source = "core/store/baseline/0001_schema.sql (`perennial_task_names_name_length`, `perennial_workflows_name_length`, `perennial_schedule_names_name_length`: `octet_length(name) BETWEEN 1 AND 255`); core/model/src/core/defaults.rs `DEFINITION_NAME_MAX_BYTES`"
 uses = [
   { language = "core", file = "core/model/src/core/defaults.rs", name = "DEFINITION_NAME_MAX_BYTES", expr = "255" },
 ]
@@ -893,7 +893,7 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest stored form of a schedule pattern, its JSON text. Each cron expression of 255 bytes fits: the longest term for its size, a weekday range such as `3-3,`, has 70 bytes in the stored form, so the longest stored form has less than 5,000 bytes."
-reason_source = "core/baseline/0001_schema.sql (`perennial_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
+reason_source = "core/store/baseline/0001_schema.sql (`perennial_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
 uses = [
   { language = "core", file = "core/model/src/core/schedule_times.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
 ]
@@ -942,7 +942,7 @@ unit = "count"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The largest quorum of a join that the graph blueprint holds: `min_met` is an unsigned 16-bit number. A client writes a larger quorum as this one, and the check refuses it as `QUORUM_ABOVE_DEPENDENCY_COUNT`: no join has as many members."
-reason_source = "core/src/workflow_engine/graph_blueprint_data.rs `JoinData::QuorumOf` (`min_met: u16`)"
+reason_source = "core/store/src/workflow_engine/graph_blueprint_data.rs `JoinData::QuorumOf` (`min_met: u16`)"
 uses = [
   { language = "python", file = "clients/python/perennial/core/graph.py", name = "_LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
@@ -1225,9 +1225,9 @@ unit = "bytes"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The length of a SHA-384 digest: the checksum of a migration that the database stores."
-reason_source = "core/src/broker/migrations.rs (the comment of the constant)"
+reason_source = "core/store/src/broker/migrations.rs (the comment of the constant)"
 uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "CHECKSUM_BYTES", expr = "48" },
+  { language = "core", file = "core/store/src/broker/migrations.rs", name = "CHECKSUM_BYTES", expr = "48" },
 ]
 
 [[bound]]
@@ -1237,9 +1237,9 @@ unit = "milliseconds"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The shortest `lock_timeout` of a migration transaction: PostgreSQL counts it in whole milliseconds and reads 0 as no limit."
-reason_source = "core/src/broker/migrations.rs (the comment of the constant)"
+reason_source = "core/store/src/broker/migrations.rs (the comment of the constant)"
 uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "LOCK_WAIT_FLOOR", expr = "Duration::from_millis(1)" },
+  { language = "core", file = "core/store/src/broker/migrations.rs", name = "LOCK_WAIT_FLOOR", expr = "Duration::from_millis(1)" },
 ]
 
 [[bound]]
@@ -1249,9 +1249,9 @@ unit = "milliseconds"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The longest `lock_timeout` that PostgreSQL accepts: the setting is a signed 32-bit count of milliseconds."
-reason_source = "core/src/broker/migrations.rs (the comment of the constant)"
+reason_source = "core/store/src/broker/migrations.rs (the comment of the constant)"
 uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "LOCK_WAIT_SERVER_MAXIMUM", expr = "Duration::from_millis(i32::MAX as u64)" },
+  { language = "core", file = "core/store/src/broker/migrations.rs", name = "LOCK_WAIT_SERVER_MAXIMUM", expr = "Duration::from_millis(i32::MAX as u64)" },
 ]
 
 [[bound]]
@@ -1261,9 +1261,9 @@ unit = "milliseconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "The pause between two tries of an installer to take the install lock that another installer holds. A shorter pause starts the waiting installer sooner and sends more statements; the lock alone decides who installs, so the value changes only the delay; chosen, no constraint, change freely."
-reason_source = "the loop of `LockSession::acquire` in core/src/broker/migrations.rs (the value changes only the delay of the loop)"
+reason_source = "the loop of `LockSession::acquire` in core/store/src/broker/migrations.rs (the value changes only the delay of the loop)"
 uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_LOCK_POLL", expr = "Duration::from_millis(25)" },
+  { language = "core", file = "core/store/src/broker/migrations.rs", name = "INSTALL_LOCK_POLL", expr = "Duration::from_millis(25)" },
 ]
 
 [[bound]]
@@ -1273,9 +1273,9 @@ unit = "seconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "The longest wait of an installer for the install lock of another installer. A longer wait lets a slower install of another process end before this one gives up; at the bound this installer changed nothing and fails with `WaitBoundReached`, which the caller may retry; chosen, no constraint, change freely."
-reason_source = "the loop of `LockSession::acquire` in core/src/broker/migrations.rs (the lock is not held at the bound)"
+reason_source = "the loop of `LockSession::acquire` in core/store/src/broker/migrations.rs (the lock is not held at the bound)"
 uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_LOCK_WAIT", expr = "Duration::from_secs(300)" },
+  { language = "core", file = "core/store/src/broker/migrations.rs", name = "INSTALL_LOCK_WAIT", expr = "Duration::from_secs(300)" },
 ]
 
 [[bound]]
@@ -1285,9 +1285,9 @@ unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "The most runs of one install that meets a deadlock or its lock wait. More runs pass through a longer conflict with other transactions; the migration that failed is rolled back before the next run, and after the last run the install returns the failure; chosen, no constraint, change freely."
-reason_source = "the loop of `install_with_baseline_at_version_on` in core/src/broker/migrations.rs (each run reads the state of the schema again)"
+reason_source = "the loop of `install_with_baseline_at_version_on` in core/store/src/broker/migrations.rs (each run reads the state of the schema again)"
 uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_MAX_ATTEMPTS", expr = "5" },
+  { language = "core", file = "core/store/src/broker/migrations.rs", name = "INSTALL_MAX_ATTEMPTS", expr = "5" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1329,9 +1329,9 @@ unit = "seconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "How far back the health read counts refused held calls. A longer window shows an older refusal; a shorter one forgets a refusal of the last deploy sooner. No decision of the engine reads it."
-reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+reason_source = "core/store/src/broker/ops/refused_calls.rs (the comment of the constant)"
 uses = [
-  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_WINDOW", expr = "Duration::from_secs(24 * 60 * 60)" },
+  { language = "core", file = "core/store/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_WINDOW", expr = "Duration::from_secs(24 * 60 * 60)" },
 ]
 
 [[bound]]
@@ -1341,9 +1341,9 @@ unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "The most refused held calls of one health read, newest first: about 100 bytes for each row, so a read stays near 1 MB. A higher bound covers the whole window at a higher rate of refusals; a lower one makes the read cheaper. The counts stay correct: the report names the shorter window that they cover."
-reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+reason_source = "core/store/src/broker/ops/refused_calls.rs (the comment of the constant)"
 uses = [
-  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
+  { language = "core", file = "core/store/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
 ]
 
 [[structural]]

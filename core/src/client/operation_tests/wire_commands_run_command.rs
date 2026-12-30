@@ -27,12 +27,12 @@ use crate::client::operation_tests::wire_support::{answered, refused, WireFixtur
 use crate::client::ClientCore;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::operations::commands::test_kit::defect_of;
-use crate::test_support::sql;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
 use perennial_core_model::core::fault_seam::IdClock;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 use perennial_core_model::refusal::DefectCause;
+use perennial_core_store::test_support::sql;
 
 /// Microseconds in one minute.
 const MINUTE_MICROS: i64 = 60_000_000;
@@ -373,7 +373,7 @@ async fn the_definition_check_of_a_task_cancel_reads_no_value_so_an_unreadable_k
 ) {
     let fixture = WireFixture::new().await;
     let run = fixture.send_task_run("plain_task", b"{}").await;
-    let rows = crate::test_support::sql::query(
+    let rows = perennial_core_store::test_support::sql::query(
         "UPDATE perennial.perennial_task_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
     )
     .bind(run.uuid())
@@ -400,7 +400,7 @@ async fn the_definition_check_of_a_workflow_command_reads_no_value_so_an_unreada
     let harness = workflow_harness().await;
     let client = client_on(harness.db.url(), IdClock::Wall);
     let run = harness.start_graph("wf.main", 1, b"{}").await;
-    let stored = crate::test_support::connect(harness.db.url())
+    let stored = perennial_core_store::test_support::connect(harness.db.url())
         .await
         .execute(
             "UPDATE perennial.perennial_workflow_runs SET key_text = $2, key_digest = $3 WHERE id = $1",

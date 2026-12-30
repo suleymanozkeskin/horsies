@@ -1,27 +1,5 @@
 //! Helpers of the tests of `workflow_engine::port_tests::support`.
 
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
-    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
-    ClaimedAttempt, SkippedTaskNameIds, TaskRunInputKey, WakeUpClaimRouteInput,
-};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::{
-    register_worker, RegisteredIds, RegistrationError, RegistrationRequest, WorkerIdentity,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::broker::terminalization::{
-    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
-};
-use crate::broker::workflow_reads::{
-    read_graph_shape, read_workflow_run, read_workflow_run_events, read_workflow_step,
-    read_workflow_steps, GraphShapeReadOutcome, StepSelector, WorkflowReadOutcome,
-    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunLocation, WorkflowStepReadOutcome,
-    WorkflowStepsReadOutcome,
-};
 use crate::durable::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
 };
@@ -31,25 +9,6 @@ use crate::durable::frontier::{
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{DurableBodyError, DurableBodyResult};
-use crate::history::commands::CoverageOptions;
-use crate::test_support::classes_database::{database_with_classes, TASK_CLASS, WORKFLOW_CLASS};
-use crate::test_support::TestDatabase;
-use crate::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
-    GraphBuilderRegistry,
-};
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
-    WorkflowRunCommandAction,
-};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowItemOutcome,
-};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, SeatEndCode,
@@ -67,6 +26,49 @@ use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     CODEC_HEADER_PLAIN,
 };
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
+    ClaimedAttempt, SkippedTaskNameIds, TaskRunInputKey, WakeUpClaimRouteInput,
+};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::broker::registries::{
+    register_worker, RegisteredIds, RegistrationError, RegistrationRequest, WorkerIdentity,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
+};
+use perennial_core_store::broker::workflow_reads::{
+    read_graph_shape, read_workflow_run, read_workflow_run_events, read_workflow_step,
+    read_workflow_steps, GraphShapeReadOutcome, StepSelector, WorkflowReadOutcome,
+    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunLocation, WorkflowStepReadOutcome,
+    WorkflowStepsReadOutcome,
+};
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::test_support::classes_database::{
+    database_with_classes, TASK_CLASS, WORKFLOW_CLASS,
+};
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
+    GraphBuilderRegistry,
+};
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::future::Future;
@@ -550,7 +552,7 @@ pub(crate) fn registered_queues(capped_queues: Vec<(String, i32)>) -> Vec<QueueD
 /// of the harness starts from the template with no class: their ids are lower.
 pub(crate) async fn database_of(cfg: &HarnessConfig) -> TestDatabase {
     if !cfg.workflow_classes_below.is_empty() {
-        return crate::test_support::installed_database().await;
+        return perennial_core_store::test_support::installed_database().await;
     }
     database_with_classes().await
 }
@@ -716,7 +718,8 @@ pub(crate) fn registration_request(
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: workflow_classes_below
@@ -798,7 +801,7 @@ impl GraphTestHarness {
 
     pub(crate) async fn new(cfg: HarnessConfig) -> Self {
         let db = database_of(&cfg).await;
-        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let mut reg_client = perennial_core_store::test_support::connect(db.url()).await;
         let (req, wf_rc, task_rc) = registration_request(cfg);
         let ids = register_worker(&mut reg_client, &req)
             .await
@@ -865,7 +868,7 @@ impl GraphTestHarness {
         &self,
         cfg: HarnessConfig,
     ) -> Result<RegisteredIds, RegistrationError> {
-        let mut client = crate::test_support::connect(self.db.url()).await;
+        let mut client = perennial_core_store::test_support::connect(self.db.url()).await;
         let (req, _, _) = registration_request(cfg);
         register_worker(&mut client, &req).await
     }
@@ -1317,7 +1320,7 @@ impl GraphTestHarness {
             fence: Some(fence),
             seat_end: Some(SeatEndCode::BodyEnded),
             exit_facts: None,
-            key: crate::broker::terminalization::RunKey::NoKey,
+            key: perennial_core_store::broker::terminalization::RunKey::NoKey,
             codec_root: Some(running.ctx.tree_root),
             kind,
         };
@@ -1517,11 +1520,12 @@ impl GraphTestHarness {
         action: WorkflowRunCommandAction,
     ) -> Result<CommandAnswer, CommandError> {
         let command = WorkflowRunCommand {
-            target: crate::broker::workflow_reads::WorkflowRunLocation {
+            target: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
                 workflow_run_id: run_id,
                 retention_class_id: self.workflow_class_id,
             },
-            command_id: crate::history::identity::uuid7::mint_workflow_id().expect("command id"),
+            command_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+                .expect("command id"),
             operator_reason: "operator test".to_owned(),
             issuer: CommandIssuer::Operator,
             action,
@@ -1568,7 +1572,7 @@ impl GraphTestHarness {
     pub(crate) async fn install_test_clock(&self) {
         self.db
             .client()
-            .batch_execute(crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL)
+            .batch_execute(perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL)
             .await
             .expect("install the test clock");
     }

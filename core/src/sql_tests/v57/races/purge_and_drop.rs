@@ -36,22 +36,24 @@ use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{
     caller_signal, checkout_statement, hand_off, pid_in, signals_fixture, DURABLE, GO,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowAbsenceReason};
 use crate::durable::recorded_calls::{
     RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat,
 };
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::history::names::{fact_tables_for_family, TASK_FACT_TABLES};
-use crate::workflow_engine::change_waiters::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::workflow_reads::{
+    hold_leaf_in, LeafPresence, WorkflowAbsenceReason,
+};
+use perennial_core_store::history::names::{fact_tables_for_family, TASK_FACT_TABLES};
+use perennial_core_store::workflow_engine::change_waiters::{
     read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskEndOutcome,
     TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::signals::{send_signal, SignalDedup, SignalSendError};
-use crate::workflow_engine::stored_run::StoredObservedFact;
-use perennial_core_db::db::IsolationLevel;
-use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_store::workflow_engine::signals::{send_signal, SignalDedup, SignalSendError};
+use perennial_core_store::workflow_engine::stored_run::StoredObservedFact;
 
 /// The task of [`begun_attempt_with_a_retry_left`].
 const TASK: &str = "t.echo";

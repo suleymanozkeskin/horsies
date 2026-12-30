@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "core",
     "core/derive",
+    "core/store",
     "core/db",
     "core/telemetry",
     "core/model",

@@ -19,15 +19,12 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable::wake_up::{reconcile_worker_claimed_wake_ups, WakeUpPolicy};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 use crate::host::running_body::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
     WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpHost,
@@ -35,14 +32,17 @@ use crate::host::running_body::wake_up_host::{
 };
 use crate::host::running_body::wake_up_report::WakeUpCancelCause;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::caught_future::caught;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEvent};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// The durable function of these tests.
 const FLOW: &str = "dur.lost";
@@ -133,7 +133,7 @@ async fn the_reaper_records_the_steps_of_a_wake_up_whose_worker_is_lost_and_so_d
         records_of(&h, run).await,
         vec![two_steps(SeatEndCode::WorkerLost)]
     );
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     let counts: Vec<i32> = events
         .iter()
         .filter_map(|event| match event {

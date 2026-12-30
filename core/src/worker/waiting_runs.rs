@@ -28,18 +28,22 @@ use std::sync::Arc;
 
 use tokio::time::Instant;
 
-use crate::broker::claims::NextDue;
-use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
-use crate::broker::run_limits::{
-    read_next_arrival, run_arrival_pass, run_workflow_arrival_pass, ArrivalPassReport,
-};
-use crate::broker::BrokerError;
 use crate::worker::recovery::{ReaperPassReport, StepOutcome};
 use crate::worker::telemetry::WorkerTelemetry;
-use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 use perennial_core_db::db::{CorePool, TypedStatement};
+use perennial_core_store::broker::claims::NextDue;
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, one_row, read_on, StatementLog,
+};
+use perennial_core_store::broker::owed_notices::NoticePump;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::run_limits::{
+    read_next_arrival, run_arrival_pass, run_workflow_arrival_pass, ArrivalPassReport,
+};
+use perennial_core_store::broker::BrokerError;
+use perennial_core_store::workflow_engine::change_waiters::{
+    run_change_waiter_pass, ChangeWaiterPassReport,
+};
 
 /// The waiting runs that a round looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,15 +366,15 @@ fn arrival_work_of(report: &ArrivalPassReport, batch: i32) -> PassWork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::enqueue_task::SendMode;
-    use crate::broker::outbox::send_in_caller_tx;
-    use crate::broker::pools::open_pools_with_held_pump_for_test_url;
-    use crate::history::enqueue::{
-        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
-    };
-    use crate::test_support::task_send_fixture::TaskSendFixture;
     use perennial_core_db::db::IsolationLevel;
     use perennial_core_model::core::config::app_databases::AppDatabaseName;
+    use perennial_core_store::broker::enqueue_task::SendMode;
+    use perennial_core_store::broker::outbox::send_in_caller_tx;
+    use perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url;
+    use perennial_core_store::history::enqueue::{
+        prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
+    };
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     static TEST_CHECKOUT: TypedStatement =
         TypedStatement::new("waiting_runs_tests_checkout", "SELECT 1", &[]);
@@ -406,7 +410,7 @@ mod tests {
 
     /// The task runs that have not arrived at their limit.
     async fn runs_to_arrive(fx: &TaskSendFixture) -> i64 {
-        crate::test_support::connect(fx.pool.url())
+        perennial_core_store::test_support::connect(fx.pool.url())
             .await
             .query_one(
                 "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE state = 7",
@@ -518,7 +522,7 @@ mod tests {
     async fn a_poll_runs_the_pass_of_a_change_whose_notice_was_lost() {
         let fx = TaskSendFixture::new().await;
         let pools = open_pools_with_held_pump_for_test_url(fx.pool.url());
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         let _told = client
             .execute(
                 "INSERT INTO perennial.perennial_run_change_notices ( \

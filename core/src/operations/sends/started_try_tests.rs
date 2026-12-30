@@ -16,18 +16,18 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::broker::connected::Connected;
-use crate::broker::enqueue_task::SendItemOutcome;
 use crate::client_calls::give_up::GiveUpAfter;
 use crate::client_calls::give_up::RepairCounts;
-use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::repair::{dispatch_within_bound, CallBound};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::CallMode;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::CheckoutClass;
 use perennial_core_db::db_test_support::lock_waits::wait_for_a_lock_wait_on;
 use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::enqueue_task::SendItemOutcome;
+use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The bound of the call of each test.
 const BOUND: GiveUpAfter = GiveUpAfter::from_micros(200_000);
@@ -97,14 +97,14 @@ async fn a_try_that_waits_for_a_connection_goes_on_after_the_bound_of_its_call()
 async fn a_try_whose_statement_waits_goes_on_after_the_bound_of_its_call() {
     let fixture = TaskSendFixture::new().await;
     let on = Connected::for_test_url(fixture.pool.url()).await;
-    let holder = crate::test_support::connect(fixture.pool.url()).await;
+    let holder = perennial_core_store::test_support::connect(fixture.pool.url()).await;
     holder
         .batch_execute(
             "BEGIN; LOCK TABLE perennial.perennial_attempt_queue IN ACCESS EXCLUSIVE MODE",
         )
         .await
         .expect("take the lock");
-    let watcher = crate::test_support::connect(fixture.pool.url()).await;
+    let watcher = perennial_core_store::test_support::connect(fixture.pool.url()).await;
 
     let give_it_back = async {
         wait_for_a_lock_wait_on(&watcher, "perennial_attempt_queue").await;

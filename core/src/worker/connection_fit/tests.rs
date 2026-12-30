@@ -3,8 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::test_support::migrated_pool;
-use crate::test_support::sql;
 use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
@@ -15,6 +13,8 @@ use perennial_core_model::core::config::worker_profile::{
     IsolatedChildren, ParentPool, PoolSizeSetting, SharedAsyncChildren, SharedPool,
     SharedThreadChildren, MAX_CHILD_POOL_CONNECTIONS,
 };
+use perennial_core_store::test_support::migrated_pool;
+use perennial_core_store::test_support::sql;
 
 const THREAD_SEATS: u32 = 8;
 
@@ -431,8 +431,8 @@ async fn an_unreachable_server_makes_the_connection_limit_unreadable() {
 
 #[tokio::test]
 async fn a_server_refusal_makes_the_connection_limit_unreadable_with_its_sqlstate() {
-    let url = crate::test_support::migrated_database_url().await;
-    let missing = crate::test_support::with_database(
+    let url = perennial_core_store::test_support::migrated_database_url().await;
+    let missing = perennial_core_store::test_support::with_database(
         &url,
         &format!("perennial_missing_{}", uuid::Uuid::new_v4().simple()),
     );

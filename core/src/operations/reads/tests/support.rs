@@ -15,28 +15,30 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::connect::{connect_process, ConnectingProcess};
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::{dispatch, CallMode, CoreOperation};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
 use perennial_core_model::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
+use perennial_core_store::broker::connect::{connect_process, ConnectingProcess};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A client scope on the migrated database at `url` with the codec `codec`.
 pub(crate) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connected {
     let mut config = perennial_core_model::core::PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    let inputs = crate::broker::connect_inputs::ConnectInputs::parse_config(
+    let inputs = perennial_core_store::broker::connect_inputs::ConnectInputs::parse_config(
         config,
-        crate::broker::PoolProfile::Producer,
+        perennial_core_store::broker::PoolProfile::Producer,
     )
     .expect("the settings of the test database parse");
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)

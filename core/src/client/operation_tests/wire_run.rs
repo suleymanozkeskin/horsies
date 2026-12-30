@@ -27,11 +27,11 @@ use crate::client_calls::call_form::CallForm;
 use crate::client_calls::give_up::{CallGiveUp, GiveUpAfter};
 use crate::operations::commands::queues::ReadQueueState;
 use crate::operations::wire::families::commands::NameArgs;
-use crate::test_support::fault_proxy::TaskFaultProxy;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use perennial_core_model::refusal::{RefusalCode, RegisteredName};
+use perennial_core_store::test_support::fault_proxy::TaskFaultProxy;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest wait for the first fault of a call: less than the
 /// `give_up_after` of the test clients, so the call has time left after it.

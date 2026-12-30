@@ -19,9 +19,6 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::durable::{
     database_step_app_database, run_durable_wake_up, DatabaseStepBodyError, DatabaseStepConfig,
     DatabaseStepTarget, DatabaseStepTx, DurableBodyResult, DurableContext, DurableRunOptions,
@@ -31,9 +28,6 @@ use crate::durable_test_support::graph_harness::{
     plain_stored, DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::history::rerun::{CallerRerunOutcome, CallerWorkflowRerunOutcome};
 use crate::operations::caller::task_send::{CallerRerunAnswer, RerunTaskRunInCaller};
 use crate::operations::caller::workflow_start::RerunWorkflowRunInCaller;
 use crate::operations::commands::OperatorReason;
@@ -44,9 +38,6 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::values::OnceWire;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::catalog::TransientCode;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
@@ -58,6 +49,17 @@ use perennial_core_model::refusal::{
     WorkflowRunId,
 };
 use perennial_core_model::wire::scalars::Int;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use perennial_core_store::history::rerun::{CallerRerunOutcome, CallerWorkflowRerunOutcome};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 
 /// The durable function whose one step makes the reruns.
 const STEP_FLOW: &str = "dur.step";
@@ -176,7 +178,7 @@ async fn failed_hook_runs(h: &GraphTestHarness) -> FailedHookRuns {
     fail_the_attempt(h, &hook).await;
     let report = h.durable_turn_of(SOURCE_FLOW, fails).await;
     assert!(matches!(report.outcome, DurableTurnOutcome::Failed { .. }));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let workflow = client
         .query_one(
             "SELECT id FROM perennial.perennial_workflow_runs WHERE hook_of_workflow_run_id = $1",
@@ -385,7 +387,7 @@ struct RerunRow {
 }
 
 async fn rerun_row(h: &GraphTestHarness, sql: &str, run: Uuid) -> RerunRow {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client.query_one(sql, &[&run]).await.expect("the new run");
     RerunRow {
         origin: row.get(0),
@@ -405,7 +407,7 @@ const WORKFLOW_RUN: &str = "SELECT origin, rerun_of_workflow_run_id, rerun_root_
 
 /// The committed task runs and workflow runs of reruns, and the held reruns.
 async fn committed_reruns(h: &GraphTestHarness) -> (i64, i64, i64) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT (SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 3), \
@@ -648,7 +650,7 @@ async fn a_rerun_in_a_database_step_is_refused_for_a_source_that_its_ref_does_no
 
 /// Closes every open id range of the retention class `class`.
 async fn close_id_ranges(h: &GraphTestHarness, class: i16) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
             "UPDATE perennial.perennial_partition_ranges \

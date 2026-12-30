@@ -6,11 +6,11 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
 use std::time::Duration;
 use uuid::Uuid;
 

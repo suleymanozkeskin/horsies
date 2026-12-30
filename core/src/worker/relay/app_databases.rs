@@ -45,10 +45,6 @@ use super::{
     relay_outbox, CallOfNewerVersion, CallWithoutRange, PassLimits, RelayError, RelayFailure,
     RelayInputs, RelayPassReport, RelayWalk, WaitingSignal,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::AppOutbox;
-use crate::broker::pools::{app_outbox_relay_pool, OpenPools, PoolSettingsError};
-use crate::history::periods::uuid_utc_datetime;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::connection_fit::{
     connections_by_server, log_server_connection_fit, server_connection_fit_on,
@@ -61,6 +57,10 @@ use perennial_core_model::core::config::app_databases::{
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::AppOutbox;
+use perennial_core_store::broker::pools::{app_outbox_relay_pool, OpenPools, PoolSettingsError};
+use perennial_core_store::history::periods::uuid_utc_datetime;
 
 /// The relays of a worker: one for each separate app database that the app
 /// declares, in name order. At most `MAX_APP_DATABASES` (the declared set's
@@ -779,13 +779,13 @@ fn log_batch_read_failure(source: RelaySource<'_>, error: &RelayError) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::pools::PoolSettingsError;
-    use crate::test_support::LogCapture;
     use crate::worker::relay::RelayFailedStep;
     use perennial_core_model::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake,
     };
     use perennial_core_model::core::value_codec::ValueCodecError;
+    use perennial_core_store::broker::pools::PoolSettingsError;
+    use perennial_core_store::test_support::LogCapture;
 
     /// A separate entry at `url` that polls every 100 ms: its relay starts
     /// with no connection.

@@ -1,16 +1,18 @@
 //! Live PostgreSQL tests for graph DAG joins (`AllOf`, `AnyOf`, `QuorumOf`), ended-tolerating edges, task-free join nodes, diamonds, fan-out slicing, and `g.end(output, completes_when)` evaluation.
 
-use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, TaskExecContext, TaskHandlerOutcome,
 };
 use crate::durable_test_support::held_graph::HeldGraph;
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 use serde_json::json;
 
 #[tokio::test]

@@ -27,8 +27,6 @@ use super::support::{
     close_setup_pool, counters_when_alone, install_window_reads, print_measure, wal_parts,
     wal_position, wal_work, DatabaseCounters, HARNESS_KEPT_SESSIONS,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::core_pool_for_test_url;
 use crate::durable::recorded_calls::RecordedSend;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
@@ -36,8 +34,10 @@ use crate::durable::{
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::enqueue::TaskSendItem;
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::history::enqueue::TaskSendItem;
 
 /// The durable function that records the sends.
 const SENDER: &str = "dur.measure.sender";

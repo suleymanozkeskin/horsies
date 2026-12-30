@@ -1,29 +1,35 @@
 //! Tests of the repeat of a batch that committed, when retention removed a record that the answer needs: the leaf of a run, or the key row of an item that the first call answered with the run of its key.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, send_task_batch, NoticeDrain, SendMode};
-use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::broker::repeat::{
-    repeat_task_send_batch, repeat_workflow_start_batch, RemovedRecord, RepeatOutcome, RepeatWrite,
-};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::history::commands::{CloseOptions, DropOptions};
-use crate::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSendBatch,
-    TaskSendBatch, TaskSendItem,
-};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
-    PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{start_workflow, start_workflow_batch, StartMode};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, send_task_batch, NoticeDrain, SendMode,
+};
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, drop_expired_ranges,
+};
+use perennial_core_store::broker::repeat::{
+    repeat_task_send_batch, repeat_workflow_start_batch, RemovedRecord, RepeatOutcome, RepeatWrite,
+};
+use perennial_core_store::history::commands::{CloseOptions, DropOptions};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSendBatch,
+    TaskSendBatch, TaskSendItem,
+};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
+    PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, start_workflow_batch, StartMode,
+};
 use std::time::Duration;
 use uuid::Uuid;
 

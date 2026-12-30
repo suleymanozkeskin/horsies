@@ -1,6 +1,6 @@
 //! Database writer implementation for [`crate::worker::finalize_batch::FinalizeBatcher`].
 //!
-//! Delegates exclusively to [`crate::broker::terminalization::end_task_run_batch_on`]
+//! Delegates exclusively to [`perennial_core_store::broker::terminalization::end_task_run_batch_on`]
 //! (`perennial_end_task_run_batch`), ensuring zero direct writes to `perennial_task_run_ends`
 //! or `perennial_task_run_superseded_attempts` and preserving all lock ordering,
 //! `ValueCodec` framing, leaf isolation, and replication-wait guarantees.
@@ -8,18 +8,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::{is_retryable_statement_failure, BrokerError};
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
-use crate::broker::terminalization::{
-    end_task_run_batch_on, EndBatchOptions, EndTaskRunBatchOutcome, HeldLocks,
-    TerminalizationError, ERROR_CODE_NOT_REGISTERED_SQLSTATE,
-};
 use perennial_core_db::db::{
     CorePool, NotSentCause, RefusalCause, StatementFailure, Transience, WorkDeadline,
 };
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::{is_retryable_statement_failure, BrokerError};
+use perennial_core_store::broker::owed_notices::NoticePump;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch_on, EndBatchOptions, EndTaskRunBatchOutcome, HeldLocks,
+    TerminalizationError, ERROR_CODE_NOT_REGISTERED_SQLSTATE,
+};
 
 use super::{BatchLocks, EndBatch, EndBatchWriteError, EndBatchWriter, RowFault};
 

@@ -25,9 +25,9 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::durable::waits::LockedTargets;
-use crate::workflow_engine::signals::matching::WaitInboxItem;
-use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use perennial_core_db::db::WorkDeadline;
+use perennial_core_store::workflow_engine::signals::matching::WaitInboxItem;
+use perennial_core_store::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 
 /// What phase 1 left in the inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +148,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::workflow_engine::slice_work::{PIECES_WITH_STATEMENTS_MAXIMUM, SET_ROWS_MAXIMUM};
+    use perennial_core_store::workflow_engine::slice_work::{
+        PIECES_WITH_STATEMENTS_MAXIMUM, SET_ROWS_MAXIMUM,
+    };
 
     const UNIT: Duration = Duration::from_secs(30);
     const OWN: SlicePiece = SlicePiece::with_statements(0);

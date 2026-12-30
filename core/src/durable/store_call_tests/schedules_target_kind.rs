@@ -1,15 +1,15 @@
 //! A live PostgreSQL test of a schedule whose target task a later deploy made a database step task: no fire can send it any more.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
-    create_data_schedule, fire_schedule_slot, get_schedule, CreateDataScheduleRequest,
-    ScheduleTarget,
-};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::history::identity::uuid7::mint_workflow_id;
 use chrono::Duration as ChronoDuration;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
+    create_data_schedule, fire_schedule_slot, get_schedule, CreateDataScheduleRequest,
+    ScheduleTarget,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 use std::time::Duration;
 
 const TASK: &str = "t.scheduled";
@@ -48,7 +48,7 @@ async fn a_schedule_whose_task_became_a_database_step_task_records_a_refused_fir
     let before = get_schedule(&h.pool, StatementLog::Off, SCHEDULE)
         .await
         .expect("read the schedule");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let due_at = before.next_fire_at - ChronoDuration::minutes(2);
     let moved = client
         .execute(

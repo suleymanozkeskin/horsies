@@ -18,17 +18,17 @@ use std::sync::Arc;
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::durable;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, InlineStepConfig,
 };
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
 /// A durable function of one inline step.
 const ONE_INLINE_STEP: &str = "dur.one_inline_step";

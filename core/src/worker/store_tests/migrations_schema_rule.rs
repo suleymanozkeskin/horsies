@@ -1,7 +1,9 @@
 //! The tests of `broker::migrations::schema_rule_tests` that use the layer worker.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::schema_rule_tests::{insert_worker, installed_database};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::migrations::schema_rule_tests::{
+    insert_worker, installed_database,
+};
 use rand::RngExt;
 use sha2::Digest;
 

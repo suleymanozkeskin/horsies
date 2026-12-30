@@ -1,9 +1,11 @@
 //! The tests of `broker::caller_transaction::rollback_only` that use the layer operations.
 
-use crate::broker::caller_transaction::rollback_only::{make_rollback_only, RollbackOnly};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations_test_support::caller_transaction_rollback_only::{
     fixture_with_rows_table, insert, rows,
+};
+use perennial_core_store::broker::caller_transaction::rollback_only::{
+    make_rollback_only, RollbackOnly,
 };
 
 #[tokio::test]

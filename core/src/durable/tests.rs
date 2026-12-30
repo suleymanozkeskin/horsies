@@ -18,42 +18,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::claims::{
-    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
-    SkippedTaskNameIds, WakeUpClaimRouteInput,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::published_values::{
-    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
-};
-use crate::broker::registries::{
-    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::broker::terminalization::{
-    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::CodedArgument;
-use crate::history::commands::CoverageOptions;
-use crate::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
-};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::{PreparedDatabase, TestDatabase, WORKERS_START_NOW_SQL};
-use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowItemOutcome,
-};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     BuiltInCode, InvalidCallCode, QuarantineReason, SeatEndCode, WorkflowRunState,
@@ -71,8 +37,42 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::refusal::CallField;
+use perennial_core_store::broker::claims::{
+    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
+    SkippedTaskNameIds, WakeUpClaimRouteInput,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::published_values::{
+    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
+};
+use perennial_core_store::broker::registries::{
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::{PreparedDatabase, TestDatabase, WORKERS_START_NOW_SQL};
+use perennial_core_store::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
-use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
+use perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 
 /// The `step_definitions` of the children: every task of the fixture.
 pub(super) fn task_steps() -> Vec<WaitTarget> {
@@ -125,7 +125,7 @@ const TASK_RETENTION: RetentionClassDeclaration = RetentionClassDeclaration {
 };
 
 async fn set_up_durable_database(url: String) -> RegisteredIds {
-    let mut client = crate::test_support::connect(&url).await;
+    let mut client = perennial_core_store::test_support::connect(&url).await;
     client
         .batch_execute(INSTALL_TEST_CLOCK_SQL)
         .await
@@ -153,7 +153,8 @@ fn durable_registration() -> RegistrationRequest {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![wf_rc, task_rc],
@@ -551,7 +552,7 @@ impl DurableFixture {
         .unwrap();
         let end_item =
             EndTaskRunItem::worker_completed(fence, item.retention_class_id, Some(output.to_vec()))
-                .with_key(crate::broker::terminalization::RunKey::NoKey);
+                .with_key(perennial_core_store::broker::terminalization::RunKey::NoKey);
         let outcome = end_task_run(
             &self.pool,
             StatementLog::Off,
@@ -1128,7 +1129,8 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
     let (state, q_reason) = fx.read_run_state_and_quarantine(run_id).await;
     assert_eq!(state, 7);
     assert_eq!(q_reason, None);
-    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 #[tokio::test]
@@ -1599,7 +1601,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
                         InlineStepConfig::default(),
                         &[],
                         |_| async {
-                            crate::test_support::pass_time(
+                            perennial_core_store::test_support::pass_time(
                                 crate::durable_test_support::step_attempts::WAKE_UP_LIMIT,
                             )
                             .await;
@@ -1638,7 +1640,8 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
         code22_row.get::<_, String>("code"),
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()
     );
-    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 /// When the wake-up time limit fires inside an inline step body, committing the
@@ -1710,7 +1713,10 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
         .unwrap();
     // Advance the client clock past the wake-up limit now that the row lock is
     // held, so `finish_inline_failure_tx` starts and blocks on it immediately.
-    crate::test_support::pass_time(crate::durable_test_support::step_attempts::WAKE_UP_LIMIT).await;
+    perennial_core_store::test_support::pass_time(
+        crate::durable_test_support::step_attempts::WAKE_UP_LIMIT,
+    )
+    .await;
 
     // Wait until `finish_inline_failure_tx` is blocked on our row lock.
     let (observer, observer_conn) = tokio_postgres::connect(fx.db.url(), tokio_postgres::NoTls)
@@ -2116,7 +2122,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     // Part C: a statement that waits for the lock of another session ends at
     // the limit of its wake-up (the SET LOCAL timeouts, or a cancel request).
     // Nothing of the attempt commits, and no attempt ends with code 22.
-    let blocker = crate::test_support::connect(fx.db.url()).await;
+    let blocker = perennial_core_store::test_support::connect(fx.db.url()).await;
     blocker.batch_execute("BEGIN").await.unwrap();
     let _locked: i32 = blocker
         .query_one("SELECT v FROM lock_target WHERE id = 1 FOR UPDATE", &[])
@@ -2219,7 +2225,8 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         end_cnt, 0,
         "database step stopped by wake-up limit must never emit code 22"
     );
-    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 /// The longest time a wake-up with no time left may take: far below the
@@ -3008,10 +3015,12 @@ async fn deadline_child_body(
     deadline: Duration,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let mut timed = DurableChildRequest::new("dur.child", b"{\"n\":1}".to_vec());
-    timed.deadline = crate::workflow_engine::start::ChildRunDeadline::AfterDue(deadline);
+    timed.deadline =
+        perennial_core_store::workflow_engine::start::ChildRunDeadline::AfterDue(deadline);
     let handle = ctx.start_child(timed).await?;
     let mut late = DurableChildRequest::new("dur.child", b"{\"n\":2}".to_vec());
-    late.deadline = crate::workflow_engine::start::ChildRunDeadline::AfterDue(Duration::ZERO);
+    late.deadline =
+        perennial_core_store::workflow_engine::start::ChildRunDeadline::AfterDue(Duration::ZERO);
     let refusal = match ctx.start_child(late).await {
         Err(DurableBodyError::InvalidCall(cause)) => cause,
         other => panic!("a child deadline of no length must be refused: {other:?}"),
@@ -3241,7 +3250,8 @@ async fn a_workflow_runs_published_value_is_read_with_no_worker() {
         ReadWorkflowPublishedValueOutcome::ValueNameNotDeclared
     );
     let unknown = WorkflowRunLocation {
-        workflow_run_id: crate::history::identity::uuid7::mint_workflow_id().unwrap(),
+        workflow_run_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+            .unwrap(),
         retention_class_id: fx.wf_rc_id,
     };
     assert_eq!(
@@ -3733,7 +3743,8 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     .await
     .unwrap();
     assert!(matches!(rl2.outcome, DurableTurnOutcome::Completed { .. }));
-    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 #[tokio::test]
@@ -3799,12 +3810,13 @@ async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an
             Some(QuarantineReason::NewSegmentVersionNotRegistered.to_db_code())
         )
     );
-    let events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::VersionMoved { .. }
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::VersionMoved { .. }
             )
         )),
         "a segment version move names the version it moved to: {events:?}"
@@ -3889,10 +3901,10 @@ async fn a_lost_inline_attempt_of_a_wake_up_that_wrote_no_end_quarantines_the_ru
 async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cause_on_replay() {
     use std::sync::Mutex;
 
-    use crate::broker::expiry_and_orphans::run_deadline_pass;
-    use crate::history::enqueue::TaskSendDeadline;
     use perennial_core_model::catalog::DeadlineCause;
     use perennial_core_model::core::task::send_types::DeadlineScope;
+    use perennial_core_store::broker::expiry_and_orphans::run_deadline_pass;
+    use perennial_core_store::history::enqueue::TaskSendDeadline;
 
     let fx = DurableFixture::new().await;
     fx.db
@@ -4072,7 +4084,7 @@ async fn a_recorded_run_limit_refusal_answers_the_maximum_that_it_recorded() {
                 .await?;
                 let first = max_open_of(sent);
                 let second = max_open_of(started);
-                crate::test_support::connect(&url)
+                perennial_core_store::test_support::connect(&url)
                     .await
                     .execute(
                     "UPDATE perennial.perennial_run_limits SET max_open = 7 WHERE run_limit_id = $1",
@@ -4231,7 +4243,7 @@ async fn a_refused_new_segment_is_recorded_and_a_replay_gives_the_same_refusal()
 /// holds `recorded_values` steps of the kind recorded value and that each step
 /// reads alone as the list gives it.
 async fn assert_steps_read_back(fx: &DurableFixture, run: Uuid, recorded_values: usize) {
-    use crate::broker::workflow_reads::{
+    use perennial_core_store::broker::workflow_reads::{
         read_workflow_step, read_workflow_steps, StepSelector, WorkflowStepReadOutcome,
         WorkflowStepsReadOutcome,
     };
@@ -4359,8 +4371,10 @@ async fn make_every_recorded_call(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     use crate::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
     use crate::durable::waits::{WaitMember, WaitUntil};
-    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-    use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
+    use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use perennial_core_store::workflow_engine::signals::{
+        SignalDedup, SignalMatchKey, SignalSendRequest,
+    };
 
     let child = ctx
         .start_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
@@ -4373,7 +4387,7 @@ async fn make_every_recorded_call(
         retention_class_id: classes.workflow_class_id,
     };
     let _ = ctx
-        .send(crate::history::enqueue::TaskSendItem::new(
+        .send(perennial_core_store::history::enqueue::TaskSendItem::new(
             "work.echo",
             classes.task_class_id,
             b"1".to_vec(),
@@ -4390,9 +4404,10 @@ async fn make_every_recorded_call(
     let _ = ctx
         .signal(SignalSendRequest {
             target: child_at,
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                "dur.child".to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    "dur.child".to_owned(),
+                ),
             signal_name: "approval".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
@@ -4524,7 +4539,7 @@ async fn send_with_refused_deadline(
 /// header, so the step read decodes it as a stored value.
 #[tokio::test]
 async fn a_run_with_a_recorded_send_refusal_reads_back_step_by_step() {
-    use crate::broker::workflow_reads::{
+    use perennial_core_store::broker::workflow_reads::{
         read_workflow_steps, WorkflowStepOutcomeRead, WorkflowStepsReadOutcome,
     };
     let fx = DurableFixture::new().await;
@@ -4588,7 +4603,9 @@ async fn a_run_with_a_recorded_send_refusal_reads_back_step_by_step() {
     match steps[0].outcome.as_ref() {
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
-                crate::broker::workflow_reads::StepFailureCode::BuiltIn(BuiltInCode::StepInputRefused),
+                perennial_core_store::broker::workflow_reads::StepFailureCode::BuiltIn(
+                    BuiltInCode::StepInputRefused,
+                ),
             ..
         }) => {}
         other => panic!("expected the recorded refusal, got {other:?}"),
@@ -4599,7 +4616,7 @@ fn refuse_then_wait(
     ctx: &mut DurableContext,
 ) -> crate::durable_test_support::graph_harness::DurableBodyFuture<'_> {
     use crate::durable::waits::{WaitMember, WaitUntil};
-    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+    use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
     Box::pin(async move {
         let handle = ctx
             .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))

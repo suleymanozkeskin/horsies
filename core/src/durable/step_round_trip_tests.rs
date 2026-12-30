@@ -17,10 +17,12 @@ use std::sync::Arc;
 use super::claim_fence_tests::database_target;
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::{handle_for_test_url, transaction_mode_core_pool_for_test_url};
 use crate::durable_test_support::step_attempts::long_wake_up;
 use perennial_core_db::db::CorePool;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::{
+    handle_for_test_url, transaction_mode_core_pool_for_test_url,
+};
 
 /// The most round trips of a step whose body sends one statement, on a connection that prepared
 /// the statements of the engine. The settings for the body and those for the end of the step go

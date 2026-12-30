@@ -118,7 +118,7 @@ InvalidCallCode = [
   { remove = "TIME_ZONE_PRESENT", source = "no producer in the core or the clients" },
   { remove = "TEXT_OF_ANOTHER_LIST", source = "no producer in the core or the clients" },
   { remove = "NO_NODE_NAMED", source = "no producer in the core or the clients" },
-  { remove = "GRAPH_BUILD_REFUSED", source = "declared in core/src/workflow_engine/graph_blueprint_data.rs (RefusalOf) and reached by no call; a refused blueprint is the quarantine reason GRAPH_BUILD_REFUSED" },
+  { remove = "GRAPH_BUILD_REFUSED", source = "declared in core/store/src/workflow_engine/graph_blueprint_data.rs (RefusalOf) and reached by no call; a refused blueprint is the quarantine reason GRAPH_BUILD_REFUSED" },
   { add = "SIGNAL_NAME_RESERVED", source = "the reserved name of the end request is a signal name that a call cannot use; a name of illegal length stays NAME_INVALID" },
   { add = "WINDOW_ENDS_BEFORE_START", source = "the end of a fire_times window is before its start; an interval whose fire times from its anchor overflow stays DURATION_OUT_OF_RANGE" },
   { add = "BATCH_EMPTY", source = "a batch of no item; a batch of more items than the maximum stays COUNT_OUT_OF_RANGE" },
@@ -515,7 +515,7 @@ codes = [
 
 [family.d_migration]
 catalog = "DeployCode"
-source = "core/src/broker/migrations/schema_refusal.rs: the schema install of serve and of the test runtime"
+source = "core/store/src/broker/migrations/schema_refusal.rs: the schema install of serve and of the test runtime"
 codes = ["SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SERVER_VERSION_UNSUPPORTED"]
 
 [family.d_task_target]
@@ -557,17 +557,17 @@ codes = ["VALUE_OVER_REGISTERED_LIMIT", "VALUE_CODEC_REFUSED"]
 
 [family.d_new_runs]
 catalog = "DeployCode"
-source = "core/src/history/enqueue.rs, core/src/client/client_core.rs: refuse_sends_and_starts"
+source = "core/store/src/history/enqueue.rs, core/src/client/client_core.rs: refuse_sends_and_starts"
 codes = ["SENDS_AND_STARTS_TURNED_OFF"]
 
 [family.d_batch]
 catalog = "DeployCode"
-source = "core/src/history/enqueue.rs"
+source = "core/store/src/history/enqueue.rs"
 codes = ["BATCH_TOO_LARGE"]
 
 [family.d_cluster_settings]
 catalog = "DeployCode"
-source = "core/src/broker/schedules.rs (check_cluster_value_limit): a schedule call before the first registration of the cluster settings"
+source = "core/store/src/broker/schedules.rs (check_cluster_value_limit): a schedule call before the first registration of the cluster settings"
 codes = ["CLUSTER_SETTINGS_NOT_REGISTERED"]
 
 [family.d_clock]
@@ -607,7 +607,7 @@ codes = ["APP_DATABASE_READ_REFUSED"]
 
 [family.d_app_outbox]
 catalog = "DeployCode"
-source = "core/src/broker/outbox.rs, core/src/operations/ops/install_outbox.rs"
+source = "core/store/src/broker/outbox.rs, core/src/operations/ops/install_outbox.rs"
 codes = ["APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"]
 
 [family.d_schedule]
@@ -675,12 +675,12 @@ codes = ["INPUT_REFUSED", "INPUT_NOT_JSON", "VALUE_TOO_LARGE"]
 
 [family.i_payload]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/signals/convert.rs, core/src/workflow_engine/signals.rs, core/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
+source = "core/src/operations/sends/signals/convert.rs, core/store/src/workflow_engine/signals.rs, core/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
 codes = ["PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "SIGNAL_NOT_DECLARED", "SIGNAL_NAME_RESERVED"]
 
 [family.i_match_key]
 catalog = "InvalidCallCode"
-source = "core/src/workflow_engine/signals.rs (MatchKeyRule::take): a match key against the declaration of its signal"
+source = "core/store/src/workflow_engine/signals.rs (MatchKeyRule::take): a match key against the declaration of its signal"
 codes = ["SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"]
 
 [family.i_value]
@@ -730,12 +730,12 @@ codes = ["NAME_INVALID"]
 
 [family.i_batch]
 catalog = "InvalidCallCode"
-source = "core/src/history/enqueue.rs, clients/rust/perennial/src/wire.rs"
+source = "core/store/src/history/enqueue.rs, clients/rust/perennial/src/wire.rs"
 codes = ["KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "BATCH_EMPTY"]
 
 [family.i_parse]
 catalog = "InvalidCallCode"
-source = "core/src/client_calls/refusal_of/text_form.rs, core/src/broker/repeat.rs: a text form"
+source = "core/src/client_calls/refusal_of/text_form.rs, core/store/src/broker/repeat.rs: a text form"
 codes = ["TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT"]
 
 [family.i_parse_definition]
@@ -760,7 +760,7 @@ codes = ["TEXT_OF_ANOTHER_KIND", "TEXT_OF_ANOTHER_DEFINITION"]
 
 [family.i_cursor]
 catalog = "InvalidCallCode"
-source = "core/src/history/reads/pages.rs, core/src/operations/reads/paging.rs"
+source = "core/store/src/history/reads/pages.rs, core/src/operations/reads/paging.rs"
 codes = ["CURSOR_OF_ANOTHER_LIST", "TEXT_FORM_MALFORMED", "TEXT_FROM_NEWER_FORMAT"]
 
 [family.i_published]
@@ -775,7 +775,7 @@ codes = ["APP_DATABASE_NOT_IN_CONFIG"]
 
 [family.i_call_database]
 catalog = "InvalidCallCode"
-source = "core/src/broker/outbox.rs, core/src/operations/caller/task_send/convert.rs"
+source = "core/store/src/broker/outbox.rs, core/src/operations/caller/task_send/convert.rs"
 codes = ["CALL_OF_ANOTHER_DATABASE", "CALL_STORAGE_MISMATCH"]
 
 [family.i_pattern]
@@ -805,7 +805,7 @@ codes = ["WINDOW_ENDS_BEFORE_START"]
 
 [family.i_queue_name]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/src/history/rerun/steps.rs: the queue override of a rerun"
+source = "core/src/operations/sends/task_send/convert.rs, core/store/src/history/rerun/steps.rs: the queue override of a rerun"
 codes = ["QUEUE_NAME_INVALID"]
 
 [family.i_id_generation]
@@ -935,17 +935,17 @@ codes = ["FAILED_BY_OPERATOR", "FAILED_BY_RUN"]
 
 [family.w_end_join]
 catalog = "WorkflowFailureCause"
-source = "core/src/durable/graph_steps.rs:3448 (build_graph_failure_envelope), core/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
+source = "core/src/durable/graph_steps.rs:3448 (build_graph_failure_envelope), core/store/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
 codes = ["END_JOIN_NOT_MET"]
 
 [family.c_task]
 catalog = "CancelCause"
-source = "core/model/src/catalog/closed_codes.rs and core/src/broker/task_run_cancel.rs: the cancel causes of a task run (a cancel by a run writes CANCELLED_BY_RUN)"
+source = "core/model/src/catalog/closed_codes.rs and core/store/src/broker/task_run_cancel.rs: the cancel causes of a task run (a cancel by a run writes CANCELLED_BY_RUN)"
 codes = ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_RUN", "REFUSED_BY_RUN_LIMIT"]
 
 [family.c_workflow_ending]
 catalog = "CancelCause"
-source = "core/src/broker/workflow_reads.rs (cancelled_outcome): the end of the run stopped a step that runs no task run and no child run (a wait)"
+source = "core/store/src/broker/workflow_reads.rs (cancelled_outcome): the end of the run stopped a step that runs no task run and no child run (a wait)"
 codes = ["CANCELLED_BY_WORKFLOW_ENDING"]
 
 [family.c_workflow]
@@ -959,7 +959,7 @@ codes = [
 
 [family.l_task]
 catalog = "DeadlineCause"
-source = "core/model/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/src/broker/claims.rs (a deadline passed at the attempt begin), core/src/durable/graph_steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
+source = "core/model/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/store/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/store/src/broker/claims.rs (a deadline passed at the attempt begin), core/src/durable/graph_steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
 codes = ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"]
 
 [family.l_workflow]

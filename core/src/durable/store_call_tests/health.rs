@@ -1,9 +1,11 @@
 //! The tests of `broker::ops::health_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::health::{read_health, HealthCheckName, HealthReadSettings, HealthStatus};
-use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::durable_test_support::purge_runs::PinnedLeaf;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::health::{
+    read_health, HealthCheckName, HealthReadSettings, HealthStatus,
+};
+use perennial_core_store::broker::ops::health_facts::FeedSequencerWatch;
 
 fn settings(watch: &FeedSequencerWatch, ranges_required: u32) -> HealthReadSettings<'_> {
     HealthReadSettings {

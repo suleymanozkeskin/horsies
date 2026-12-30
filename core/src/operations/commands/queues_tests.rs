@@ -19,12 +19,12 @@ use super::test_kit::{
 };
 use super::types::{CommandEffect, CommandId, OperatorReason};
 use crate::operations::{CallName, CoreOperation};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::refusal::{
     Failure, NameKind, NamedTarget, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,
     SubjectTarget,
 };
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 fn queue(name: &str) -> RegisteredName {
     RegisteredName::new(name.to_owned()).expect("a queue name")
@@ -85,7 +85,7 @@ async fn a_queue_that_is_not_paused_claims_and_a_paused_queue_says_when() {
 
 #[tokio::test]
 async fn the_state_of_a_queue_counts_the_attempts_that_wait_and_the_attempts_a_worker_holds() {
-    use crate::feed::support::send_plain;
+    use perennial_core_store::feed::support::send_plain;
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let first = send_plain(&fx, "counted-one").await;
@@ -99,7 +99,7 @@ async fn the_state_of_a_queue_counts_the_attempts_that_wait_and_the_attempts_a_w
     .await
     .expect("the state reads");
     assert_eq!((waiting.waiting, waiting.claimed), (2, 0));
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .execute(
             "UPDATE perennial.perennial_attempt_queue \

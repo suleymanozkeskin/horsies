@@ -1,22 +1,22 @@
 //! Live PostgreSQL tests of the workflow run wait: the end that a notice wakes, through a pause; the limit that passes on a quarantined run; a zero limit and an absent run.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::process_listener::ProcessListener;
-use crate::broker::workflow_waits::{
-    wait_workflow_run_end, WorkflowWaitOptions, WorkflowWaitOutcome,
-};
 use crate::durable::frontier::DurableContext;
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::ConnectPurpose;
 use perennial_core_db::db_test_support::silent_server::SilentServer;
 use perennial_core_model::catalog::{WorkflowRunState, WorkflowRunStateCode};
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::process_listener::ProcessListener;
+use perennial_core_store::broker::workflow_waits::{
+    wait_workflow_run_end, WorkflowWaitOptions, WorkflowWaitOutcome,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -46,8 +46,8 @@ fn completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
         Err(DurableBodyError::Quarantine(
-            crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-                crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+                perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
                 "the code raises",
             ),
         ))
@@ -64,7 +64,7 @@ fn options(h: &GraphTestHarness, max_wait: Duration, slice: Duration) -> Workflo
 }
 
 async fn send_owed_notices(h: &GraphTestHarness) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _sent = client
         .query_one(
             "SELECT notices_sent FROM perennial.perennial_send_owed_notices(1000)",

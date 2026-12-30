@@ -31,7 +31,6 @@ use super::{
     run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableRunOptions,
     DurableSuspendReason, DurableTurnEnd, DurableTurnOutcome,
 };
-use crate::broker::core_rows::StatementLog;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
 };
@@ -45,16 +44,17 @@ use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::host::{
     DurableBody, DurableBodyFuture, DurableContextHandle, DurableSuspendToken, HostBodyEnd,
 };
-use crate::workflow_engine::stored_run::DurableStepKind;
-use crate::workflow_engine::unbegun_wake_up::{
-    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
-};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState,
 };
 use perennial_core_model::core::task::TaskAttemptRefused;
 use perennial_core_model::refusal::BoundedText;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
+};
 
 /// The cancel grace of the wake-ups whose left code ends by itself: longer than
 /// that code runs, also on a loaded host.
@@ -213,7 +213,7 @@ impl RunNow {
     }
 
     async fn read(url: &str, run: Uuid) -> Self {
-        let client = crate::test_support::connect(url).await;
+        let client = perennial_core_store::test_support::connect(url).await;
         let row = client
             .query_one(
                 "SELECT r.state, \
@@ -1019,7 +1019,7 @@ fn body_that_awaits_a_step(
 
 /// Waits until a queued step of `run` can be claimed.
 async fn until_a_step_waits(url: &str, run: Uuid) {
-    let client = crate::test_support::connect(url).await;
+    let client = perennial_core_store::test_support::connect(url).await;
     loop {
         let waits: bool = client
             .query_one(

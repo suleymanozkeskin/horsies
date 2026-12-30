@@ -1,15 +1,15 @@
 //! The input read of claimed task runs in child workflows: the origins of all root runs of one leaf come from one statement.
 
-use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::codec_root::{drive_tree, tree_harness, DrivenTree, TreeKeyCodec};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::task::AttemptOrigin;
+use perennial_core_store::broker::claims::{read_task_run_inputs, TaskRunInputKey};
+use perennial_core_store::broker::core_rows::StatementLog;
 
 /// The key of the run hook task of the child workflow of `tree`: its owner is not
 /// the root of its tree, so the read must find the root.
 async fn key_of_the_hook(h: &GraphTestHarness, tree: &DrivenTree) -> TaskRunInputKey {
-    let row = crate::test_support::connect(h.db.url())
+    let row = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",

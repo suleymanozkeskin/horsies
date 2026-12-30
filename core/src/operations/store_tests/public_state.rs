@@ -1,12 +1,5 @@
 //! The public state of a run: each record and each union reads back from the wire form that its writer gives, and a reader refuses a member that its type does not hold.
 
-use crate::broker::public_state::{
-    OperationKey, PublicRunOrigin, PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
-    PublicWorkflowRunEnd,
-};
-use crate::broker::workflow_reads::StepFailureCode;
-use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
-use crate::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
 use crate::operations::wire::run::encode_answer;
 use crate::operations_test_support::public_state::{
     any, at, erased, id, live_attempt, read_failure_of, round_trip, shape_cause_of, task_end,
@@ -19,6 +12,13 @@ use perennial_core_model::core::task::error::ErrorCodeText;
 use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
 use perennial_core_model::wire::read::ShapeCause;
+use perennial_core_store::broker::public_state::{
+    OperationKey, PublicRunOrigin, PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
+    PublicWorkflowRunEnd,
+};
+use perennial_core_store::broker::workflow_reads::StepFailureCode;
+use perennial_core_store::feed::event::{DeclaredErrorCode, TaskRunEndCause};
+use perennial_core_store::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
 use serde_json::json;
 
 fn task_facts_with_no_optional_fact() -> PublicTaskRunFacts {
@@ -254,8 +254,8 @@ fn a_member_that_the_state_does_not_have_is_a_shape_failure() {
 
 #[test]
 fn an_ended_run_that_was_sent_with_a_run_limit_has_released_its_place() {
-    use crate::broker::public_state::task::ended_limit_place;
     use perennial_core_model::catalog::LimitPlace;
+    use perennial_core_store::broker::public_state::task::ended_limit_place;
     assert_eq!(ended_limit_place(Some(3)), LimitPlace::PlaceReleased);
     assert_eq!(ended_limit_place(None), LimitPlace::NoRunLimit);
 }

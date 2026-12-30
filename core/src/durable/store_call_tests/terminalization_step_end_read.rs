@@ -1,20 +1,20 @@
 //! What the end of a workflow step reads: the step number comes from the queue entry, and the facts of a workflow run are read once for all its steps in a batch, under the lock that keeps them.
 
-use crate::broker::core_rows::{query_in, StatementLog};
-use crate::broker::round_trip_ceilings::{
-    READS_OF_A_RUN_BY_ITS_STEP_ENDS, READS_OF_THE_TASK_RUNS_BY_STEP_ENDS,
-};
-use crate::broker::terminalization::{
-    end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
-};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::{CorePool, IsolationLevel, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::{query_in, StatementLog};
+use perennial_core_store::broker::round_trip_ceilings::{
+    READS_OF_A_RUN_BY_ITS_STEP_ENDS, READS_OF_THE_TASK_RUNS_BY_STEP_ENDS,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -145,7 +145,7 @@ async fn each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number() {
         .expect("the batch");
     assert_eq!(ended.results.len(), 6);
 
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let steps = |table: &'static str| {
         let client = &client;
         async move {

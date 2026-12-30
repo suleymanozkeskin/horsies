@@ -4,8 +4,8 @@ use crate::durable_test_support::purge_runs::{
     assert_other_paths_go_on, members_of, purge_until_idle, purged_counts, range_of, rows_of,
     BlockedPurge, Members, PinnedLeaf,
 };
-use crate::history::purge::PurgeOptions;
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::history::purge::PurgeOptions;
 use tokio_postgres::Client;
 
 async fn advisory_locks_held(client: &Client) -> i64 {

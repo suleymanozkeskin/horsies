@@ -14,14 +14,14 @@ use super::run_table::RunAnswer;
 use super::run_world::{
     RunSubject, RunWorld, AWAITED_SIGNAL, A_WHILE, GONE_GENERATION, SIGNAL_LIMIT, WORKFLOW_VERSION,
 };
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The number of the one node.
 const NODE: i32 = 1;
@@ -42,7 +42,8 @@ impl GraphOfTheWalk {
                 let wait = GraphSignalWaitNodeSpec {
                     signal_name: AWAITED_SIGNAL.to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(SIGNAL_LIMIT),
                     publish_as: None,
                 };

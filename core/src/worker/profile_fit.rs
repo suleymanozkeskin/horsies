@@ -26,7 +26,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::StatementLog;
 use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::{
     boot_connection_fit_on, boot_connection_log, log_boot_connection_fit, BootConnectionLog,
@@ -42,6 +41,7 @@ use perennial_core_model::core::config::PostgresConfig;
 use perennial_core_model::core::declarations::TaskDeclaration;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::retry::{stored_retry_of, StoredRetry};
+use perennial_core_store::broker::core_rows::StatementLog;
 
 /// The codes of an attempt on a shared seat whose retry runs in an isolated
 /// child only: the attempt, or a neighbour of it, harmed the shared child
@@ -128,7 +128,7 @@ pub(crate) fn log_isolated_retries_at_boot(
 }
 
 /// Reads the server connection limit on `main`, the main pool of the
-/// connected worker process ([`crate::broker::connect::ProcessConnection`]),
+/// connected worker process ([`perennial_core_store::broker::connect::ProcessConnection`]),
 /// compares one worker of `selected` that serves `workload` with it, and
 /// logs the result. With `config.pgbouncer_transaction_mode` nothing is
 /// read. Writes nothing; never refuses: an unreadable limit is a warning.

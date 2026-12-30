@@ -14,8 +14,6 @@ use std::sync::Arc;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::StatementLog;
 use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
 };
@@ -23,11 +21,13 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::operations::reads::ExpectedDefinition;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::refusal::{RegisteredName, WorkflowRunId};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 
 use crate::operations::reads::tests::support::connect_plain;
 
@@ -172,8 +172,8 @@ pub(super) fn completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 pub(super) fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
         Err(DurableBodyError::Quarantine(
-            crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-                crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+                perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
                 "the code raises",
             ),
         ))
@@ -182,7 +182,7 @@ pub(super) fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 
 /// Sends the owed notices of the database of `h`.
 pub(super) async fn send_owed_notices(h: &GraphTestHarness) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT notices_sent FROM perennial.perennial_send_owed_notices(1000)",

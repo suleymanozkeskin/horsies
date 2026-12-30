@@ -13,7 +13,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::connected::Connected;
 use crate::operations::reads::context::{until_closed, ReadContext};
 use crate::operations::reads::refusals::{
     refusal_set, ABSENT_RUN_CODES, DEPLOY_CODES, TRANSIENT_CODES,
@@ -25,6 +24,7 @@ use crate::operations::{
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
+use perennial_core_store::broker::connected::Connected;
 
 /// The workflow, the version and the form of a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]

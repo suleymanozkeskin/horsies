@@ -15,8 +15,6 @@ pub(crate) mod app_call;
 
 use std::sync::Arc;
 
-use crate::broker::connected::Connected;
-use crate::broker::connected::SchemaCheckRefused;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::connect_stage::{connected_for, ClientShared, ConnectWait, NotConnected};
@@ -24,7 +22,6 @@ use crate::client_calls::give_up::RepairCounts;
 use crate::client_calls::guarded_call::{admitted_subject, check_open, raise_defect};
 use crate::client_calls::guards::{check_call_guards, GuardFacts};
 use crate::client_calls::refusal_of::connect::schema_stop_failure;
-use crate::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
@@ -36,6 +33,9 @@ use perennial_core_model::refusal::{
     BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, Refusal,
     RefusalKind, RefusalSubject,
 };
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::SchemaCheckRefused;
+use perennial_core_store::history::rerun::CallerTransaction;
 
 /// The stored value limit that the definitions of `settings` declare. The check
 /// refuses a limit outside the bound of its type, so such a limit here is a
@@ -111,14 +111,16 @@ impl ClientCalls {
         allowed: &[perennial_core_model::refusal::RefusalCode],
         form: CallForm,
         wait: ConnectWait,
-    ) -> Result<Arc<crate::broker::connected::Connected>, Refusal> {
+    ) -> Result<Arc<perennial_core_store::broker::connected::Connected>, Refusal> {
         let subject = self.guarded_subject(call, target, form)?;
         self.connected(call, &subject, allowed, wait).await
     }
 
     /// The connected client, after its first call connected it.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn connected_in_test(&self) -> Arc<crate::broker::connected::Connected> {
+    pub(crate) fn connected_in_test(
+        &self,
+    ) -> Arc<perennial_core_store::broker::connected::Connected> {
         use crate::client_calls::connect_stage::ClientStage;
         match &*self.shared.stage.lock() {
             ClientStage::Connected(connected) => Arc::clone(connected),
@@ -181,7 +183,7 @@ impl ClientCalls {
         subject: &RefusalSubject,
         allowed: &[perennial_core_model::refusal::RefusalCode],
         wait: ConnectWait,
-    ) -> Result<Arc<crate::broker::connected::Connected>, Refusal> {
+    ) -> Result<Arc<perennial_core_store::broker::connected::Connected>, Refusal> {
         match connected_for(&self.shared, call, wait).await {
             Ok(connected) => Ok(connected),
             Err(NotConnected::AttemptFailed(failure) | NotConnected::NeverInstalled(failure)) => {

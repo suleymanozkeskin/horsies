@@ -3,15 +3,15 @@
 //! gets its notice.
 
 use super::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::run_end::durable_spec;
-use crate::test_support::isolation::{
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::isolation::{
     answer_after_a_lock_wait, begin_to_wait, change_notices_of, pool_at_server_level,
     LEVELS_WITH_ONE_SNAPSHOT,
 };
-use perennial_core_model::core::config::bounded::ClaimLimit;
 
 const FLOW: &str = "dur.watched";
 const CRASH_LIMIT: i16 = 3;

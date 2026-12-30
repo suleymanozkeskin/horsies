@@ -23,8 +23,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::task_run_cancel::CancelScope;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
     RecordedReadTargetRequest, RecordedReadWhat, RecordedSend, RecordedSignal,
@@ -40,7 +38,6 @@ use crate::durable::{
     DurableStepOutcome, DurableTaskBatch, DurableTaskRequest, InlineStepBodyError,
     InlineStepConfig, InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
 };
-use crate::history::enqueue::TaskSendItem;
 use crate::host::call_name::ContextCallName;
 use crate::host::context_handle::{CallError, CallFuture, DurableContextHandle};
 use crate::host::hosted_steps::{
@@ -49,14 +46,17 @@ use crate::host::hosted_steps::{
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
 use crate::operations::wire::WireCall;
-use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::signals::SignalSendRequest;
-use crate::workflow_engine::start::WorkflowStartItem;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_model::own_frame::in_own_frame;
 use perennial_core_model::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
+use perennial_core_store::broker::task_run_cancel::CancelScope;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::workflow_engine::change_waiters::TaskRunLocation;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::signals::SignalSendRequest;
+use perennial_core_store::workflow_engine::start::WorkflowStartItem;
 
 /// The asynchronous calls of a durable body: a closed set. A synchronous read
 /// (`segment_steps_left`, `new_segment`) is not in it.
@@ -373,7 +373,7 @@ impl ContextReply {
             DurableBodyError::Suspend(_) => ContextReply::Suspended,
             DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::Quarantine(
-                crate::workflow_engine::quarantine::QuarantineDetail::DurableSuspendSwallowed {
+                perennial_core_store::workflow_engine::quarantine::QuarantineDetail::DurableSuspendSwallowed {
                     ..
                 },
             ) => ContextReply::Stopped,

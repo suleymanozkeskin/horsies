@@ -8,12 +8,12 @@
 
 use crate::durable::{DatabaseStepBodyError, DurableBodyResult};
 use crate::host::body_end::HostBodyEnd;
-use crate::workflow_engine::quarantine::ReturnFault;
 use perennial_core_model::catalog::{BuiltInCode, QuarantineReason};
 use perennial_core_model::core::codec::{check_json_bytes_with, TextRule};
 use perennial_core_model::core::task::result_blocks::OutputFault;
 use perennial_core_model::core::task::unstorable_result::StorageRefusedBy;
 use perennial_core_model::refusal::BoundedText;
+use perennial_core_store::workflow_engine::quarantine::ReturnFault;
 
 /// The code of the end of a task run or a step whose output has the fault `fault`. Pure.
 pub(crate) const fn code_of_fault(fault: OutputFault) -> BuiltInCode {

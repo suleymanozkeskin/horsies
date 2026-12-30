@@ -3,12 +3,12 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
-use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::durable::{DeferredCallCause, DurableSuspendReason, InvalidDurableCall};
-use crate::workflow_engine::quarantine::UnreadableRecord;
-use crate::workflow_engine::signals::SignalValidationError;
 use perennial_core_model::catalog::{InvalidCallCode, QuarantineReason};
 use perennial_core_model::refusal::{CallField, DefectCause};
+use perennial_core_store::broker::error::{BrokerError, InstallLockFailure};
+use perennial_core_store::workflow_engine::quarantine::UnreadableRecord;
+use perennial_core_store::workflow_engine::signals::SignalValidationError;
 
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {
@@ -213,7 +213,9 @@ fn a_raised_error_over_an_open_cursor_quarantines_as_code_raised() {
     match settle_by_seal(raised(), BodySeal::Open, place()) {
         Err(DurableBodyError::Quarantine(detail)) => {
             assert_eq!(detail.reason(), QuarantineReason::WorkflowCodeRaised);
-            let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+            let text = perennial_core_store::workflow_engine::quarantine::render_quarantine_detail(
+                &detail,
+            );
             assert!(text.contains("ValueError: the input is odd"), "{text}");
         }
         other => panic!("a raised error quarantines: {other:?}"),
@@ -228,7 +230,9 @@ fn a_record_unreadable_end_quarantines_with_the_run_step_type_and_cause() {
     match settle_by_seal(record_unreadable(), BodySeal::Open, place()) {
         Err(DurableBodyError::Quarantine(detail)) => {
             assert_eq!(detail.reason(), QuarantineReason::RecordUnreadable);
-            let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+            let text = perennial_core_store::workflow_engine::quarantine::render_quarantine_detail(
+                &detail,
+            );
             assert!(text.contains("7"), "{text}");
             assert!(text.contains("step 2"), "{text}");
             assert!(text.contains("ChangedDone"), "{text}");
@@ -250,7 +254,9 @@ fn an_unreadable_run_input_names_the_run_and_no_step() {
     match settle_by_seal(end, BodySeal::Open, place()) {
         Err(DurableBodyError::Quarantine(detail)) => {
             assert_eq!(detail.reason(), QuarantineReason::RecordUnreadable);
-            let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+            let text = perennial_core_store::workflow_engine::quarantine::render_quarantine_detail(
+                &detail,
+            );
             assert!(
                 text.contains(
                     "the stored input does not decode into its declared type OrderInput: \

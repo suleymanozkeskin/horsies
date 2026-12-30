@@ -55,16 +55,6 @@ use uuid::Uuid;
 use crate::durable::recorded_calls::{TaskRunTarget, WorkflowRunTarget};
 use crate::durable::replay::compute_durable_input_digest;
 use crate::durable::{DurableBodyError, DurableHandle, DurableStepOutcome};
-use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, ObservedFact, SeenToken, TaskRunFact, TokenMismatch, WatchedFact,
-    WorkflowRunFact,
-};
-use crate::workflow_engine::expected_run::{ExpectedWorkflowRun, RefDefinition};
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::signals::{
-    EndRequested, ReplyNotComingCause, SentSignalRef, SignalMatchKey,
-};
-use crate::workflow_engine::stored_run::DurableStepKind;
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 use perennial_core_model::core::defaults::{
     FRONTIER_TARGETS_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM,
@@ -73,6 +63,16 @@ use perennial_core_model::core::id_texts::{ChangeSeen, ChangeToken};
 use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
 };
+use perennial_core_store::workflow_engine::change_waiters::{
+    ChangeMemberRefusal, ObservedFact, SeenToken, TaskRunFact, TokenMismatch, WatchedFact,
+    WorkflowRunFact,
+};
+use perennial_core_store::workflow_engine::expected_run::{ExpectedWorkflowRun, RefDefinition};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::signals::{
+    EndRequested, ReplyNotComingCause, SentSignalRef, SignalMatchKey,
+};
+use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
 
 pub(super) use answers::delete_member_answers_in_tx;
 pub(super) use confirmed::{look_before_phase1_on, EarlyLook, EarlyLookCause};
@@ -931,7 +931,7 @@ mod pure_tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::workflow_reads::WorkflowRunLocation;
+    use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
     fn handle(step_seq: i32) -> WaitMember {
         WaitMember::Step(DurableHandle {
@@ -1061,7 +1061,7 @@ mod pure_tests {
                 workflow_run_id: Uuid::from_u128(5),
                 retention_class_id: 2,
             },
-            fact: crate::workflow_engine::change_waiters::WorkflowRunFact::State,
+            fact: perennial_core_store::workflow_engine::change_waiters::WorkflowRunFact::State,
         };
         let stored = StoredMembers {
             kind: StoredWaitKind::All,
@@ -1081,7 +1081,7 @@ mod pure_tests {
         let answer = RecordedWaitAnswer::Changed {
             member: 1,
             answer: crate::durable::journal_state::StoredChangeAnswer::Observed(
-                crate::workflow_engine::stored_run::StoredObservedFact::WorkflowEnded {
+                perennial_core_store::workflow_engine::stored_run::StoredObservedFact::WorkflowEnded {
                     state: WorkflowRunState::Cancelled,
                     ended_at: DateTime::<Utc>::from_timestamp_micros(5_000_000).expect("ts"),
                     cancel_cause: Some(

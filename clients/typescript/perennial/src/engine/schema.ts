@@ -1225,7 +1225,7 @@ function beginEnveloped(
 }
 
 /** The outcome of a node in the form that the core writes (`write_plain_outcome_json`,
- * core/src/workflow_engine/args_merge.rs) and `reviveNodeOutcome` reads: a body can pass the outcome of a step on. */
+ * core/store/src/workflow_engine/args_merge.rs) and `reviveNodeOutcome` reads: a body can pass the outcome of a step on. */
 function beginOutcome(
   walk: TextWalk,
   outputSchema: SchemaInternal<unknown>,

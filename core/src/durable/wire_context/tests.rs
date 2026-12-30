@@ -531,7 +531,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     use std::time::Duration;
 
     use crate::durable::DurableChildRequest;
-    use crate::workflow_engine::start::ChildRunDeadline;
+    use perennial_core_store::workflow_engine::start::ChildRunDeadline;
 
     let mut out = WireOut::new();
     let input = out.slot(b"{}");
@@ -592,13 +592,13 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
 fn sample_public_workflow_state(
     wf_id: uuid::Uuid,
     ts: chrono::DateTime<chrono::Utc>,
-) -> crate::broker::public_state::PublicWorkflowRunState {
-    use crate::broker::public_state::{
-        PublicRunOrigin, PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
-    };
-    use crate::history::reads::detail::DecodedValue;
+) -> perennial_core_store::broker::public_state::PublicWorkflowRunState {
     use perennial_core_model::catalog::{LimitPlace, WorkflowRunStateCode};
     use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_store::broker::public_state::{
+        PublicRunOrigin, PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
+    };
+    use perennial_core_store::history::reads::detail::DecodedValue;
     PublicWorkflowRunState {
         run: PublicWorkflowRunFacts {
             workflow_run_id: wf_id,
@@ -649,14 +649,14 @@ fn sample_public_workflow_state(
 fn sample_public_task_state(
     task_id: uuid::Uuid,
     ts: chrono::DateTime<chrono::Utc>,
-) -> crate::broker::public_state::PublicTaskRunState {
-    use crate::broker::public_state::{
+) -> perennial_core_store::broker::public_state::PublicTaskRunState {
+    use perennial_core_model::catalog::LimitPlace;
+    use perennial_core_model::core::task::info::{InvocationKind, TaskRunOrigin};
+    use perennial_core_store::broker::public_state::{
         OperationKey, PublicRunOrigin, PublicTaskRunEnd, PublicTaskRunFacts,
         PublicTaskRunLifecycle, PublicTaskRunState,
     };
-    use crate::history::reads::detail::{DecodedValue, RunQueue};
-    use perennial_core_model::catalog::LimitPlace;
-    use perennial_core_model::core::task::info::{InvocationKind, TaskRunOrigin};
+    use perennial_core_store::history::reads::detail::{DecodedValue, RunQueue};
     PublicTaskRunState {
         run: PublicTaskRunFacts {
             task_run_id: task_id,
@@ -688,7 +688,7 @@ fn sample_public_task_state(
             ended_how: None,
             exit_kind: None,
             exit_value: None,
-            cause: crate::feed::event::TaskRunEndCause::NoCause,
+            cause: perennial_core_store::feed::event::TaskRunEndCause::NoCause,
             error_code: None,
             error_message: None,
             result: Some(DecodedValue::Decoded(b"42".to_vec())),
@@ -705,8 +705,8 @@ fn recorded_read_and_observed_state_wire_emit_full_public_state() {
 
     use super::wait_answers::{ObservedFactWire, RecordedReadWire};
     use crate::durable::recorded_calls::RecordedRead;
-    use crate::workflow_engine::change_waiters::ObservedFact;
     use perennial_core_model::wire::write::WriteWire;
+    use perennial_core_store::workflow_engine::change_waiters::ObservedFact;
 
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
     let wf_state = sample_public_workflow_state(Uuid::from_u128(11), ts);
@@ -744,11 +744,11 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
     use super::members::ReadRefusalWire;
     use super::wait_answers::ObservedFactWire;
     use crate::durable::recorded_calls::RecordedReadRefusal;
-    use crate::workflow_engine::change_waiters::ObservedFact;
-    use crate::workflow_engine::signals::SignalRefusal;
     use perennial_core_model::core::value_codec::{CodecRole, CodecRoot};
     use perennial_core_model::refusal::RegisteredName;
     use perennial_core_model::wire::write::WriteWire;
+    use perennial_core_store::workflow_engine::change_waiters::ObservedFact;
+    use perennial_core_store::workflow_engine::signals::SignalRefusal;
     use uuid::Uuid;
     let mut out = WireOut::new();
     let workflow = ObservedFactWire::from(ObservedFact::WorkflowPublished {
@@ -790,10 +790,10 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
 #[test]
 fn a_command_and_an_end_request_refused_by_a_graph_run_name_the_graph() {
     use super::wait_answers::{CommandRefusalWire, EndRequestRefusalWire};
-    use crate::workflow_engine::lifecycle::CommandRefusal;
-    use crate::workflow_engine::signals::EndRequestRefusal;
     use perennial_core_model::refusal::RegisteredName;
     use perennial_core_model::wire::write::WriteWire;
+    use perennial_core_store::workflow_engine::lifecycle::CommandRefusal;
+    use perennial_core_store::workflow_engine::signals::EndRequestRefusal;
 
     let found = || RegisteredName::new("wf.graph".to_owned()).expect("a name");
     let mut out = WireOut::new();
@@ -817,9 +817,9 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
     use super::members::StepOutcomeWire;
     use super::wait_answers::ObservedFactWire;
     use crate::durable::DurableStepOutcome;
-    use crate::workflow_engine::change_waiters::{ObservedFact, TaskEndOutcome};
     use perennial_core_model::catalog::{CancelCause, DeadlineCause};
     use perennial_core_model::wire::write::WriteWire;
+    use perennial_core_store::workflow_engine::change_waiters::{ObservedFact, TaskEndOutcome};
 
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
     let mut out = WireOut::new();
@@ -883,12 +883,12 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
 #[test]
 fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
     use crate::durable::wire_context::wait_answers::ObservedFactWire;
-    use crate::workflow_engine::change_waiters::{
-        EndFailure, FailureMessage, ObservedFact, TaskEndFailure, TaskEndOutcome,
-    };
     use chrono::DateTime;
     use perennial_core_model::catalog::WorkflowRunState;
     use perennial_core_model::wire::write::WriteWire;
+    use perennial_core_store::workflow_engine::change_waiters::{
+        EndFailure, FailureMessage, ObservedFact, TaskEndFailure, TaskEndOutcome,
+    };
     use uuid::Uuid;
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
     let mut out = WireOut::new();
@@ -967,7 +967,7 @@ fn recorded_send(run_limit: impl FnOnce(&mut WireOut) -> Value) -> (Value, WireO
 #[test]
 fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creating_run() {
     use super::requests::SendCall;
-    use crate::history::enqueue::DeclaredRunLimitBinding;
+    use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
 
     let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
     type RunLimitMembers = Box<dyn FnOnce(&mut WireOut) -> Value>;
@@ -1002,7 +1002,7 @@ fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creatin
 /// has the priority of its queue, and its request does not name one.
 #[test]
 fn a_recorded_send_tells_the_options_that_its_call_names_from_the_ones_of_the_definition() {
-    use crate::history::enqueue::OptionSource;
+    use perennial_core_store::history::enqueue::OptionSource;
 
     let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
     let options_of = |change: fn(&mut Value)| {

@@ -1,6 +1,5 @@
 //! A wake-up of a graph run reads the stored values that it uses, and no others: a stored value can be large, and a run can have many.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
@@ -9,9 +8,10 @@ use crate::durable_test_support::limit_key_locks::{
     config_with_a_keyed_task, KEYED_TASK, KEY_FIELD,
 };
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::{CapturedEvent, LogCapture};
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
@@ -188,7 +188,7 @@ fn a_consumer_of_the_payloads_of_signals() -> GraphBlueprint {
             let spec = GraphSignalWaitNodeSpec {
                 signal_name: GO.to_owned(),
                 match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
                 publish_as: None,
             };

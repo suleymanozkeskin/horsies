@@ -20,8 +20,8 @@ use std::sync::Arc;
 use super::step_batch_tests::{batch, numbered};
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::step_attempts::long_wake_up;
+use perennial_core_store::broker::core_rows::StatementLog;
 
 /// The function of the baseline that reads the span of the active wake-up of a run.
 const SPAN_FUNCTION: &str = "perennial_active_wake_up_span_id";

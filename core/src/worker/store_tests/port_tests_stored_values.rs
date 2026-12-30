@@ -3,11 +3,11 @@
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{plain_stored, SealingCodec};
 use crate::durable_test_support::stored_values::{harness, input_of, stored_inputs_of, GRAPH};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 
 /// A codec that raises when it encodes a value that holds `refuse`.
 struct RefusingCodec;

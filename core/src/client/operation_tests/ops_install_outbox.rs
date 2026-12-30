@@ -19,11 +19,11 @@ use serde_json::json;
 use crate::client::operation_tests::wire_sends_test_support::{call, client_with};
 use crate::client::operation_tests::wire_support::answered;
 use crate::operations::commands::test_kit::defect_of;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::test_support::TestDatabase;
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseManifest, AppDatabasesManifest,
 };
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The app databases of a client that declares `orders` at `url`.
 fn orders_at(url: &str) -> AppDatabasesManifest {
@@ -42,7 +42,7 @@ fn orders_at(url: &str) -> AppDatabasesManifest {
 /// was created: the reply of a statement of the install is lost.
 #[tokio::test]
 async fn an_install_whose_connection_is_lost_tries_again_and_installs_the_outbox() {
-    let perennial = crate::test_support::installed_database().await;
+    let perennial = perennial_core_store::test_support::installed_database().await;
     let app = TestDatabase::create_empty().await;
     let proxy = TaskFaultProxy::start_for_url(app.url()).await;
     let client = client_with(

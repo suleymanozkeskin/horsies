@@ -18,7 +18,7 @@ pub(crate) fn with_starter_dispatch<T>(body: impl FnOnce() -> T) -> impl FnOnce(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::LogCapture;
+    use perennial_core_store::test_support::LogCapture;
 
     const STARTED_LINE: &str = "the started thread logs";
 

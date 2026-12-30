@@ -61,17 +61,17 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use tokio_postgres::types::FromSql;
 
-use crate::broker::claims::is_undefined_table;
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, read_leaf_on, StatementLog};
-use crate::broker::error::BrokerError;
 use crate::durable::frontier::LeafNames;
-use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::WakeUpQueueState;
 use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_store::broker::claims::is_undefined_table;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{checkout_batch, read_leaf_on, StatementLog};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// Until when the host lets a turn of a wake-up linger at its suspend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,7 +460,9 @@ mod tests {
     /// reads.
     #[tokio::test]
     async fn the_kept_plan_of_the_linger_read_reads_no_relation_as_a_whole() {
-        use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_session};
+        use perennial_core_store::test_support::queue_plans::{
+            fill_attempt_queue, plan_in_a_core_session,
+        };
 
         let fx = super::super::tests::DurableFixture::new().await;
         let run = fx.start_parent(b"{}").await;
@@ -504,7 +506,7 @@ mod tests {
     /// Asserts that `plan`, made in the state `state`, reads no relation as a
     /// whole and joins no rows by a filter.
     fn assert_each_row_is_found_by_an_index(plan: &[String], state: &str) {
-        use crate::test_support::queue_plans::{join_filters, whole_relation_reads};
+        use perennial_core_store::test_support::queue_plans::{join_filters, whole_relation_reads};
 
         assert_eq!(
             whole_relation_reads(plan),

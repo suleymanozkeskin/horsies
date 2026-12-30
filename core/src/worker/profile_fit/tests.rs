@@ -5,8 +5,6 @@
 use std::time::Duration;
 
 use super::*;
-use crate::broker::connect::{connect_process, ConnectingProcess};
-use crate::test_support::TestDatabase;
 use crate::worker::connection_fit::{worker_connection_need_for_workload, BootLogLevel};
 use perennial_core_db::db::LoopWork;
 use perennial_core_model::core::client_family::ClientFamily;
@@ -16,15 +14,19 @@ use perennial_core_model::core::config::worker_profile::{
     MAX_CHILD_POOL_CONNECTIONS,
 };
 use perennial_core_model::core::declarations::{TaskOptionsSpec, TaskPlacement};
+use perennial_core_store::broker::connect::{connect_process, ConnectingProcess};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The start of every record of the profile `default`.
 const PROFILE_RECORD: &str = "Worker profile 'default': ";
 
 /// The settings of `config`, parsed for the pools of a worker parent.
-fn worker_inputs(config: &PostgresConfig) -> crate::broker::connect_inputs::ConnectInputs {
-    crate::broker::connect_inputs::ConnectInputs::parse_config(
+fn worker_inputs(
+    config: &PostgresConfig,
+) -> perennial_core_store::broker::connect_inputs::ConnectInputs {
+    perennial_core_store::broker::connect_inputs::ConnectInputs::parse_config(
         config.clone(),
-        crate::broker::PoolProfile::Worker,
+        perennial_core_store::broker::PoolProfile::Worker,
     )
     .expect("the settings parse")
 }

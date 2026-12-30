@@ -1,29 +1,29 @@
 //! Live PostgreSQL tests for durable sleeps (including > 365-day durations and past-instant sleeps) woken at their due wake-up, graph `signal_wait` delivery & `SIGNAL_WAIT_TIMED_OUT` at its due wake-up, atomic `origin = 4` step-end inbox + wake-up delivery + single-store invariant, deterministic engine-minted UUIDv8s, `check_graph_inputs`, and `GRAPH_TOO_MANY_NODES`.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{
-    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
-};
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::graph_harness::{
     plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::{step_of, try_begin_wake_up_of};
-use crate::history::identity::uuid7::uuid_time_birth_at;
-use crate::history::reads::detail::DecodedValue;
-use crate::test_support::partitions::covered_workflow_range;
-use crate::test_support::pass_time;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
+use chrono::{DateTime, TimeDelta, Utc};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::history::identity::uuid7::uuid_time_birth_at;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::test_support::partitions::covered_workflow_range;
+use perennial_core_store::test_support::pass_time;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
     check_graph_inputs, mint_child_workflow_run_id, mint_step_task_run_id,
     validate_graph_blueprint, GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuilder,
     GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
 };
-use chrono::{DateTime, TimeDelta, Utc};
-use perennial_core_model::catalog::WorkflowRunState;
-use perennial_core_model::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -220,7 +220,8 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
                 },
@@ -260,7 +261,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
     match wait_step.outcome {
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
-                crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                perennial_core_store::broker::workflow_reads::StepFailureCode::BuiltIn(
                     perennial_core_model::catalog::BuiltInCode::SignalWaitTimedOut,
                 ),
             ..
@@ -288,7 +289,8 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: Some("sig_pub".to_owned()),
                 },
@@ -311,7 +313,7 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
         .signal_names
         .get(&("wf.sig_ok".to_owned(), "approval".to_owned()))
         .expect("signal_name_id registered");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _covered = covered_workflow_range(
         &h.pool,
         h.workflow_class_id,
@@ -473,7 +475,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     )
     .await;
 
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
 
     // 1. Single-store invariant: `perennial_task_run_ends.result` MUST be NULL for origin = 4!
     let end_row = client
@@ -610,11 +612,11 @@ async fn check_inputs_and_max_10000_nodes_validation_work_offline() {
 /// temporary table that carries it and no other constraint.
 #[tokio::test]
 async fn the_step_state_check_accepts_each_state_of_the_enum_and_refuses_another() {
-    use crate::broker::workflow_reads::WorkflowStepState;
+    use perennial_core_store::broker::workflow_reads::WorkflowStepState;
 
-    let pool = crate::test_support::migrated_pool().await;
-    let client = crate::test_support::connect(pool.url()).await;
-    let state_rule = crate::test_support::schema_rules::rule_expression(
+    let pool = perennial_core_store::test_support::migrated_pool().await;
+    let client = perennial_core_store::test_support::connect(pool.url()).await;
+    let state_rule = perennial_core_store::test_support::schema_rules::rule_expression(
         &client,
         "perennial_workflow_run_steps",
         "perennial_workflow_run_steps_state_known",
@@ -673,7 +675,7 @@ async fn deliver_signal_and_arm(
     payload: &[u8],
 ) {
     let sig_name_id = h.ids.signal_names[&(workflow_name.to_owned(), signal_name.to_owned())];
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _covered = covered_workflow_range(
         &h.pool,
         h.workflow_class_id,
@@ -762,7 +764,8 @@ fn downstream_signal_blueprint() -> GraphBlueprint {
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
                 },
@@ -844,8 +847,8 @@ async fn graph_signal_wait_value_and_outcome_reach_downstream_task_and_child() {
 
 #[tokio::test]
 async fn graph_downstream_outcome_binding_carries_ended_at_and_causes() {
-    use crate::history::enqueue::TaskSendDeadline;
     use perennial_core_model::core::task::send_types::DeadlineScope;
+    use perennial_core_store::history::enqueue::TaskSendDeadline;
 
     let cfg = HarnessConfig::default()
         .with_task("t.expire", None)

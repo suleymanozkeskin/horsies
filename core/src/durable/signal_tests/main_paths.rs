@@ -1,7 +1,5 @@
 //! Live PostgreSQL tests of signals, end requests, signal-or-start, replies, durable waits and change waits.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{DurableContext, DurableTaskRequest};
 use crate::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
@@ -13,24 +11,28 @@ use crate::durable_test_support::signals::{
     approval, at, count, end_command, finish_step_tasks, fixture, request, send, state_of, turn,
     until_hour, waits_for_ask,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::change_waiters::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::change_waiters::{
     run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
-use crate::workflow_engine::expected_run::{ExpectedForm, ExpectedWorkflowRun, RefDefinition};
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::signals::signal_or_start::{
+use perennial_core_store::workflow_engine::expected_run::{
+    ExpectedForm, ExpectedWorkflowRun, RefDefinition,
+};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
+use perennial_core_store::workflow_engine::signals::signal_or_start::{
     prepare_signal_or_start, signal_or_start, SignalOrStartAnswer, SignalOrStartError,
     SignalOrStartRefusal, SignalOrStartRequest,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, request_end, send_signal, wait_for_reply, EndRequestAnswer, EndRequestCommand,
     EndRequestError, EndRequestRefusal, ReplyNotComingCause, ReplyWaitAnswer, SentSignalRef,
     SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalSender, SignalValidationError,
 };
-use perennial_core_model::catalog::WorkflowRunState;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
@@ -71,14 +73,14 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
     )
     .await;
     assert_eq!(items, 1);
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::SignalAccepted {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::SignalAccepted {
                     signal: name,
-                    delivery: crate::feed::event::SignalDelivery::Buffered,
+                    delivery: perennial_core_store::feed::event::SignalDelivery::Buffered,
                     ..
                 }
             ) if name == "approval"
@@ -223,14 +225,14 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
     )
     .await;
     assert_eq!(rows, 0);
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     let consumed = events
         .iter()
         .filter(|event| {
             matches!(
                 event,
-                crate::feed::event::FeedEvent::WorkflowRun(
-                    crate::feed::event::WorkflowRunEvent::SignalConsumed { .. }
+                perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                    perennial_core_store::feed::event::WorkflowRunEvent::SignalConsumed { .. }
                 )
             )
         })
@@ -277,12 +279,12 @@ async fn request_end_sets_the_window_once_a_repeat_answers_already_applied_and_a
     )
     .await;
     assert_eq!(signals, 1);
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::EndRequested {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::EndRequested {
                     window_ends_at: packed,
                     ..
                 }
@@ -428,12 +430,12 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
         not_consumed, 1,
         "the second signal is recorded as not consumed at the end"
     );
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::SignalConsumed {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::SignalConsumed {
                     signal: name,
                     ..
                 }
@@ -458,14 +460,14 @@ async fn stored_parts_of_a_signal(h: &GraphTestHarness, run: Uuid) -> (i64, i64,
         run,
     )
     .await;
-    let accepted = crate::feed::support::pending_typed_events(h.db.url())
+    let accepted = perennial_core_store::feed::support::pending_typed_events(h.db.url())
         .await
         .into_iter()
         .filter(|event| {
             matches!(
                 event,
-                crate::feed::event::FeedEvent::WorkflowRun(
-                    crate::feed::event::WorkflowRunEvent::SignalAccepted { .. }
+                perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                    perennial_core_store::feed::event::WorkflowRunEvent::SignalAccepted { .. }
                 )
             )
         })
@@ -484,7 +486,7 @@ async fn a_signal_send_whose_wake_fails_leaves_no_part_and_the_same_request_is_a
     let seen = Arc::clone(&waits);
     let report = turn(&h, move |ctx| Box::pin(approve_body(ctx, seen))).await;
     assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .batch_execute(
             "CREATE FUNCTION perennial.refuse_a_wake() RETURNS trigger LANGUAGE plpgsql AS $body$ \
@@ -636,7 +638,7 @@ async fn wait_first_answers_time_reached_when_until_has_passed() {
     .await;
     assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .execute(
             "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() WHERE state = 1",
@@ -728,7 +730,7 @@ async fn wait_first_answers_an_ended_step_in_the_same_wake_up_and_wait_all_gives
 async fn signal_or_start_starts_one_run_with_the_signal_then_signals_the_open_run_of_the_key() {
     let h = fixture().await;
     let call = || {
-        let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
+        let mut item = perennial_core_store::workflow_engine::start::WorkflowStartItem::new(
             "dur.sig",
             Some(1),
             h.workflow_class_id,
@@ -738,9 +740,11 @@ async fn signal_or_start_starts_one_run_with_the_signal_then_signals_the_open_ru
             perennial_core_model::core::task::send_types::SendOnce::new("customer-9", 3600)
                 .expect("once"),
         );
-        let start =
-            crate::workflow_engine::start::prepare_workflow_start(&item, &Default::default())
-                .expect("start");
+        let start = perennial_core_store::workflow_engine::start::prepare_workflow_start(
+            &item,
+            &Default::default(),
+        )
+        .expect("start");
         prepare_signal_or_start(
             SignalOrStartRequest {
                 start,
@@ -1005,7 +1009,7 @@ async fn sender_asks(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: peer_at,
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.peer".to_owned(),
         ),
         signal_name: "ask".to_owned(),
@@ -1081,7 +1085,7 @@ fn a_match_key_rule_keeps_its_stored_code_and_another_code_is_no_rule() {
 async fn signal_or_start_hitting_open_run_reuses_leaves_and_run_facts() {
     let h = fixture().await;
     let call = || {
-        let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
+        let mut item = perennial_core_store::workflow_engine::start::WorkflowStartItem::new(
             "dur.sig",
             Some(1),
             h.workflow_class_id,
@@ -1091,9 +1095,11 @@ async fn signal_or_start_hitting_open_run_reuses_leaves_and_run_facts() {
             perennial_core_model::core::task::send_types::SendOnce::new("customer-open-key", 3600)
                 .expect("once"),
         );
-        let start =
-            crate::workflow_engine::start::prepare_workflow_start(&item, &Default::default())
-                .expect("start");
+        let start = perennial_core_store::workflow_engine::start::prepare_workflow_start(
+            &item,
+            &Default::default(),
+        )
+        .expect("start");
         prepare_signal_or_start(
             SignalOrStartRequest {
                 start,
@@ -1114,7 +1120,7 @@ async fn signal_or_start_hitting_open_run_reuses_leaves_and_run_facts() {
         SignalOrStartAnswer::StartedWithSignal { .. }
     ));
 
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _installed = capture.set_default();
     let second = signal_or_start(&h.pool, StatementLog::Info, None, None, &call())
         .await
@@ -1155,7 +1161,7 @@ async fn request_end_reuses_leaves_and_locked_run_facts() {
     let run = h.start_graph("dur.sig", 1, b"{}").await;
     let command = end_command(&h, run, Duration::from_secs(600));
 
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _installed = capture.set_default();
     let answer = request_end(&h.pool, StatementLog::Info, None, None, &command)
         .await

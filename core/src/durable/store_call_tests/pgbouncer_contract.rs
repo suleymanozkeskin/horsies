@@ -1,27 +1,31 @@
 //! The tests of `broker::pgbouncer_contract_tests` that use the layer durable.
 
-use crate::broker::connect::ProcessConnection;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{NoticeDrain, SendItemOutcome, SendMode, SEND_DOORBELL_PAYLOAD};
-use crate::broker::pgbouncer_contract_tests::{
-    connect_worker, register_and_cover, send_probe, PgbouncerUrls,
-};
-use crate::broker::round_trip_ceilings::{RING_DOORBELL_STATEMENT, SEND_ONE_ITEM_STATEMENT};
-use crate::broker::send_in_one_statement::{
-    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
-};
-use crate::history::enqueue::{
-    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
-};
-use crate::test_support::owed_notices::send_every_owed_notice;
-use crate::test_support::route_doorbells::RouteDoorbells;
-use crate::test_support::sql;
-use crate::test_support::sql::{TestPool, TestPoolOptions};
 use perennial_core_db::db::LoopWork;
 use perennial_core_model::core::config::PostgresConfig;
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
+use perennial_core_store::broker::connect::ProcessConnection;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    NoticeDrain, SendItemOutcome, SendMode, SEND_DOORBELL_PAYLOAD,
+};
+use perennial_core_store::broker::pgbouncer_contract_tests::{
+    connect_worker, register_and_cover, send_probe, PgbouncerUrls,
+};
+use perennial_core_store::broker::round_trip_ceilings::{
+    RING_DOORBELL_STATEMENT, SEND_ONE_ITEM_STATEMENT,
+};
+use perennial_core_store::broker::send_in_one_statement::{
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
+};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
+use perennial_core_store::test_support::owed_notices::send_every_owed_notice;
+use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::sql::{TestPool, TestPoolOptions};
 use std::time::Duration;
 
 /// Sends of the transaction-pool test: enough statements to meet a

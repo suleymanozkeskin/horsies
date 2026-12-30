@@ -6,9 +6,9 @@
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::broker::terminalization::EndTaskRunItem;
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::terminalization::EndTaskRunItem;
 
 const MIB: u64 = 1_048_576;
 

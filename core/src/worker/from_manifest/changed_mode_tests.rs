@@ -26,16 +26,16 @@ use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::PAUSE_TASK;
 use super::tests::{ended_run, registered_class};
 use super::wake_up_seat_tests::{app_definitions, manifest_of, Children, TestWorker};
-use crate::broker::registries::{
-    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::idle_child_recording_pid;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::QueueDeclaration;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::registries::{
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The pause of the async run beside the run of the old build.
 const NEIGHBOUR_PAUSE_MICROS: u64 = 2_000_000;
@@ -56,7 +56,8 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes,
@@ -90,7 +91,7 @@ async fn claimed_modes(
     old_mode: ExecutionMode,
     mode: ExecutionMode,
 ) -> BTreeSet<ExecutionMode> {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let old_build = app_definitions(&[(BLOCKING_TASK, old_mode)], Vec::new());
     let _old_ids = register_a_build(&database, old_build).await;
     let tasks = [(BLOCKING_TASK, mode)];

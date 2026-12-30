@@ -37,7 +37,7 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
             Uuid::parse_str(TASK).unwrap(),
         ),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
         lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.work".to_owned(),
@@ -662,7 +662,7 @@ fn scripted_child(claimed: &ClaimedTask, after_run: &str) -> ChildCommand {
         run = drop_bytes(ScriptCount::Known(run_frame_bytes(claimed).len())),
     );
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into()],
     }
 }

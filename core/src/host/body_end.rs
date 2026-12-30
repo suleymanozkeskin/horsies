@@ -14,19 +14,19 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::error::BrokerError;
 use crate::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
     InvalidDurableCall,
 };
 use crate::host::call_name::{ContextCallName, RefusalOfCall};
-use crate::workflow_engine::quarantine::{
-    CodePlace, NextCall, QuarantineDetail, ReturnFault, UnreadableRecord,
-};
-use crate::workflow_engine::version_move::MoveDifference;
 use perennial_core_model::refusal::{
     BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
 };
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::quarantine::{
+    CodePlace, NextCall, QuarantineDetail, ReturnFault, UnreadableRecord,
+};
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 
 /// The private token of a blocking body's suspend. A client library unwinds
 /// with it (`resume_unwind`); the core recognizes the type and ends the body

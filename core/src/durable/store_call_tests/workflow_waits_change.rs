@@ -1,25 +1,10 @@
 //! Live PostgreSQL tests of the caller waits for a change of a workflow run (`app.wait_change` and `app.wait_published` on a workflow run): the state change and the published value that a `run_change` notice wakes, the token rules, the limit, the pooled connection, the waiter row, and the erased value.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::process_listener::ProcessListener;
-use crate::broker::published_values::{
-    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_waits::{
-    wait_workflow_run_change, ChangeAfter, ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest,
-    ChangeWaitedFact, NotedReads,
-};
 use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::{
     CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline,
 };
@@ -30,6 +15,21 @@ use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::process_listener::ProcessListener;
+use perennial_core_store::broker::published_values::{
+    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::broker::workflow_waits::{
+    wait_workflow_run_change, ChangeAfter, ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest,
+    ChangeWaitedFact, NotedReads,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ fn listener_of(h: &GraphTestHarness) -> ProcessListener {
 }
 
 async fn send_owed_notices(h: &GraphTestHarness) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _sent = client
         .query_one(
             "SELECT notices_sent FROM perennial.perennial_send_owed_notices(1000)",
@@ -67,7 +67,7 @@ async fn send_owed_notices(h: &GraphTestHarness) {
 
 /// The count of rows in the change waiters of durable function runs: a caller wait writes none.
 async fn waiter_rows(h: &GraphTestHarness) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_run_change_waiters",
@@ -80,7 +80,7 @@ async fn waiter_rows(h: &GraphTestHarness) -> i64 {
 
 /// The `run_change` notices of `run` that wait in the outbox.
 async fn owed_run_changes(h: &GraphTestHarness, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_notice_outbox \
@@ -94,7 +94,7 @@ async fn owed_run_changes(h: &GraphTestHarness, run: Uuid) -> i64 {
 
 /// The `state_change_seq` of the run row.
 async fn state_change_seq_of(h: &GraphTestHarness, run: Uuid) -> i32 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -107,7 +107,7 @@ async fn state_change_seq_of(h: &GraphTestHarness, run: Uuid) -> i32 {
 
 /// The registered id of the published value `status`.
 async fn status_value_name_id(h: &GraphTestHarness) -> i32 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 2 AND name = 'status'",
@@ -173,8 +173,8 @@ fn yields(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
         Err(DurableBodyError::Quarantine(
-            crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-                crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+                perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
                 "the code raises",
             ),
         ))
@@ -765,7 +765,7 @@ async fn each_writer_of_a_state_change_or_a_publish_owes_run_change_with_no_wait
 async fn one_transaction_owes_one_run_change_per_run_and_a_second_transaction_owes_another() {
     let h = durable_fixture().await;
     let run = h.start_graph("dur.w", 1, b"{}").await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .batch_execute(&format!(
             "BEGIN; \
@@ -786,7 +786,7 @@ async fn one_transaction_owes_one_run_change_per_run_and_a_second_transaction_ow
 #[tokio::test]
 async fn the_change_notice_table_has_no_trigger_and_no_run_change_trigger_function_exists() {
     let h = durable_fixture().await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let triggers: i64 = client
         .query_one(
             "SELECT count(*) FROM pg_trigger \

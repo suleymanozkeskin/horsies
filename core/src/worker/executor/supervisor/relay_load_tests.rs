@@ -21,17 +21,8 @@ use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
 use super::{AttemptCalls, WorkerAttemptCalls};
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::pools::{CoreHandle, OpenPools};
-use crate::broker::PoolProfile;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -43,6 +34,17 @@ use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::pools::{CoreHandle, OpenPools};
+use perennial_core_store::broker::PoolProfile;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The seats of the load test.
 const SEATS: u64 = 200;
@@ -298,12 +300,12 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
 
     // The value names are locked: each call that starts waits for the lock
     // on its connection, so the calls that run hold connections.
-    let locker = crate::test_support::connect(load.fixture.pool.url()).await;
+    let locker = perennial_core_store::test_support::connect(load.fixture.pool.url()).await;
     locker
         .batch_execute("BEGIN; LOCK TABLE perennial.perennial_value_names IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock the value names");
-    let watcher = crate::test_support::connect(load.fixture.pool.url()).await;
+    let watcher = perennial_core_store::test_support::connect(load.fixture.pool.url()).await;
 
     let calls_per_seat = ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64;
     for index in 1..=SEATS {
@@ -363,12 +365,12 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
 /// `ACCESS EXCLUSIVE` mode, the first for the names and the second for the
 /// values.
 async fn lock_names_and_values(url: &str) -> (tokio_postgres::Client, tokio_postgres::Client) {
-    let names = crate::test_support::connect(url).await;
+    let names = perennial_core_store::test_support::connect(url).await;
     names
         .batch_execute("BEGIN; LOCK TABLE perennial.perennial_value_names IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock the value names");
-    let values = crate::test_support::connect(url).await;
+    let values = perennial_core_store::test_support::connect(url).await;
     values
         .batch_execute(
             "BEGIN; LOCK TABLE perennial.perennial_task_run_published_values IN ACCESS EXCLUSIVE MODE",
@@ -515,12 +517,12 @@ async fn a_call_whose_run_ended_while_it_waited_for_its_place_never_runs() {
         _held: mut held,
         ..
     } = flood_on(&load, pools, ONE_PLACE_CONNECTIONS);
-    let locker = crate::test_support::connect(load.fixture.pool.url()).await;
+    let locker = perennial_core_store::test_support::connect(load.fixture.pool.url()).await;
     locker
         .batch_execute("BEGIN; LOCK TABLE perennial.perennial_value_names IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock the value names");
-    let watcher = crate::test_support::connect(load.fixture.pool.url()).await;
+    let watcher = perennial_core_store::test_support::connect(load.fixture.pool.url()).await;
 
     assert_eq!(
         relay.accept(frame(&load, 1, seat(1))),

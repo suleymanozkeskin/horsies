@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use super::kept_front::KeptFront;
 use super::*;
-use crate::broker::core_rows::StatementLog;
 use crate::durable::tests::DurableFixture;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The queued steps of the body, one after the other.
 const STEPS: u8 = 4;

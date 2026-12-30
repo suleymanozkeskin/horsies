@@ -16,15 +16,15 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::wire_forms::reads_codes::narrow;
-pub use crate::broker::wire_forms::reads_codes::{
+pub use perennial_core_model::wire::forms::reads_codes::{workflow_form_text, WORKFLOW_FORMS};
+use perennial_core_store::broker::wire_forms::reads_codes::narrow;
+pub use perennial_core_store::broker::wire_forms::reads_codes::{
     bigint, count_of, fail_issuer_text, int_of, integer, output_row_kind_text,
     reply_not_coming_text, schedule_fire_source_text, small_of, smallint, step_kind_text,
     step_state_text, unsigned, StoredBigint, StoredInteger, StoredSmallint, UnsignedCount,
     FAIL_ISSUERS, OUTPUT_ROW_KINDS, REPLY_NOT_COMING_CAUSES, SCHEDULE_FIRE_SOURCES, STEP_KINDS,
     STEP_STATES,
 };
-pub use perennial_core_model::wire::forms::reads_codes::{workflow_form_text, WORKFLOW_FORMS};
 
 use perennial_core_model::wire::scalars::Int;
 

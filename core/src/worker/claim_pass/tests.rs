@@ -3,14 +3,14 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec,
 };
+use perennial_core_store::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 struct ErasingCodec;
 
@@ -39,7 +39,7 @@ impl ValueCodec for PanickingCodec {
 #[tokio::test]
 async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
 
     let default_qid = fx.ids.queues["default"];
     let capped_qid = fx.ids.queues["capped"];
@@ -179,7 +179,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
 #[tokio::test]
 async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
 
     let default_qid = fx.ids.queues["default"];
     let default_route: i32 = client
@@ -247,7 +247,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             begin_room: BeginRoom::unbounded(),
             held_claims: &HeldClaims::default(),
         },
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await
@@ -289,7 +289,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             begin_room: BeginRoom::unbounded(),
             held_claims: &HeldClaims::default(),
         },
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await
@@ -337,15 +337,15 @@ impl ValueCodec for ContextKeyedCodec {
 
 #[tokio::test]
 async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules_synthetic_root() {
-    use crate::broker::schedules::{
+    use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+    use perennial_core_store::broker::schedules::{
         create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome,
         CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
         ScheduleTarget,
     };
-    use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let plain = br#"{"scheduled":true}"#.to_vec();
     let create = CreateDataScheduleRequest {
         name: "claimed.schedule".to_owned(),
@@ -381,7 +381,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     };
     let fire = FireScheduleNowRequest {
         name: "claimed.schedule".to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(next_fire_at)
             .expect("a fire time in whole microseconds"),
         command_id: fx.mint_id_at_db_now().await,
         operator_reason: "fire by hand".to_owned(),
@@ -433,7 +433,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
             begin_room: BeginRoom::unbounded(),
             held_claims: &HeldClaims::default(),
         },
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await
@@ -580,7 +580,7 @@ fn a_begin_room_routes_fallback_modes_through_the_claim_plan_and_refuses_unserve
 #[tokio::test]
 async fn an_empty_claim_pass_reports_nothing() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let default_qid = fx.ids.queues["default"];
     let default_route: i32 = client
         .query_one(
@@ -641,7 +641,7 @@ async fn an_empty_claim_pass_reports_nothing() {
 fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
     let now = chrono::Utc::now();
     ReadAttempt {
-        claimed: crate::broker::claims::ClaimedAttempt {
+        claimed: perennial_core_store::broker::claims::ClaimedAttempt {
             task_run_id,
             workflow_run_id: None,
             limit_key_digest: None,
@@ -675,9 +675,9 @@ fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
         rerun_root_task_run_id: None,
         lineage: AttemptLineage::of_plain_send(),
         tree_root: CodecRoot::task_run(task_run_id),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         step_seq: None,
-        replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
+        replaced_attempt: perennial_core_store::broker::claims::ReplacedAttempt::FirstAttempt,
     }
 }
 
@@ -690,7 +690,7 @@ fn a_claimed_attempt_takes_the_values_of_its_row_without_a_copy() {
     let plain = vec![b'1'; 64 * 1024];
     let row = TaskRunInputRow {
         task_run_id,
-        replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
+        replaced_attempt: perennial_core_store::broker::claims::ReplacedAttempt::FirstAttempt,
         retention_class_id: 1,
         input: encode_stored_bytes(None, &plain, &ctx, None).expect("a plain value encodes"),
         options_id: 1,
@@ -705,7 +705,7 @@ fn a_claimed_attempt_takes_the_values_of_its_row_without_a_copy() {
         invocation: 1,
         workflow_run_id: None,
         tree_root: CodecRoot::task_run(task_run_id),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         schedule_name: None,
     };
     let input_at = row.input.as_ptr();

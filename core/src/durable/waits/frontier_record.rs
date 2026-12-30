@@ -16,8 +16,6 @@ use std::sync::Arc;
 use crate::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use chrono::{DateTime, Utc};
 
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::codec_failure::{deferred_by_codec, end_of_codec_refusal};
 use crate::durable::frontier::{
     held_run_state, load_durable_run_fence_in, DurableContext, DurableRunFenceRow, FenceCall,
@@ -51,22 +49,6 @@ use crate::durable::{
     DurableSuspendSignal, HeldRunNotActive,
 };
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::workflow_engine::change_waiters::{
-    register_change_waiters_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact,
-    WorkflowRunFact,
-};
-use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
-use crate::workflow_engine::signals::matching::{
-    read_matching_inputs_in_tx, FirstAnswer, WaitInboxItem,
-};
-use crate::workflow_engine::signals::{
-    decode_end_request_payload, lock_runs_in_key_order_in, signal_match_key_digest, EndRequested,
-    RunLockMode, SignalMatchKey,
-};
-use crate::workflow_engine::stored_run::StoredValueNotDecoded;
-use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 use perennial_core_db::db::{
     IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
@@ -75,6 +57,24 @@ use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, STORED_WRAPPER_MAXIMUM,
 };
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::change_waiters::{
+    register_change_waiters_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact,
+    WorkflowRunFact,
+};
+use perennial_core_store::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use perennial_core_store::workflow_engine::signals::matching::{
+    read_matching_inputs_in_tx, FirstAnswer, WaitInboxItem,
+};
+use perennial_core_store::workflow_engine::signals::{
+    decode_end_request_payload, lock_runs_in_key_order_in, signal_match_key_digest, EndRequested,
+    RunLockMode, SignalMatchKey,
+};
+use perennial_core_store::workflow_engine::stored_run::StoredValueNotDecoded;
+use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
 static WAIT_CHECKOUT: TypedStatement =
     TypedStatement::new("durable_waits_checkout", "SELECT 1", &[]);
@@ -858,7 +858,7 @@ impl DurableContext {
             "UPDATE perennial.{} SET open_steps = $3, next_ended_rank = $4 WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
-        crate::broker::core_rows::execute_unnamed_in(
+        perennial_core_store::broker::core_rows::execute_unnamed_in(
             tx,
             self.log,
             "durable_waits_update_run_counters",

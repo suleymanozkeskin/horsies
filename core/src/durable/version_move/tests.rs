@@ -19,9 +19,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::recorded_calls::RecordedWorkflowCommand;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{
@@ -33,16 +30,6 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::try_begin_wake_up_of;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
-    CommandValidationError, WorkflowRunCommand, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal,
-    SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::version_move::MoveDifference;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState,
@@ -52,6 +39,19 @@ use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
+    CommandValidationError, WorkflowRunCommand, WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal,
+    SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 
 type BodyFuture<'a> = DurableBodyFuture<'a>;
 
@@ -180,7 +180,7 @@ async fn events_of(
     run: Uuid,
     kind: i16,
 ) -> Vec<(Option<i16>, Option<i32>, Vec<u8>)> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query(
             "SELECT code, step_seq, coalesce(data, '\\x'::bytea) FROM perennial.perennial_workflow_run_events \
@@ -195,7 +195,7 @@ async fn events_of(
 }
 
 async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&run]).await.expect("count").get(0)
 }
 
@@ -256,12 +256,15 @@ async fn a_move_is_recorded_once_and_the_replay_that_matches_every_call_moves_th
         2,
         "the new code recorded its new step"
     );
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::VersionMoved { version: 2, .. }
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::VersionMoved {
+                    version: 2,
+                    ..
+                }
             )
         )),
         "the move names the version it moved to: {events:?}"
@@ -303,7 +306,8 @@ async fn a_replay_that_differs_refuses_the_move_writes_nothing_of_it_and_the_old
     let old_code = turn(&h, records_two_times).await;
     assert!(matches!(old_code.outcome, DurableTurnOutcome::Yield { .. }));
     assert_eq!(count(&h, STEP_ROWS, run).await, 2);
-    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let _events =
+        perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -345,8 +349,8 @@ fn records_the_time_then_raises(ctx: &mut DurableContext) -> BodyFuture<'_> {
     Box::pin(async move {
         let _now = ctx.now().await?;
         Err(DurableBodyError::Quarantine(
-            crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-                crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+                perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
                 "the old code raises",
             ),
         ))
@@ -354,7 +358,7 @@ fn records_the_time_then_raises(ctx: &mut DurableContext) -> BodyFuture<'_> {
 }
 
 async fn current_quarantine(h: &GraphTestHarness, run: Uuid) -> QuarantineId {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let seq: i64 = client
         .query_one(
             "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -446,7 +450,7 @@ async fn the_ending_function_clears_a_pending_move_with_the_refused_event() {
     let run = h.start_graph("dur.mv", 1, b"{}").await;
     let _first = turn(&h, records_the_time).await;
     let _recorded = move_to(&h, run, 2).await.expect("recorded");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let status: String = client
         .query_one(
             "SELECT perennial.perennial_enter_workflow_ending($1, $2, 9::smallint, 2::smallint, 11::smallint)",
@@ -657,7 +661,7 @@ async fn try_signal(
 ) -> Result<SignalSendAnswer, SignalSendError> {
     let request = SignalSendRequest {
         target: at(h, run),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.sg".to_owned(),
         ),
         signal_name: name.to_owned(),
@@ -753,7 +757,7 @@ async fn a_move_to_a_version_that_does_not_accept_a_buffered_signal_is_refused_a
 
 /// The id of the signal name `name` of `dur.sg`.
 async fn signal_name_id(h: &GraphTestHarness, name: &str) -> i32 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT sn.signal_name_id FROM perennial.perennial_signal_names sn \
@@ -846,11 +850,15 @@ async fn write_event(
     step_seq: Option<i32>,
     data: &[u8],
 ) {
-    let born = crate::history::identity::uuid7::uuid7_birth_at(run).expect("a uuid7 run id");
-    let _covered =
-        crate::test_support::partitions::covered_workflow_range(&h.pool, h.workflow_class_id, born)
-            .await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let born = perennial_core_store::history::identity::uuid7::uuid7_birth_at(run)
+        .expect("a uuid7 run id");
+    let _covered = perennial_core_store::test_support::partitions::covered_workflow_range(
+        &h.pool,
+        h.workflow_class_id,
+        born,
+    )
+    .await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let written = client
         .execute(
             "INSERT INTO perennial.perennial_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, \
@@ -866,8 +874,10 @@ async fn write_event(
 
 #[tokio::test]
 async fn the_history_of_one_run_reads_every_one_of_the_eleven_event_kinds_in_order() {
-    use crate::broker::workflow_reads::{read_workflow_run_events, WorkflowReadOutcome};
     use perennial_core_model::catalog::WorkflowEventKind;
+    use perennial_core_store::broker::workflow_reads::{
+        read_workflow_run_events, WorkflowReadOutcome,
+    };
 
     let h = fixture().await;
     let run = h.start_graph("dur.mv", 1, b"{}").await;
@@ -1067,7 +1077,7 @@ fn is_moved_before_it_sleeps(
 /// The version of the route on which the wake-up of `run` waits, and whether
 /// the wake-up is due.
 async fn waits_on_version_and_is_due(h: &GraphTestHarness, run: Uuid) -> (i16, bool) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT v.version, q.due_at <= perennial.perennial_now() \

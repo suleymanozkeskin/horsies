@@ -28,9 +28,6 @@ use super::claim_fence_tests::{create_ledger, database_target};
 use super::end_statement_tests::{options_with, phase_at_the_lock, turn_with};
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::handle_for_test_url;
 use crate::durable::wake_up::{EngineStopCause, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 use crate::durable_test_support::step_attempts::{hosted_alone, long_wake_up, WAKE_UP_LIMIT};
 use crate::host::running_body::wake_up_host::{
@@ -41,13 +38,16 @@ use crate::host::{
     AppCode, AppCodeParts, ChildStartHook, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture,
     DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode, WorkflowCode,
 };
-use crate::test_support::pass_time;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::{CheckoutClass, CorePool, PooledConnection};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::TaskRegistry;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::handle_for_test_url;
+use perennial_core_store::test_support::pass_time;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// More time than one unit of database work has on the pools of the fixture
 /// (30 s, the default `pool_timeout_seconds`).

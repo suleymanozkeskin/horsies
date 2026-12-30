@@ -17,20 +17,20 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::good_reads::LastGoodRead;
-use crate::feed::position::FeedPosition;
-use crate::feed::reader::FeedReadError;
-use crate::feed::sequencer::{sequence_once, SequenceBatch};
-use crate::feed::support::{feed_fixture, send_plain};
 use crate::operations::commands::test_kit::{
     app_on, defect_of, refusal_of, run_first, run_under, seam_of, LostReplyHooks,
 };
 use crate::operations::CoreOperation;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::id_texts::FeedPositionText;
 use perennial_core_model::refusal::{CallField, DefectCause, RefusalKind};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::good_reads::LastGoodRead;
+use perennial_core_store::feed::position::FeedPosition;
+use perennial_core_store::feed::reader::FeedReadError;
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch};
+use perennial_core_store::feed::support::{feed_fixture, send_plain};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 fn reader(text: &str) -> FeedReaderName {
     FeedReaderName::parse(text).expect("a reader name")

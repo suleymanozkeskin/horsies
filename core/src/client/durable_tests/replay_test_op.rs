@@ -18,8 +18,6 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::StatementLog;
 use crate::durable::database_step::{DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTx};
 use crate::durable::invalid_call::InvalidDurableCall;
 use crate::durable::segments::NewSegmentError;
@@ -48,6 +46,8 @@ use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
 use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::refusal::{RefusalKind, RegisteredName};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::StatementLog;
 
 const PARENT: &str = "dur.parent";
 const CHILD: &str = "dur.child";
@@ -434,7 +434,7 @@ async fn a_run_that_does_not_fit_gives_one_record_and_its_body_sees_a_suspend() 
                 Ok(DurableBodyResult::Completed(b"{}".to_vec()))
             })
         });
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let capturing = capture.set_default();
 
     let report = replay(&fx, code_with(Some(body)), 10)

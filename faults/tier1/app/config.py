@@ -54,12 +54,12 @@ CLAIM_RETRY_JITTER_MAX_FACTOR: Final = 1.25
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
 CANCEL_GRACE_MS: Final = 5_000
 WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
-# Mirrors CALLER_WORK_BOUND of core/src/broker/pools.rs: the time of one unit of work for a caller
+# Mirrors CALLER_WORK_BOUND of core/store/src/broker/pools.rs: the time of one unit of work for a caller
 # (a send, a start, a read). `acquire_timeout` bounds only its wait for a connection, and it
 # makes this time longer when it is longer itself.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CALLER_WORK_BOUND_MS: Final = 30_000
-# Child finalizing marker bounds mirroring core/src/broker/child_writes.rs.
+# Child finalizing marker bounds mirroring core/store/src/broker/child_writes.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FINALIZING_MARKER_BOUND_MS: Final = 10_000
 FINALIZING_MARKER_END_MS: Final = FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS

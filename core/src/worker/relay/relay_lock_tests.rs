@@ -21,18 +21,18 @@ use super::{
     fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayLockMeeting,
     CLAIM_OUTBOX_COMMAND_SLOT,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
-};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::mint_task_id_at;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The app database of the outbox.
 const APP_DATABASE: &str = "orders_app";
@@ -206,7 +206,7 @@ async fn relay_until_empty(relay: &Relay, outbox: &AppOutbox) -> Tally {
 
 /// The task runs of [`ROW_TASK`].
 async fn relayed_runs(w: &World) -> i64 {
-    crate::test_support::connect(w.fx.pool.url())
+    perennial_core_store::test_support::connect(w.fx.pool.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_task_runs t JOIN perennial.perennial_task_names n \
@@ -222,7 +222,7 @@ async fn relayed_runs(w: &World) -> i64 {
 /// them (each row's `xmin` is the id of its apply transaction, assigned by
 /// the claim's insert under the relay lock).
 async fn commands_in_apply_order(w: &World, ids: &[Uuid]) -> Vec<Uuid> {
-    crate::test_support::connect(w.fx.pool.url())
+    perennial_core_store::test_support::connect(w.fx.pool.url())
         .await
         .query(
             "SELECT command_id FROM perennial.perennial_caller_commands \
@@ -279,7 +279,7 @@ async fn backend_pid(client: &tokio_postgres::Client) -> i32 {
 
 /// Waits until the backend `pid` has ended on the server of `url`.
 async fn wait_until_backend_ends(url: &str, pid: i32) {
-    let observer = crate::test_support::connect(url).await;
+    let observer = perennial_core_store::test_support::connect(url).await;
     for _ in 0..BACKEND_END_READS {
         let open: i64 = observer
             .query_one(
@@ -317,7 +317,7 @@ async fn one_pass(relay: &Relay, outbox: &AppOutbox) -> super::RelayPassReport {
 async fn a_relay_skips_a_held_relay_lock_without_waiting_and_a_crashed_holder_releases_it() {
     let w = world().await;
     let ids = queue_rows(&w, HELD_LOCK_ROWS).await;
-    let holder = crate::test_support::connect(w.fx.pool.url()).await;
+    let holder = perennial_core_store::test_support::connect(w.fx.pool.url()).await;
     let holder_pid = backend_pid(&holder).await;
     holder
         .batch_execute("BEGIN")

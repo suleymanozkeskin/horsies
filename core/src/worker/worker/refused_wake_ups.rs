@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 use super::{GiveBackEnd, WorkerCoordinator};
 use crate::worker::claim_pass::{RefusedStatement, RefusedWakeUp, WakeUpClaimPassOutcome};
 use crate::worker::locked_runs::WakeUpClaim;
-use crate::workflow_engine::quarantine::render_quarantine_detail;
-use crate::workflow_engine::refused_wake_up::{count_refused_wake_up, CountedRefusal};
+use perennial_core_store::workflow_engine::quarantine::render_quarantine_detail;
+use perennial_core_store::workflow_engine::refused_wake_up::{
+    count_refused_wake_up, CountedRefusal,
+};
 
 impl WorkerCoordinator {
     /// Settles the refused wake-ups of `pass`.

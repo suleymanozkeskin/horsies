@@ -15,9 +15,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::{main_pool_plan, open_pools_for_test_url};
-use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::SchedulerSettings;
 use crate::client_calls::config::CheckedWorker;
@@ -32,6 +29,9 @@ use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::core::{PostgresConfig, PostgresConfigError};
 use perennial_core_model::refusal::NameKind;
 use perennial_core_model::refusal::RefusalKind;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::{main_pool_plan, open_pools_for_test_url};
+use perennial_core_store::broker::PoolProfile;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -230,7 +230,7 @@ fn a_wake_up_child_scope_has_no_listener_and_its_pools_open() {
 
 #[tokio::test]
 async fn a_client_scope_has_its_listener_its_pools_and_its_token() {
-    let url = crate::test_support::migrated_database_url().await;
+    let url = perennial_core_store::test_support::migrated_database_url().await;
     let connected = Connected::for_test_url(&url).await;
     assert!(matches!(connected.listener(), ListenerAccess::Listener(_)));
     assert!(connected.open_pools().is_ok());
@@ -569,7 +569,7 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
             microseconds: 250
         }
     );
-    let plan = crate::broker::pools::main_pool_plan(config, PoolProfile::Producer)
+    let plan = perennial_core_store::broker::pools::main_pool_plan(config, PoolProfile::Producer)
         .expect("pool plan builds");
     assert_eq!(plan.checkout_wait, Duration::from_micros(500));
     assert_eq!(

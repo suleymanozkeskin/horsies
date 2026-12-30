@@ -1,8 +1,10 @@
 //! The tests of `workflow_engine::start_statement::one_statement` that use the layer durable.
 
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::test_support::queue_plans::{plan_in_a_core_session, reads_index, whole_relation_reads};
-use crate::workflow_engine::start_statement::one_statement::START_ONE_RUN;
+use perennial_core_store::test_support::queue_plans::{
+    plan_in_a_core_session, reads_index, whole_relation_reads,
+};
+use perennial_core_store::workflow_engine::start_statement::one_statement::START_ONE_RUN;
 
 /// The plan of the statement for any values, under the settings of a kept session of
 /// the core. It reads the workflow by its name, the version and the wake-up route by
@@ -11,7 +13,7 @@ use crate::workflow_engine::start_statement::one_statement::START_ONE_RUN;
 #[tokio::test]
 async fn the_statement_reads_the_registry_and_the_id_range_by_their_indexes() {
     let h = GraphTestHarness::new(HarnessConfig::default()).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
 
     let plan = plan_in_a_core_session(&client, START_ONE_RUN.sql()).await;
 

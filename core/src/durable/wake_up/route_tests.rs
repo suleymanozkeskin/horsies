@@ -22,25 +22,25 @@ use super::{
     BeginWakeUpOutcome, BeginWakeUpRequest, FreshConfirmationOutcome, FreshConfirmationRequest,
     RearmWakeUpRequest, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
 use crate::durable::DurableTurnOutcome;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
-use crate::workflow_engine::unbegun_wake_up::{
-    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
 use perennial_core_model::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
+};
 
 /// The durable function of these tests, with two versions on shared async
 /// wake-ups.
@@ -289,7 +289,8 @@ async fn a_re_arm_to_a_timer_is_due_at_once_when_work_arrived_while_the_wake_up_
         claim_generation: begun.claim_generation,
         steps_recorded: 0,
         next_due_at: Utc::now() + TimeDelta::hours(1),
-        owed_work: crate::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
+        owed_work:
+            perennial_core_store::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
         next_route_id: None,
     };
     let released = rearm_wake_up(&h.pool, StatementLog::Off, &request)

@@ -24,9 +24,6 @@ use super::outcome::{read_attempt_end, ReadEnd};
 use super::outcome_tests::{make_claimed_task, seed_codes};
 use super::scripted::task;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{ProcessId, ReportedResult, TaskTimeoutMicros};
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame};
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
@@ -35,6 +32,9 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::retry::read_stored_options;
 use perennial_core_model::core::value_codec::PlainStoredValue;
 use perennial_core_model::events::{AttemptStart, LostClaimEnd};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 pub(super) const TIMEOUT_RETRY_OPTIONS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["TASK_TIMEOUT"]}}"#;
 
@@ -367,14 +367,13 @@ pub(super) async fn attempt_entry_count(fx: &TaskSendFixture, claimed: &ClaimedT
 
 pub(super) fn writer_of(fx: &TaskSendFixture) -> OutcomeWriter {
     OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     )
 }

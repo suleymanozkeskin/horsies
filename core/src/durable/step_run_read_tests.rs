@@ -23,24 +23,26 @@ use super::end_statement_tests::{fails_an_inline_step_with_a_retry, runs_an_inli
 use super::inline_step::InlineStepBodyError;
 use super::tests::DurableFixture;
 use super::{run_durable_wake_up, DurableBodyResult, DurableRunOptions, InlineStepConfig};
-use crate::broker::claims::load_retention_classes_in;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::history_reads::{
-    assert_reads_as_on_the_pool, detail_in_a_transaction, read_stored_task_run_state_in_tx,
-    read_task_run_attempts, read_task_run_detail, END_READ, INLINE_ATTEMPT_STATEMENT,
-};
-use crate::broker::public_state::PublicTaskRunLifecycle;
-use crate::broker::task_waits::{wait_task_run_end, TaskWaitOptions, TaskWaitOutcome};
-use crate::history::reads::{
-    DecodedValue, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead, TaskReadOutcome,
-    TaskRunDetail, TaskRunLifecycleState,
-};
-use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::stored_run::StoredTaskRunState;
 use perennial_core_db::db::step_gate::{with_step_gate, SessionIndex, StepGate};
 use perennial_core_db::db::{CorePool, IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
 use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_store::broker::claims::load_retention_classes_in;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::history_reads::{
+    assert_reads_as_on_the_pool, detail_in_a_transaction, read_stored_task_run_state_in_tx,
+    read_task_run_attempts, read_task_run_detail, END_READ, INLINE_ATTEMPT_STATEMENT,
+};
+use perennial_core_store::broker::public_state::PublicTaskRunLifecycle;
+use perennial_core_store::broker::task_waits::{
+    wait_task_run_end, TaskWaitOptions, TaskWaitOutcome,
+};
+use perennial_core_store::history::reads::{
+    DecodedValue, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead, TaskReadOutcome,
+    TaskRunDetail, TaskRunLifecycleState,
+};
+use perennial_core_store::workflow_engine::change_waiters::TaskRunLocation;
+use perennial_core_store::workflow_engine::stored_run::StoredTaskRunState;
 
 /// What the body of an inline step reads of its own task run while it runs.
 #[derive(Default)]
@@ -172,7 +174,7 @@ async fn the_state_of_an_inline_step_task_run_during_its_attempt_is_its_live_att
     assert!(live.claimed_at.is_some() && live.begun_at.is_some());
     assert_eq!(
         detail.run.queue,
-        crate::history::reads::RunQueue::InlineStep
+        perennial_core_store::history::reads::RunQueue::InlineStep
     );
 }
 

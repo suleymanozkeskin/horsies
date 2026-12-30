@@ -30,32 +30,38 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 #[cfg(any(test, feature = "test-support"))]
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
-#[cfg(any(test, feature = "test-support"))]
-use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
-#[cfg(any(test, feature = "test-support"))]
-use crate::broker::run_limits::run_workflow_arrival_pass;
-#[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
     DEFAULT_WAKE_UP_TIME_SLICE_MICROS,
 };
-
-use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, read_on,
-    roll_back, StatementLog,
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::broker::claims::{
+    claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
 };
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::broker::expiry_and_orphans::run_wake_up_deadline_pass;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
+
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::claims::{
+    is_undefined_table, load_retention_classes_on, retention_leaf_name,
+};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, read_on,
+    roll_back, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
-use crate::workflow_engine::unbegun_wake_up::{invoke_release_wake_up, CrashCountRule};
-use crate::workflow_engine::unbegun_wake_up::{
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    invoke_release_wake_up, CrashCountRule,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
     release_wake_up_unhosted, BegunWakeUp, OwedWork, StepsRecorded, WakeUpExitFacts,
     WakeUpReleaseOutcome,
 };
@@ -1559,23 +1565,6 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::enqueue_task::NoticeDrain;
-    use crate::broker::partition_maintenance::ensure_partition_coverage;
-    use crate::broker::pools::core_pool_for_test_url;
-    use crate::broker::registries::{
-        register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-        TEST_SETTLE_SPAN,
-    };
-    use crate::history::commands::CoverageOptions;
-    use crate::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
-    use crate::history::identity::uuid7::mint_task_id;
-    use crate::test_support::TestDatabase;
-    use crate::workflow_engine::start::{
-        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline,
-        WorkflowStartDue, WorkflowStartItem,
-    };
-    use crate::workflow_engine::start_statement::{start_workflow, StartMode};
     use perennial_core_db::db::{RefusalCause, StatementFailure};
     use perennial_core_db::db_test_support::errors::raised_server_error;
     use perennial_core_model::catalog::{
@@ -1588,6 +1577,23 @@ mod tests {
         TEST_DURABLE_SEGMENT_STEPS,
     };
     use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::enqueue_task::NoticeDrain;
+    use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+    use perennial_core_store::broker::pools::core_pool_for_test_url;
+    use perennial_core_store::broker::registries::{
+        register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+        TEST_SETTLE_SPAN,
+    };
+    use perennial_core_store::history::commands::CoverageOptions;
+    use perennial_core_store::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
+    use perennial_core_store::history::identity::uuid7::mint_task_id;
+    use perennial_core_store::test_support::TestDatabase;
+    use perennial_core_store::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline,
+        WorkflowStartDue, WorkflowStartItem,
+    };
+    use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 
     async fn find_wake_up_route(
         client: &tokio_postgres::Client,
@@ -1628,8 +1634,8 @@ mod tests {
     }
 
     async fn setup_wake_up_fixture() -> WakeUpFixture {
-        let db = crate::test_support::installed_database().await;
-        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let db = perennial_core_store::test_support::installed_database().await;
+        let mut reg_client = perennial_core_store::test_support::connect(db.url()).await;
 
         let period_rc = RetentionClassDeclaration {
             family: RetentionFamily::Workflow,
@@ -1645,7 +1651,8 @@ mod tests {
                 death_span: TEST_DEATH_SPAN,
                 settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
-                configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+                configuration:
+                    perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc],
@@ -1882,7 +1889,7 @@ mod tests {
         .await
         .expect("start workflow");
         match answer.item {
-            crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+            perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
                 workflow_run_id,
                 ..
             } => workflow_run_id,
@@ -3241,10 +3248,10 @@ mod tests {
         assert_eq!(row.get::<_, i16>(0), 1, "no wake-up runs");
         assert_eq!(row.get::<_, Option<i64>>(1), Some(lost_gen));
         assert_eq!(row.get::<_, i16>(2), 1, "the entry waits");
-        let probe = crate::broker::claims::read_replaced_wake_ups(
+        let probe = perennial_core_store::broker::claims::read_replaced_wake_ups(
             &fx.pool,
             StatementLog::Off,
-            &[crate::broker::claims::ReplacedWakeUpKey {
+            &[perennial_core_store::broker::claims::ReplacedWakeUpKey {
                 workflow_run_id: run,
                 retention_class_id: fx.period_class_id,
             }],
@@ -3428,7 +3435,7 @@ mod tests {
             .await
             .expect("age the last beat");
         let batch = perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64);
-        let _returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
+        let _returned = perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass(
             &fx.pool,
             StatementLog::Off,
             batch,
@@ -3438,7 +3445,9 @@ mod tests {
     }
 
     /// A run whose wake-up worker A claimed and did not begin.
-    async fn claimed_run(fx: &WakeUpFixture) -> (Uuid, crate::broker::claims::ClaimedWakeUp) {
+    async fn claimed_run(
+        fx: &WakeUpFixture,
+    ) -> (Uuid, perennial_core_store::broker::claims::ClaimedWakeUp) {
         let run = start_run(fx, "wu.unlimited", WorkflowForm::Graph, None, None, None).await;
         let route = WakeUpClaimRouteInput {
             route_id: fx.route_unlimited_shared,
@@ -3482,7 +3491,7 @@ mod tests {
     /// The begin of `claimed` by worker A.
     async fn begin_of(
         fx: &WakeUpFixture,
-        claimed: &crate::broker::claims::ClaimedWakeUp,
+        claimed: &perennial_core_store::broker::claims::ClaimedWakeUp,
     ) -> BeginWakeUpOutcome {
         let request = BeginWakeUpRequest {
             workflow_run_id: claimed.workflow_run_id,

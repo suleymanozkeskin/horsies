@@ -3,11 +3,11 @@
 ## The end of a task run
 
 One SQL function writes the end of a task run: `perennial_end_task_run_batch` in
-`core/baseline/0004_task_functions.sql`. It inserts the row of
+`core/store/baseline/0004_task_functions.sql`. It inserts the row of
 `perennial_task_run_ends`, and for an attempt that is retried the row of
 `perennial_task_run_superseded_attempts`.
 
-1. Call it through `core/src/broker/terminalization.rs`. Put a change of what
+1. Call it through `core/store/src/broker/terminalization.rs`. Put a change of what
    ends a run into the function, not into a statement beside it.
 2. Return a typed outcome for each item (`EndTaskRunItemOutcome`). An expected
    race, for example a lost claim, is an outcome and not an error.

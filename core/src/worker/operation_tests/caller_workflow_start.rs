@@ -13,30 +13,16 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::outbox::test_definition_of;
+use perennial_core_store::broker::outbox::test_definition_of;
 use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
-use crate::broker::outbox::{
-    call_answer_outbox, call_answer_perennial, decode_held_workflow_payload,
-    ensure_app_outbox_schema, outbox_start_row, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError, OutcomeUnknowableReason,
-};
-use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::durable::operation_tests::sends_workflow_start_fixture::{
     connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
     rerun_request, row_count,
 };
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::history::rerun::caller::OwnTransaction;
-use crate::history::rerun::{
-    CallerResult, CallerStatement, CallerTransaction, CallerWorkflowRerunOutcome, RerunKey,
-};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
@@ -48,14 +34,7 @@ use crate::operations::caller::workflow_start::start::{
     StartWorkflowBatchInCaller, StartWorkflowInCaller,
 };
 use crate::operations::{dispatch_caller, CallerOperation};
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
-use crate::workflow_engine::start::{
-    prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
-    WorkflowStartBatch, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::OWE_START_NOTICES;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::TransientCode;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -66,6 +45,29 @@ use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::refusal::{CallerStatementCause, Refusal, RefusalCode, RefusalKind};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
+use perennial_core_store::broker::outbox::{
+    call_answer_outbox, call_answer_perennial, decode_held_workflow_payload,
+    ensure_app_outbox_schema, outbox_start_row, AppOutbox, AppliedCommandOutcome,
+    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError, OutcomeUnknowableReason,
+};
+use perennial_core_store::broker::pools::{
+    open_pools_for_test_url, session_core_pool_for_test_url,
+};
+use perennial_core_store::history::rerun::caller::OwnTransaction;
+use perennial_core_store::history::rerun::{
+    CallerResult, CallerStatement, CallerTransaction, CallerWorkflowRerunOutcome, RerunKey,
+};
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
+    WorkflowStartBatch, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::OWE_START_NOTICES;
 
 static CHECKOUT: TypedStatement =
     TypedStatement::new("workflow_start_in_caller_test_checkout", "SELECT 1", &[]);
@@ -117,7 +119,9 @@ async fn run_own<O: CallerOperation>(
     answer
 }
 
-fn call_of(outcome: &CallerWorkflowRerunOutcome) -> &crate::broker::outbox::DeferredCallRecord {
+fn call_of(
+    outcome: &CallerWorkflowRerunOutcome,
+) -> &perennial_core_store::broker::outbox::DeferredCallRecord {
     match outcome {
         CallerWorkflowRerunOutcome::Written { call, .. }
         | CallerWorkflowRerunOutcome::Held { call, .. }
@@ -136,7 +140,7 @@ fn rerun_op(h: &GraphTestHarness, source: Uuid, key: RerunKey) -> (RerunWorkflow
 
 /// The facts of the new run and its wake-up entry, with no id.
 async fn rows_of_run(h: &GraphTestHarness, run: Uuid) -> Option<(i16, i16, i16)> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT w.origin, w.form, q.state \
@@ -163,7 +167,7 @@ async fn a_workflow_rerun_in_a_database_step_carries_its_parent_run_and_step() {
         outcome,
         CallerWorkflowRerunOutcome::Written { workflow_run_id, .. } if workflow_run_id == run
     ));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT origin, started_by_workflow_run_id, started_by_step_seq \
@@ -240,7 +244,7 @@ async fn an_inline_rerun_has_no_answer_when_the_partition_of_its_run_is_lost() {
     let source = failed_run(&h).await;
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let committed = run_driver(&h, &on, op, true).await.expect("written");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT tableoid::regclass::text AS leaf \
@@ -285,7 +289,7 @@ async fn the_answer_of_an_inline_rerun_whose_run_has_no_lineage_is_an_error_that
     let source = failed_run(&h).await;
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let written = run_driver(&h, &on, op, true).await.expect("written");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let checks = ["perennial_workflow_runs_origin_shape"];
     lift_checks(&client, "perennial_workflow_runs", &checks).await;
     change_one_row(
@@ -668,7 +672,7 @@ async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
         .await
         .expect("deferred");
     caller.commit().await;
-    let stored: Vec<u8> = crate::test_support::connect(app_db.url())
+    let stored: Vec<u8> = perennial_core_store::test_support::connect(app_db.url())
         .await
         .query_one(
             "SELECT payload FROM perennial_app_outbox WHERE command_id = $1",
@@ -718,10 +722,11 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
     let on = connected(&h).await;
     let mut prepared = prepared_start(&h, "{\"skew\":1}");
     let long_ago = chrono::Utc::now() - chrono::TimeDelta::hours(2);
-    let mut generator = crate::history::identity::uuid7::MonotonicUuid7Generator::new(
-        move || long_ago.timestamp_millis(),
-        || 42,
-    );
+    let mut generator =
+        perennial_core_store::history::identity::uuid7::MonotonicUuid7Generator::new(
+            move || long_ago.timestamp_millis(),
+            || 42,
+        );
     prepared.workflow_run_id = generator.mint().expect("an old id");
     let op = StartWorkflowInCaller::new(
         prepared.clone(),

@@ -1,23 +1,23 @@
 //! The tests of `broker::connect` that use the layer operations.
 
-use crate::broker::client_family::{admit_family_on, FamilyMismatch};
-use crate::broker::connect::tests::{baseline_rows, install_deploy_code_of};
-use crate::broker::connect::{
-    connect_process, family_error, ConnectingProcess, ConnectionSettingsSource,
-    ProcessConnectError, ProcessConnection,
-};
-use crate::broker::connect_inputs::ConnectInputs;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::{
-    NewestAboveBuild, SchemaContent, SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION,
-};
-use crate::broker::pools::PoolProfile;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::{EnvironmentError, LoopWork, PoolRole, UrlError};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::client_family::{admit_family_on, FamilyMismatch};
+use perennial_core_store::broker::connect::tests::{baseline_rows, install_deploy_code_of};
+use perennial_core_store::broker::connect::{
+    connect_process, family_error, ConnectingProcess, ConnectionSettingsSource,
+    ProcessConnectError, ProcessConnection,
+};
+use perennial_core_store::broker::connect_inputs::ConnectInputs;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::migrations::{
+    NewestAboveBuild, SchemaContent, SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION,
+};
+use perennial_core_store::broker::pools::PoolProfile;
+use perennial_core_store::test_support::TestDatabase;
 use std::time::Duration;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -171,7 +171,7 @@ fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
 /// are not retryable and write nothing.
 #[tokio::test]
 async fn a_database_of_another_family_refuses_the_install_and_the_family_read() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -380,7 +380,7 @@ async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str)
 /// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and no connect writes a family row.
 #[tokio::test]
 async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_chain() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute("DELETE FROM perennial.perennial_client_family", &[])
@@ -403,7 +403,7 @@ async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_cha
 /// build's newest is refused as newer, not retryable, and writes nothing.
 #[tokio::test]
 async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let newer = BASELINE_MIGRATION_VERSION + 1;
     database
         .client()
@@ -446,7 +446,7 @@ async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
 /// refused as edited, not retryable.
 #[tokio::test]
 async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -481,7 +481,7 @@ async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
 /// this build's chain.
 #[tokio::test]
 async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .batch_execute(
@@ -519,8 +519,8 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
 /// version, so only a test chain reaches the state.
 #[tokio::test]
 async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_older() {
-    use crate::broker::migrations::chain::{ShippedChain, ShippedMigration};
-    let database = crate::test_support::installed_database().await;
+    use perennial_core_store::broker::migrations::chain::{ShippedChain, ShippedMigration};
+    let database = perennial_core_store::test_support::installed_database().await;
     let stored: Vec<u8> = database
         .client()
         .query_one("SELECT checksum FROM perennial.perennial_migrations", &[])

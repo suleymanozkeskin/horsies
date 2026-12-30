@@ -1,7 +1,5 @@
 //! A wake-up of a durable run with more work than one slice takes: the slice commits a part, and the next wake-up, due at once, goes on.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::dry_replay::{dry_replay_run, DryReplayEnd, DryReplayInputs};
 use crate::durable::frontier::{
     run_durable_wake_up, DurableChildRequest, DurableContext, DurableRunOptions,
@@ -23,14 +21,16 @@ use crate::durable_test_support::limit_key_locks::{
 };
 use crate::durable_test_support::run_end::durable_spec;
 use crate::host::hosted_steps::CodeAccess;
-use crate::test_support::{pass_time, LogCapture};
-use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::slice_work::PIECES_WITH_STATEMENTS_MAXIMUM;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use perennial_core_model::core::keys::key_text::canonical_key_text;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::{pass_time, LogCapture};
+use perennial_core_store::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::slice_work::PIECES_WITH_STATEMENTS_MAXIMUM;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;

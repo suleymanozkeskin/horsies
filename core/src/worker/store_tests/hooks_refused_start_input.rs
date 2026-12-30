@@ -13,12 +13,12 @@ use crate::durable_test_support::hooks_refused_start::{
     hold_the_place, late_task, run_begun_with, run_of,
 };
 use crate::worker_test_support::hook_attempts::begin_hook_attempts;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, WaitTarget};
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -156,7 +156,7 @@ async fn the_hooks_of_refused_graph_nodes_receive_the_code_and_each_input_that_a
         .expect("lower the stored value limit");
     h.register_builder("wf.plain", 1, |_| Ok(refused_nodes()));
     let run = h.start_graph("wf.plain", 1, b"{}").await;
-    crate::test_support::set_run_depth(h.db.client(), run, 32).await;
+    perennial_core_store::test_support::set_run_depth(h.db.client(), run, 32).await;
     let _built = h.pump_one_wake_up(None).await.expect("the build");
     let texts = hook_texts(&h, None).await;
     assert_eq!(texts.len(), 4, "{texts:?}");
@@ -291,7 +291,7 @@ async fn an_input_that_the_codec_refuses_does_not_lose_the_refusal_of_a_child_pa
         })
     });
     let run = h.start_graph("wf.plain", 1, b"{}").await;
-    crate::test_support::set_run_depth(h.db.client(), run, 32).await;
+    perennial_core_store::test_support::set_run_depth(h.db.client(), run, 32).await;
     let codec = Some(&RefusesTheMergedInput as &dyn ValueCodec);
     let _built = h.pump_one_wake_up(codec).await.expect("the build");
     let earlier = h.claim_and_begin_one_task().await.expect("the first node");

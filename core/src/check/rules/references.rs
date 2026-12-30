@@ -17,7 +17,6 @@ use super::found::{repeated, Found};
 use super::names::name_is_in_bounds;
 use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
-use crate::broker::registries::REGISTRY_NAME_MAX_BYTES;
 use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
 use crate::host::{AppCode, WorkflowCodeKey};
 use perennial_core_model::check_words::declared::{
@@ -32,6 +31,7 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::RegisteredTask;
 use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::refusal::{RegisteredName, TextHasNul};
+use perennial_core_store::broker::registries::REGISTRY_NAME_MAX_BYTES;
 
 /// The names that the definitions list.
 struct Listed<'a> {

@@ -24,8 +24,8 @@ use super::*;
 use crate::client::operation_tests::wire_sends_test_support::run_of;
 use crate::client::AttemptHandle;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The answer of a wire call, or its refusal record.
 type Reply = Result<Value, Value>;

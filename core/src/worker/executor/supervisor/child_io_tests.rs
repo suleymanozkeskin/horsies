@@ -21,7 +21,7 @@ const TEST_WAIT: Duration = Duration::from_secs(10);
 
 fn shell(script: &str) -> ChildCommand {
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into()],
     }
 }
@@ -73,7 +73,7 @@ async fn the_child_gets_its_command_arguments_then_its_socket_and_the_worker_pid
     let path = test_file("argv");
     let script = format!(r#"printf '%s %s %s' "$0" "$#" "$2" > "{}""#, path.display());
     let command = ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into(), "-O".into()],
     };
     let spawner = Spawner::start().unwrap();
@@ -325,7 +325,7 @@ async fn a_notice_events_frame_with_no_route_is_dropped_and_the_child_lives() {
 #[tokio::test]
 async fn a_kill_request_to_a_spawner_whose_thread_ended_is_answered() {
     let command = ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), "exit 0".into()],
     };
     let spawner = Spawner::start().unwrap();

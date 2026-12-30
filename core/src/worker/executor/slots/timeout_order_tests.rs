@@ -22,12 +22,12 @@ use super::scripted::{
     shell, start_isolated, submit_isolated, task, SPAWNER_STOP_WAIT,
 };
 use super::*;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{BodyEnd, BodyReturnedFrame, ChildFrame};
 use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 // ---------------------------------------------------------------------------
 // Bounds

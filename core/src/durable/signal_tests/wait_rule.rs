@@ -6,7 +6,7 @@ use crate::durable::{DurableBodyError, DurableBodyResult};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::signals::{approval, fixture, turn, until_hour};
 use crate::durable_test_support::signals_wait_rule::{suspends, told, FIRST_APPROVAL, WAITER};
-use crate::workflow_engine::signals::SignalDelivery;
+use perennial_core_store::workflow_engine::signals::SignalDelivery;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 

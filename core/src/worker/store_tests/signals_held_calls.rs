@@ -1,15 +1,5 @@
 //! The tests of `workflow_engine::signals::held_calls_tests` that use the layer worker.
 
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::outbox::{
-    call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema, outbox_retention_of_class,
-    outbox_signal_in_tx, outbox_signal_or_start_in_tx, outbox_start_batch_in_tx,
-    outbox_start_in_tx, signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox,
-    AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
-    SignalRefusedAtApply,
-};
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
@@ -20,22 +10,7 @@ use crate::durable_test_support::signals_calls::{
 use crate::durable_test_support::signals_held_calls::{
     fixture_with_classes_below, main_database, prepared, signal_not_yet_located, TEST_CHECKOUT,
 };
-use crate::history::enqueue::DeclaredRunLimitBinding;
-use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
-use crate::test_support::signals_held_calls::CodecCall;
-use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands, RelayPassReport};
-use crate::workflow_engine::signals::signal_or_start::{
-    prepare_signal_or_start, PreparedSignalOrStart, SignalOrStartRequest,
-};
-use crate::workflow_engine::signals::{
-    PreparedSignal, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendAnswer,
-    SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, prepare_workflow_start_batch, WorkflowStartBatch, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -47,6 +22,31 @@ use perennial_core_model::core::task::send_types::SendOnce;
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::outbox::{
+    call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema, outbox_retention_of_class,
+    outbox_signal_in_tx, outbox_signal_or_start_in_tx, outbox_start_batch_in_tx,
+    outbox_start_in_tx, signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox,
+    AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
+    SignalRefusedAtApply,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
+use perennial_core_store::test_support::signals_held_calls::CodecCall;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::signals::signal_or_start::{
+    prepare_signal_or_start, PreparedSignalOrStart, SignalOrStartRequest,
+};
+use perennial_core_store::workflow_engine::signals::{
+    PreparedSignal, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendAnswer,
+    SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, WorkflowStartBatch, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -395,7 +395,7 @@ async fn a_held_signal_stores_the_refusal_of_its_receiving_run_for_each_cause() 
         &prepared(request(&h, run, "dur.sig", "ask", &[b'7'; 2048])),
     )
     .await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _lowered = client
         .execute(
             "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024",
@@ -495,7 +495,7 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
             CodecCall::Encode(CodecRole::MatchKeyText, CodecRoot::HeldCall(id)),
         ]
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let stored: Vec<u8> = client
         .query_one(
             "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1",
@@ -812,7 +812,7 @@ async fn id_range_purged_before_the_apply_is_stored(h: &GraphTestHarness) {
     let item = keyed_item(h, "dur.peer", "closed-1");
     let call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let held = hold_signal_or_start(h, None, &call).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
             "UPDATE perennial.perennial_partition_ranges \
@@ -843,7 +843,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
     let moved = signal_or_start_call(&item, b"2", SignalDedup::ByRequestId);
     let moved = hold_signal_or_start(&h, None, &moved).await;
 
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
@@ -1015,7 +1015,7 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     let encoded_run = CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::workflow_run(run));
     assert!(calls_seen.contains(&decoded_held));
     assert!(calls_seen.contains(&encoded_run));
-    let client = crate::test_support::connect(app_db.url()).await;
+    let client = perennial_core_store::test_support::connect(app_db.url()).await;
     let left: i64 = client
         .query_one("SELECT count(*) FROM perennial_app_outbox", &[])
         .await
@@ -1028,7 +1028,7 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
 async fn a_held_signal_to_a_run_of_a_class_that_is_not_the_lowest_applies() {
     let h = fixture_with_classes_below().await;
     let run = h.start_graph("dur.sig", 1, b"{}").await;
-    let lowest: i16 = crate::test_support::connect(h.db.url())
+    let lowest: i16 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT min(retention_class_id) FROM perennial.perennial_retention_classes WHERE family = 2",

@@ -19,13 +19,13 @@ use super::claim_fence_tests::database_target;
 use super::database_step::engine_session_sql;
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::handle_for_test_url;
 use crate::durable_test_support::step_attempts::long_wake_up;
 use perennial_core_db::db::{
     CheckoutClass, CorePool, IsolationLevel, RollbackOutcome, SessionLocks, SessionSetup,
     TypedStatement,
 };
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::handle_for_test_url;
 
 /// Each setting that the session holds with another value than its default, the two users, and the
 /// server process. A `SET LOCAL` after a `RESET ALL` in one transaction leaves the default value,

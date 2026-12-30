@@ -17,20 +17,8 @@ use tokio_postgres::error::DbError;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::client_family::{FamilyCheckFailure, FamilyMismatch, RecordedFamily};
-use crate::broker::connect::{ConnectionSettingsSource, ProcessConnectError};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::error::InstallLockFailure;
-use crate::broker::installation::InstallationQueryFailure;
-use crate::broker::migrations::{SchemaContent, SchemaInstallError};
-use crate::broker::pools::PoolSettingsError;
-use crate::broker::process_listener::{ListenError, ListenerPlanError, SessionCheckFailure};
-use crate::broker::schema_admission::SchemaStop;
-use crate::broker::BrokerError;
 use crate::client_calls::refusal_of::connect::schema_stop_failure;
 use crate::client_calls::refusal_of::database::database_failure;
-use crate::history::enqueue::SendPart;
-use crate::history::errors::HistoryError;
 use crate::operations::{
     CallName, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
 };
@@ -51,6 +39,22 @@ use perennial_core_model::refusal::{
     PerennialDefect, RefusalKind, RunId, SchemaVersions, StoredWhat, SubjectTarget, TaskRunId,
     UnclassifiedSqlState,
 };
+use perennial_core_store::broker::client_family::{
+    FamilyCheckFailure, FamilyMismatch, RecordedFamily,
+};
+use perennial_core_store::broker::connect::{ConnectionSettingsSource, ProcessConnectError};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::error::InstallLockFailure;
+use perennial_core_store::broker::installation::InstallationQueryFailure;
+use perennial_core_store::broker::migrations::{SchemaContent, SchemaInstallError};
+use perennial_core_store::broker::pools::PoolSettingsError;
+use perennial_core_store::broker::process_listener::{
+    ListenError, ListenerPlanError, SessionCheckFailure,
+};
+use perennial_core_store::broker::schema_admission::SchemaStop;
+use perennial_core_store::broker::BrokerError;
+use perennial_core_store::history::enqueue::SendPart;
+use perennial_core_store::history::errors::HistoryError;
 
 fn record() -> LostCallRecord {
     LostCallRecord::new(
@@ -551,7 +555,7 @@ fn a_call_in_an_aborted_database_step_transaction_is_a_failed_caller_transaction
 
 #[tokio::test]
 async fn every_row_decode_error_is_a_corrupt_row() {
-    let database = crate::test_support::TestDatabase::create_empty().await;
+    let database = perennial_core_store::test_support::TestDatabase::create_empty().await;
     let row = database
         .client()
         .query_one("SELECT 1::int4 AS a", &[])
@@ -723,11 +727,13 @@ fn broker_cases_of_the_database() -> Vec<BrokerCase> {
             deploy(DeployCode::DatabaseOfOtherClientFamily),
         ),
         (
-            BrokerError::SchemaRefused(crate::broker::migrations::SchemaRefusal::SchemaNewer {
-                stored: 2,
-                own: 1,
-                minimum: 2,
-            }),
+            BrokerError::SchemaRefused(
+                perennial_core_store::broker::migrations::SchemaRefusal::SchemaNewer {
+                    stored: 2,
+                    own: 1,
+                    minimum: 2,
+                },
+            ),
             deploy(DeployCode::DatabaseSchemaNewerThanClient),
         ),
         (
@@ -986,13 +992,14 @@ fn a_schema_refusal_of_the_connect_carries_the_found_and_the_client_versions_as_
             oldest_served: None,
         })
     );
-    let install =
-        BrokerError::SchemaRefused(crate::broker::migrations::SchemaRefusal::SchemaNewer {
+    let install = BrokerError::SchemaRefused(
+        perennial_core_store::broker::migrations::SchemaRefusal::SchemaNewer {
             stored: 9,
             own: 2,
             minimum: 8,
-        })
-        .failure(&write_site());
+        },
+    )
+    .failure(&write_site());
     assert_eq!(
         schema_versions_of(&install),
         Some(SchemaVersions {
@@ -1002,12 +1009,12 @@ fn a_schema_refusal_of_the_connect_carries_the_found_and_the_client_versions_as_
         })
     );
     let blocked = BrokerError::SchemaRefused(
-        crate::broker::migrations::SchemaRefusal::LiveWorkersBelowMinimum {
+        perennial_core_store::broker::migrations::SchemaRefusal::LiveWorkersBelowMinimum {
             stored: 1,
             build: 2,
             version: 2,
             minimum: 2,
-            workers: crate::broker::migrations::LiveWorkersBelow {
+            workers: perennial_core_store::broker::migrations::LiveWorkersBelow {
                 total: 1,
                 named: Vec::new(),
             },

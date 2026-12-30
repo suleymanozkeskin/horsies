@@ -18,53 +18,6 @@ use tokio::sync::Barrier;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, read_task_run_inputs, BeginAttemptItem,
-    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
-    SkippedTaskNameIds, TaskRunInputKey, UnbegunClassification,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
-    send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
-    SendTaskError,
-};
-use crate::broker::error::BrokerError;
-use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::broker::outbox::{
-    call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, verify_separate_app_database,
-    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome, FIXTURE_RETENTION,
-};
-use crate::broker::output_chunks::{
-    append_output_chunk, cut_output_for_test, read_output_chunks, AppendOutputChunkRequest,
-    AppendOutputOutcome, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
-    ReadOutputOutcome,
-};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::repeat::{
-    repeat_task_send, repeat_task_send_batch, OptionsOfLostSend, OutcomeUnknownTaskSend,
-    OutcomeUnknownTaskSendBatch, RepeatOutcome, RepeatWrite,
-};
-use crate::broker::run_limits::{
-    run_arrival_pass, run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest,
-};
-use crate::broker::schedules::{
-    fire_schedule_now, fire_schedule_slot, FireScheduleNowOutcome, FireScheduleNowRequest,
-    FireScheduleSlotOutcome, FireSlotOutcome,
-};
-use crate::broker::terminalization::{
-    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-    TerminalizationError,
-};
-use crate::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
-    PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
-};
-use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::fault_proxy::{warm_pool_connection, TaskFaultProxy};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use crate::worker::claim_pass::{begin_claimed_ahead, ClaimedAheadAttempt, ReadAttempt};
 use crate::worker::probation::{
     classify_child_exit, record_child_process_incident, AttemptStuck, ChildExitTrigger,
@@ -84,6 +37,53 @@ use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 use perennial_core_model::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, read_task_run_inputs, BeginAttemptItem,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
+    SkippedTaskNameIds, TaskRunInputKey, UnbegunClassification,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+    SendTaskError,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
+use perennial_core_store::broker::outbox::{
+    call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, verify_separate_app_database,
+    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome, FIXTURE_RETENTION,
+};
+use perennial_core_store::broker::output_chunks::{
+    append_output_chunk, cut_output_for_test, read_output_chunks, AppendOutputChunkRequest,
+    AppendOutputOutcome, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
+    ReadOutputOutcome,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::registries::code_schedules::declare_code_schedules;
+use perennial_core_store::broker::repeat::{
+    repeat_task_send, repeat_task_send_batch, OptionsOfLostSend, OutcomeUnknownTaskSend,
+    OutcomeUnknownTaskSendBatch, RepeatOutcome, RepeatWrite,
+};
+use perennial_core_store::broker::run_limits::{
+    run_arrival_pass, run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest,
+};
+use perennial_core_store::broker::schedules::{
+    fire_schedule_now, fire_schedule_slot, FireScheduleNowOutcome, FireScheduleNowRequest,
+    FireScheduleSlotOutcome, FireSlotOutcome,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    TerminalizationError,
+};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
+    PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
+};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::test_support::fault_proxy::{warm_pool_connection, TaskFaultProxy};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 async fn seed_all_builtin_error_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
@@ -666,7 +666,7 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
             tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
                 claimed.task_run_id,
             ),
-            key: crate::broker::terminalization::RunKey::NotRead,
+            key: perennial_core_store::broker::terminalization::RunKey::NotRead,
             step_seq: None,
             replaced_attempt: ReplacedAttempt::FirstAttempt,
         },
@@ -754,7 +754,8 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         }
     }
     let (first, second) = (sent_ids[0], sent_ids[1]);
-    let wf_run_id = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let wf_run_id =
+        perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
         "UPDATE perennial.perennial_attempt_queue \
          SET origin = 4, workflow_run_id = $1, step_seq = 1 \
@@ -957,7 +958,8 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     let now_micros = now.timestamp_millis();
     let mut plain_batch_items = Vec::with_capacity(62);
     for i in 0..62 {
-        let id = crate::history::identity::uuid7::mint_task_id_at(now_micros).unwrap();
+        let id =
+            perennial_core_store::history::identity::uuid7::mint_task_id_at(now_micros).unwrap();
         plain_batch_items.push(TaskSendItem {
             task_run_id: Some(id),
             task_name: "plain_task".to_owned(),
@@ -1831,7 +1833,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
     assert!(
         matches!(
             &lost,
-            crate::broker::output_chunks::OutputChunkError::Broker(BrokerError::Statement(f))
+            perennial_core_store::broker::output_chunks::OutputChunkError::Broker(BrokerError::Statement(f))
                 if is_outcome_unknown_statement(f)
         ),
         "expected OutcomeUnknown on chunk 1, got {lost:?}"
@@ -2242,7 +2244,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     assert!(
         matches!(
             &set_err,
-            crate::broker::run_limits::RunLimitError::OutcomeUnknown { .. }
+            perennial_core_store::broker::run_limits::RunLimitError::OutcomeUnknown { .. }
         ),
         "expected OutcomeUnknown on set_max_open, got {set_err:?}"
     );
@@ -2387,7 +2389,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     assert!(
         matches!(
             &lost_slot,
-            crate::broker::schedules::ScheduleError::OutcomeUnknown { .. }
+            perennial_core_store::broker::schedules::ScheduleError::OutcomeUnknown { .. }
         ),
         "expected OutcomeUnknown on fire_schedule_slot, got {lost_slot:?}"
     );
@@ -2419,7 +2421,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     let manual_cmd_id = fx.mint_id_at_db_now().await;
     let manual_req = FireScheduleNowRequest {
         name: "fault.every_minute".to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(manual_slot)
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(manual_slot)
             .expect("a fire time in whole microseconds"),
         command_id: manual_cmd_id,
         operator_reason: "manual backfill after outage".to_owned(),
@@ -2433,7 +2435,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     assert!(
         matches!(
             &lost_manual,
-            crate::broker::schedules::ScheduleError::OutcomeUnknown { .. }
+            perennial_core_store::broker::schedules::ScheduleError::OutcomeUnknown { .. }
         ),
         "expected OutcomeUnknown on fire_schedule_now, got {lost_manual:?}"
     );
@@ -2449,7 +2451,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
 
     let other_op_req = FireScheduleNowRequest {
         name: "fault.every_minute".to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(manual_slot)
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(manual_slot)
             .expect("a fire time in whole microseconds"),
         command_id: fx.mint_id_at_db_now().await,
         operator_reason: "second operator trying same slot".to_owned(),
@@ -2634,7 +2636,9 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let now_batch = fx.db_now().await;
     let now_micros = now_batch.timestamp_millis();
     let batch_ids: Vec<Uuid> = (0..4)
-        .map(|_| crate::history::identity::uuid7::mint_task_id_at(now_micros).unwrap())
+        .map(|_| {
+            perennial_core_store::history::identity::uuid7::mint_task_id_at(now_micros).unwrap()
+        })
         .collect();
     let batch_items: Vec<TaskSendItem> = (0..4)
         .map(|i| TaskSendItem {
@@ -2815,7 +2819,7 @@ fn held_end_coordinator(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
         StatementLog::Off,
         None,
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::relay::AppOutboxRelays::none(),
         crate::worker::worker::WorkerCoordinatorConfig {
             worker_id: fx.ids.worker_id,
@@ -2840,7 +2844,8 @@ fn held_end_coordinator(
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: std::num::NonZeroUsize::MIN,
             end_batch_queue_capacity: 64,
-            end_batch_options: crate::broker::terminalization::EndBatchOptions::default(),
+            end_batch_options:
+                perennial_core_store::broker::terminalization::EndBatchOptions::default(),
             held_ends,
             owner_death_span: Duration::from_secs(30),
             reaper_options: crate::worker::recovery::ReaperPassOptions::default(),

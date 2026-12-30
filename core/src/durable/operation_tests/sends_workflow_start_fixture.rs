@@ -12,19 +12,19 @@
 
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::history::rerun::{RerunKey, WorkflowRerunRequest};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
-};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::rerun::{RerunKey, WorkflowRerunRequest};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
+};
 
 /// A graph workflow that tests start.
 pub(crate) const GRAPH: &str = "wf.start.graph";
@@ -124,7 +124,7 @@ pub(crate) async fn lineage(
     h: &GraphTestHarness,
     run: Uuid,
 ) -> Option<(i16, Option<Uuid>, Option<Uuid>)> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id \
@@ -138,7 +138,7 @@ pub(crate) async fn lineage(
 
 /// The count of rows of the table `table` of the schema `perennial`.
 pub(crate) async fn row_count(h: &GraphTestHarness, table: &str) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(&format!("SELECT count(*) FROM perennial.{table}"), &[])
         .await

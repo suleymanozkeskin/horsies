@@ -5,7 +5,7 @@ use crate::durable::waits::SignalArrival;
 use crate::durable::DurableTurnOutcome;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::signals::{request, send, turn, BodyFuture};
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     SignalDelivery, SignalMatchKey, SignalSendAnswer, SignalSendError,
 };
 use uuid::Uuid;

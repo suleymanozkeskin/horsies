@@ -18,17 +18,10 @@ use chrono::Utc;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::test_definition_of;
-use crate::broker::run_limits::run_workflow_arrival_pass;
 use crate::durable::operation_tests::sends_workflow_start_fixture::{connected, row_count};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::enqueue::DeclaredRunLimitBinding;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
 use crate::operations::caller::workflow_start::answer::{
     CallerStartAnswer, CallerStartBatchAnswer,
@@ -38,20 +31,27 @@ use crate::operations::caller::workflow_start::start::{
 };
 use crate::operations::dispatch_caller;
 use crate::worker::operation_tests::caller_workflow_start::{main_database, run_driver};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::start::{
-    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
-    PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartDeadline,
-    WorkflowStartItem,
-};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::refusal::{BatchItemCause, RefusalCode, RefusalKind};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::test_definition_of;
+use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartDeadline,
+    WorkflowStartItem,
+};
 
 /// A graph of one task step.
 const PLAIN: &str = "wf.inline.plain";
@@ -150,7 +150,7 @@ fn ids_of(batch: &PreparedWorkflowStartBatch) -> Vec<Uuid> {
 
 /// How many of `runs` a connection of its own sees.
 async fn seen(h: &GraphTestHarness, runs: &[Uuid]) -> i64 {
-    crate::test_support::connect(h.db.url())
+    perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = ANY($1)",
@@ -163,7 +163,7 @@ async fn seen(h: &GraphTestHarness, runs: &[Uuid]) -> i64 {
 
 /// The state of the wake-up entry of `run`, and whether the run ended.
 async fn entry_and_end(h: &GraphTestHarness, run: Uuid) -> (Option<i16>, bool) {
-    let row = crate::test_support::connect(h.db.url())
+    let row = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT q.state, w.ended_at IS NOT NULL \
@@ -379,7 +379,7 @@ async fn the_route_pair_of_a_new_priority_is_committed_before_the_caller() {
     let answer = dispatch_caller(&on, start_op(start), &mut caller, &FaultSeam::Production).await;
     assert!(answer.is_ok(), "{answer:?}");
 
-    let pairs: i64 = crate::test_support::connect(h.db.url())
+    let pairs: i64 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_route_priorities WHERE priority = 7",
@@ -413,7 +413,7 @@ const GIVES_UP: Duration = Duration::from_secs(60);
 /// The kinds of the locks that the session `pid` holds: the lock type and the
 /// mode, without the locks of the transaction on its own ids.
 async fn locks_of(h: &GraphTestHarness, pid: i32) -> Vec<(String, String)> {
-    crate::test_support::connect(h.db.url())
+    perennial_core_store::test_support::connect(h.db.url())
         .await
         .query(
             "SELECT DISTINCT locktype, mode FROM pg_locks \
@@ -434,7 +434,7 @@ async fn sessions_waiting_for(
     pid: i32,
     until: Instant,
 ) -> (usize, Vec<String>) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let (mut looks, mut waited) = (0, Vec::new());
     while Instant::now() < until {
         let rows = client

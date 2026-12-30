@@ -65,8 +65,6 @@ use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
 
-use crate::broker::connected::Connected;
-use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::client_calls::give_up::GiveUpAfter;
 use crate::client_calls::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 #[cfg(any(test, feature = "test-support"))]
@@ -86,6 +84,8 @@ use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{
     Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
 };
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::good_reads::{GoodReads, LastGoodRead};
 
 /// The detail of the answer of a call whose first try did not commit and whose
 /// id window closed before the bound passed.

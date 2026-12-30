@@ -9,13 +9,13 @@ pub(crate) async fn lose_by_reaper(
     graph: &mut HeldGraph,
     node: &str,
 ) -> crate::worker::recovery::ReapWorkersReport {
-    use crate::broker::core_rows::StatementLog;
     use crate::worker::recovery::{
         reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
     };
+    use perennial_core_store::broker::core_rows::StatementLog;
 
     let _held = graph.take_held(graph.run, node).await;
-    let client = crate::test_support::connect(graph.h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(graph.h.db.url()).await;
     let marked = client
         .execute(
             "UPDATE perennial.perennial_workers \
@@ -30,7 +30,9 @@ pub(crate) async fn lose_by_reaper(
         StatementLog::Off,
         ReapWorkersOptions::default(),
         Some(&TaskEndDeadWorkerReleaser::new(
-            crate::broker::pools::open_pools_with_held_pump_for_test_url(graph.h.db.url()),
+            perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(
+                graph.h.db.url(),
+            ),
         )),
     )
     .await

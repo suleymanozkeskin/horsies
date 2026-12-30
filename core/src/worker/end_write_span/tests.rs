@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::terminalization::{EndTaskRunBatchOutcome, EndTaskRunKind};
 use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
@@ -28,6 +27,7 @@ use perennial_core_db::db_test_support::errors::raised_server_error;
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::terminalization::{EndTaskRunBatchOutcome, EndTaskRunKind};
 
 /// `T_self` of the stores of these tests.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(10);

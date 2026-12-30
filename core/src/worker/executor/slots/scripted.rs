@@ -107,7 +107,7 @@ pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
             number,
         )),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::from_u128(number),
         lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scripted".to_owned(),
@@ -633,7 +633,7 @@ pub(super) fn keep_socket_open(dir: &TestDir) -> String {
     format!(
         r#"kept="{kept}-$$"; ( exec perl -MPOSIX -e 'defined POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' {shell} "{keeper}" "$kept" ) & while [ ! -e "$kept" ]; do sleep 0.05; done; "#,
         kept = dir.file("kept"),
-        shell = crate::test_support::SCRIPT_SHELL,
+        shell = perennial_core_store::test_support::SCRIPT_SHELL,
     )
 }
 
@@ -1151,7 +1151,7 @@ pub(super) fn fail_boot(_template: &InitFrame, failure: &ChildFrame) -> String {
 
 pub(crate) fn shell(script: &str) -> ChildCommand {
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into()],
     }
 }

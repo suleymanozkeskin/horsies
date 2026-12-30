@@ -25,13 +25,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    call_answer_perennial, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
-};
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::waits::{
     ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
 };
@@ -45,24 +38,31 @@ use crate::durable::{
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::relay::relay_same_db_commands;
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, wait_for_reply, ReplyWaitAnswer, SentSignalRef, SignalDedup,
-    SignalMatchKey, SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 use perennial_core_db::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
 use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    call_answer_perennial, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, wait_for_reply, ReplyWaitAnswer, SentSignalRef, SignalDedup,
+    SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// A durable function with no hooks.
 const PLAIN: &str = "dur.fault";
@@ -253,7 +253,7 @@ async fn begin_on_direct_pool(h: &GraphTestHarness, workflow: &str) -> BegunWake
 }
 
 async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(sql, &[&run])
         .await
@@ -464,7 +464,10 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_end_of_a_durable_run_end_it
 async fn held_start(
     h: &GraphTestHarness,
     database: &AppDatabaseName,
-) -> (crate::broker::outbox::DeferredCallRecord, Uuid) {
+) -> (
+    perennial_core_store::broker::outbox::DeferredCallRecord,
+    Uuid,
+) {
     let item = WorkflowStartItem::new(PLAIN, Some(1), h.workflow_class_id, b"{}".to_vec());
     let prepared = prepare_workflow_start(&item, &Default::default()).expect("a start");
     let deadline = h.pool.caller_work_deadline();
@@ -556,9 +559,10 @@ async fn asked(h: &GraphTestHarness, run: Uuid) -> SentSignalRef {
     let prepared = prepare_signal(
         SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                REPLIER.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    REPLIER.to_owned(),
+                ),
             signal_name: ASK.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
@@ -687,7 +691,7 @@ const SHORT_SELF_STOP: Duration = Duration::from_millis(2_500);
 
 /// The state of the wake-up entry of `run`, or none when it has no entry.
 async fn entry_state(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",

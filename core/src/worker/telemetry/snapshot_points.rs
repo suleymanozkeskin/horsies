@@ -1,7 +1,7 @@
 //! The points of the worker snapshot: the gauges of the seats, of the down
 //! slots, of the seats in use and of the memory of the worker parent.
 //!
-//! The snapshot loop (`crate::broker::worker_state::write_snapshot`) reads
+//! The snapshot loop (`perennial_core_store::broker::worker_state::write_snapshot`) reads
 //! the slot board, the process and the rows of the worker once per
 //! snapshot, writes the values to its row of `perennial_worker_states`, and
 //! gives the same values to these points. A gauge and its column have one
@@ -31,8 +31,8 @@
 //!   its size leaves the last `children` value, as for the parent.
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::broker::worker_state::{ChildrenRss, ClassCounts, ParentRss};
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_store::broker::worker_state::{ChildrenRss, ClassCounts, ParentRss};
 use perennial_core_telemetry::telemetry::labels::MemoryProcess;
 
 /// The seats that the held rows of the worker occupy, by class.

@@ -1,14 +1,14 @@
 //! Helpers of the tests of `workflow_engine::hooks::refused_start_tests`.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::{
     run_durable_wake_up, DurableContext, DurableRunOptions, DurableTaskRequest,
 };
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{begin_durable, task_target, BodyFuture};
-use crate::history::enqueue::TaskSendDeadline;
 use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::history::enqueue::TaskSendDeadline;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -19,8 +19,8 @@ pub(crate) async fn run_of(
     body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 ) -> Uuid {
     let run = h.start_graph("dur.main", 1, b"{}").await;
-    let client = crate::test_support::connect(h.db.url()).await;
-    crate::test_support::set_run_depth(&client, run, depth).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
+    perennial_core_store::test_support::set_run_depth(&client, run, depth).await;
     run_begun_with(h, &DurableRunOptions::for_test_url(h.db.url()), body).await;
     run
 }

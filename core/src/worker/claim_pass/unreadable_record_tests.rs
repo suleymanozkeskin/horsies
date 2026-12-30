@@ -21,18 +21,22 @@ use super::{
     run_claim_and_begin_pass, BeginRoom, BegunForChild, ClaimPassEnd, ClaimPassOutcome,
     ClaimPassScope, RegisteredTaskBodies,
 };
-use crate::broker::claims::{ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::migrations::expected_schema_version;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::broken_rows::{change_one_row, lift_checks};
-use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use crate::worker::held_claims::HeldClaims;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::claims::{
+    ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::migrations::expected_schema_version;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::broken_rows::{change_one_row, lift_checks};
+use perennial_core_store::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 pub(super) const PLAIN_TASK: &str = "plain_task";
@@ -237,7 +241,7 @@ async fn assert_ends_after_three_failed_begins(
 #[tokio::test]
 async fn a_run_with_a_broken_part_of_its_record_ends_after_its_attempts() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     lift_checks(
         &client,
         "perennial_task_runs",
@@ -271,7 +275,7 @@ async fn a_run_with_a_broken_part_of_its_record_ends_after_its_attempts() {
 #[tokio::test]
 async fn a_run_with_no_row_ends_at_its_first_claim_and_its_key_ends_with_it() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let mut item = TaskSendItem::new(RETRYING_TASK, fx.period_14d_class, b"{}".to_vec());
     item.once = Some(SendOnce::new("the-key-of-a-lost-row", 600).expect("a valid key"));
     let lost = sent(&fx, &item, &PrepareSendConfig::default()).await;
@@ -299,7 +303,7 @@ async fn a_run_with_no_row_ends_at_its_first_claim_and_its_key_ends_with_it() {
 #[tokio::test]
 async fn a_codec_failure_counts_no_failed_begin() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let codec = KeyServiceAway;
     let config = PrepareSendConfig {
         codec: Some(&codec),
@@ -324,7 +328,7 @@ async fn a_codec_failure_counts_no_failed_begin() {
 #[tokio::test]
 async fn a_begin_that_works_keeps_the_count_and_the_retry_carries_it() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let run = sent_run(&fx, RETRYING_TASK).await;
     let options_id: i32 = client
         .query_one(
@@ -376,7 +380,7 @@ async fn a_begin_that_works_keeps_the_count_and_the_retry_carries_it() {
 #[tokio::test]
 async fn a_worker_counts_no_failed_begin_on_a_database_of_a_newer_schema_version() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let store_input = "UPDATE perennial.perennial_task_runs SET input = $2 WHERE id = $1";
     let mut runs: Vec<(Uuid, &str)> = Vec::new();
     for (input, part) in [

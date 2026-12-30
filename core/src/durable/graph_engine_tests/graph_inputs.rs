@@ -3,12 +3,12 @@
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use perennial_core_model::catalog::WorkflowRunState;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -79,8 +79,8 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
     let seen: Arc<
         Mutex<
             Vec<(
-                crate::workflow_engine::run_origin::WorkflowRunOrigin,
-                crate::workflow_engine::run_origin::WorkflowRunOrigin,
+                perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin,
+                perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin,
             )>,
         >,
     > = Arc::default();
@@ -122,13 +122,13 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
     assert_eq!(
         seen.lock().expect("seen").as_slice(),
         [(
-            crate::workflow_engine::run_origin::WorkflowRunOrigin::SentByRun {
+            perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin::SentByRun {
                 run: perennial_core_model::refusal::RunId::Workflow(
                     perennial_core_model::refusal::WorkflowRunId::new(run)
                 ),
                 step: Some(1),
             },
-            crate::workflow_engine::run_origin::WorkflowRunOrigin::SentByCaller,
+            perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin::SentByCaller,
         )]
     );
     h.teardown().await;
@@ -325,12 +325,12 @@ async fn a_child_node_with_no_version_pins_the_version_of_its_build() {
 /// Starts `workflow` version 1 of the harness with `started_at` as its start
 /// call time.
 async fn start_at(h: &GraphTestHarness, started_at: chrono::DateTime<chrono::Utc>) -> uuid::Uuid {
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::enqueue_task::NoticeDrain;
-    use crate::workflow_engine::start::{
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::enqueue_task::NoticeDrain;
+    use perennial_core_store::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
     };
-    use crate::workflow_engine::start_statement::{
+    use perennial_core_store::workflow_engine::start_statement::{
         start_workflow, StartMode, StartWorkflowItemOutcome,
     };
 
@@ -363,11 +363,11 @@ async fn task_run_of_step(
     h: &GraphTestHarness,
     run: uuid::Uuid,
     node: &str,
-) -> crate::history::reads::TaskRunRecord {
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::history_reads::read_task_run_detail;
-    use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-    use crate::history::reads::TaskReadOutcome;
+) -> perennial_core_store::history::reads::TaskRunRecord {
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::history_reads::read_task_run_detail;
+    use perennial_core_store::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
+    use perennial_core_store::history::reads::TaskReadOutcome;
 
     let step = match h
         .read_step(run, &StepSelector::ByNodeId(node.to_owned()), None)
@@ -396,7 +396,7 @@ async fn task_run_of_step(
 /// the priority of the task (or its override).
 #[tokio::test]
 async fn a_root_step_task_run_stores_its_queue_and_its_priority() {
-    use crate::history::reads::RunQueue;
+    use perennial_core_store::history::reads::RunQueue;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::LeaveRunning);
@@ -458,7 +458,7 @@ async fn two_concurrent_starts_with_no_id_and_no_key_make_two_runs() {
 
 /// The number of workflow runs of the harness database.
 async fn count_of_runs(h: &GraphTestHarness) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_runs",

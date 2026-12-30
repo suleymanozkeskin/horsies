@@ -10,11 +10,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::ops::server_settings::IdleTimeoutFinding;
 use perennial_core_model::check_words::problem::{
     CheckProblem, CheckSeverity, NoSourceCause, ProblemLocation,
 };
 use perennial_core_model::check_words::problem_code::CheckProblemCode;
+use perennial_core_store::broker::ops::server_settings::IdleTimeoutFinding;
 
 /// The check problem of `finding`. Pure.
 pub(crate) fn idle_timeout_problem(finding: IdleTimeoutFinding) -> CheckProblem {

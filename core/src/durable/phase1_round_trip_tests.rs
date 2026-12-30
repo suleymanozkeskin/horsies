@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex};
 
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::transaction_mode_core_pool_for_test_url;
-use crate::broker::round_trip_ceilings::PHASE_ONE_OF_A_FIRST_WAKE_UP;
 use crate::durable_test_support::step_attempts::long_wake_up;
-use crate::test_support::LogCapture;
 use perennial_core_db::db::CorePool;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
+use perennial_core_store::broker::round_trip_ceilings::PHASE_ONE_OF_A_FIRST_WAKE_UP;
+use perennial_core_store::test_support::LogCapture;
 
 /// The named statements of phase 1 of a first wake-up, in their order: the reads up to the
 /// lock of the run, the lock with the reads behind it, and the write of the step limit.

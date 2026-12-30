@@ -1,16 +1,16 @@
 //! The tests of `broker::round_trip_ceilings` that use the layer operations.
 
-use crate::broker::owed_notices::PumpPool;
-use crate::broker::round_trip_ceilings::{TYPED_WAIT_ENDED, TYPED_WAIT_LIVE};
-use crate::history::enqueue::TaskSendItem;
 use crate::operations::reads::target::ExpectedDefinition;
 use crate::operations::reads::task_wait::WaitTaskRun;
 use crate::operations_test_support::round_trip_ceilings::{
     connect_plain, counted_call, named, FIRST_READ_ONLY,
 };
-use crate::test_support::round_trip_ceilings::{send_item, within};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::refusal::TaskRunId;
+use perennial_core_store::broker::owed_notices::PumpPool;
+use perennial_core_store::broker::round_trip_ceilings::{TYPED_WAIT_ENDED, TYPED_WAIT_LIVE};
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::test_support::round_trip_ceilings::{send_item, within};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use std::future::Future;
 
 fn typed_task_wait(run: TaskRunId, definition: &str) -> WaitTaskRun {

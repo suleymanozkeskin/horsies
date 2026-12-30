@@ -11,12 +11,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
-use crate::broker::registries::RegistrationError;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     idle_child_recording_pid, idle_child_until_its_boots_fail,
 };
@@ -29,6 +26,9 @@ use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::{manifest, named, parsed};
 use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 use perennial_core_model::refusal::RefusalCode;
+use perennial_core_store::broker::migrations::BASELINE_MIGRATION_VERSION;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::test_support::TestDatabase;
 
 fn one_isolated_child() -> Value {
     json!({
@@ -127,8 +127,9 @@ fn client_from_with_exit(
         give_up_after: crate::client::GiveUpAfter::default(),
         sites: crate::client::ConfigSites::not_captured(),
     };
-    let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
-        .expect("the settings parse");
+    let connect =
+        ConnectInputs::parse_config(config, perennial_core_store::broker::PoolProfile::Producer)
+            .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         perennial_core_model::core::client_family::ClientFamily::Rust,
         ClientConfig::of_checked(
@@ -168,7 +169,7 @@ async fn a_client_with_no_worker_is_refused_with_worker_config_missing() {
 
 #[tokio::test]
 async fn a_worker_on_a_database_of_another_family_is_refused_with_a_deploy_error() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -456,7 +457,7 @@ async fn serve_self_stop_exit_probe() {
 }
 
 async fn run_serve_exit_probe(form: &str) -> (Option<i32>, String) {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let child = Command::new(std::env::current_exe().expect("the test binary"))
         .args([
             "--exact",
@@ -608,14 +609,14 @@ fn a_worker_logs_each_finding_of_its_config_as_one_warning_with_its_remedy() {
         "the detail",
         ProblemLocation::no_source(NoSourceCause::NotCaptured),
     );
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _default = capture.set_default();
 
     warn_of_findings(&[]);
     assert!(capture.events().is_empty());
     warn_of_findings(std::slice::from_ref(&finding));
 
-    let [event]: [crate::test_support::CapturedEvent; 1] =
+    let [event]: [perennial_core_store::test_support::CapturedEvent; 1] =
         capture.events().try_into().expect("one warning");
     assert_eq!(event.level, tracing::Level::WARN);
     assert_eq!(

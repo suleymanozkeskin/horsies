@@ -1,12 +1,12 @@
 //! The tests of `workflow_engine::signals::held_calls_tests` that use the layer durable.
 
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::outbox::signal_in_caller_tx;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::signals_held_calls::{
     fixture_with_classes_below, main_database, signal_not_yet_located, TEST_CHECKOUT,
 };
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::broker::outbox::signal_in_caller_tx;
 
 // ---------------------------------------------------------------------------
 // A held signal to a run that the call does not find
@@ -19,7 +19,7 @@ const LOCK_NS_ID_RANGE: i32 = 1_213_354_825;
 /// admission lock. Scoped to `current_database()` because `pg_locks` is
 /// cluster-wide and parallel tests run in sibling databases on the same server.
 async fn admitted_ranges(h: &GraphTestHarness) -> Vec<i32> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query(
             "SELECT objid::integer FROM pg_locks \
@@ -42,7 +42,7 @@ async fn admitted_ranges(h: &GraphTestHarness) -> Vec<i32> {
 async fn a_held_signal_to_a_run_that_the_call_does_not_find_admits_the_range_of_every_workflow_class_with_a_period(
 ) {
     let h = fixture_with_classes_below().await;
-    let classes: Vec<i16> = crate::test_support::connect(h.db.url())
+    let classes: Vec<i16> = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query(
             "SELECT retention_class_id FROM perennial.perennial_retention_classes \
@@ -108,7 +108,10 @@ async fn a_held_signal_to_a_run_that_the_call_does_not_find_admits_the_range_of_
 #[tokio::test]
 async fn admitted_ranges_ignores_advisory_locks_in_sibling_databases() {
     let h = fixture_with_classes_below().await;
-    let mut sibling_client = crate::test_support::connect(&crate::test_support::server_url()).await;
+    let mut sibling_client = perennial_core_store::test_support::connect(
+        &perennial_core_store::test_support::server_url(),
+    )
+    .await;
     let tx = sibling_client.transaction().await.expect("sibling tx");
     tx.execute(
         "SELECT pg_advisory_xact_lock_shared($1, $2)",

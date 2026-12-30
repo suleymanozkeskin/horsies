@@ -73,7 +73,7 @@ pub(super) struct Holder {
 impl Holder {
     /// Connects a new session to `url` and reads its backend pid.
     pub(super) async fn connect(url: &str) -> Self {
-        let client = crate::test_support::connect(url).await;
+        let client = perennial_core_store::test_support::connect(url).await;
         let pid: i32 = client
             .query_one("SELECT pg_backend_pid()", &[])
             .await

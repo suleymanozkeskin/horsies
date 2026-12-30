@@ -1,7 +1,7 @@
 //! 0.9.0 scheduler tick and service loop.
 //!
 //! Scans due schedules from `perennial_schedule_state` in bounded keyset batches
-//! and fires each due schedule via [`crate::broker::schedules::fire_schedule_slot`].
+//! and fires each due schedule via [`perennial_core_store::broker::schedules::fire_schedule_slot`].
 //! Multiple scheduler processes may run concurrently against the same database:
 //! each schedule locks `perennial_schedule_state FOR UPDATE` and derives
 //! deterministic UUIDv7 fire IDs `(schedule_name, fire_time)`, guaranteeing at
@@ -18,13 +18,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::OpenPools;
-use crate::broker::schedules::{
-    fire_schedule_slot_with_codec, FireDeferral, FireScheduleSlotOutcome, FireSlotOutcome,
-    ScheduleError, DEFAULT_SCHEDULE_FIRE_BATCH, MAX_SCHEDULE_FIRE_BATCH,
-};
 use crate::worker::scheduler::refusals::{count_refused_fires, RefusedFire};
 use crate::worker::scheduler::state::{
     read_due_schedules, DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH,
@@ -36,6 +29,13 @@ use perennial_core_model::core::config::schedule::DEFAULT_SCHEDULE_CHECK_INTERVA
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::scheduler_manifest::{
     MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::schedules::{
+    fire_schedule_slot_with_codec, FireDeferral, FireScheduleSlotOutcome, FireSlotOutcome,
+    ScheduleError, DEFAULT_SCHEDULE_FIRE_BATCH, MAX_SCHEDULE_FIRE_BATCH,
 };
 
 /// Default maximum due schedules read per scheduler tick.
@@ -552,14 +552,14 @@ impl SchedulerService {
 #[cfg(test)]
 mod panic_boundary_tests {
     use super::*;
-    use crate::broker::schedules::ScheduleFiringState;
+    use perennial_core_store::broker::schedules::ScheduleFiringState;
 
     fn due(schedule_name_id: i32) -> DueScheduleEntry {
         DueScheduleEntry {
             schedule_name_id,
             name: format!("schedule.{schedule_name_id}"),
             owner: crate::worker::scheduler::state::DueScheduleOwner::Known(
-                crate::broker::schedules::ScheduleOwner::Code,
+                perennial_core_store::broker::schedules::ScheduleOwner::Code,
             ),
             next_fire_at: DateTime::<Utc>::UNIX_EPOCH,
             firing_state: ScheduleFiringState::Firing,
@@ -603,7 +603,7 @@ mod panic_boundary_tests {
                 Ok(FireScheduleSlotOutcome::Processed {
                     slots: vec![FireSlotOutcome::Fired {
                         fire_time: Utc::now(),
-                        run: crate::broker::schedules::FiredRun::Task {
+                        run: perennial_core_store::broker::schedules::FiredRun::Task {
                             task_run_id: uuid::Uuid::nil(),
                         },
                         skipped_before: 0,

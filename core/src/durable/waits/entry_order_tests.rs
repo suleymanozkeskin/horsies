@@ -18,7 +18,7 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::many_runs_tests::{all_of, end_of, harness, send_tasks, suspends, SeenAll, WAITER};
-use crate::test_support::connect;
+use perennial_core_store::test_support::connect;
 
 /// The longest time that a test waits for another session: far above the time of the
 /// few statements of a wake-up.

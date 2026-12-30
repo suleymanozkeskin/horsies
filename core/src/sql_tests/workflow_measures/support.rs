@@ -15,9 +15,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio_postgres::Client;
 
-use crate::broker::pools::core_pool_for_test_url;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::test_support::LogCapture;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::test_support::LogCapture;
 
 /// `bench_wal_work(from, to)` and the extension it reads.
 const WAL_WORK_SQL: &str = include_str!("wal_work.sql");
@@ -183,7 +183,7 @@ impl DatabaseCounters {
 ///
 /// Panics when other sessions stay open through [`ALONE_READS`] reads.
 pub(super) async fn counters_when_alone(url: &str, kept: i64) -> DatabaseCounters {
-    let reader = crate::test_support::connect(url).await;
+    let reader = perennial_core_store::test_support::connect(url).await;
     for _ in 0..ALONE_READS {
         let open: i64 = reader
             .query_one(

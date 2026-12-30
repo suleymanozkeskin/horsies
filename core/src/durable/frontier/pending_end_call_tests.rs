@@ -23,20 +23,20 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::task_run_cancel::CancelScope;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::pause_new_work_tests::{command, invoke_signal, WorkCall, WorkEnv};
 use crate::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
 use crate::durable::tests::DurableFixture;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::signals::SignalMatchKey;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::caught_future::caught;
 use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::task_run_cancel::CancelScope;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::change_waiters::TaskRunLocation;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::signals::SignalMatchKey;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// What the body does after it saw the end of its first step.
 #[derive(Debug, Clone, Copy)]
@@ -411,7 +411,7 @@ async fn happens(between: Between, env: &WorkEnv, url: &str, seen: &Notify) {
             command(&env.pool, env.run, env.wf_rc, cancel).await;
         }
         Between::LateItemWithALowerNumber => {
-            let client = crate::test_support::connect(url).await;
+            let client = perennial_core_store::test_support::connect(url).await;
             let added = client
                 .execute(
                     "INSERT INTO perennial.perennial_workflow_run_inbox (workflow_run_id, seq, kind, command) \

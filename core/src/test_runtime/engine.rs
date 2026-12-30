@@ -25,17 +25,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{ConnectionRefused, DirectConnection};
-use crate::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::broker::registries::{
-    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
-    RegistrationRequest, WorkerIdentity,
-};
-use crate::broker::terminalization::EndBatchOptions;
 use crate::durable::wake_up::WakeUpPolicy;
-use crate::history::commands::CoverageOptions;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
@@ -57,6 +47,16 @@ use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{QueueDeclaration, TaskKind};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
+use perennial_core_store::broker::registries::{
+    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
+    RegistrationRequest, WorkerIdentity,
+};
+use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::history::commands::CoverageOptions;
 
 /// The `capabilities` of the in-process worker: the three execution modes.
 const WORKER_CAPABILITIES: [u8; 3] = [1, 2, 3];
@@ -251,7 +251,8 @@ pub(super) fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             death_span: OWNER_DEATH_SPAN,
             settle_span: OWNER_SETTLE_SPAN,
             claim_lease: CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),

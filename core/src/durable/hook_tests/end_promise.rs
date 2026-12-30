@@ -1,8 +1,5 @@
 //! The tests of `workflow_engine::hooks::end_promise_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::SendMode;
-use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
 use crate::durable::frontier::{DurableChildRequest, DurableContext, DurableTaskRequest};
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
@@ -13,21 +10,26 @@ use crate::durable_test_support::hooks::{
 use crate::durable_test_support::hooks_end_promise::{
     begin_at_crash_limit, durable_turn, one_id, scalar,
 };
-use crate::history::enqueue::PrepareSendConfig;
-use crate::history::rerun::operations::{rerun_task, TaskRerunAnswer};
-use crate::history::rerun::steps::TaskRerunRequest;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::SendMode;
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome,
+};
+use perennial_core_store::history::enqueue::PrepareSendConfig;
+use perennial_core_store::history::rerun::operations::{rerun_task, TaskRerunAnswer};
+use perennial_core_store::history::rerun::steps::TaskRerunRequest;
+use perennial_core_store::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };
-use crate::workflow_engine::hooks::read::{EndHooksRead, EndHooksSubject};
-use crate::workflow_engine::hooks::reference::EndHookReference;
-use crate::workflow_engine::hooks::resolve::{
+use perennial_core_store::workflow_engine::hooks::read::{EndHooksRead, EndHooksSubject};
+use perennial_core_store::workflow_engine::hooks::reference::EndHookReference;
+use perennial_core_store::workflow_engine::hooks::resolve::{
     resolve_end_hook_input, ResolvedEndHookInput, ResolvedStepState,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use perennial_core_model::catalog::EndingTaskPolicy;
-use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use uuid::Uuid;
 
 /// The step state that the reference of the step hook task run of `owner`
@@ -218,7 +220,7 @@ async fn a_failed_hook_task_run_is_rerun_as_a_plain_task_run_with_its_resolved_i
     else {
         panic!("expected a new task run, got {answer:?}");
     };
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT origin, rerun_of_task_run_id, input FROM perennial.perennial_task_runs WHERE id = $1",
@@ -245,11 +247,11 @@ async fn a_hook_task_run_is_cancelled_by_a_task_cancel_as_a_plain_task_run() {
     let cancelled = cancel_task_run(
         &h.pool,
         StatementLog::Off,
-        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+        &perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of(
             hook,
             Some(h.workflow_class_id),
             CancelTaskRunCause::Operator,
-            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+            perennial_core_store::broker::task_run_cancel::CancelScope::StopIfRunning,
         ),
         None,
     )
@@ -271,7 +273,7 @@ async fn a_task_cancel_of_a_step_task_run_is_refused_with_its_workflow_run_and_c
     let h = harness().await;
     let run = h.start_graph("wf.with_hooks", 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let step: Uuid = client
         .query_one(
             "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1 AND origin = 4",
@@ -283,11 +285,11 @@ async fn a_task_cancel_of_a_step_task_run_is_refused_with_its_workflow_run_and_c
     let refused = cancel_task_run(
         &h.pool,
         StatementLog::Off,
-        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+        &perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of(
             step,
             Some(h.workflow_class_id),
             CancelTaskRunCause::Operator,
-            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+            perennial_core_store::broker::task_run_cancel::CancelScope::StopIfRunning,
         ),
         None,
     )
@@ -324,7 +326,7 @@ async fn a_run_quarantined_while_ending_starts_its_run_hooks_only_at_its_final_e
     let _ending = h.pump_one_wake_up(None).await.expect("ending wake-up");
     h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"1".to_vec()), None)
         .await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _crashed = client
         .execute(
             "UPDATE perennial.perennial_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \

@@ -28,19 +28,7 @@ use uuid::Uuid;
 use super::boot::{capabilities_of, end_batch_options_of, plan_of};
 use super::claimed::{child_run_of, child_run_of_cached, claimed_task_of, ChildRun, QueueNames};
 use super::*;
-use crate::broker::claims::ReplacedAttempt;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
-    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
-};
-use crate::broker::history_reads::read_task_run_end;
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::client_calls::attempt::AttemptApp;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::reads::detail::{DecodedValue, TaskReadOutcome};
-use crate::history::reads::result::TaskEndRead;
-use crate::test_support::LogCapture;
-use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::protocol::RunWorkflow;
@@ -63,6 +51,18 @@ use perennial_core_model::core::task::retry::StoredOptions;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
 use perennial_core_model::model_test_support::worker_manifests::{manifest, named};
+use perennial_core_store::broker::claims::ReplacedAttempt;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
+};
+use perennial_core_store::broker::history_reads::read_task_run_end;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::reads::detail::{DecodedValue, TaskReadOutcome};
+use perennial_core_store::history::reads::result::TaskEndRead;
+use perennial_core_store::test_support::LogCapture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest wait for the worker to register and open its partitions.
 pub(super) const BOOT_WAIT: Duration = Duration::from_secs(60);
@@ -233,7 +233,7 @@ pub(crate) async fn registered_class(database: &TestDatabase) -> i16 {
 pub(crate) async fn ended_run(
     pool: &CorePool,
     task_run_id: Uuid,
-) -> crate::history::reads::detail::TaskRunEndRecord {
+) -> perennial_core_store::history::reads::detail::TaskRunEndRecord {
     tokio::time::timeout(END_WAIT, async {
         loop {
             let read = read_task_run_end(pool, StatementLog::Off, task_run_id, None, None, None)
@@ -666,7 +666,7 @@ fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root()
         workflow_run_id: Some(workflow_id),
         step_seq: Some(4),
         tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(root_id),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
 
@@ -691,7 +691,7 @@ fn a_claim_of_a_node_of_a_child_workflow_names_the_root_of_the_tree() {
         workflow_run_id: Some(child_workflow),
         step_seq: Some(1),
         tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(root_id),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
 
@@ -729,7 +729,7 @@ fn a_claim_with_a_workflow_run_and_no_step_number_is_a_defect() {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
             Uuid::from_u128(0x2222),
         ),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -755,7 +755,7 @@ fn a_claim_of_a_workflow_node_with_a_task_run_as_tree_root_is_a_defect() {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
             42,
         )),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -771,7 +771,7 @@ fn a_claim_of_a_workflow_node_with_step_number_zero_is_a_defect() {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
             Uuid::from_u128(0x2222),
         ),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -786,7 +786,7 @@ fn a_claim_of_a_workflow_node_with_a_negative_step_number_is_a_defect() {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
             Uuid::from_u128(0x2222),
         ),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -883,8 +883,8 @@ fn a_stored_trace_carrier_reaches_the_task_only_within_its_bound_and_shape() {
 /// carrier, and the log line names the task run.
 #[test]
 fn a_stored_carrier_that_is_not_an_object_of_texts_gives_no_parent_and_logs_the_task_run() {
-    use crate::test_support::LogCapture;
     use perennial_core_model::events::RunTrace;
+    use perennial_core_store::test_support::LogCapture;
 
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
     for stored in [
@@ -990,7 +990,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
             42,
         )),
-        key: crate::broker::terminalization::RunKey::NotRead,
+        key: perennial_core_store::broker::terminalization::RunKey::NotRead,
         options_id: 0,
         options_encoded: br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#.to_vec(),
         stop_requested_before_launch: None,
@@ -1152,11 +1152,12 @@ async fn first_task_leaf_of_the_registered_class(database: &TestDatabase) -> Str
         .get(0);
     let today = chrono::NaiveDate::parse_from_str(&today_text, "%Y-%m-%d")
         .expect("parse the database date");
-    let (lower_date, _) = *crate::history::periods::aligned_ranges_ahead(today, 1, 2)
-        .last()
-        .expect("a coverage window");
-    crate::history::ddl::runtime_names::period_leaf_name(
-        crate::history::names::TASK_FACT_TABLES[0].table_name,
+    let (lower_date, _) =
+        *perennial_core_store::history::periods::aligned_ranges_ahead(today, 1, 2)
+            .last()
+            .expect("a coverage window");
+    perennial_core_store::history::ddl::runtime_names::period_leaf_name(
+        perennial_core_store::history::names::TASK_FACT_TABLES[0].table_name,
         1,
         lower_date,
     )
@@ -1167,7 +1168,7 @@ async fn first_task_leaf_of_the_registered_class(database: &TestDatabase) -> Str
 
 /// A session that holds the DDL lock of `relation`.
 async fn hold_ddl_lock(url: &str, relation: &str) -> tokio_postgres::Client {
-    let holder = crate::test_support::connect(url).await;
+    let holder = perennial_core_store::test_support::connect(url).await;
     let got: bool = holder
         .query_one(
             "SELECT pg_try_advisory_lock($1::integer, hashtext($2::text))",
@@ -1219,8 +1220,8 @@ async fn wait_for_worker_held_at_coverage(database: &TestDatabase) {
 
 /// Waits until `ops.health()` reports the worker's facts.
 async fn wait_for_reported_worker(pool: &CorePool) {
-    use crate::broker::ops::health::{read_health, HealthReadSettings};
-    use crate::broker::ops::health_facts::FeedSequencerWatch;
+    use perennial_core_store::broker::ops::health::{read_health, HealthReadSettings};
+    use perennial_core_store::broker::ops::health_facts::FeedSequencerWatch;
 
     let watch = FeedSequencerWatch::new();
     let watch_ref = &watch;
@@ -1245,8 +1246,8 @@ async fn wait_for_reported_worker(pool: &CorePool) {
 }
 
 /// Checks the first reported facts of the worker and the passing range check.
-fn assert_first_reported_worker(report: &crate::broker::ops::health::HealthReport) {
-    use crate::broker::ops::health::{HealthCheckName, HealthStatus};
+fn assert_first_reported_worker(report: &perennial_core_store::broker::ops::health::HealthReport) {
+    use perennial_core_store::broker::ops::health::{HealthCheckName, HealthStatus};
 
     let reported = report
         .workers
@@ -1291,10 +1292,10 @@ async fn stop_booting_worker(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_reports_its_first_state_only_after_its_coverage_pass() {
-    use crate::broker::ops::health::{read_health, HealthReadSettings};
-    use crate::broker::ops::health_facts::FeedSequencerWatch;
+    use perennial_core_store::broker::ops::health::{read_health, HealthReadSettings};
+    use perennial_core_store::broker::ops::health_facts::FeedSequencerWatch;
 
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     database

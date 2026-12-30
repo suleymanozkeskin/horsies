@@ -8,10 +8,10 @@
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
 
-use crate::broker::claim_plan::ClaimPlan;
-#[cfg(any(test, feature = "test-support"))]
-use crate::broker::claim_plan::ClaimRoute;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claim_plan::ClaimPlan;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::broker::claim_plan::ClaimRoute;
 
 #[cfg(any(test, feature = "test-support"))]
 /// A route referenced a budget class that has no configured capacity.

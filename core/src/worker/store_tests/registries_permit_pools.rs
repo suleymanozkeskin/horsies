@@ -1,16 +1,18 @@
 //! The tests of `broker::registries::permit_pools` that use the layer worker.
 
-use crate::broker::claims::ClaimedAttempt;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::broker::registries::permit_pools::tests::{
-    claim, give_back, pool_permits, register, send, Bounded, PoolPermits, TestQueue,
-};
-use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use perennial_core_model::core::config::bounded::{ClaimLimit, PassBatchSize};
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::claims::ClaimedAttempt;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
+use perennial_core_store::broker::registries::permit_pools::tests::{
+    claim, give_back, pool_permits, register, send, Bounded, PoolPermits, TestQueue,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
 use tokio_postgres::Client;
 
@@ -26,7 +28,7 @@ const CAPPED: TestQueue = TestQueue {
 const CLAIM_LIMIT: ClaimLimit = ClaimLimit::from_constant(16);
 
 async fn connect(fx: &TaskSendFixture) -> Client {
-    crate::test_support::connect(fx.pool.url()).await
+    perennial_core_store::test_support::connect(fx.pool.url()).await
 }
 
 const fn permits(capacity: i64, free: i64) -> Option<PoolPermits> {

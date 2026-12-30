@@ -31,8 +31,6 @@ use super::claimed::{claimed_task_of_cached, options_of_cached, QueueNames};
 use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
-use crate::broker::claims::{BeginAttemptOutcome, ReleaseDue};
-use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{due_after_a_failure, AttemptConfirmation, ReadAttempt};
 use crate::worker::end_write_span::HeldEndWrite;
@@ -47,6 +45,8 @@ use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::telemetry::release_reason_of;
 use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 use perennial_core_model::core::task::retry::StoredOptionsCache;
+use perennial_core_store::broker::claims::{BeginAttemptOutcome, ReleaseDue};
+use perennial_core_store::broker::terminalization::EndTaskRunItemOutcome;
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
 /// What the dispatch of a task confirmation reads of the serve loop.
@@ -422,8 +422,8 @@ async fn release_unreached(
 mod tests {
     use super::super::claimed_ahead::tests::attempt;
     use super::*;
-    use crate::test_support::LogCapture;
     use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_store::test_support::LogCapture;
 
     /// The begin of a confirmation finds a partition missing: the claim goes back after
     /// the release delay, and the log names the partition. A lost claim leaves nothing to

@@ -34,12 +34,12 @@ is made, so that each leaf takes the one CHECK of its parent.
 
 Usage:
   python3 tools/row-rules/generate.py \\
-      --schema core/baseline/0001_schema.sql \\
-      --out core/baseline/0002_row_rules.sql
+      --schema core/store/baseline/0001_schema.sql \\
+      --out core/store/baseline/0002_row_rules.sql
 
   python3 tools/row-rules/generate.py \\
-      --schema core/baseline/0001_schema.sql \\
-      --out core/baseline/0002_row_rules.sql \\
+      --schema core/store/baseline/0001_schema.sql \\
+      --out core/store/baseline/0002_row_rules.sql \\
       --check
 
 Exit codes: 0; 1 when ``--check`` finds the output out of date; 2 when the

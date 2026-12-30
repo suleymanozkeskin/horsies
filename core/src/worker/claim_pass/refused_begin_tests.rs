@@ -21,9 +21,9 @@ use uuid::Uuid;
 use super::unreadable_record_tests::{
     begun, due_now, end_of, entry_of, pass_of, sent_run, PLAIN_TASK,
 };
-use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
-use crate::test_support::LogCapture;
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode};
+use perennial_core_store::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
+use perennial_core_store::test_support::LogCapture;
 
 const THE_REFUSAL: &str = "the row of the run is refused";
 
@@ -58,7 +58,7 @@ async fn allow_the_begins(client: &Client) {
 async fn a_run_whose_row_refuses_its_begin_ends_after_its_attempts() {
     for sqlstate in ["22008", "23514", "23502"] {
         let fx = TaskSendFixture::new().await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         refuse_the_begins_of(&fx, &client, RETRYING_TASK, sqlstate).await;
         let refused = sent_run(&fx, RETRYING_TASK).await;
         for failed in 1..=3_i16 {
@@ -104,7 +104,7 @@ async fn a_run_whose_row_refuses_its_begin_ends_after_its_attempts() {
 async fn a_refusal_counts_only_in_a_pass_that_began_another_run() {
     for sqlstate in ["22008", "23514", "23502"] {
         let fx = TaskSendFixture::new().await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         refuse_the_begins_of(&fx, &client, PLAIN_TASK, sqlstate).await;
         let runs = [
             sent_run(&fx, PLAIN_TASK).await,
@@ -151,7 +151,7 @@ async fn a_refusal_counts_only_in_a_pass_that_began_another_run() {
 async fn a_refusal_that_is_not_of_the_row_ends_no_run() {
     for sqlstate in ["42501", "23505", "55P03"] {
         let fx = TaskSendFixture::new().await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         refuse_the_begins_of(&fx, &client, PLAIN_TASK, sqlstate).await;
         let run = sent_run(&fx, PLAIN_TASK).await;
         for _claim in 0..4 {
@@ -179,7 +179,7 @@ async fn a_refusal_that_is_not_of_the_row_ends_no_run() {
 
 /// Puts the claimed attempt of `run` back to waiting, due now, as the worker does.
 pub(super) async fn release(fx: &TaskSendFixture, run: Uuid) {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let released: String = client
         .query_one(
             "SELECT perennial.perennial_release_attempt(task_run_id, worker_id, claim_generation) \
@@ -197,7 +197,7 @@ pub(super) async fn release(fx: &TaskSendFixture, run: Uuid) {
 #[tokio::test]
 async fn a_pass_logs_its_refused_begins_in_one_line() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     refuse_the_begins_of(&fx, &client, PLAIN_TASK, "42501").await;
     for _run in 0..3 {
         let _sent = sent_run(&fx, PLAIN_TASK).await;

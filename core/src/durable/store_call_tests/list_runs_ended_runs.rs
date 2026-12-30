@@ -1,9 +1,5 @@
 //! The lists of the ended runs: every end is in them, a set of ends narrows them, the last end comes first, and a caller says whether child runs are in.
 
-use crate::broker::ops::list_runs::statements::{ENDED_TASK_RUNS, ENDED_WORKFLOW_RUNS};
-use crate::broker::ops::list_runs::{
-    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, WorkflowTarget,
-};
 use crate::durable::frontier::{DurableChildRequest, DurableContext};
 use crate::durable::{DurableBodyError, DurableBodyResult};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
@@ -11,15 +7,21 @@ use crate::durable_test_support::list_runs::{
     buffers_read, few_open_runs_below_many_ended_ones, four_runs, DURABLE, FREE_CHILD,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::list_runs::{
+use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};
+use perennial_core_model::wire::forms::broker_ops_list_runs_filter::Wanted;
+use perennial_core_store::broker::ops::list_runs::statements::{
+    ENDED_TASK_RUNS, ENDED_WORKFLOW_RUNS,
+};
+use perennial_core_store::broker::ops::list_runs::{
+    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, WorkflowTarget,
+};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::test_support::list_runs::{
     claimed_waiting_and_cancelled, ids, ids_page_by_page, page_of, rows_left_out, send_plain, tick,
     FEW, MANY,
 };
-use crate::test_support::partitions::covered_task_range;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};
-use perennial_core_model::wire::forms::broker_ops_list_runs_filter::Wanted;
+use perennial_core_store::test_support::partitions::covered_task_range;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use uuid::Uuid;
 
 fn ended_tasks(ends: Wanted<RunEndKind>, before: RunsBefore) -> RunFilter {
@@ -168,12 +170,13 @@ const A_WEEK_AGO: &str = "now() - interval '7 days', '-9223372036854775808'::int
 /// reads none of the many newer ends, and no more buffers than the newest page.
 #[tokio::test]
 async fn a_list_of_task_runs_that_ended_before_last_week_does_not_read_the_newer_ends() {
-    let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
+    let fixture =
+        perennial_core_store::test_support::task_send_fixture::TaskSendFixture::new().await;
     let run = send_plain(&fixture, "plain_task").await;
     let _ended_at = fixture
         .end_task_run_completed(run, fixture.period_14d_class)
         .await;
-    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fixture.pool.url()).await;
     let _covered =
         covered_task_range(&fixture.core, fixture.period_14d_class, chrono::Utc::now()).await;
     for (rows, age_in_days) in [(MANY, 0), (3, 8)] {
@@ -274,7 +277,7 @@ async fn the_end_of_a_task_run_writes_two_index_entries_and_the_end_of_a_step_on
     let _ended_at = fixture
         .end_task_run_completed(completed, fixture.period_14d_class)
         .await;
-    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fixture.pool.url()).await;
     assert_eq!(index_entries_of_end(&client, completed).await, 2);
     assert_eq!(index_entries_of_end(&client, cancelled).await, 2);
 
@@ -284,7 +287,7 @@ async fn the_end_of_a_task_run_writes_two_index_entries_and_the_end_of_a_step_on
     });
     h.drive_until_quiescent(None, 20).await;
     let steps = page_of(&h.pool, RunFilter::StepsOf { run: first }, 10).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     assert_eq!(index_entries_of_end(&client, ids(&steps)[0]).await, 1);
     h.teardown().await;
 }

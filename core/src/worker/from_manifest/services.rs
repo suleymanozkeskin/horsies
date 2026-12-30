@@ -31,12 +31,6 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::{
-    compare_installations, read_outbox_owner, take_outbox, AppDatabaseInstallationCheck,
-    AppDatabaseInstallationOutcome, AppOutbox, InstallationComparison, OutboxError,
-};
-use crate::broker::pools::{app_outbox_relay_pool, OpenPools};
 use crate::worker::cancel_router::{
     spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
@@ -54,6 +48,12 @@ use perennial_core_model::caught_future::Panicked;
 use perennial_core_model::core::config::app_databases::AppDatabases;
 use perennial_core_model::core::config::worker_profile::WorkerProfile;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::{
+    compare_installations, read_outbox_owner, take_outbox, AppDatabaseInstallationCheck,
+    AppDatabaseInstallationOutcome, AppOutbox, InstallationComparison, OutboxError,
+};
+use perennial_core_store::broker::pools::{app_outbox_relay_pool, OpenPools};
 
 /// Whether the worker runs the scheduler, with its settings. Read from the
 /// manifest once.
@@ -394,12 +394,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::test_support::TestDatabase;
     use perennial_core_db::db_test_support::silent_server::SilentServer;
     use perennial_core_model::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
     };
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::test_support::TestDatabase;
 
     /// Two app databases accept a connection and never answer. The check of all
     /// of them takes one bound, not one per database, and keeps the name order.

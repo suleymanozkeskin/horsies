@@ -1,15 +1,15 @@
 //! The tests of `broker::schedules::removed_code_schedule_tests` that use the layer worker.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::schedules::removed_code_schedule_tests::remove_definition;
-use crate::broker::schedules::{
-    fire_schedule_slot, get_schedule, FireScheduleSlotOutcome, ScheduleRecord,
-};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::state::read_due_schedules;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::registries::code_schedules::declare_code_schedules;
+use perennial_core_store::broker::schedules::removed_code_schedule_tests::remove_definition;
+use perennial_core_store::broker::schedules::{
+    fire_schedule_slot, get_schedule, FireScheduleSlotOutcome, ScheduleRecord,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
 
 /// The schedule that a registration removes.

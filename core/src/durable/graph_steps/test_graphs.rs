@@ -27,11 +27,11 @@ use uuid::Uuid;
 use super::run_steps::{RunSteps, StepEnd};
 use super::slice::RUN_ACTIVE;
 use super::{initial_steps, RegistryLookup, WorkflowRunLeafRow};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::workflow_engine::graph_runtime::{
     decode_graph_shape, encode_graph_shape, DecodedGraphShape, GraphBlueprint, GraphEdge,
     GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::join_tree::GraphJoinTree;
+use perennial_core_store::workflow_engine::join_tree::GraphJoinTree;
 
 /// The time of every start and end in these tests.
 pub(crate) fn test_time() -> DateTime<Utc> {

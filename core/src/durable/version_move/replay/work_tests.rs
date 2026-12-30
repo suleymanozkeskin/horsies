@@ -17,8 +17,6 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{roll_back, StatementLog};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::tests::flaky_retry_options;
 use crate::durable::{
     DurableBodyResult, DurableContext, DurableTurnOutcome, InlineStepBodyError, InlineStepConfig,
@@ -27,15 +25,17 @@ use crate::durable::{
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::broken_rows::breach_text;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::version_move::MoveDifference;
 use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::{roll_back, StatementLog};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::broken_rows::breach_text;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 
 const WORKFLOW: &str = "dur.attempts";
 const SIGNAL: &str = "approve";
@@ -94,7 +94,7 @@ async fn buffer_the_signal(h: &GraphTestHarness, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             WORKFLOW.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

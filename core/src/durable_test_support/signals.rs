@@ -1,8 +1,5 @@
 //! Helpers of the tests of `workflow_engine::signals`.
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{
     run_durable_wake_up, DurableContext, DurableRunOptions, DurableWakeUpReport,
 };
@@ -12,19 +9,22 @@ use crate::durable::{DurableBodyError, DurableBodyResult};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
 };
-use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, EndRequestCommand, SignalDedup, SignalMatchKey, SignalSendAnswer,
     SignalSendError, SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_model::catalog::WorkflowRunState;
-use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -60,7 +60,8 @@ pub(crate) async fn fixture() -> GraphTestHarness {
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
                 },
@@ -88,7 +89,7 @@ pub(crate) fn request(
 ) -> SignalSendRequest {
     SignalSendRequest {
         target: at(h, run),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: name.to_owned(),
@@ -175,7 +176,7 @@ pub(crate) fn approval() -> WaitMember {
 }
 
 pub(crate) async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&run]).await.expect("count").get(0)
 }
 

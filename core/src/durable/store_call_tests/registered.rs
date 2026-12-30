@@ -1,12 +1,12 @@
 //! The registered workflow read against PostgreSQL.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::registered::{
-    read_registered_workflow, RegisteredWorkflowError, RegisteredWorkflowRead,
-};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::registered::{
+    read_registered_workflow, RegisteredWorkflowError, RegisteredWorkflowRead,
+};
 
 async fn read(
     harness: &GraphTestHarness,

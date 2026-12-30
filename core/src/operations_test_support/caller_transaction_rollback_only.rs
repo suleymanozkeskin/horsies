@@ -1,8 +1,8 @@
 //! Helpers of the tests of `broker::caller_transaction::rollback_only`.
 
 use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 pub(crate) async fn fixture_with_rows_table() -> TaskSendFixture {
     let fixture = TaskSendFixture::new().await;

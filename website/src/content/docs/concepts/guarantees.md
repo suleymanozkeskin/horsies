@@ -492,11 +492,11 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
 | Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
 | Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/src/broker/outbox.rs` |
-| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/src/broker/outbox.rs` |
-| Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/src/broker/outbox.rs` |
-| Outbox | `sweep_mark_applies_to_held_calls_only_and_not_inline_calls` | `core/src/broker/outbox.rs` |
-| Outbox | `only_the_outbox_of_a_listening_relay_notifies_at_commit` | `core/src/broker/outbox/app_outbox.rs` |
+| Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/store/src/broker/outbox.rs` |
+| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/store/src/broker/outbox.rs` |
+| Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/store/src/broker/outbox.rs` |
+| Outbox | `sweep_mark_applies_to_held_calls_only_and_not_inline_calls` | `core/store/src/broker/outbox.rs` |
+| Outbox | `only_the_outbox_of_a_listening_relay_notifies_at_commit` | `core/store/src/broker/outbox/app_outbox.rs` |
 
 ### Rust Client
 

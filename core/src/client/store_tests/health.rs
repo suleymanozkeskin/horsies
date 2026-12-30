@@ -1,12 +1,12 @@
 //! The tests of `broker::ops::health_tests` that use the layer core.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::health::{
+use crate::live_check::findings::tests::send_plain_task;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::health::{
     read_health, HealthCheck, HealthCheckName, HealthReadSettings, HealthReport, HealthStatus,
 };
-use crate::broker::ops::health_facts::FeedSequencerWatch;
-use crate::live_check::findings::tests::send_plain_task;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::broker::ops::health_facts::FeedSequencerWatch;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A task that waits on a queue that no live worker serves fails the report.
 #[tokio::test]

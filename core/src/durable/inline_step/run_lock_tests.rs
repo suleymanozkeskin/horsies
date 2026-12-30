@@ -29,12 +29,12 @@ use super::{
     claimed_run_lock_of, lock_claimed_run_rows_in, lock_run_rows_in, run_lock_of, ClaimedRunLock,
     LockedRun, RunLock, LOCK_RUN_CHECKOUT,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::tests::DurableFixture;
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
 /// The longest wait for a lock statement: to reach the lock of the holder, or
 /// to end when it must not wait.

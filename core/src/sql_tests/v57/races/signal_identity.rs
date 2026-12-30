@@ -15,14 +15,14 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, LockWait};
 use super::support::{caller_signal, checkout_statement, pid_in, signals_fixture, DURABLE, GO};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::signals::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,
     PreparedSignal, SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
     SignalSendError,
 };
-use perennial_core_db::db::IsolationLevel;
 
 /// How the first request's transaction ends after the second one waits.
 #[derive(Debug, Clone, Copy)]

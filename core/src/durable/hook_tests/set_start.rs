@@ -1,18 +1,10 @@
 //! The end hooks of the steps that one transaction ends: the statements of their start do not grow with the steps, the places of a run limit go to the hooks in the order of the ends, and a step that starts and ends in one transaction starts its hooks too.
 
-use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
 use crate::durable_test_support::hooks::{
     harness, harness_config, hook_task_runs, hook_workflow_runs, limit, not_started_events,
     one_task_graph, owner_of, step_hook_target, task_target, workflow_target,
 };
-use crate::test_support::LogCapture;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::hooks::model::{EndHookList, HookStart};
-use crate::workflow_engine::hooks::steps::StepHookPlan;
 use chrono::DateTime;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::WorkflowRunState;
@@ -20,6 +12,14 @@ use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::test_support::LogCapture;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::hooks::model::{EndHookList, HookStart};
+use perennial_core_store::workflow_engine::hooks::steps::StepHookPlan;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -140,7 +140,7 @@ async fn an_end_is_written_when_the_deadline_of_its_hook_comes_before_the_place_
     let (starts, _statements) = start_for_steps(&h, second, 1, &list).await;
 
     assert!(matches!(starts[0].as_slice(), [HookStart::Started { .. }]));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT t.due_at < t.deadline, q.due_at > t.deadline \
@@ -189,7 +189,7 @@ fn a_hooked_task_and_a_wait_that_is_over() -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: "ping".to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::Until(long_ago),
         publish_as: None,
     };

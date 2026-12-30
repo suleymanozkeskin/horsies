@@ -21,15 +21,7 @@ use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::owed_notices::{drain_run, RunDeadline};
-use crate::broker::task_run_cancel::test_cancels::cancel_of;
-use crate::broker::task_run_cancel::{
-    cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
-};
 use crate::client::worker_tests::relay::client_of_the_worker;
-use crate::history::enqueue::{TaskSendDue, TaskSendItem};
-use crate::test_support::connect;
 use crate::worker::from_manifest::test_child::late_call_bodies::LATE_CALL_TASK;
 use crate::worker::from_manifest::test_child::ECHO_TASK;
 use crate::worker::from_manifest::tests::{
@@ -41,6 +33,14 @@ use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::TaskOptionsSpec;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::owed_notices::{drain_run, RunDeadline};
+use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
+};
+use perennial_core_store::history::enqueue::{TaskSendDue, TaskSendItem};
+use perennial_core_store::test_support::connect;
 
 /// The stored options of the late call task: a timeout that leaves the call the
 /// time to reach the worker, and a grace that its body does not use up.

@@ -1,25 +1,25 @@
 //! Helpers of the tests of `broker::round_trip_ceilings`.
 
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-use crate::broker::owed_notices::PumpPool;
-use crate::broker::pools::transaction_mode_core_pool_for_test_url;
-use crate::broker::round_trip_ceilings::RoundTrips;
-use crate::broker::send_in_one_statement::{
+use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
+use perennial_core_db::db::CorePool;
+use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use perennial_core_store::broker::owed_notices::PumpPool;
+use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
+use perennial_core_store::broker::round_trip_ceilings::RoundTrips;
+use perennial_core_store::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::history::enqueue::{
+use perennial_core_store::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
-use crate::test_support::round_trip_ceilings::{counted, counted_named, LOG};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::start::{
+use perennial_core_store::test_support::round_trip_ceilings::{counted, counted_named, LOG};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
-use crate::workflow_engine::start_statement::{
+use perennial_core_store::workflow_engine::start_statement::{
     start_in_one_statement, ClassCompare, OneStatementStart, StartLineage, StartWorkflowItemOutcome,
 };
-use perennial_core_db::db::CorePool;
 use std::future::Future;
 use uuid::Uuid;
 
@@ -99,20 +99,25 @@ pub(crate) async fn pool_for_a_transaction_pooler(
 pub(crate) async fn graph_harness() -> GraphTestHarness {
     let mut h = GraphTestHarness::new(HarnessConfig::default()).await;
     h.register_builder("wf.main", 1, |_| {
-        Ok(crate::workflow_engine::graph_runtime::GraphBlueprint {
-            nodes: vec![crate::workflow_engine::graph_runtime::GraphNodeSpec::task(
+        Ok(
+            perennial_core_store::workflow_engine::graph_runtime::GraphBlueprint {
+                nodes:
+                    vec![perennial_core_store::workflow_engine::graph_runtime::GraphNodeSpec::task(
                 1,
                 "only",
-                crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a"),
+                perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: crate::workflow_engine::graph_runtime::GraphEndRule::all_of(
-                Some(1),
-                vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(
-                    1,
-                )],
-            ),
-        })
+                end: perennial_core_store::workflow_engine::graph_runtime::GraphEndRule::all_of(
+                    Some(1),
+                    vec![
+                        perennial_core_store::workflow_engine::graph_runtime::GraphEdge::succeeded(
+                            1,
+                        ),
+                    ],
+                ),
+            },
+        )
     });
     h
 }

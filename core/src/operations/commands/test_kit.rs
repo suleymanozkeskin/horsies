@@ -23,7 +23,6 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::broker::connected::Connected;
 use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
 };
@@ -33,6 +32,7 @@ use perennial_core_model::core::fault_seam::{
 };
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{Failure, PerennialDefect, Refusal};
+use perennial_core_store::broker::connected::Connected;
 
 /// A client scope on the migrated test database at `url`.
 pub(crate) async fn app_on(url: &str) -> Connected {
@@ -61,7 +61,7 @@ pub(crate) async fn run_repeat<O: CoreOperation>(
 
 /// Marks the operator commands swept up to one day from now.
 pub(crate) async fn sweep_operator_commands(url: &str) {
-    let client = crate::test_support::connect(url).await;
+    let client = perennial_core_store::test_support::connect(url).await;
     client
         .execute(
             "INSERT INTO perennial.perennial_sweep_marks (deleted_below, record_kind) \

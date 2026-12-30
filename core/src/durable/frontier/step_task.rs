@@ -276,8 +276,8 @@ mod tests {
     use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
-    use crate::test_support::LogCapture;
     use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_store::test_support::LogCapture;
 
     const STARTER: &str = "dur.starts_a_step";
 

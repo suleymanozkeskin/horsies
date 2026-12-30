@@ -1,13 +1,13 @@
 //! Helpers of the tests of `workflow_engine::hooks::host_input_tests`.
 
-use crate::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::worker::claim_pass::{
     run_claim_and_begin_pass, BeginRoom, BegunForChild, ClaimPassScope, RegisteredTaskBodies,
 };
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};
+use perennial_core_store::broker::core_rows::StatementLog;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -37,7 +37,7 @@ pub(crate) async fn begin_hook_attempts(
             begin_room: BeginRoom::unbounded(),
             held_claims: &crate::worker::held_claims::HeldClaims::default(),
         },
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await

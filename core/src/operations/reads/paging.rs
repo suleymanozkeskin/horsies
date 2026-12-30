@@ -13,7 +13,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::operations::reads::answers::Page;
 use crate::operations::reads::context::invalid_call;
 use crate::operations::wire::families::reads::PageSize;
@@ -22,6 +21,7 @@ use perennial_core_model::core::id_texts::{
     BinaryReader, PageCursorText, TextFormError, TextFormKind,
 };
 use perennial_core_model::refusal::{CallField, Failure};
+use perennial_core_store::broker::workflow_history::{HistoryPosition, HistorySource};
 
 /// The version of the payload of a cursor of these lists.
 const CURSOR_VERSION: u8 = 1;

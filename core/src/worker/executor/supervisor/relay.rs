@@ -60,7 +60,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::connected::Connected;
 use crate::client_calls::attempt::{AttemptApp, AttemptHandle};
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::WireCall;
@@ -76,6 +75,7 @@ use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::lifecycle::{AttemptFence, AttemptFenceError};
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::events::AttemptNumber;
+use perennial_core_store::broker::connected::Connected;
 
 /// How a relayed call ended in the parent.
 #[derive(Debug, Clone, PartialEq, Eq)]

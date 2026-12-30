@@ -1,27 +1,29 @@
 //! Live PostgreSQL tests of the workflow run rerun: the new root run of the source's version with its input and its lineage, the refusals that write nothing, the keyed rerun and the repeat of a command.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::ReplayedRunEnd;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::{DurableChildRequest, DurableContext};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::enqueue::RunLimitKeying;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::history::rerun::operations::encode_rerun_operator_detail;
-use crate::history::rerun::workflow::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::ReplayedRunEnd;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::RunLimitKeying;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::rerun::operations::encode_rerun_operator_detail;
+use perennial_core_store::history::rerun::workflow::{
     rerun_answer, rerun_detail_of, rerun_limit_key, rerun_workflow_run, source_keying, RerunKey,
     WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
     RERUN_DETAIL_BYTES,
 };
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::workflow_engine::start::WorkflowStartTrace;
-use crate::workflow_engine::start_statement::{StartLineage, StartMode, StartWorkflowItemOutcome};
-use perennial_core_model::catalog::WorkflowRunState;
-use perennial_core_model::core::declarations::WorkflowForm;
-use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::workflow_engine::start::WorkflowStartTrace;
+use perennial_core_store::workflow_engine::start_statement::{
+    StartLineage, StartMode, StartWorkflowItemOutcome,
+};
 use uuid::Uuid;
 
 fn durable(name: &str) -> WorkflowSpecConfig {
@@ -99,7 +101,7 @@ fn started_run(answer: &WorkflowRerunAnswer) -> Uuid {
 
 /// The rerun columns of a run: origin, source, chain root, version id.
 async fn lineage_of(h: &GraphTestHarness, run: Uuid) -> (i16, Option<Uuid>, Option<Uuid>, i32) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
@@ -132,7 +134,7 @@ async fn a_rerun_of_a_failed_root_starts_a_root_run_of_its_version_and_input_on_
         h.read_run(first_run, None).await.run.state,
         WorkflowRunState::Active
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT kind, answer, subject_id FROM perennial.perennial_operator_commands WHERE command_id = $1",
@@ -177,7 +179,7 @@ async fn a_rerun_of_a_failed_root_starts_a_root_run_of_its_version_and_input_on_
 
 /// The trace id and the carrier that a run stores.
 async fn trace_of(h: &GraphTestHarness, run: Uuid) -> (Option<Uuid>, Option<String>) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT trace_id, trace_carrier FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -190,7 +192,7 @@ async fn trace_of(h: &GraphTestHarness, run: Uuid) -> (Option<Uuid>, Option<Stri
 
 /// The run span facts of a run: its own trace id and span id.
 async fn run_span_of(h: &GraphTestHarness, run: Uuid) -> (Uuid, i64) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT run_trace_id, run_span_id FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -206,7 +208,7 @@ async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source(
     let h = fixture().await;
     let source = failed_run(&h, b"{}").await;
     let source_trace = Uuid::new_v4();
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let marked = client
         .execute(
             "UPDATE perennial.perennial_workflow_runs \
@@ -278,7 +280,7 @@ fn starts_a_child(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 }
 
 async fn child_of(h: &GraphTestHarness, parent: Uuid) -> Uuid {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
@@ -327,7 +329,7 @@ async fn a_rerun_refuses_a_completed_an_open_a_child_and_an_absent_source_and_wr
         refusal(rerun(&h, &fresh(absent), StartMode::Fresh).await),
         WorkflowRerunRefusal::SourceAbsent(_)
     ));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let reruns: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE origin = 4",
@@ -458,7 +460,7 @@ fn a_run_limit_whose_stored_keying_is_broken_is_refused_with_its_run() {
 
 #[test]
 fn the_key_of_a_workflow_rerun_limit_follows_the_scope_of_its_limit() {
-    use crate::history::identity::keys::{
+    use perennial_core_store::history::identity::keys::{
         creating_run_limit_key_digest, no_creating_run_limit_key_digest,
     };
     let source_key = creating_run_limit_key_digest(Uuid::from_u128(0x77));

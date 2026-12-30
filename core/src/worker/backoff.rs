@@ -32,12 +32,12 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::connect::{
-    connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError, ProcessConnection,
-};
-use crate::broker::connect_inputs::ConnectInputs;
 use crate::worker::reconnect_flush::JitterFraction;
 use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_store::broker::connect::{
+    connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError, ProcessConnection,
+};
+use perennial_core_store::broker::connect_inputs::ConnectInputs;
 
 #[cfg(test)]
 mod tests;

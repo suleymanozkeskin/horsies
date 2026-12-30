@@ -1,10 +1,10 @@
 //! Helpers of the tests of `workflow_engine::port_tests::graph_shapes`.
 
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use perennial_core_model::catalog::WorkflowRunState;
 use uuid::Uuid;
 
 pub(crate) const GRAPH: &str = "wf.main";

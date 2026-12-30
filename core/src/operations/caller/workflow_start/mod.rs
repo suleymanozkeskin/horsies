@@ -8,8 +8,8 @@
 //! - `RerunWorkflowRunInCaller`: unkeyed on the Perennial database it writes the
 //!   new run inline; keyed it is held; on an app database it is deferred.
 //!
-//! The inline form is `crate::workflow_engine::start_statement::inline`. The
-//! held form of a start is `hold_starts_owned_in_caller` of `crate::broker::outbox`,
+//! The inline form is `perennial_core_store::workflow_engine::start_statement::inline`. The
+//! held form of a start is `hold_starts_owned_in_caller` of `perennial_core_store::broker::outbox`,
 //! which the signal-or-start of a caller's transaction uses too.
 
 #![deny(

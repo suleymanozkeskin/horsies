@@ -59,30 +59,7 @@ use super::wake_up_seat_tests::{
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, claim_wake_ups, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, SkippedTaskNameIds,
-    WakeUpClaimRouteInput, FRESH_RULE_PROBE_DEPTH,
-};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
-    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
-};
-use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
-};
-use crate::broker::workflow_reads::{
-    read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
-};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::reads::detail::DecodedValue;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::test_support::partitions::{covered_task_range, covered_workflow_range};
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_never_ready, process_ended,
     runs_by_child_log,
@@ -100,6 +77,29 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, claim_wake_ups, BeginAttemptItem, BeginAttemptOutcome,
+    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, SkippedTaskNameIds,
+    WakeUpClaimRouteInput, FRESH_RULE_PROBE_DEPTH,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
+};
+use perennial_core_store::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
+};
+use perennial_core_store::broker::workflow_reads::{
+    read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::partitions::{covered_task_range, covered_workflow_range};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The stored options of a shared async task that times out after one
 /// second and retries a timeout once, one second later.
@@ -1970,7 +1970,8 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: Vec::new(),
@@ -2013,7 +2014,7 @@ async fn reap_the_lost_worker(database: &TestDatabase, pool: &CorePool, worker_i
         .expect("declare the lost worker dead");
     assert_eq!(dead, 1);
     let releaser = TaskEndDeadWorkerReleaser::new(
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(database.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(database.url()),
     );
     let _reaped = reap_unreaped_workers(
         pool,

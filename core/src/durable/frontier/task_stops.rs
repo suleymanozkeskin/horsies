@@ -21,10 +21,10 @@
 )]
 
 use super::*;
-use crate::broker::terminalization::EndTaskRunItemOutcome;
-use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
-use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
+use perennial_core_store::broker::terminalization::EndTaskRunItemOutcome;
+use perennial_core_store::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use perennial_core_store::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 
 /// Who stops the steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +297,7 @@ impl TaskStop<'_> {
             .iter()
             .map(|found| {
                 EndTaskRunItem::cancelled(found.step.task_run_id, class_id, ended_by, code)
-                    .with_key(crate::broker::terminalization::RunKey::NoKey)
+                    .with_key(perennial_core_store::broker::terminalization::RunKey::NoKey)
             })
             .collect();
         let options = EndBatchOptions::of_run_locked_at(self.at);

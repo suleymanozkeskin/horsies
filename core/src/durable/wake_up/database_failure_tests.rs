@@ -26,17 +26,19 @@ use super::{
     record_wake_up_crash_or_quarantine, EngineStopCause, WakeUpCrashRecordRequest,
     WakeUpFailureKind, WakeUpPolicy,
 };
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::run_end::durable_spec;
-use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 use crate::host::running_body::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
     WakeUpCommitOutcome, WakeUpHost, WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_model::catalog::{SeatEndCode, WakeUpEndCode};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEvent};
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome,
+};
 
 /// The durable function of these tests.
 const FLOW: &str = "dur.cut";
@@ -170,7 +172,7 @@ impl EndFacts {
 
 /// The seat ends of the wake-ups of `run` in the feed.
 async fn ends_in_the_feed(h: &GraphTestHarness, run: Uuid) -> Vec<WakeUpEndCode> {
-    crate::feed::support::assert_pending_events_known(h.db.url())
+    perennial_core_store::feed::support::assert_pending_events_known(h.db.url())
         .await
         .iter()
         .filter_map(|event| match event {

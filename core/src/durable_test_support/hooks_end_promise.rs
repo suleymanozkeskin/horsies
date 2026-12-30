@@ -1,11 +1,11 @@
 //! Helpers of the tests of `workflow_engine::hooks::end_promise_tests`.
 
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{begin_durable, BodyFuture};
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -27,12 +27,12 @@ pub(crate) async fn durable_turn(
 }
 
 pub(crate) async fn scalar(h: &GraphTestHarness, sql: &str, id: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&id]).await.expect("scalar").get(0)
 }
 
 pub(crate) async fn one_id(h: &GraphTestHarness, sql: &str, id: Uuid) -> Uuid {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&id]).await.expect("id").get(0)
 }
 

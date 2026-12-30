@@ -24,20 +24,20 @@ use super::claim_fence_tests::{
 };
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable_test_support::step_attempts::long_wake_up;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, PreparedSignal, SignalDedup, SignalMatchKey, SignalSendAnswer,
     SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The longest wait for a side of a test.
 const SIDE_WAIT: Duration = Duration::from_secs(20);
@@ -132,7 +132,7 @@ fn location(fx: &DurableFixture, run: Uuid) -> WorkflowRunLocation {
 fn approval_of(fx: &DurableFixture, run: Uuid) -> PreparedSignal {
     let request = SignalSendRequest {
         target: location(fx, run),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.parent".to_owned(),
         ),
         signal_name: "approval".to_owned(),

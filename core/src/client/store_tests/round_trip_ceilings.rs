@@ -1,29 +1,29 @@
 //! The tests of `broker::round_trip_ceilings` that use the layer core.
 
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::owed_notices::PumpPool;
-use crate::broker::pools::transaction_mode_core_pool_for_test_url;
-use crate::broker::round_trip_ceilings::{
-    RoundTrips, SEND_AFTER_A_DEPLOY, SEND_OF_A_WARM_CLIENT, SEND_WHOSE_KEY_EXISTS,
-    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, START_OF_ONE_RUN_STATEMENTS,
-    WORKFLOW_START_ONE_RUN,
-};
 use crate::client::operation_tests::wire_sends_test_support as wire;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::round_trip_ceilings::{
     graph_harness, pool_for_a_transaction_pooler, rows_and_entries, send_one_with_the_statement,
     start_with_the_statement,
 };
-use crate::history::enqueue::TaskSendItem;
 use crate::operations::wire::WireReply;
-use crate::test_support::round_trip_ceilings::{counted, counted_named, LOG};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::RetentionKind;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::owed_notices::PumpPool;
+use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
+use perennial_core_store::broker::round_trip_ceilings::{
+    RoundTrips, SEND_AFTER_A_DEPLOY, SEND_OF_A_WARM_CLIENT, SEND_WHOSE_KEY_EXISTS,
+    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, START_OF_ONE_RUN_STATEMENTS,
+    WORKFLOW_START_ONE_RUN,
+};
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::test_support::round_trip_ceilings::{counted, counted_named, LOG};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -48,8 +48,8 @@ async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
     let pooled = pool_for_a_transaction_pooler(&fx, &item).await;
-    crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
-    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    perennial_core_store::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+    perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
 
     let before = pools.pump().counts();
     let _rung = send_one_with_the_statement(pools.main(), NoticeDrain::Pump(&pools), &item).await;
@@ -62,13 +62,13 @@ async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
 
     let _owed = send_one_with_the_statement(&pooled, NoticeDrain::Pump(&pools), &item).await;
     assert_eq!(pools.pump().counts().pokes, before.pokes + 1);
-    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
     let after_the_drain = pools.pump().counts();
     assert!(
         after_the_drain.drains > before.drains,
         "{after_the_drain:?}"
     );
-    let reader = crate::test_support::connect(fx.pool.url()).await;
+    let reader = perennial_core_store::test_support::connect(fx.pool.url()).await;
     assert_eq!(
         rows_and_entries(&reader, "perennial_notice_outbox").await.0,
         0
@@ -100,7 +100,7 @@ async fn a_warm_client_sends_with_one_round_trip_and_no_drain() {
     send().await;
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
-    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
     // The first send by the statement prepares the statement of the doorbell on its
     // connection. The pool gives the connection that came back last, so each later send has
     // that connection.
@@ -171,7 +171,7 @@ async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_tak
     for _warm in 0..2 {
         send_with_left_out_options(&client).await;
     }
-    let deployed = crate::test_support::sql::query(
+    let deployed = perennial_core_store::test_support::sql::query(
         "UPDATE perennial.perennial_queues SET priority = priority + 1",
     )
     .execute(&fx.pool)
@@ -218,10 +218,11 @@ async fn the_first_send_after_a_deploy_of_other_stored_options_builds_again_with
     for _warm in 0..2 {
         send_with_left_out_options(&client).await;
     }
-    let deployed = crate::test_support::sql::query(OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK)
-        .execute(&fx.pool)
-        .await
-        .expect("the deploy of the stored options");
+    let deployed =
+        perennial_core_store::test_support::sql::query(OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK)
+            .execute(&fx.pool)
+            .await
+            .expect("the deploy of the stored options");
     assert_eq!(
         deployed.rows_affected(),
         1,
@@ -298,7 +299,7 @@ async fn a_warm_client_starts_runs_with_one_round_trip_each_and_no_drain() {
     start().await;
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
-    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
     // The first start by the statement prepares the statement of the doorbell on its
     // connection. The pool gives the connection that came back last, so each later start has
     // that connection.
@@ -342,7 +343,7 @@ async fn a_start_of_one_run_starts_a_drain_only_when_its_commit_owes() {
     let _knows_the_class = start_workflow(&pooled, LOG, drain, &prepared, StartMode::Fresh)
         .await
         .expect("a start by the transaction");
-    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
 
     let before = pools.pump().counts();
     let _rung = start_with_the_statement(&h, pools.main(), drain).await;
@@ -358,8 +359,8 @@ async fn a_start_of_one_run_starts_a_drain_only_when_its_commit_owes() {
     assert_eq!(statements, [START_OF_ONE_RUN_STATEMENTS[0]]);
     assert_eq!(round_trips, WORKFLOW_START_ONE_RUN);
     assert_eq!(pools.pump().counts().pokes, before.pokes + 1);
-    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
-    let reader = crate::test_support::connect(h.db.url()).await;
+    perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    let reader = perennial_core_store::test_support::connect(h.db.url()).await;
     assert_eq!(
         rows_and_entries(&reader, "perennial_notice_outbox").await.0,
         0

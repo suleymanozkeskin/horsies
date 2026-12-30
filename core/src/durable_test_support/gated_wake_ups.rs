@@ -1,14 +1,16 @@
 //! Helpers of the tests of `workflow_engine::port_tests::gated_wake_ups`.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_db::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
 use perennial_core_db::db::COMMIT_STATEMENT_NAME;
 use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{
+    BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome,
+};
 use std::future::Future;
 use tokio::sync::mpsc;
 use tokio_postgres::Client;

@@ -22,9 +22,6 @@ use futures::future::join_all;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::durable::claim_fence_tests::{database_target, written_by};
 use crate::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
@@ -35,9 +32,12 @@ use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
 use crate::durable_test_support::step_attempts::{assert_timeout_recorded, long_wake_up, turn};
-use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::CorePool;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;
+use perennial_core_store::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The longest that a body may go on after its stop: the default cancel grace
 /// of a wake-up. A body that runs longer makes its wake-up a stuck occupant of
@@ -318,7 +318,7 @@ async fn a_statement_that_runs_past_the_time_limit_of_its_wake_up_is_cancelled()
 
 /// A session that keeps every writer of task run ends waiting.
 async fn block_the_task_run_ends(fx: &DurableFixture) -> tokio_postgres::Client {
-    let blocker = crate::test_support::connect(fx.db.url()).await;
+    let blocker = perennial_core_store::test_support::connect(fx.db.url()).await;
     blocker
         .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_run_ends IN SHARE MODE")
         .await

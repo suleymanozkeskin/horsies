@@ -1,22 +1,22 @@
 //! The tests of `broker::terminalization::batch_statement_tests` that use the layer durable.
 
-use crate::broker::round_trip_ceilings::END_BATCH_ONE_ITEM;
-use crate::broker::terminalization::{
-    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
-};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::terminalization_batch_statement::begun_steps;
-use crate::test_support::terminalization_batch_statement::{
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_store::broker::round_trip_ceilings::END_BATCH_ONE_ITEM;
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+};
+use perennial_core_store::test_support::terminalization_batch_statement::{
     hold, locks_of_the_end, of_a_worker, round_trips, HeldLock, LOG,
 };
-use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn the_end_of_a_step_holds_the_shared_lock_of_its_workflow_run() {
     let mut h = GraphTestHarness::default_harness().await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let (run, item) = begun_steps(&mut h, 1).await.remove(0);
     let key: i32 = client
         .query_one(

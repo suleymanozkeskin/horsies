@@ -7,8 +7,8 @@ use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict};
 use crate::cluster_gauges::fleet::FleetReading;
 use crate::cluster_gauges::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::web::WebHandler;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The text of `GET /metrics` as `grant`, with its status and content type.
 async fn scrape(handler: &WebHandler, grant: AccessGrant) -> (StatusCode, String, String) {
@@ -88,9 +88,9 @@ async fn the_read_of_the_fleet_on_a_database_with_no_task_run_counts_no_waiting_
 /// Sends one `task_name` task of `priority`, due `due_in_seconds` from now
 /// (negative: already due).
 async fn send_due_in(fx: &TaskSendFixture, task_name: &str, priority: i16, due_in_seconds: i64) {
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-    use crate::history::enqueue::{
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+    use perennial_core_store::history::enqueue::{
         prepare_task_send, PrepareSendConfig, TaskSendDue, TaskSendItem,
     };
     let item = TaskSendItem {
@@ -213,7 +213,7 @@ fn schedules_failed(text: &str) -> &str {
 
 /// Makes the schedule query of the fleet read fail in every read.
 async fn break_the_schedule_query(fx: &TaskSendFixture) {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
             "ALTER TABLE perennial.perennial_schedule_state RENAME TO perennial_schedule_state_gone",
@@ -306,7 +306,7 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
         },
         Arc::new(connect),
     );
-    let mut lock_client = crate::test_support::connect(fx.pool.url()).await;
+    let mut lock_client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let tx = lock_client.transaction().await.expect("open lock tx");
     tx.batch_execute("LOCK TABLE perennial.perennial_workflow_runs IN ACCESS EXCLUSIVE MODE")
         .await
@@ -368,12 +368,12 @@ async fn write_test_snapshot(
     seats_isolated: i32,
     seats_shared_async: i32,
     seats_down: i32,
-    telemetry_state: crate::broker::worker_state::TelemetryState,
+    telemetry_state: perennial_core_store::broker::worker_state::TelemetryState,
     queue_ids: Vec<i16>,
-    children: Vec<crate::broker::worker_state::ChildProcessFact>,
+    children: Vec<perennial_core_store::broker::worker_state::ChildProcessFact>,
 ) {
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::worker_state::{
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::worker_state::{
         write_worker_state_snapshot, HandlerChildSnapshotState, WorkerStateSnapshot,
     };
 
@@ -411,9 +411,9 @@ async fn write_test_snapshot(
 
 #[tokio::test]
 async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_the_worker() {
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::ops::worker_facts::{read_worker_facts, WorkerFactsError};
-    use crate::broker::worker_state::TelemetryState;
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::ops::worker_facts::{read_worker_facts, WorkerFactsError};
+    use perennial_core_store::broker::worker_state::TelemetryState;
 
     let fx = TaskSendFixture::new().await;
     let worker_id = fx.ids.worker_id;
@@ -429,9 +429,9 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     )
     .await;
 
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     // relax the snapshot checks
-    crate::test_support::broken_rows::lift_checks(
+    perennial_core_store::test_support::broken_rows::lift_checks(
         &client,
         "perennial_worker_states",
         &[
@@ -483,7 +483,7 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 
     // 3. A draining child with no drain clock refuses and names the worker.
     // relax the drain clock check
-    crate::test_support::broken_rows::lift_checks(
+    perennial_core_store::test_support::broken_rows::lift_checks(
         &client,
         "perennial_worker_states",
         &["perennial_worker_states_child_drain_clocks"],
@@ -543,8 +543,8 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 #[tokio::test]
 async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     use crate::cluster_gauges::fleet::{ClassKey, ClusterCap, SeatedWork};
-    use crate::test_support::sql;
     use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_store::test_support::sql;
     use perennial_core_telemetry::telemetry::labels::LiveTaskStatus;
 
     let fx = TaskSendFixture::new().await;
@@ -644,7 +644,7 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
 #[tokio::test]
 async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
     use crate::cluster_gauges::fleet::ScheduleRun;
-    use crate::test_support::sql;
+    use perennial_core_store::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let task_name_id = fx.ids.task_names["plain_task"];
@@ -732,12 +732,12 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
 
 #[tokio::test]
 async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
-    use crate::broker::worker_state::{
+    use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
+    use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_store::broker::worker_state::{
         ChildDrainClock, ChildProcessFact, ChildState, TelemetryState,
     };
-    use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
-    use crate::test_support::sql;
-    use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_store::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let w1 = fx.ids.worker_id;
@@ -897,7 +897,7 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
     let _run = harness.start_graph("wf.main", 1, b"{}").await;
 
     let due = wake_ups_of_the_class(&harness).await;
-    let moved = crate::test_support::connect(harness.db.url())
+    let moved = perennial_core_store::test_support::connect(harness.db.url())
         .await
         .execute(
             "UPDATE perennial.perennial_wake_up_queue SET due_at = due_at + interval '1 day'",
@@ -919,8 +919,8 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
 #[tokio::test]
 async fn an_entry_that_is_due_later_is_not_waiting_work() {
     use crate::cluster_gauges::fleet::{render_fleet, ClassKey, DueWork, FleetErrors};
-    use crate::test_support::sql;
     use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_store::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let _due = send_plain_task(&fx).await;
@@ -983,7 +983,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     use crate::cluster_gauges::fleet::{
         FLEET_COUNT_LIMIT, READ_OLDEST_WAITING_TASK, READ_WAITING_TASKS,
     };
-    use crate::test_support::sql;
+    use perennial_core_store::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let default_qid = fx.ids.queues["default"];
@@ -1086,7 +1086,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
 #[tokio::test]
 async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_backlog() {
     use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
-    use crate::test_support::sql;
+    use perennial_core_store::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let default_qid = fx.ids.queues["default"];
@@ -1177,9 +1177,9 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
 
 #[tokio::test]
 async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots() {
-    use crate::broker::worker_state::TelemetryState;
     use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
-    use crate::test_support::sql;
+    use perennial_core_store::broker::worker_state::TelemetryState;
+    use perennial_core_store::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
     let qid = fx.ids.queues["default"];
@@ -1287,10 +1287,10 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
 #[tokio::test]
 async fn workflows_count_open_active_and_paused_rows_only() {
     use crate::durable_test_support::graph_harness::GraphTestHarness;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use perennial_core_telemetry::telemetry::labels::LiveWorkflowStatus;
 
     let mut h = GraphTestHarness::default_harness().await;
@@ -1353,7 +1353,7 @@ async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
         DurableBodyFuture, GraphTestHarness, HarnessConfig,
     };
     use crate::durable_test_support::run_end::durable_spec;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
     };
     use perennial_core_telemetry::telemetry::labels::OpenWaitKind;

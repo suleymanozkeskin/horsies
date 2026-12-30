@@ -710,28 +710,30 @@ jobs:
             ls -l "target/package/$crate-$VERSION.crate"
           done
 
-      # perennial-core compiles in the SQL files of the schema (core/baseline/,
-      # include_str!) and, with the `web` feature, the web UI build
-      # (include_dir!). A package without them does not build or does not serve
-      # the web UI. The client crate has its own copy of none of them.
+      # perennial-core-store compiles in the SQL files of the schema
+      # (core/store/baseline/, include_str!), and perennial-core, with the `web`
+      # feature, the web UI build (include_dir!). A package without them does not
+      # build or does not serve the web UI. The client crate has its own copy of
+      # none of them.
       - name: Verify which crate carries the schema SQL files and the web UI build
         run: |
           set -euo pipefail
-          core="target/package/perennial-core-${VERSION}.crate"
-          core_files="$(tar -tzf "$core" | sed "s|^perennial-core-${VERSION}/||")"
-          for folder in baseline webui-dist; do
-            expected="$(git ls-files -- "core/$folder" | sed 's|^core/||' | LC_ALL=C sort)"
+          for place in "perennial-core-store core/store baseline" "perennial-core core webui-dist"; do
+            read -r crate root folder <<< "$place"
+            core="target/package/$crate-${VERSION}.crate"
+            core_files="$(tar -tzf "$core" | sed "s|^$crate-${VERSION}/||")"
+            expected="$(git ls-files -- "$root/$folder" | sed "s|^$root/||" | LC_ALL=C sort)"
             actual="$(printf '%s\n' "$core_files" | { grep "^$folder/" || true; } | LC_ALL=C sort)"
             if [ -z "$expected" ]; then
-              echo "::error::core/$folder/ has no tracked files"
+              echo "::error::$root/$folder/ has no tracked files"
               exit 1
             fi
             if [ "$expected" != "$actual" ]; then
-              echo "::error::$core does not hold exactly the tracked files of core/$folder/"
+              echo "::error::$core does not hold exactly the tracked files of $root/$folder/"
               diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
               exit 1
             fi
-            echo "OK: $core holds the $(printf '%s\n' "$expected" | wc -l | tr -d ' ') tracked files of core/$folder/"
+            echo "OK: $core holds the $(printf '%s\n' "$expected" | wc -l | tr -d ' ') tracked files of $root/$folder/"
           done
           client="target/package/perennial-engine-${VERSION}.crate"
           client_files="$(tar -tzf "$client" | sed "s|^perennial-engine-${VERSION}/||")"

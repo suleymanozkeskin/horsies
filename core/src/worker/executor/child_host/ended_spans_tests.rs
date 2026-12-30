@@ -23,10 +23,6 @@ use super::handler_host::{serve_handlers, HandlerChildTimes};
 use super::handlers::EventHandlerSet;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::feed::event::{
-    ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects, SuspectGroup,
-};
-use crate::feed::notices::notice_of;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::handler_child::{
     no_spans, span_link, worker_ended_span_frame, SpanOffer, SpanSent, WorkerDecidedEnd,
@@ -51,6 +47,10 @@ use perennial_core_model::events::{
     MAX_EVENT_SUSPECT_RUNS,
 };
 use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_store::feed::event::{
+    ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects, SuspectGroup,
+};
+use perennial_core_store::feed::notices::notice_of;
 
 /// The longest wait of a test for the service or a handler.
 const WAIT: Duration = Duration::from_secs(10);

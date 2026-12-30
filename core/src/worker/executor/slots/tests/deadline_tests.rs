@@ -26,7 +26,7 @@ fn child_script(before_boot: &str, after_ready: &str) -> ChildCommand {
         ready = printf_bytes(&ready),
     );
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into()],
     }
 }

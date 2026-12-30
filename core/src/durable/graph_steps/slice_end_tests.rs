@@ -13,7 +13,7 @@
 use super::*;
 use crate::durable::graph_steps::run_steps::{RunSteps, StepEnd};
 use crate::durable::graph_steps::test_graphs::{built_run_of, run_step, shape_of, task, test_time};
-use crate::workflow_engine::graph_runtime::GraphEdge;
+use perennial_core_store::workflow_engine::graph_runtime::GraphEdge;
 
 fn failed_step_of(shape: &DecodedGraphShape, steps: &RunSteps) -> Option<i32> {
     step_that_failed_the_end_rule(shape, &steps.rows)

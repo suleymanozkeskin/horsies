@@ -3,17 +3,6 @@ use std::time::Duration;
 
 use tokio::sync::Barrier;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::RegistrationError;
-use crate::broker::schedules::{
-    create_data_schedule, get_schedule, list_fires, pause_schedule, CreateDataScheduleRequest,
-    PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
-};
-use crate::history::enqueue::DeclaredRunLimitBinding;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::service::{
     run_scheduler_tick, SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
@@ -21,6 +10,17 @@ use crate::worker::scheduler::state::read_due_schedules;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::registries::code_schedules::declare_code_schedules;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::broker::schedules::{
+    create_data_schedule, get_schedule, list_fires, pause_schedule, CreateDataScheduleRequest,
+    PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
+};
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A value codec that XORs every byte with one mask: it hides the plain input
 /// and fails to decode without the codec.
@@ -107,7 +107,7 @@ async fn two_concurrent_scheduler_ticks_produce_zero_duplicate_task_runs() {
     let svc1 = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         stop1,
     )
@@ -305,7 +305,7 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     .unwrap();
     assert!(refused_fires.entries.iter().any(|entry| matches!(
         entry.kind,
-        crate::broker::schedules::ScheduleFireEntryKind::Refused {
+        perennial_core_store::broker::schedules::ScheduleFireEntryKind::Refused {
             cause: perennial_core_model::events::feed_codes::ScheduleRefusalCause::LimitKeyInvalid,
             ..
         }
@@ -374,7 +374,7 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
     let svc = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         cfg,
         stop.clone(),
     )
@@ -482,7 +482,7 @@ fn watched_scheduler(
     let service = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         SchedulerStop::new(),
     )
@@ -583,7 +583,7 @@ async fn a_failing_schedule_fire_is_isolated_in_failures_while_other_due_schedul
     let svc = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         SchedulerStop::new(),
     )
@@ -671,7 +671,7 @@ async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
     let svc = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         SchedulerStop::new(),
     )
@@ -760,13 +760,13 @@ async fn a_failed_tick_is_logged_and_the_service_loop_ticks_again() {
     let svc = SchedulerService::new(
         broken_pool,
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         cfg,
         stop.clone(),
     )
     .expect("service");
 
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _default = capture.set_default();
     let handle = tokio::spawn(async move { svc.run().await });
 
@@ -796,7 +796,7 @@ async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record(
     let svc = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         SchedulerStop::new(),
     )
@@ -866,13 +866,13 @@ async fn a_scheduler_service_with_a_codec_fires_a_task_with_an_input_field_run_l
     .unwrap();
     assert!(matches!(
         created,
-        crate::broker::schedules::CreateDataScheduleOutcome::Applied { .. }
+        perennial_core_store::broker::schedules::CreateDataScheduleOutcome::Applied { .. }
     ));
     fx.advance_clock(Duration::from_secs(65)).await;
     let service = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
         StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         SchedulerStop::new(),
     )

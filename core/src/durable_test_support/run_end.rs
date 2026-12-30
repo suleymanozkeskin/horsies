@@ -1,26 +1,26 @@
 //! Helpers of the tests of `workflow_engine::port_tests::run_end_support`.
 
-use crate::broker::claims::{
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable_test_support::graph_harness::{GraphTestHarness, WorkflowSpecConfig};
+use chrono::{DateTime, Utc};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt,
     SkippedTaskNameIds, TaskRunInputKey,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::{
     StepFailureCode, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome,
     WorkflowStepRecord,
 };
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, WorkflowSpecConfig};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::signals::{
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use chrono::{DateTime, Utc};
-use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use uuid::Uuid;
 
 /// A durable function workflow of version 1 with no signal and no limit.
@@ -40,11 +40,11 @@ pub(crate) async fn send_test_signal(
     payload: &[u8],
 ) -> Result<SignalSendAnswer, SignalSendError> {
     let request = SignalSendRequest {
-        target: crate::broker::workflow_reads::WorkflowRunLocation {
+        target: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: name.to_owned(),
@@ -219,7 +219,7 @@ pub(crate) async fn begin_claimed(
         StatementLog::Off,
         h.ids.worker_id,
         &[item],
-        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin the attempt");
@@ -243,7 +243,7 @@ pub(crate) async fn queue_entry_of(
     h: &GraphTestHarness,
     task_run_id: Uuid,
 ) -> Option<QueueEntryFacts> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT state, due_at, claims FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",

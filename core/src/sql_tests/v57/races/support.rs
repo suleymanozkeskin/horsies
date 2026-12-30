@@ -16,25 +16,25 @@ use tokio::sync::oneshot;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use crate::broker::core_rows::{query_in, StatementLog};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_db::db::{Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::{query_in, StatementLog};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
 };
-use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, EndRequestCommand, PreparedSignal, SignalDedup, SignalMatchKey,
     SignalSendRequest, SignalSender,
 };
-use perennial_core_db::db::{Transaction, TypedStatement, WorkDeadline};
-use perennial_core_model::core::declarations::WorkflowForm;
 
 /// A graph workflow whose one node waits for the signal [`APPROVAL`].
 pub(super) const GRAPH: &str = "wf.sig";
@@ -70,7 +70,8 @@ pub(super) async fn signals_fixture() -> GraphTestHarness {
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
                     publish_as: None,
                 },
@@ -111,9 +112,10 @@ pub(super) fn caller_signal(
     prepare_signal(
         SignalSendRequest {
             target: at(h, run),
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                workflow.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    workflow.to_owned(),
+                ),
             signal_name: name.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

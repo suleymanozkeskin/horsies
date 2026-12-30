@@ -1,13 +1,15 @@
 //! The tests of `broker::registries` that use the layer core.
 
-use crate::broker::registries::{register_worker, RegistrationError, RegistrationRequest};
-use crate::test_support::registries::{
-    empty_request, queued_task, simple_version, simple_workflow, uncapped_queue,
-};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationError, RegistrationRequest,
+};
+use perennial_core_store::test_support::registries::{
+    empty_request, queued_task, simple_version, simple_workflow, uncapped_queue,
+};
 
 // ---------------------------------------------------------------------------
 // The offline run-limit wait check and the registration check agree
@@ -281,7 +283,7 @@ fn agreement_cases() -> Vec<AgreementCase> {
 
 #[tokio::test]
 async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for_every_case() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut refused = 0_usize;
     let mut accepted = 0_usize;

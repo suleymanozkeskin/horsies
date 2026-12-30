@@ -20,10 +20,10 @@ use super::{
     DurableRunOptions, DurableTaskRequest, DurableTurnOutcome, StepRetry,
 };
 use crate::durable_test_support::step_attempts::turn_of;
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The breach that stops the next wake-up of the parent run.
 async fn refused_turn(fx: &DurableFixture) -> String {

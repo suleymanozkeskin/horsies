@@ -7,12 +7,12 @@ use crate::durable_test_support::graph_harness::{
     WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::{durable_spec, pump_graph_until_idle};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowEventKind, WorkflowRunState};
+use perennial_core_store::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowEventKind, WorkflowRunState};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 use uuid::Uuid;
 

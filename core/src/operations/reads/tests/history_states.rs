@@ -10,13 +10,13 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_history::StateEventRow;
 use crate::operations::reads::history_events::{
     end_event_seq, states_after_events, HistoryBuildError,
 };
 use perennial_core_model::catalog::{
     QuarantineReason, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
 };
+use perennial_core_store::broker::workflow_history::StateEventRow;
 
 fn change(seq: i64, cause: WorkflowStateChangeCause) -> StateEventRow {
     StateEventRow {

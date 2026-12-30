@@ -25,7 +25,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::day_ranges::follow_the_clock;
-use crate::broker::core_rows::{column, one_row};
+use perennial_core_store::broker::core_rows::{column, one_row};
 
 use crate::HistoryError;
 use perennial_core_db::db::{

@@ -1,7 +1,5 @@
 //! A wake-up of a graph run that finds one leaf of its run gone.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::graph_harness::{
@@ -11,23 +9,25 @@ use crate::durable_test_support::limit_key_locks::{
     config_with_a_keyed_task, KEYED_TASK, KEY_FIELD,
 };
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::history::enqueue::TaskSendDeadline;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
-    ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError,
-    GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeKind, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::dropped_leaf::{
-    assert_no_read_of_the_leaves, drop_leaf, is_of_a_step_change_with_no_table,
-    repeat_the_end_of_a_step, take_the_feed_table_away, RUNS,
-};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use chrono::{TimeDelta, Utc};
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::keys::MatchKeyRule;
 use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::history::enqueue::TaskSendDeadline;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError,
+    GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeKind, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::port_tests::dropped_leaf::{
+    assert_no_read_of_the_leaves, drop_leaf, is_of_a_step_change_with_no_table,
+    repeat_the_end_of_a_step, take_the_feed_table_away, RUNS,
+};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_postgres::Client;
@@ -82,7 +82,7 @@ fn wait_for_go() -> GraphNodeSpec {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
         match_key_rule: MatchKeyRule::NotTaken,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
         publish_as: None,
     };
@@ -1059,8 +1059,8 @@ async fn a_graph_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_
 #[tokio::test]
 async fn a_graph_drain_whose_task_run_ends_leaf_is_not_made_yet_re_arms_and_ends_after_maintenance()
 {
-    use crate::broker::partition_maintenance::ensure_partition_coverage;
-    use crate::history::commands::CoverageOptions;
+    use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+    use perennial_core_store::history::commands::CoverageOptions;
 
     let h = harness_of(needs_one_task).await;
     h.install_test_clock().await;

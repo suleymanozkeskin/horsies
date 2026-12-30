@@ -4,9 +4,9 @@ A worker that lost its claim (it froze and another worker replaced it) can still
 own liveness ends it within about 100 ms, so a scenario cannot rely on a late write of the worker itself. Each function here
 calls the SQL function that the worker calls for the same write, with every value that the worker sends:
 
-- `end_attempt`: the end of a queued attempt (`core/src/broker/terminalization.rs`). Its claim fence is in the function.
+- `end_attempt`: the end of a queued attempt (`core/store/src/broker/terminalization.rs`). Its claim fence is in the function.
 - `end_wake_up`: the end of a wake-up (`core/src/durable/wake_up.rs`). Its claim fence is in the function.
-- `release_attempt`: the release of a claim that reached no child process (`core/src/broker/claims.rs`). Its claim fence is
+- `release_attempt`: the release of a claim that reached no child process (`core/store/src/broker/claims.rs`). Its claim fence is
   in the function. A worker sends it for each claim that it holds at its stop, and for a claim that it held for more than
   180 s (`MAX_CLAIM_RENEW_AGE_MICROS` of core/model/src/core/defaults.rs).
 

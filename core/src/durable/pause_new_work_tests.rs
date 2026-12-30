@@ -24,23 +24,25 @@ use super::recorded_calls::DurableSignalOrStartRequest;
 use super::tests::DurableFixture;
 use super::waits::{SignalArrival, WaitMember, WaitUntil};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::history::enqueue::TaskSendItem;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
-    WorkflowRunCommandAction,
-};
-use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
-use crate::workflow_engine::start::WorkflowStartItem;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 use perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalSendRequest,
+};
+use perennial_core_store::workflow_engine::start::WorkflowStartItem;
 
 pub(super) async fn command(
     pool: &CorePool,
@@ -164,7 +166,8 @@ async fn invoke_start_steps(ctx: &mut DurableContext) -> Result<(), DurableBodyE
             deadline: None,
         }],
         items_after: 0,
-        candidates: crate::workflow_engine::call_candidates::CallCandidates::NotDeclared,
+        candidates:
+            perennial_core_store::workflow_engine::call_candidates::CallCandidates::NotDeclared,
     };
     for handle in ctx.start_tasks(batch).await? {
         let _ = ctx.await_step(handle)?;
@@ -253,7 +256,7 @@ pub(super) async fn invoke_signal(
             workflow_run_id: env.run,
             retention_class_id: env.wf_rc,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.parent".to_owned(),
         ),
         signal_name: "approval".to_owned(),
@@ -284,7 +287,7 @@ async fn invoke_signal_or_start(
 }
 
 async fn clear_stop_inbox(url: &str, run: Uuid) -> u64 {
-    let client = crate::test_support::connect(url).await;
+    let client = perennial_core_store::test_support::connect(url).await;
     client
         .execute(
             "DELETE FROM perennial.perennial_workflow_run_inbox \

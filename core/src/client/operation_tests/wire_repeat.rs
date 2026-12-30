@@ -27,7 +27,6 @@ use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, 
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
@@ -35,8 +34,9 @@ use crate::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
 use crate::operations::{CallName, CoreOperation, LostReplyRepair};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The hooks of a lost reply.
 pub(super) fn hooks() -> Arc<LostReplyHooks> {
@@ -196,10 +196,12 @@ fn workflow(name: &str) -> Value {
 
 /// How many workflow runs the database holds.
 async fn workflow_runs_total(harness: &GraphTestHarness) -> i64 {
-    crate::test_support::sql::query_scalar("SELECT count(*) FROM perennial.perennial_workflow_runs")
-        .fetch_one(harness.db.client())
-        .await
-        .expect("count the workflow runs")
+    perennial_core_store::test_support::sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_workflow_runs",
+    )
+    .fetch_one(harness.db.client())
+    .await
+    .expect("count the workflow runs")
 }
 
 #[tokio::test]

@@ -16,11 +16,6 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::broker::enqueue_task::{
-    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
-};
-use crate::broker::wire_forms::commands_types::VersionNumber;
-use crate::broker::wire_forms::reads_answers::PlainValue;
 use crate::client::operation_list::OPERATION_SCHEMAS;
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
 use crate::operations::reads::{PublishedFact, PublishedRead};
@@ -32,12 +27,17 @@ use crate::operations::wire::operation::ReachedFrom;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::WireReply;
-use crate::workflow_engine::start_statement::{
-    StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
-};
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::wire::read::ReadWire;
 use perennial_core_model::wire::write::WriteWire;
+use perennial_core_store::broker::enqueue_task::{
+    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
+};
+use perennial_core_store::broker::wire_forms::commands_types::VersionNumber;
+use perennial_core_store::broker::wire_forms::reads_answers::PlainValue;
+use perennial_core_store::workflow_engine::start_statement::{
+    StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
+};
 
 /// The wire names of the operations of the attempt itself.
 const OWN_OPERATIONS: [&str; 3] = [
@@ -255,7 +255,7 @@ fn round_trip_written<A: WriteWire + ReadWire + Debug>(answer: &A) {
 
 fn sent_signal() -> crate::operations::reads::SentSignalRef {
     crate::operations::reads::SentSignalRef {
-        receiver: crate::broker::workflow_reads::WorkflowRunLocation {
+        receiver: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: Uuid::from_u128(30),
             retention_class_id: 2,
         },
@@ -289,9 +289,11 @@ fn workflow_started() -> StartWorkflowItemOutcome {
 /// One first answer for each call that a repeat repairs: the sends, the starts,
 /// the signals and the reruns.
 fn repeated_answers() -> Vec<RepeatedAnswer> {
-    use crate::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
-    use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
-    use crate::workflow_engine::start_statement::StartWorkflowBatchAnswer;
+    use perennial_core_store::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+    use perennial_core_store::workflow_engine::signals::{
+        SignalDelivery, SignalOrStartAnswer, SignalSendAnswer,
+    };
+    use perennial_core_store::workflow_engine::start_statement::StartWorkflowBatchAnswer;
 
     vec![
         RepeatedAnswer::TaskSend(SendTaskAnswer { item: task_sent() }),
@@ -371,7 +373,7 @@ fn the_answer_of_each_command_reads_back() {
         run: perennial_core_model::refusal::RunId::Task(
             perennial_core_model::refusal::TaskRunId::new(Uuid::from_u128(50)),
         ),
-        target: crate::broker::schedules::FiredRunTarget::Task {
+        target: perennial_core_store::broker::schedules::FiredRunTarget::Task {
             task_name: "repeated_fire_target".to_owned(),
         },
         skipped_before: 3,
@@ -410,7 +412,7 @@ fn the_answer_of_a_repeat_reads_back_for_each_call_that_a_repeat_repairs() {
 
 #[test]
 fn the_answers_of_a_rerun_and_of_a_batch_read_back_for_each_case() {
-    use crate::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+    use perennial_core_store::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
 
     for end_kind in [
         ReplayedRunEnd::NotEnded,

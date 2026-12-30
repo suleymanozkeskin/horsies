@@ -11,13 +11,13 @@
 )]
 
 use super::boot::BootPlan;
-use crate::broker::registries::{
-    ChildrenConfiguration, ModeConfiguration, TurnConfiguration, TurnsConfiguration,
-    WorkerConfiguration,
-};
 use crate::durable::wake_up::WakeUpPolicy;
 use perennial_core_model::core::config::worker_profile::{
     IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
+};
+use perennial_core_store::broker::registries::{
+    ChildrenConfiguration, ModeConfiguration, TurnConfiguration, TurnsConfiguration,
+    WorkerConfiguration,
 };
 
 /// The resolved settings that a worker of `plan` starts with.

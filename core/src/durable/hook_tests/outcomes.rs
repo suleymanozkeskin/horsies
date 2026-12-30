@@ -1,19 +1,19 @@
 //! Live tests of the read of what each run hook did.
 
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, WorkflowSpecConfig};
 use crate::durable_test_support::hooks::{
     at, harness_config, one_task_graph, read, task_target, workflow_target,
 };
-use crate::workflow_engine::graph_runtime::GraphTaskNodeSpec;
-use crate::workflow_engine::hooks::model::HookRun;
-use crate::workflow_engine::hooks::outcomes::{
-    read_run_hook_outcomes_in, HookTargetName, RunHook, RunHookOutcome,
-};
-use crate::workflow_engine::hooks::read::{EndHooksRead, EndHooksSubject};
-use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec;
+use perennial_core_store::workflow_engine::hooks::model::HookRun;
+use perennial_core_store::workflow_engine::hooks::outcomes::{
+    read_run_hook_outcomes_in, HookTargetName, RunHook, RunHookOutcome,
+};
+use perennial_core_store::workflow_engine::hooks::read::{EndHooksRead, EndHooksSubject};
+use perennial_core_store::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use uuid::Uuid;
 
 static CHECKOUT: TypedStatement =
@@ -145,7 +145,7 @@ async fn a_run_hook_with_neither_a_run_nor_an_event_is_not_recorded() {
     let h = fixture().await;
     let run = h.start_graph("wf.refused", 1, b"{}").await;
     let _report = h.drive_until_quiescent(None, 40).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let deleted = client
         .execute(
             "DELETE FROM perennial.perennial_workflow_run_events \

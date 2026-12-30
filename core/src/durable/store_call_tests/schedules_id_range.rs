@@ -1,21 +1,23 @@
 //! The tests of `broker::schedules::id_range_tests` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
-use crate::broker::schedules::{
-    create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome, CreateDataScheduleRequest,
-    FireScheduleNowOutcome, FireScheduleNowRequest, ScheduleError, ScheduleFireTime,
-    ScheduleTarget,
-};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::schedules_id_range::WORKFLOW;
-use crate::history::commands::{CloseOptions, CoverageOptions};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::schedules_id_range::{days, every, fire, fired_at, DAY};
 use chrono::{DateTime, Utc};
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, ensure_partition_coverage,
+};
+use perennial_core_store::broker::schedules::{
+    create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome, CreateDataScheduleRequest,
+    FireScheduleNowOutcome, FireScheduleNowRequest, ScheduleError, ScheduleFireTime,
+    ScheduleTarget,
+};
+use perennial_core_store::history::commands::{CloseOptions, CoverageOptions};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::schedules_id_range::{days, every, fire, fired_at, DAY};
 
 /// The two kinds of a schedule's target.
 #[derive(Clone, Copy, Debug)]
@@ -118,7 +120,7 @@ async fn due_days_ago(
         panic!("expected a new schedule, got {created:?}");
     };
     let due_at = next_fire_at - days(30 + days_ago);
-    let moved = crate::test_support::connect(h.db.url())
+    let moved = perennial_core_store::test_support::connect(h.db.url())
         .await
         .execute(
             "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",

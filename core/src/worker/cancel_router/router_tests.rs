@@ -24,11 +24,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::claims::StopRequestFacts;
-use crate::broker::process_listener::{fixed_channel, ProcessListener};
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::{ConnectPurpose, PayloadFilter, QueueCapacity, WakeEvent};
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_store::broker::claims::StopRequestFacts;
+use perennial_core_store::broker::process_listener::{fixed_channel, ProcessListener};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest wait for a routed stop.
 const ROUTE_WAIT: Duration = Duration::from_secs(10);
@@ -159,7 +159,7 @@ async fn a_stop_notice_routes_its_stop_and_an_unreadable_notice_polls_the_held_a
 
 /// The payload queue size of the stop notices in these tests.
 fn default_capacity() -> QueueCapacity {
-    crate::broker::process_listener::default_payload_capacity()
+    perennial_core_store::broker::process_listener::default_payload_capacity()
 }
 
 #[tokio::test]

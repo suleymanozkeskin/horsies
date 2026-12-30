@@ -3,11 +3,11 @@
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use std::collections::HashSet;
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -54,7 +54,7 @@ impl ValueCodec for TreeKeyCodec {
 }
 
 pub(crate) async fn id_of(h: &GraphTestHarness, sql_text: &str, owner: Uuid) -> Uuid {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(sql_text, &[&owner])
         .await

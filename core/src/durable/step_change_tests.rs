@@ -22,10 +22,10 @@ use super::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowStepKind;
-use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 use perennial_core_model::catalog::WorkflowEventKind;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowStepKind;
+use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEvent};
 
 /// The stored step state of a step that started.
 const STEP_STARTED: i16 = 3;
@@ -106,7 +106,8 @@ async fn second_wake_up(fx: &DurableFixture) -> i64 {
 /// The steps that the step change events of the pending feed groups name,
 /// each with its kind.
 async fn recorded_steps_of_the_feed(fx: &DurableFixture) -> Vec<(i32, WorkflowStepKind)> {
-    let events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    let events =
+        perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
     let mut steps = Vec::new();
     for event in events {
         if let FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded { step, kind, .. }) = event {

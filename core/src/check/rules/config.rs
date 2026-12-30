@@ -13,7 +13,6 @@
 use std::collections::BTreeMap;
 
 use super::found::Found;
-use crate::broker::PoolProfile;
 use crate::check::CheckProblemCode;
 use crate::check::DefinitionSite;
 use crate::client::{
@@ -38,6 +37,7 @@ use perennial_core_model::worker_manifest::{
     WorkerClaimManifest, WorkerManifest, WorkerManifestParts, WorkerProfileManifest,
     WorkerSections, WorkerSettingCause, WorkerSettingField, WorkerSettingRefused,
 };
+use perennial_core_store::broker::PoolProfile;
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
 /// has `DATABASE_URL_MALFORMED`; a session URL that is the database URL has

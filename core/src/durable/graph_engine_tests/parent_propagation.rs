@@ -1,15 +1,15 @@
 //! Live PostgreSQL tests for parent -> child -> grandchild command & failure propagation: pause/resume tree cascades, cancel tree drain waiting for grandchild tasks, and parent failure ending-drain cancelling open children.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 
 #[tokio::test]
@@ -434,7 +434,7 @@ async fn an_ending_parent_whose_started_child_step_names_no_child_fails_loud() {
     assert!(
         matches!(
             &turn,
-            Err(crate::broker::error::BrokerError::RowDecode(
+            Err(perennial_core_store::broker::error::BrokerError::RowDecode(
                 perennial_core_db::db::row_decode::RowDecodeError::Shape {
                     statement: "graph_steps_load_all_steps",
                     ..

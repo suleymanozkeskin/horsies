@@ -12,10 +12,6 @@ use tokio_util::sync::CancellationToken;
 use super::pool::{watched_placement, Answer, ReceivedPlacement};
 use super::scripted::{ok_envelope, task};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::terminalization::{
-    EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome,
-};
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::finalize_batch::{
@@ -29,6 +25,10 @@ use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::events::AttemptStart;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::terminalization::{
+    EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome,
+};
 
 /// The counts of the store at one step: attempts handed over, ends in transit to
 /// their writer, ends held, bytes held.
@@ -188,14 +188,16 @@ async fn an_end_that_writes_nothing_is_not_held() {
         std::time::Duration::from_secs(120),
     );
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            "postgresql://perennial@127.0.0.1:1/perennial",
-            1,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(
+                "postgresql://perennial@127.0.0.1:1/perennial",
+                1,
+            ),
+        ),
         StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(
+        perennial_core_store::broker::pools::open_pools_for_test_url(
             "postgresql://perennial@127.0.0.1:1/perennial",
         ),
         ends.clone(),

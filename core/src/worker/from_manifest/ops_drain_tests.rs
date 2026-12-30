@@ -19,16 +19,16 @@ use super::loss_tests::until_begun;
 use super::serve_tests::RunningWorker;
 use super::tests::{definitions, ended_run, registered_class, send_when_open, worker_document_on};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_holding_its_first_run, process_ended};
 use crate::worker::executor::slots::PoolStopReport;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The worker row that the booted worker registered.
 async fn worker_id_of(database: &TestDatabase) -> i32 {

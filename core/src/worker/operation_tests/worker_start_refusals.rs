@@ -4,8 +4,6 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::broker::connect::ProcessConnectError;
-use crate::broker::registries::RegistrationError;
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::worker::backoff::DatabaseStartFailed;
@@ -24,6 +22,8 @@ use perennial_core_model::core::config::worker_profile::ProfileSelectionRefused;
 use perennial_core_model::refusal::{
     ContractDefect, DefectCause, DefectCauseCode, RefusalKind, StoredWhat,
 };
+use perennial_core_store::broker::connect::ProcessConnectError;
+use perennial_core_store::broker::registries::RegistrationError;
 
 fn serve_site() -> CallSite {
     CallSite {
@@ -93,7 +93,9 @@ fn a_separate_app_database_that_is_the_perennial_database_is_a_deploy_error_with
             "orders",
         )
         .expect("a name"),
-        installation_id: crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil()),
+        installation_id: perennial_core_store::broker::installation::InstallationId::from_uuid(
+            uuid::Uuid::nil(),
+        ),
     };
     assert_eq!(
         deploy_code_of(refused),
@@ -164,7 +166,7 @@ fn the_defect_of_a_refused_start_has_the_text_of_the_refusal() {
 
 #[test]
 fn the_text_of_a_refused_start_is_logged_when_its_answer_is_a_defect_and_only_then() {
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _guard = capture.set_default();
     let cases = [
         (
@@ -359,7 +361,7 @@ fn a_registry_failure_that_no_deployment_causes_is_a_defect_with_its_own_cause()
         }
     );
     let invariant = registry(RegistrationError::InvariantBroken(
-        crate::broker::registries::RegistryInvariant::PermitPoolWithoutQueue,
+        perennial_core_store::broker::registries::RegistryInvariant::PermitPoolWithoutQueue,
     ));
     assert_eq!(
         defect_cause_of(invariant),
@@ -638,8 +640,8 @@ fn a_panic_of_a_slot_task_is_a_defect_of_the_worker() {
 
 #[test]
 fn a_session_url_that_keeps_no_session_state_has_its_own_deploy_code() {
-    use crate::broker::process_listener::SessionCheckFailure;
     use perennial_core_db::db::MaskedUrl;
+    use perennial_core_store::broker::process_listener::SessionCheckFailure;
     let refused = ProcessConnectError::SessionCheck(SessionCheckFailure::NotCapable {
         session_url: MaskedUrl::for_tests("postgresql://u:***@h/db"),
         waited: Duration::from_secs(5),
@@ -676,7 +678,7 @@ fn an_app_relay_whose_listen_never_got_its_notify_has_its_own_deploy_code() {
 }
 
 fn subscription_refused(cause: perennial_core_db::db::SubscribeError) -> impl RefusalOf {
-    use crate::broker::process_listener::{ChannelSubscriptionRefused, ListenError};
+    use perennial_core_store::broker::process_listener::{ChannelSubscriptionRefused, ListenError};
     ChannelSubscriptionRefused {
         channel: perennial_core_db::db::ChannelName::parse("perennial_test")
             .expect("a channel name"),

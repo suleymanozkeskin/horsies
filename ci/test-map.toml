@@ -107,7 +107,7 @@ timeout_seconds = 900
 # contract tests read the text of the baseline functions: the order of their permit
 # returns, and the writers of each table.
 [[rules]]
-paths = ["core/baseline/**"]
+paths = ["core/store/baseline/**"]
 groups = ["core-schema", "core-state-events", "core-contracts"]
 
 [[rules]]
@@ -123,47 +123,47 @@ paths = ["clients/python/tests/e2e/statement_costs/**"]
 groups = ["python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/claims/**"]
+paths = ["core/store/src/broker/claims/**"]
 groups = ["core-claims", "core-state-events", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/caller_transaction/**"]
+paths = ["core/store/src/broker/caller_transaction/**"]
 groups = ["core-broker", "core-operations-caller", "answer-record-core", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/connected.rs", "core/src/broker/connected/**"]
+paths = ["core/store/src/broker/connected.rs", "core/store/src/broker/connected/**"]
 groups = ["core-broker", "core-client", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/outbox/**"]
+paths = ["core/store/src/broker/outbox/**"]
 groups = ["core-broker-outbox", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/ops/**"]
+paths = ["core/store/src/broker/ops/**"]
 groups = ["core-broker-ops", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/migrations/**"]
+paths = ["core/store/src/broker/migrations/**"]
 groups = ["core-broker-migrations", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/schedules/**"]
+paths = ["core/store/src/broker/schedules/**"]
 groups = ["core-broker-schedules", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/partition_maintenance/**"]
+paths = ["core/store/src/broker/partition_maintenance/**"]
 groups = ["core-broker-partitions", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/public_state.rs", "core/src/broker/public_state/**"]
+paths = ["core/store/src/broker/public_state.rs", "core/store/src/broker/public_state/**"]
 groups = ["answer-record-core", "core-broker", "core-operations-reads", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/doorbells.rs", "core/src/broker/doorbells/**", "core/src/broker/worker_state.rs", "core/src/broker/worker_state/**"]
+paths = ["core/store/src/broker/doorbells.rs", "core/store/src/broker/doorbells/**", "core/store/src/broker/worker_state.rs", "core/store/src/broker/worker_state/**"]
 groups = ["core-broker", "core-worker", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/broker/**"]
+paths = ["core/store/src/broker/**"]
 groups = ["core-broker", "python-statement-costs"]
 
 [[rules]]
@@ -266,7 +266,7 @@ paths = ["core/src/durable/**"]
 groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/workflow_engine/**"]
+paths = ["core/store/src/workflow_engine/**"]
 groups = ["core-workflow-engine", "core-state-events", "python-statement-costs"]
 
 [[rules]]
@@ -327,11 +327,11 @@ paths = ["core/model/src/core/**"]
 groups = ["core-core"]
 
 [[rules]]
-paths = ["core/src/feed/notices.rs"]
+paths = ["core/store/src/feed/notices.rs"]
 groups = ["answer-record-python", "answer-record-rust", "answer-record-typescript", "core-events", "core-feed"]
 
 [[rules]]
-paths = ["core/src/feed/**"]
+paths = ["core/store/src/feed/**"]
 groups = ["core-feed"]
 
 [[rules]]
@@ -402,7 +402,7 @@ paths = ["core/src/client_calls/attempt.rs", "core/src/client_calls/call_form.rs
 groups = ["core-client", "core-contracts"]
 
 [[rules]]
-paths = ["core/src/history/**"]
+paths = ["core/store/src/history/**"]
 groups = ["core-contracts", "core-core"]
 
 [[rules]]
@@ -768,7 +768,7 @@ lane = "live"
 targets = ["broker::schedules::", "durable::store_call_tests::schedules_first_fire::", "durable::store_call_tests::schedules_id_range::", "durable::store_call_tests::schedules_same_definition::", "durable::store_call_tests::schedules_target_change::", "durable::store_call_tests::schedules_target_kind::", "durable::store_call_tests::schedules_workflow_target::", "worker::store_tests::schedules_broken_row::", "worker::store_tests::schedules_removed_code_schedule::", "worker::store_tests::schedules_workflow_target::"]
 
 [groups.core-broker-partitions]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib broker::partition_maintenance:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-store --lib broker::partition_maintenance:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
@@ -992,7 +992,7 @@ lane = "live"
 targets = ["core::"]
 
 [groups.core-feed]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib feed:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-store --lib feed:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"

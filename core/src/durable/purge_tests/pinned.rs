@@ -1,14 +1,18 @@
 //! The reads of the pinned ranges and of the leaf horizon, on PostgreSQL 18.2.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::durable_test_support::purge_runs::PinnedLeaf;
-use crate::history::commands::{CloseOptions, CoverageOptions};
-use crate::history::purge::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, ensure_partition_coverage,
+};
+use perennial_core_store::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use perennial_core_store::history::commands::{CloseOptions, CoverageOptions};
+use perennial_core_store::history::purge::{
     read_leaf_horizon, read_pinned_ranges, PinnedRangeAdmission, PurgeOptions, ReadyPartitions,
 };
-use crate::workflow_engine::signals::{wait_for_reply, ReplyWaitError, SentSignalRef};
+use perennial_core_store::workflow_engine::signals::{
+    wait_for_reply, ReplyWaitError, SentSignalRef,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -87,7 +91,7 @@ async fn a_reply_wait_on_a_receiver_that_the_purge_removed_names_the_retention()
 async fn the_leaf_horizon_counts_the_open_ranges_ahead_of_each_class() {
     let leaf = PinnedLeaf::new(1).await;
     let class = leaf.h.workflow_class_id;
-    let ahead = |horizon: Vec<crate::history::purge::LeafHorizon>| {
+    let ahead = |horizon: Vec<perennial_core_store::history::purge::LeafHorizon>| {
         horizon
             .into_iter()
             .find(|row| row.retention_class_id == class)

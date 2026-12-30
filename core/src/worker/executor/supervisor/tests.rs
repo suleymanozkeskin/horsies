@@ -611,7 +611,7 @@ fn the_mailbox_holds_five_frames_per_seat_and_two() {
 /// worker pid, so the script reads the descriptor as `$0`.
 fn shell(script: &str) -> ChildCommand {
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into()],
     }
 }

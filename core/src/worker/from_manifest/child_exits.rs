@@ -25,8 +25,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::worker_state::ClassCounts;
 use crate::worker::claim_pass::{PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::outcome::settlement_of;
 use crate::worker::executor::slots::{
@@ -36,6 +34,8 @@ use crate::worker::executor::slots::{
 use crate::worker::probation::{ChildOccupantFacts, WakeUpOccupantFacts};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, ExitedWakeUp, WorkerCoordinator};
 use perennial_core_model::core::lifecycle::MAX_SUSPECT_COUNT;
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::worker_state::ClassCounts;
 
 /// One dispatched attempt: its begun attempt and the task that its pool
 /// took.
@@ -182,7 +182,7 @@ impl DispatchedWakeUps {
     /// skips every run that this worker holds
     /// ([`ClaimWakeUpsRequest::runs_held_by_worker`]).
     ///
-    /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
+    /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: perennial_core_store::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
     pub(crate) fn keep(&self, wake_up: PreparedBegunWakeUp) {
         let run = wake_up.workflow_run_id;
         let mut held = self.lock();
@@ -449,7 +449,7 @@ async fn settle_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::LogCapture;
+    use perennial_core_store::test_support::LogCapture;
 
     #[test]
     fn a_suspect_count_from_zero_to_two_is_read_as_stored() {

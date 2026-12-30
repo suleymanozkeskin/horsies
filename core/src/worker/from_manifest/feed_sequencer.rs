@@ -18,7 +18,7 @@
 //!   least `FEED_SEQUENCE_INTERVAL_MS` apart, and after a turn that moved
 //!   groups or failed the next look comes at that distance.
 //! - A transaction here is the sequencer transaction of
-//!   `crate::feed::sequencer` with one more read before its commit: the last
+//!   `perennial_core_store::feed::sequencer` with one more read before its commit: the last
 //!   position of the feed. The positions of the groups that the transaction
 //!   moved are the `groups` positions that end at it, and no other
 //!   sequencer can move a group before the commit. The count of the kinds
@@ -48,11 +48,6 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
-use crate::broker::core_rows::{column, count_column, read_on, StatementLog};
-use crate::broker::owed_notices::PumpPool;
-use crate::broker::pools::OpenPools;
-use crate::feed::health::{decide_sequencer_stall, read_pending, PendingSnapshot, SequencerStall};
-use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::worker::executor::supervisor::notice_route::FeedBell;
 use crate::worker::telemetry::{FeedHeadRow, FeedHeaderCounts, WorkerTelemetry};
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -61,13 +56,20 @@ use perennial_core_db::db::{
 };
 use perennial_core_model::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_INTERVAL_MS};
 use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::core_rows::{column, count_column, read_on, StatementLog};
+use perennial_core_store::broker::owed_notices::PumpPool;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::feed::health::{
+    decide_sequencer_stall, read_pending, PendingSnapshot, SequencerStall,
+};
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 
 /// The most sequencer transactions of one turn. A turn that reaches it
 /// starts the next turn at once, so the loop sees its stop between turns.
 const PASSES_PER_TURN: u32 = 32;
 
 /// The longest time between two looks at the pending groups. A look counts at
-/// most `PENDING_COUNT_CAP` rows of `crate::feed::health`. Engine tuning: a
+/// most `PENDING_COUNT_CAP` rows of `perennial_core_store::feed::health`. Engine tuning: a
 /// longer time makes an idle worker read less, and a group that no poke
 /// follows reaches the feed later. Every group reaches it with any value.
 const PENDING_READ_INTERVAL: Duration = Duration::from_secs(1);

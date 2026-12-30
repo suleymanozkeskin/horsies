@@ -1,29 +1,29 @@
 //! The tests of `workflow_engine::quarantine::list` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::database_time::read_database_time;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::test_support::quarantine_detail::sample_detail;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
-use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
-use crate::workflow_engine::quarantine::list::{
-    first_quarantined_of, list_quarantined_runs, QuarantinedBefore, QuarantinedRun,
-    QuarantinedRunCursor, QuarantinedRunListRequest, QuarantinedRunPage, ReasonFilter,
-    VersionFilter,
-};
-use crate::workflow_engine::quarantine::{
-    quarantine_run_in, QuarantineRequest, QuarantineWrite, QuarantinedState,
-};
 use chrono::{DateTime, Utc};
 use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::database_time::read_database_time;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::test_support::quarantine_detail::sample_detail;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
+use perennial_core_store::workflow_engine::quarantine::detail::render_quarantine_detail;
+use perennial_core_store::workflow_engine::quarantine::list::{
+    first_quarantined_of, list_quarantined_runs, QuarantinedBefore, QuarantinedRun,
+    QuarantinedRunCursor, QuarantinedRunListRequest, QuarantinedRunPage, ReasonFilter,
+    VersionFilter,
+};
+use perennial_core_store::workflow_engine::quarantine::{
+    quarantine_run_in, QuarantineRequest, QuarantineWrite, QuarantinedState,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -51,7 +51,8 @@ async fn quarantined_run(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
+        steps_recorded:
+            perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -191,7 +192,8 @@ async fn a_run_quarantined_while_paused_is_listed_with_its_state_and_its_stored_
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
+        steps_recorded:
+            perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -347,7 +349,7 @@ fn one_task_graph() -> GraphBlueprint {
 }
 
 async fn step_rows(h: &GraphTestHarness, run: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",

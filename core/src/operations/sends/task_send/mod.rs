@@ -21,11 +21,11 @@ pub mod rerun;
 pub mod send;
 
 // The answers of the task sends.
-pub use crate::broker::enqueue_task::{
+pub use perennial_core_store::broker::enqueue_task::{
     ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
     UnknownRunEndCode,
 };
-pub use crate::history::rerun::TaskRerunAnswer;
+pub use perennial_core_store::history::rerun::TaskRerunAnswer;
 pub use rerun::RerunTaskRun;
 pub use send::{SendTask, SendTaskBatch};
 

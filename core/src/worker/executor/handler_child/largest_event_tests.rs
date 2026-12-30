@@ -1,9 +1,5 @@
 //! The largest stored incident payload in one frame.
 
-use crate::feed::event::{
-    ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects,
-};
-use crate::feed::notices::notice_of;
 use chrono::{DateTime, TimeZone, Utc};
 use perennial_core_model::catalog::ChildProcessExitKind;
 use perennial_core_model::events::feed_values::{
@@ -13,6 +9,10 @@ use perennial_core_model::events::records::FeedNotice;
 use perennial_core_model::events::schema::EventValue;
 use perennial_core_model::events::{decode_event, encode_event, AnyEvent};
 use perennial_core_model::model_test_support::largest_event::largest_wire_event_bytes;
+use perennial_core_store::feed::event::{
+    ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects,
+};
+use perennial_core_store::feed::notices::notice_of;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -32,12 +32,12 @@ fn time(nanos: i64) -> DateTime<Utc> {
 /// the stored payload.
 #[test]
 fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound() {
-    use crate::broker::incident_suspects::{
-        IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
-    };
-    use crate::feed::incident_suspects::suspect_groups_of;
     use crate::worker::executor::protocol::WireEvent;
     use crate::worker::probation::encode_incident_suspects;
+    use perennial_core_store::broker::incident_suspects::{
+        IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
+    };
+    use perennial_core_store::feed::incident_suspects::suspect_groups_of;
     let ids = |first: u128, count: usize| -> Vec<Uuid> {
         (0..count)
             .map(|at| Uuid::from_u128(first + at as u128))

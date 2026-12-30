@@ -12,9 +12,6 @@ use super::scenarios::{Flow, Scenario};
 use super::sites::Order;
 use super::warm_up::end_of_warm_up;
 use super::{END_BOUND, WORKER_PLACES};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::classes_database::database_with_classes;
-use crate::test_support::TestDatabase;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
 use crate::worker::from_manifest::serve_tests::{assert_stopped_clean, RunningWorker};
 use crate::worker::from_manifest::test_child::{core_test_child_command, ECHO_TASK, PAUSE_TASK};
@@ -30,6 +27,9 @@ use perennial_core_db::db::statement_sites::{
 use perennial_core_db::db::CorePool;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::classes_database::database_with_classes;
+use perennial_core_store::test_support::TestDatabase;
 
 /// How long the worker is idle before the work, to learn the statements of
 /// its loops.

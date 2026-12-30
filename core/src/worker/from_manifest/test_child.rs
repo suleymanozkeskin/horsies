@@ -45,10 +45,6 @@ use crate::worker::executor::child_host::{
     EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreState, HostCoreStop,
     HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
-    GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
@@ -59,6 +55,10 @@ use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::events::{encode_event, AnyEvent, FeedNotice};
 use perennial_core_model::process_exit::ProcessExit;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
+    GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use std::collections::BTreeMap;
 
 pub(crate) mod app_relay_bodies;
@@ -730,8 +730,8 @@ fn succeeded(what: &str, outcome: DurableStepOutcome) -> Result<Vec<u8>, Durable
 /// The quarantine of a body that raised `message`.
 fn code_raised(message: &str) -> DurableBodyError {
     DurableBodyError::Quarantine(
-        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+        perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
             message,
         ),
     )

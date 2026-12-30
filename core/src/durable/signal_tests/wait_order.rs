@@ -1,6 +1,5 @@
 //! The order of an arrival (a signal or the end request) and the items of the members of one wait, when one wake-up finds them all.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::{DurableContext, DurableTaskRequest};
 use crate::durable::waits::{SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember};
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
@@ -10,7 +9,8 @@ use crate::durable_test_support::signals::{
     BodyFuture,
 };
 use crate::durable_test_support::signals_calls::{end_member, execute, park, pass, state_member};
-use crate::workflow_engine::signals::{request_end, SignalDelivery, SignalMatchKey};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::signals::{request_end, SignalDelivery, SignalMatchKey};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;

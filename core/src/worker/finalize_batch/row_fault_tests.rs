@@ -21,15 +21,17 @@ use super::tests::{
     submit_together, ScriptGate, WriteRecord,
 };
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::terminalization::{EndBatchOptions, TerminalizationError};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::terminalization::{EndBatchOptions, TerminalizationError};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The longest wait for the answer of one submitted row. A row that no
 /// flusher takes gets no answer; the bound ends the test then.
@@ -479,14 +481,13 @@ pub(in crate::worker) fn core_writer(
     codec: Option<Arc<dyn ValueCodec>>,
 ) -> CoreEndBatchWriter {
     CoreEndBatchWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            2,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2),
+        ),
         StatementLog::Off,
         codec,
         EndBatchOptions::default(),
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     )
 }
 

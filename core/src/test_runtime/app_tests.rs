@@ -21,25 +21,29 @@ use super::tests::{
     PUBLISHED_VALUE, SHORT_GIVE_UP_MICROS, SLEEP_LENGTH,
 };
 use super::*;
-use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
 use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::AttemptHandle;
 use crate::durable_test_support::graph_harness::SealingCodec;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::TestDatabase;
 use crate::testing::refusal::CreateRefusal;
 use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
-use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec,
-};
 use perennial_core_model::catalog::{CodeEnum, WorkflowRunState};
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
 use perennial_core_model::refusal::{
     defect_of_panic, CoreComponent, DefectCause, DefectSubject, RefusalCode,
+};
+use perennial_core_store::broker::output_chunks::{
+    read_output_chunks, OutputChunkData, ReadOutputOutcome,
+};
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::args_merge::{
+    encode_plain_json_bytes, NodeInputBinding,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
 };
 use uuid::Uuid;
 
@@ -179,7 +183,8 @@ async fn a_stand_in_writes_output_and_a_lost_write_is_recorded_and_the_chunks_ar
         .values()
         .min()
         .expect("a class");
-    let request = crate::broker::output_chunks::ReadOutputChunksRequest::new(run, class, 1, 0);
+    let request =
+        perennial_core_store::broker::output_chunks::ReadOutputChunksRequest::new(run, class, 1, 0);
     let pools = runtime.control_pools().expect("pools");
     let read = read_output_chunks(pools.pools().main(), StatementLog::Off, &request, None)
         .await
@@ -428,7 +433,7 @@ async fn a_malformed_test_runtime_call_is_a_defect_of_the_client_library() {
 /// crash limit outside its bound as `InvalidCall`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_answers_its_expected_refusals() {
-    let production = crate::test_support::installed_database().await;
+    let production = perennial_core_store::test_support::installed_database().await;
     let Err(error) = TestRuntime::create(definitions(), production.url()).await else {
         panic!("a production schema is refused");
     };

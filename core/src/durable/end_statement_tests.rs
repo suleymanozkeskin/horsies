@@ -31,8 +31,6 @@ use super::claim_fence_tests::{database_target, written_by};
 use super::started_step_tests::cancel;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
@@ -40,9 +38,11 @@ use crate::durable_test_support::graph_harness::DurableBodyFuture;
 use crate::durable_test_support::run_end::refuse_end_writes;
 use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded;
 
 /// One open step more than one end batch holds.
 const STEPS_OF_TWO_BATCHES: usize = END_BATCH_MAXIMUM + 1;

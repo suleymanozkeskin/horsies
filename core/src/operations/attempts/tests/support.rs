@@ -18,17 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::FutureExt;
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::pools::open_pools_for_test_url;
 use crate::client_calls::attempt::AttemptHandle;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::attempts::{AttemptRun, RetentionClassId};
 use crate::operations::{CallName, CallOrigin, InlineStepFence, OperationFuture};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::fault_seam::{
     CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
@@ -39,6 +31,16 @@ use perennial_core_model::core::wake_up_fence::WakeUpFence;
 use perennial_core_model::refusal::{
     CoreComponent, DefectSubject, PerennialDefect, TaskRunId, WorkflowRunId,
 };
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::pools::open_pools_for_test_url;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A value codec that flips every byte with `key`; the root `erased_root` reads as erased.
 pub(crate) struct XorCodec {

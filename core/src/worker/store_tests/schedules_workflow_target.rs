@@ -1,13 +1,5 @@
 //! The tests of `broker::schedules::workflow_target_tests` that use the layer worker.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
-    fire_schedule_now, fire_schedule_slot, list_fires, update_data_schedule, FireIssuer,
-    FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, FiredRunState, FiredRunTarget,
-    ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor, ScheduleFiresPageRequest,
-    ScheduleTarget, UpdateDataScheduleRequest,
-};
-use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
 use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{DurableBodyFuture, GraphTestHarness};
@@ -15,21 +7,29 @@ use crate::durable_test_support::schedules_workflow_target::{
     create, every_minute, fixture, make_due, past_fire_time, the_fired_run, whole,
     ContextKeyedCodec, PLAIN_INPUT,
 };
-use crate::history::identity::uuid7::{mint_workflow_id, try_mint_schedule_fire_id};
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
 use chrono::{DateTime, Utc};
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunStateCode};
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
+    fire_schedule_now, fire_schedule_slot, list_fires, update_data_schedule, FireIssuer,
+    FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, FiredRunState, FiredRunTarget,
+    ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor, ScheduleFiresPageRequest,
+    ScheduleTarget, UpdateDataScheduleRequest,
+};
+use perennial_core_store::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
+use perennial_core_store::history::identity::uuid7::{mint_workflow_id, try_mint_schedule_fire_id};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 /// The origin, the root origin and the plain input that a graph build saw.
 type BuildSeen = (
-    crate::workflow_engine::run_origin::WorkflowRunOrigin,
-    crate::workflow_engine::run_origin::WorkflowRunOrigin,
+    perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin,
+    perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin,
     Option<Vec<u8>>,
 );
 
@@ -37,7 +37,7 @@ type BuildSeen = (
 type FireFacts = (i16, Option<i32>, Option<i16>, Option<Uuid>, Option<i32>);
 
 async fn fire_facts(h: &GraphTestHarness, run: Uuid) -> FireFacts {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT origin, schedule_name_id, fired_by, fire_command_id, skipped_before \
@@ -58,13 +58,13 @@ fn reads_its_input(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 
 /// The start of a scheduled run packs its schedule and its fire time.
 async fn assert_the_start_packs_its_fire(h: &GraphTestHarness, fire_time: DateTime<Utc>) {
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::Started {
-                    origin: crate::feed::event::RunOrigin::ScheduledFire {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::Started {
+                    origin: perennial_core_store::feed::event::RunOrigin::ScheduledFire {
                         schedule: name,
                         fire_time: packed,
                     },
@@ -237,10 +237,11 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
     assert!(matches!(built, Some((id, _)) if id == run));
     let fire_time =
         chrono::DateTime::from_timestamp_millis(next_fire_at.timestamp_millis()).expect("time");
-    let expected_origin = crate::workflow_engine::run_origin::WorkflowRunOrigin::ScheduledFire {
-        schedule: "hourly.graph".to_owned(),
-        fire_time,
-    };
+    let expected_origin =
+        perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin::ScheduledFire {
+            schedule: "hourly.graph".to_owned(),
+            fire_time,
+        };
     let expected_seen = [(
         expected_origin.clone(),
         expected_origin,

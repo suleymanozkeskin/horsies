@@ -3268,7 +3268,7 @@ def decode_error_outcome(
 # SAFETY: `member` is a member of a hook input that the core wrote: a JSON object whose values are read one by one and checked.
 def _hook_text_fact(member: Mapping[str, object], key: str, part: str) -> str:
     """The text `key` of the `part` member of a hook input. The core writes it for every end kind that reads it
-    (`core/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
+    (`core/store/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
     value = member.get(key)
     if not isinstance(value, str):
         raise PerennialDefect('hook input', f'core fact missing: the {part} member of the hook input has no text {key!r} (found {_found(value)})')

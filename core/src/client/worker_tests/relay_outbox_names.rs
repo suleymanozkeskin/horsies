@@ -7,12 +7,6 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::{
-    call_answer_outbox, ensure_app_outbox_schema, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
-};
-use crate::broker::pools::{core_pool_of_one_for_test_url, session_core_pool_for_test_url};
 use crate::client::operation_tests::wire_sends_test_support::{
     call, call_in, client_with_definitions, client_with_definitions_and_codec, failed_task_run,
     key, outbox_definitions, slot, task, task_item, whole, workflow_item,
@@ -24,15 +18,7 @@ use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::hooks_run_by_id::{failed_hook_run, hooked_harness};
-use crate::feed::event::{FeedEvent, HeldCallDefinition};
-use crate::feed::support::pending_typed_events;
-use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::test_support::broken_rows::change_one_row;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use crate::worker::relay::{
     fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
 };
@@ -47,6 +33,22 @@ use perennial_core_model::core::value_codec::{
     CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
 };
 use perennial_core_model::events::HeldCallRefusalNotice;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::{
+    call_answer_outbox, ensure_app_outbox_schema, AppOutbox, AppliedCommandOutcome,
+    CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
+};
+use perennial_core_store::broker::pools::{
+    core_pool_of_one_for_test_url, session_core_pool_for_test_url,
+};
+use perennial_core_store::feed::event::{FeedEvent, HeldCallDefinition};
+use perennial_core_store::feed::support::pending_typed_events;
+use perennial_core_store::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
+use perennial_core_store::test_support::broken_rows::change_one_row;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// A codec that encodes plainly and reports every custom value as erased when
 /// it decodes it.
@@ -100,16 +102,19 @@ fn the_outbox_names_tests_run_in_a_process_of_their_own() {
     if in_own_process() {
         return;
     }
-    let parent_prefix = crate::test_support::database_name_prefix();
+    let parent_prefix = perennial_core_store::test_support::database_name_prefix();
     let own_prefix = format!("{}o_", parent_prefix.trim_end_matches('_'));
     assert!(
-        crate::test_support::is_valid_prefix(&own_prefix),
+        perennial_core_store::test_support::is_valid_prefix(&own_prefix),
         "the database prefix {own_prefix:?} of the own process is longer than a test prefix may be"
     );
     let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
         .args(["worker::relay::outbox_names_tests::", "--test-threads=4"])
         .env(OWN_PROCESS_ENV, "1")
-        .env(crate::test_support::DATABASE_PREFIX_VARIABLE, &own_prefix)
+        .env(
+            perennial_core_store::test_support::DATABASE_PREFIX_VARIABLE,
+            &own_prefix,
+        )
         .output()
         .expect("the test process runs");
     let report = String::from_utf8_lossy(&run.stdout);
@@ -616,11 +621,11 @@ async fn names_form_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
             sent_count: 2,
             replayed_count: 0,
             items: vec![
-                crate::broker::outbox::BatchAppliedItem {
+                perennial_core_store::broker::outbox::BatchAppliedItem {
                     task_run_id: batch_ids[0],
                     replayed: false,
                 },
-                crate::broker::outbox::BatchAppliedItem {
+                perennial_core_store::broker::outbox::BatchAppliedItem {
                     task_run_id: batch_ids[1],
                     replayed: false,
                 },
@@ -1487,7 +1492,8 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_is_not_found() {
         outbox_definitions(),
     );
     let source = failed_task_run(&fx).await;
-    let absent = crate::history::identity::uuid7::mint_task_id().expect("mint absent id");
+    let absent =
+        perennial_core_store::history::identity::uuid7::mint_task_id().expect("mint absent id");
     let (ok_record, ok_answer) = app
         .call_wire(
             &client,
@@ -1611,7 +1617,8 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_is_not_found
     }
     let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
-    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("mint absent wf id");
+    let absent = perennial_core_store::history::identity::uuid7::mint_workflow_id()
+        .expect("mint absent wf id");
     let (ok_record, ok_answer) = app
         .call_wire(
             &client,

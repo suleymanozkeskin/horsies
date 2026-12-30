@@ -1,7 +1,5 @@
 //! The tests of `workflow_engine::port_tests::stored_values` that use the layer durable.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunLocation};
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, SealingCodec, TaskHandlerOutcome,
@@ -10,20 +8,24 @@ use crate::durable_test_support::run_end::{failed_code, step_of};
 use crate::durable_test_support::stored_values::{
     harness, input_of, stored_inputs_of, APPROVAL, GO, GRAPH,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
-    GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-};
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
-};
 use perennial_core_model::catalog::{BuiltInCode, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
     CODEC_HEADER_CUSTOM,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::{
+    read_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
+};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
+    GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,7 +70,7 @@ fn wait_for_go(step_seq: i32) -> GraphNodeSpec {
         GraphSignalWaitNodeSpec {
             signal_name: GO.to_owned(),
             match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-            match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+            match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: None,
         },
@@ -97,7 +99,7 @@ async fn send_go(h: &GraphTestHarness, workflow: &str, run: Uuid, payload: &[u8]
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             workflow.to_owned(),
         ),
         signal_name: GO.to_owned(),

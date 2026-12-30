@@ -1,18 +1,18 @@
 //! The reason of a graph run that fails by its end rule: it comes from the final states of the steps, and it names the failure that the rule does not take.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::gated_wake_ups::overtaken_after_commit;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, RunningTestAttempt, TaskHandlerOutcome,
 };
 use crate::durable_test_support::run_end::pump_graph_until_idle;
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::EndJoinNotMetDetail;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::EndJoinNotMetDetail;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use perennial_core_model::catalog::WorkflowRunState;
 use serde_json::json;
 use uuid::Uuid;
 

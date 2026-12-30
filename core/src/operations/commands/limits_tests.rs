@@ -17,14 +17,14 @@ use super::test_kit::{
     sweep_operator_commands, LostReplyHooks,
 };
 use super::types::{CommandEffect, CommandId, MaxOpen, OperatorReason};
-use crate::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRunsRequest};
 use crate::operations::{CallName, CoreOperation};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
 use perennial_core_model::core::declarations::RunLimitWhenFull;
 use perennial_core_model::refusal::{
     CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,
 };
+use perennial_core_store::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRunsRequest};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 fn limit(name: &str) -> RegisteredName {
     RegisteredName::new(name.to_owned()).expect("a limit name")

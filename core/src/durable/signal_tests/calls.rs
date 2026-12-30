@@ -1,11 +1,5 @@
 //! The tests of `workflow_engine::signals::calls_tests` that use the layer durable.
 
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-use crate::broker::published_values::{
-    publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable::frontier::DurableContext;
 use crate::durable::inline_step::InlineStepConfig;
@@ -30,32 +24,38 @@ use crate::durable_test_support::signals_calls::{
     keyed_start, park, pass, second_ask, state_member, wait_for_lock_waiter, waits_for_ask_only,
     TEST_CHECKOUT,
 };
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::change_waiters::{
-    read_change_fact_in_tx, register_change_waiters_in_tx, ChangeMemberRefusal,
-    ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken, TaskRunFact,
-    TaskRunLocation, WatchedFact, WorkflowRunFact,
-};
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::signals::signal_or_start::{
-    prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,
-    SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
-};
-use crate::workflow_engine::signals::{
-    SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSender,
-};
-use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use perennial_core_store::broker::published_values::{
+    publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::change_waiters::{
+    read_change_fact_in_tx, register_change_waiters_in_tx, ChangeMemberRefusal,
+    ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken, TaskRunFact,
+    TaskRunLocation, WatchedFact, WorkflowRunFact,
+};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::signals::signal_or_start::{
+    prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,
+    SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
+};
+use perennial_core_store::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSender,
+};
+use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
 async fn scalar_uuid(h: &GraphTestHarness, sql: &str, run: Uuid) -> Option<Uuid> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(sql, &[&run])
         .await
@@ -278,7 +278,7 @@ async fn a_live_published_value_wait_on_a_workflow_run_is_answered_by_its_publis
     let h = calls_fixture().await;
     let target = h.start_graph("dur.pub", 1, b"{}").await;
     park(&h, |ctx| Box::pin(publishes_progress(ctx))).await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let value_name_id: i32 = client
         .query_one(
             "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 2 AND name = 'progress'",
@@ -332,7 +332,7 @@ async fn a_change_wait_on_the_task_run_of_an_inline_step_is_refused_as_running_i
         })
     })
     .await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
             "SELECT id, retention_class_id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND invocation = 2",
@@ -383,7 +383,7 @@ async fn running_task_with_value(h: &GraphTestHarness) -> (RunningTestAttempt, i
     .await
     .expect("sent");
     let running = h.claim_and_begin_one_task().await.expect("a task is due");
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _named = client
         .execute(
             "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name) \
@@ -473,7 +473,7 @@ async fn registration_first_then_publish(
     value_name_id: i32,
     waiter: WorkflowRunLocation,
 ) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
@@ -500,7 +500,7 @@ async fn registration_first_then_publish(
         publish_task_value(
             &pool,
             StatementLog::Off,
-            crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+            perennial_core_store::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
             &publish_call,
             None,
         )
@@ -530,7 +530,7 @@ async fn publish_first_then_registration(
     watched: WatchedFact,
     waiter: WorkflowRunLocation,
 ) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
@@ -570,7 +570,7 @@ async fn publish_first_then_registration(
         matches!(
             &read,
             MemberFactRead::Changed(
-                crate::workflow_engine::stored_run::StoredObservedFact::TaskPublished {
+                perennial_core_store::workflow_engine::stored_run::StoredObservedFact::TaskPublished {
                     publish_count: 2,
                     value_name_id: read_id,
                     ..
@@ -821,12 +821,12 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
     assert!(
         matches!(seen[0], RecordedSend::Sent { task_run_id, .. } if task_run_id == recorded_run)
     );
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
-                origin: crate::feed::event::RunOrigin::SentByRun {
+            perennial_core_store::feed::event::FeedEvent::TaskRun(perennial_core_store::feed::event::TaskRunEvent::Sent {
+                origin: perennial_core_store::feed::event::RunOrigin::SentByRun {
                     run: perennial_core_model::refusal::RunId::Workflow(run),
                     step: Some(_),
                 },
@@ -934,13 +934,13 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
         panic!("expected a start and a key conflict, got {:?}", seen[0]);
     };
     assert_eq!(workflow_run_id, existing_run_id);
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let events = perennial_core_store::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
-            crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::Started {
-                    origin: crate::feed::event::RunOrigin::SentByRun {
+            perennial_core_store::feed::event::FeedEvent::WorkflowRun(
+                perennial_core_store::feed::event::WorkflowRunEvent::Started {
+                    origin: perennial_core_store::feed::event::RunOrigin::SentByRun {
                         run: perennial_core_model::refusal::RunId::Workflow(run),
                         step: Some(_),
                     },
@@ -1172,7 +1172,10 @@ async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_
     // run: the signal waits in the buffer of a run that has no wait yet.
     assert_eq!(
         (*started_delivery, *started_buffered),
-        (crate::workflow_engine::signals::SignalDelivery::Buffered, 1)
+        (
+            perennial_core_store::workflow_engine::signals::SignalDelivery::Buffered,
+            1
+        )
     );
     let signals =
         "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
@@ -1326,9 +1329,9 @@ async fn read_and_wait_causes_body(
     reads: Seen<(RecordedRead, RecordedRead)>,
     waits: Seen<WaitAllAnswer>,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    use crate::broker::task_run_cancel::CancelScope;
-    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use perennial_core_model::catalog::EndingTaskPolicy;
+    use perennial_core_store::broker::task_run_cancel::CancelScope;
+    use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 
     let item = TaskSendItem::new("t.echo", task_class, b"\"task-done\"".to_vec());
     let RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await? else {
@@ -1396,10 +1399,12 @@ fn assert_full_reads_and_wait_causes(
     reads: &[(RecordedRead, RecordedRead)],
     waits: &[WaitAllAnswer],
 ) {
-    use crate::broker::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunEnd};
-    use crate::history::reads::detail::DecodedValue;
-    use crate::workflow_engine::change_waiters::TaskEndOutcome;
     use perennial_core_model::catalog::{CancelCause, RunEndKind};
+    use perennial_core_store::broker::public_state::{
+        PublicTaskRunLifecycle, PublicWorkflowRunEnd,
+    };
+    use perennial_core_store::history::reads::detail::DecodedValue;
+    use perennial_core_store::workflow_engine::change_waiters::TaskEndOutcome;
 
     assert_eq!(reads.len(), 3);
     assert_eq!(reads[0], reads[1]);

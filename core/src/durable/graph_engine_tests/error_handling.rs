@@ -1,22 +1,22 @@
 //! Live PostgreSQL tests for graph failure handling: first-wake-up build quarantine (`WORKFLOW_CODE_RAISED`, `GRAPH_BUILD_REFUSED`) + `unblock_workflow_run`, `build_stage = 1` shape immutability, `WhenFull::Refuse` (`RUN_LIMIT_FULL`) and `WhenFull::Wait`, failed graph storing zero output, ending drain waiting for running tasks, and step retries with pause parking.
 
-use crate::broker::workflow_reads::{
-    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
-};
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{
     retrying_task_options, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
 };
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_model::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -301,7 +301,7 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
     match s2.outcome {
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
-                crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                perennial_core_store::broker::workflow_reads::StepFailureCode::BuiltIn(
                     perennial_core_model::catalog::BuiltInCode::RunLimitFull,
                 ),
             ..

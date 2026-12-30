@@ -167,7 +167,7 @@ impl KeptFront {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+    use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
     fn step(step_seq: i32, state: DurableStepState) -> RecordedStepRow {
         RecordedStepRow {

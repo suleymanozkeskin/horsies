@@ -383,7 +383,7 @@ fn bytes_of_a_next_frame_after_a_complete_frame_keep_the_time_of_their_read() {
 /// spawner appends the socket descriptor, so the script reads it as `$0`.
 fn echo_command() -> ChildCommand {
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), r#"exec cat <&"$0" >&"$0""#.into()],
     }
 }
@@ -578,7 +578,7 @@ async fn channel_of_the_test(
     notices: tokio::sync::mpsc::UnboundedSender<()>,
 ) -> (ChildChannel, UnixStream) {
     let sleeping = ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), "exec sleep 60".into()],
     };
     let mut spawned = spawner.handle().spawn(sleeping).await.unwrap();

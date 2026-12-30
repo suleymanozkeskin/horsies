@@ -11,30 +11,32 @@ use super::db_tests::get;
 use super::limit_load::{load_view, LoadView, WaitView};
 use super::read_count_tests::CountedWeb;
 use super::StatusCode;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::ops::limit_load::{
-    read_limit_load, BoundChange, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan,
-    LoadWindow, SpanRun, SpanStanding,
-};
-use crate::broker::run_limits::{set_max_open, SetMaxOpenRequest};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
-};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::{
     PlaceReuse, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::ops::limit_load::{
+    read_limit_load, BoundChange, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan,
+    LoadWindow, SpanRun, SpanStanding,
+};
+use perennial_core_store::broker::run_limits::{set_max_open, SetMaxOpenRequest};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 
 /// Sends `task_name` with `input` under `limit`.
 async fn send(
@@ -563,7 +565,7 @@ async fn the_load_reads_the_changes_of_the_bound() {
 #[tokio::test]
 async fn the_load_ends_at_the_cooling_places_of_the_limit() {
     let fx = five_runs_of_two_tenants().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
             "UPDATE perennial.perennial_run_limits SET place_reuse_after = interval '1 hour', \

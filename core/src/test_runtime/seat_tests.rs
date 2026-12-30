@@ -35,11 +35,11 @@ use crate::host::running_body::run_work::{
     RunCancelState,
 };
 use crate::operations::wire::WireCall;
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode, TASK_CANCELLED_CODE};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_store::test_support::TestDatabase;
 
 /// A timeout of one second and a grace of half a second.
 const ONE_SECOND: BodyLimits = BodyLimits {

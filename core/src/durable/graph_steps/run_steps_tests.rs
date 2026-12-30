@@ -14,8 +14,10 @@
 use super::*;
 use crate::durable::graph_steps::test_graphs::{built_run_of, run_step, shape_of, task, test_time};
 
-use crate::workflow_engine::graph_runtime::{GraphEdge, GraphJoinRule, GraphNodeSpec};
-use crate::workflow_engine::join_tree::GraphJoinTree;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphEdge, GraphJoinRule, GraphNodeSpec,
+};
+use perennial_core_store::workflow_engine::join_tree::GraphJoinTree;
 
 /// The states of the steps of `steps`, in their order.
 fn states(steps: &RunSteps) -> Vec<Option<WorkflowStepState>> {

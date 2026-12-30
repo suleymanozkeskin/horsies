@@ -22,15 +22,17 @@ use super::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskRequest, RecordedStepRow,
     ReplayCursor,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::test_support::broken_rows::breach_text;
-use crate::workflow_engine::step_events::DroppedInboxKind;
-use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::catalog::{QuarantineReason, WorkflowEventKind};
 use perennial_core_model::core::value_codec::{CodecRole, NoValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::broken_rows::breach_text;
+use perennial_core_store::workflow_engine::step_events::DroppedInboxKind;
+use perennial_core_store::workflow_engine::stored_run::{
+    DurableStepKind, DurableStepMetadata, DurableStepState,
+};
 
 async fn insert_inbox_step_end(fx: &DurableFixture, run: Uuid, step_seq: i32, kind: i16) {
     let written = fx
@@ -240,7 +242,7 @@ async fn cancelled_step_error(
     .expect("the first wake-up runs");
     let _ = fx.complete_one_queued_task(b"\"x\"").await;
     let meta = DurableStepMetadata::for_target("work.echo").encode();
-    let _covered = crate::test_support::partitions::covered_workflow_range(
+    let _covered = perennial_core_store::test_support::partitions::covered_workflow_range(
         &fx.pool,
         fx.wf_rc_id,
         chrono::Utc::now(),
@@ -291,7 +293,8 @@ async fn a_cancelled_step_without_its_cause_fact_fails_loud() {
     let missing_task_id = cancelled_step_error(DurableStepKind::QueuedTask, None, None).await;
     let task_text = breach_text(&missing_task_id);
     assert!(task_text.contains("no task_run_id"), "{task_text}");
-    let task_id = crate::history::identity::uuid7::mint_task_id().expect("a task id");
+    let task_id =
+        perennial_core_store::history::identity::uuid7::mint_task_id().expect("a task id");
     let missing_end = cancelled_step_error(DurableStepKind::InlineTask, Some(task_id), None).await;
     let end_text = breach_text(&missing_end);
     assert!(end_text.contains("has no end row"), "{end_text}");

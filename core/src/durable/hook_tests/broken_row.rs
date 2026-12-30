@@ -1,6 +1,5 @@
 //! Live PostgreSQL tests of end hooks whose stored rows break their contract (a hook target, a task name, a run end, an ending event, a hook list, a hook run that exists): each read refuses the row by an error that names it and what is wrong with it.
 
-use crate::broker::core_rows::{roll_back, StatementLog};
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{
@@ -8,21 +7,26 @@ use crate::durable_test_support::hooks::{
     try_start_once, workflow_target,
 };
 use crate::durable_test_support::hooks_end_promise::durable_turn;
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::workflow_engine::hooks::model::{
-    EndHookList, HookRun, HookStart, HookSubject, HookTargetId,
-};
-use crate::workflow_engine::hooks::read::{read_end_hooks, EndHooksReadError, EndHooksSubject};
-use crate::workflow_engine::hooks::reference::EndHookReference;
-use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
-use crate::workflow_engine::hooks::run_end::read_run_hook_plan_in;
-use crate::workflow_engine::hooks::target_ids::{
-    resolve_end_hook_targets, HookTargetCache, ResolveEndHooksError,
-};
-use crate::workflow_engine::hooks::targets::read_hook_targets_in;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowStateChangeCause};
+use perennial_core_store::broker::core_rows::{roll_back, StatementLog};
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::workflow_engine::hooks::model::{
+    EndHookList, HookRun, HookStart, HookSubject, HookTargetId,
+};
+use perennial_core_store::workflow_engine::hooks::read::{
+    read_end_hooks, EndHooksReadError, EndHooksSubject,
+};
+use perennial_core_store::workflow_engine::hooks::reference::EndHookReference;
+use perennial_core_store::workflow_engine::hooks::resolve::{
+    resolve_end_hook_input_text, StoredHookInput,
+};
+use perennial_core_store::workflow_engine::hooks::run_end::read_run_hook_plan_in;
+use perennial_core_store::workflow_engine::hooks::target_ids::{
+    resolve_end_hook_targets, HookTargetCache, ResolveEndHooksError,
+};
+use perennial_core_store::workflow_engine::hooks::targets::read_hook_targets_in;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use uuid::Uuid;
 
 /// The refusal of the read of the hook target `id`.

@@ -16,9 +16,6 @@ use super::workflow_world::{
     completes, durable_turn, durable_turn_with_codec, name_of, named, publishes_one,
     publishes_one_and_completes, publishes_two, raises, run_id, send_owed_notices, world, yields,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_waits::{ChangeAfter, ChangeWaitOutcome};
 use crate::operations::reads::answers::{
     ReplyAnswer, StateChangeAnswer, WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
 };
@@ -34,12 +31,6 @@ use crate::operations::reads::workflow_wait::{
 };
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::CallName;
-use crate::workflow_engine::expected_run::ExpectedForm;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, ReplyNotComingCause, SentSignalRef, SignalDedup, SignalMatchKey,
-    SignalSendRequest, SignalSender,
-};
 use perennial_core_db::db_test_support::listening::until_the_wait_listens;
 use perennial_core_model::catalog::{
     InvalidCallCode, RunEndKind, WorkflowRunState, WorkflowRunStateCode,
@@ -47,6 +38,15 @@ use perennial_core_model::catalog::{
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::refusal::{CallField, DefectCause, NameKind, RefusalKind, WorkflowRunId};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::broker::workflow_waits::{ChangeAfter, ChangeWaitOutcome};
+use perennial_core_store::workflow_engine::expected_run::ExpectedForm;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, ReplyNotComingCause, SentSignalRef, SignalDedup, SignalMatchKey,
+    SignalSendRequest, SignalSender,
+};
 
 /// The time inside which a notice must answer a wait: far under the 1 s slice
 /// of the broker wait.
@@ -322,7 +322,7 @@ async fn a_state_wait_after_a_token_times_out_in_the_state_it_saw() {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     durable_turn(&h, raises).await;
-    let seq: i32 = crate::test_support::connect(h.db.url())
+    let seq: i32 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -475,7 +475,7 @@ async fn a_published_wait_refuses_a_name_not_declared_reads_a_zero_wait_once_and
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     let other = h.start_graph("dur.w", 1, b"{}").await;
-    let status_id: i32 = crate::test_support::connect(h.db.url())
+    let status_id: i32 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 2 AND name = 'status'",
@@ -540,14 +540,15 @@ async fn send_ask(
             workflow_run_id: id,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.w".to_owned(),
         ),
         signal_name: "ask".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
         dedup: SignalDedup::ByKey("ask-1".to_owned()),
-        request_id: crate::history::identity::uuid7::mint_workflow_id().expect("an id"),
+        request_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+            .expect("an id"),
     };
     let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
     send_signal(&h.pool, StatementLog::Off, None, None, &prepared)

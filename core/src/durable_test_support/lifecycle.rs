@@ -10,7 +10,7 @@ pub(crate) const CRASH_LIMIT: i16 = 3;
 /// Puts the crash count of `run` at the limit, then begins its due wake-up
 /// under the limit: the begin quarantines the run and runs nothing.
 pub(crate) async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let _updated = client
         .execute(
             "UPDATE perennial.perennial_workflow_runs SET wake_up_crash_count = $2, wake_up_placement = 2 \

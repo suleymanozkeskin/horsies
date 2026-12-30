@@ -21,14 +21,8 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
-use crate::broker::pools::open_pools_for_test_url;
 use crate::client_calls::give_up::RepairCountsSnapshot;
 use crate::client_calls::give_up::{GiveUpAfter, RepairCounts, RepairEvent};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::call_in_place::OnFailure;
 use crate::operations::call_in_place::{AppCall, CallOf, TryOf};
 use crate::operations::dispatch::{AllowedRefusals, Applied, TryEnd};
@@ -40,8 +34,6 @@ use crate::operations::repair::{
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::{CallCopy, CallMode};
 use crate::operations::{CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::RetryCondition;
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::crash_points::CrashPoint;
@@ -56,6 +48,14 @@ use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thr
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 use perennial_core_model::refusal::{Failure, Refusal, RefusalCode, RefusalKind};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
+use perennial_core_store::broker::pools::open_pools_for_test_url;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use tokio::time::{sleep, Instant};
 
 /// A URL that no server answers: the scripted operations never check out a
@@ -1037,7 +1037,7 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
         connected, harness, prepared_keyed_start,
     };
     use crate::operations::sends::workflow_start::StartWorkflow;
-    use crate::workflow_engine::start_statement::{
+    use perennial_core_store::workflow_engine::start_statement::{
         StartLimitDisposition, StartWorkflowItemOutcome,
     };
     let h = harness().await;
@@ -1063,16 +1063,16 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
 #[tokio::test]
 async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_called_again_and_is_applied_once(
 ) {
-    use crate::broker::workflow_reads::WorkflowRunLocation;
     use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
-    use crate::history::identity::uuid7::mint_workflow_id;
     use crate::operations::sends::signals::SignalWorkflow;
-    use crate::workflow_engine::signals::{
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+    use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+    use perennial_core_store::workflow_engine::signals::{
         SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
     };
-    use perennial_core_model::core::declarations::WorkflowForm;
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.repair")
@@ -1091,7 +1091,7 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "dur.repair".to_owned(),
         ),
         signal_name: "approval".to_owned(),
@@ -1131,7 +1131,7 @@ impl TestFaultHooks for EndsARunAfterTheLostTry {
         Box::pin(async move {
             let tried = self.script.guard_crash(apply).await;
             if tried.is_err() {
-                let client = crate::test_support::connect(&self.url).await;
+                let client = perennial_core_store::test_support::connect(&self.url).await;
                 let _ended = client
                     .query_one(
                         "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
@@ -1160,8 +1160,10 @@ fn keyed_signal_or_start(
     dedup_key: &str,
 ) -> crate::operations::sends::signals::SignalOrStartWorkflow {
     use crate::operations::sends::signals::SignalOrStartWorkflow;
-    use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalOrStartRequest};
-    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    use perennial_core_store::workflow_engine::signals::{
+        SignalDedup, SignalMatchKey, SignalOrStartRequest,
+    };
+    use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
     let mut item =
         WorkflowStartItem::new("dur.repair", Some(1), retention_class_id, b"{}".to_vec());
     item.once = Some(perennial_core_model::core::SendOnce::new("repair-sos", 0).expect("a key"));
@@ -1183,7 +1185,9 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
     use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
-    use crate::workflow_engine::signals::{signal_or_start, SignalOrStartAnswer, SignalSendAnswer};
+    use perennial_core_store::workflow_engine::signals::{
+        signal_or_start, SignalOrStartAnswer, SignalSendAnswer,
+    };
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.repair")
@@ -1250,7 +1254,7 @@ impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
             let tried = self.ends.guard_crash(apply).await;
             if tried.is_err() {
                 let call = self.later.prepared();
-                let later = crate::workflow_engine::signals::signal_or_start(
+                let later = perennial_core_store::workflow_engine::signals::signal_or_start(
                     &self.pool,
                     StatementLog::Off,
                     None,
@@ -1262,7 +1266,7 @@ impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
                 assert!(
                     matches!(
                         later,
-                        crate::workflow_engine::signals::SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. }
+                        perennial_core_store::workflow_engine::signals::SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. }
                             if workflow_run_id == call.new_run_id()
                     ),
                     "got {later:?}"
@@ -1288,7 +1292,9 @@ async fn a_signal_or_start_whose_key_names_a_later_run_when_it_is_called_again_i
     use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
-    use crate::workflow_engine::signals::{signal_or_start, SignalOrStartAnswer, SignalSendAnswer};
+    use perennial_core_store::workflow_engine::signals::{
+        signal_or_start, SignalOrStartAnswer, SignalSendAnswer,
+    };
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.repair")
@@ -1348,8 +1354,8 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
     use crate::operations::sends::workflow_start::StartWorkflow;
-    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
-    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    use perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome;
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.repair")

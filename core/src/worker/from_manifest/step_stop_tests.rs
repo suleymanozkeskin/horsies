@@ -31,11 +31,7 @@ use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children,
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
-use crate::history::reads::detail::DecodedValue;
-use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::process_ended;
 use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::declarations::AppDefinitions;
@@ -45,6 +41,10 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The advisory lock that a test holds while the steps wait for it.
 pub(super) const STEP_LOCK: i64 = 88_143;
@@ -118,7 +118,7 @@ pub(super) async fn sessions_that_wait(database: &TestDatabase) -> usize {
 
 /// A session of its own that holds [`STEP_LOCK`] until it is dropped.
 pub(super) async fn hold_the_step_lock(database: &TestDatabase) -> tokio_postgres::Client {
-    let holder = crate::test_support::connect(database.url()).await;
+    let holder = perennial_core_store::test_support::connect(database.url()).await;
     let _locked = holder
         .execute("SELECT pg_advisory_lock($1)", &[&STEP_LOCK])
         .await

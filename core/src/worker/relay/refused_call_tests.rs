@@ -15,15 +15,6 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::{relay_same_db_commands, RelayPassReport};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome, COMMAND_PAYLOAD_VERSION};
-use crate::feed::event::{FeedEvent, HeldCallDefinition, HeldCallRefused};
-use crate::feed::support::{feed_fixture, pending_typed_events, PLAIN_TASK};
-use crate::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
-};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
@@ -32,6 +23,17 @@ use perennial_core_model::events::{
     HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice,
     RunRefNotice,
 };
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use perennial_core_store::broker::outbox::{
+    send_in_caller_tx, CallerSendOutcome, COMMAND_PAYLOAD_VERSION,
+};
+use perennial_core_store::feed::event::{FeedEvent, HeldCallDefinition, HeldCallRefused};
+use perennial_core_store::feed::support::{feed_fixture, pending_typed_events, PLAIN_TASK};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("refused_call_tests_checkout", "SELECT 1", &[]);
@@ -61,7 +63,7 @@ async fn relay(fx: &TaskSendFixture) -> RelayPassReport {
 }
 
 async fn session(fx: &TaskSendFixture) -> Client {
-    crate::test_support::connect(fx.pool.url()).await
+    perennial_core_store::test_support::connect(fx.pool.url()).await
 }
 
 /// A send of the plain task under [`KEY`] with `input`.

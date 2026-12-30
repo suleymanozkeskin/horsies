@@ -47,8 +47,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::wake_up_report::{WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
 use crate::durable::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, EngineStopCause,
@@ -56,10 +54,12 @@ use crate::durable::wake_up::{
     WakeUpFailureKind, WakeUpPolicy, YieldWakeUpRequest,
 };
 use crate::durable::{LingerWait, LingerWindow, NextDue};
-use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use perennial_core_db::db::{CorePool, StatementFailure};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 
 mod body_hosting;
 mod body_task;
@@ -441,7 +441,8 @@ impl PostgresWakeUpCommitter {
             claim_generation: request.claim_generation,
             steps_recorded: request.steps_recorded,
             next_due_at,
-            owed_work: crate::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
+            owed_work:
+                perennial_core_store::workflow_engine::unbegun_wake_up::OwedWork::MakesTheRunDueNow,
             next_route_id: request.next_route_id,
         };
         rearm_wake_up(&self.pool, self.log, &rearm).await
@@ -914,33 +915,35 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
-    use crate::broker::core_rows::StatementLog;
-    use crate::broker::enqueue_task::NoticeDrain;
-    use crate::broker::partition_maintenance::ensure_partition_coverage;
-    use crate::broker::pools::core_pool_for_test_url;
-    use crate::broker::registries::{
-        register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-        TEST_SETTLE_SPAN,
-    };
     use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-    use crate::history::commands::CoverageOptions;
     use crate::host::running_body::wake_up_report::{
         WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase,
     };
-    use crate::test_support::TestDatabase;
-
-    use crate::workflow_engine::start::{
-        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    use perennial_core_store::broker::claims::{
+        claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
     };
-    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
-    use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+    use perennial_core_store::broker::core_rows::StatementLog;
+    use perennial_core_store::broker::enqueue_task::NoticeDrain;
+    use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+    use perennial_core_store::broker::pools::core_pool_for_test_url;
+    use perennial_core_store::broker::registries::{
+        register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+        TEST_SETTLE_SPAN,
+    };
+    use perennial_core_store::history::commands::CoverageOptions;
+    use perennial_core_store::test_support::TestDatabase;
+
     use perennial_core_model::catalog::WorkflowRunState;
     use perennial_core_model::core::declarations::{
         ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
         RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
         WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
     };
+    use perennial_core_store::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    };
+    use perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 
     use perennial_core_model::core::reported_work::DispatchNumber;
     use perennial_core_model::core::task::execution::ExecutionMode;
@@ -1787,7 +1790,8 @@ mod tests {
                 death_span: TEST_DEATH_SPAN,
                 settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
-                configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+                configuration:
+                    perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
             },
             prefetch_buffer: 0,
             retention_classes: vec![class],
@@ -1851,7 +1855,7 @@ mod tests {
     /// Registers a worker that serves `host.wf` in `db` and opens the partitions.
     /// Answers the registered ids and the pool of the worker.
     async fn registered_host_wf(db: &TestDatabase) -> (HostWf, Arc<CorePool>) {
-        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let mut reg_client = perennial_core_store::test_support::connect(db.url()).await;
         let rc = RetentionClassDeclaration {
             family: RetentionFamily::Workflow,
             kind: RetentionKind::Period { days: 14 },
@@ -1952,7 +1956,7 @@ mod tests {
 
     #[tokio::test]
     async fn wake_up_host_end_to_end_postgres_commit_suspends_begun_run() {
-        let db = crate::test_support::installed_database().await;
+        let db = perennial_core_store::test_support::installed_database().await;
         let (wf, pool) = registered_host_wf(&db).await;
         let run_id = start_host_wf(&pool, &wf).await;
         let claim_generation = claim_and_begin(&pool, &wf).await;

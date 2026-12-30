@@ -40,9 +40,6 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::core_rows::{column, first_row, StatementLog};
-use crate::broker::error::is_retryable_statement_failure;
-use crate::broker::schema_admission::{SchemaRead, SchemaStop};
 #[cfg(any(test, feature = "test-support"))]
 use crate::worker::executor::protocol::{RunLeaseMicros, MAX_RUN_LEASE_MICROS};
 use crate::worker::held_ends::EndSubject;
@@ -54,6 +51,9 @@ use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::worker_liveness::{
     recovery_turn_interval, LivenessTimingError, LostWorkerTimes, WorkerLivenessTiming,
 };
+use perennial_core_store::broker::core_rows::{column, first_row, StatementLog};
+use perennial_core_store::broker::error::is_retryable_statement_failure;
+use perennial_core_store::broker::schema_admission::{SchemaRead, SchemaStop};
 
 /// Public worker exit code when the liveness watchdog triggers a self-stop
 /// (beat silence past `self_stop_after`, host suspend past `self_stop_after`,

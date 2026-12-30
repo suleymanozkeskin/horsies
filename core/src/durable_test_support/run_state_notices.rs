@@ -11,7 +11,7 @@ pub(crate) const PARENT_RESUME_COMMAND: i16 = 7;
 /// Writes the command of a parent into the inbox of `run` and arms its wake-up, as the
 /// cascade of a parent does.
 pub(crate) async fn send_parent_command(h: &GraphTestHarness, run: Uuid, command: i16) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .execute(
             "INSERT INTO perennial.perennial_workflow_run_inbox ( \

@@ -1,19 +1,19 @@
 //! Live PostgreSQL tests of one outbox table that two installations name: two services, each with a Perennial database of its own, share a business database and leave the schema of its outbox at the default.
 
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    call_answer_outbox, install_app_outbox, outbox_send_in_tx, verify_separate_app_database,
-    AppOutbox, CallAnswerOutcome, DeferredCallRecord, OutboxError, OutboxInstallState,
-    FIXTURE_RETENTION,
-};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, RelayError};
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    call_answer_outbox, install_app_outbox, outbox_send_in_tx, verify_separate_app_database,
+    AppOutbox, CallAnswerOutcome, DeferredCallRecord, OutboxError, OutboxInstallState,
+    FIXTURE_RETENTION,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// Two installations and the app database that both name, with the outbox table
 /// that the first one installed.
@@ -29,7 +29,7 @@ struct World {
 impl World {
     async fn new() -> Self {
         let owner = TaskSendFixture::new().await;
-        let other_db = crate::test_support::installed_database().await;
+        let other_db = perennial_core_store::test_support::installed_database().await;
         let other = session_core_pool_for_test_url(other_db.url(), 2);
         // The databases of the tests are copies of one template, so both have
         // its installation id until the reset of one of them.

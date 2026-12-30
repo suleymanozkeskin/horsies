@@ -1,14 +1,14 @@
 //! A stored row of a schedule that breaks its contract is an error that names the row: the fire of its schedule fails and the other schedules fire, and the list of the fires answers no page.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
+use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
     create_data_schedule, list_fires, CreateDataScheduleRequest, ScheduleError,
     ScheduleFiresPageRequest, ScheduleTarget,
 };
-use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
-use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
 
 /// Creates the schedule `name` that sends `plain_task` each minute.
@@ -42,7 +42,7 @@ async fn a_tick_fails_only_the_schedule_broken_by(broken: &str, text: &str) {
     let fx = TaskSendFixture::new().await;
     create_schedule(&fx, "broken").await;
     create_schedule(&fx, "healthy").await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let checks = ["perennial_schedule_definitions_shape"];
     lift_checks(&client, "perennial_schedule_definitions", &checks).await;
     let update = format!(
@@ -83,7 +83,7 @@ async fn a_definition_with_the_wrong_target_is_the_failure_of_its_own_schedule_i
 async fn a_refused_fire_with_a_broken_cause_is_an_error_of_the_list() {
     let fx = TaskSendFixture::new().await;
     create_schedule(&fx, "broken").await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let checks = ["perennial_schedule_fire_refusals_shape"];
     lift_checks(&client, "perennial_schedule_fire_refusals", &checks).await;
     change_one_row(

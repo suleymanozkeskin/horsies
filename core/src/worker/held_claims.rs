@@ -19,7 +19,7 @@
 //!   worker;
 //! - the renewal turn renews the lease of each attempt that waits, claimed,
 //!   for its begin ([`HeldClaims::renewal_set`]), at an interval below the
-//!   claim lease ([`crate::broker::claims::renew_attempt_leases`]). It renews
+//!   claim lease ([`perennial_core_store::broker::claims::renew_attempt_leases`]). It renews
 //!   no claim that waits longer than `max_claim_renew_age`, so a claim that
 //!   never begins is left to its lease and the lease expiry pass. It does not
 //!   end the hold of a claim that another worker took back: the attempt waits

@@ -1,27 +1,5 @@
 //! The tests of `broker::round_trip_ceilings` that use the layer durable.
 
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
-    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt,
-    SkippedTaskNameIds, TaskRunInputKey,
-};
-use crate::broker::connected::Connected;
-use crate::broker::enqueue_task::{NoticeDrain, SendMode};
-use crate::broker::owed_notices::PumpPool;
-use crate::broker::published_values::{
-    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
-};
-use crate::broker::round_trip_ceilings::{
-    RoundTrips, Written, BEGIN_STEP, INPUT_READ_STEP, NOTICE_OWED_BY_ONE_SEND,
-    NOTICE_RUNG_WITH_ONE_SEND, ONE_SEND_WRITES, PUBLISHED_WORKFLOW_VALUE_READ,
-    SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_UNKEYED, START_OF_ONE_RUN_STATEMENTS,
-    TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM,
-    WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
-};
-use crate::broker::send_in_one_statement::{
-    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -29,9 +7,6 @@ use crate::durable_test_support::graph_harness::{
 use crate::durable_test_support::round_trip_ceilings::{
     graph_harness, pool_for_a_transaction_pooler, rows_and_entries, send_one_with_the_statement,
     start_with_the_statement,
-};
-use crate::history::enqueue::{
-    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use crate::operations::commands::run_commands::{PauseWorkflowRun, WorkflowCommandFacts};
 use crate::operations::commands::types::{CommandId, OperatorReason};
@@ -42,19 +17,46 @@ use crate::operations::reads::workflow_wait::WaitWorkflowRun;
 use crate::operations_test_support::round_trip_ceilings::{
     connect_plain, counted_call, named, FIRST_READ_ONLY,
 };
-use crate::test_support::round_trip_ceilings::{counted, counted_named, send_item, within, LOG};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::expected_run::ExpectedForm;
-use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowItemOutcome,
-};
 use perennial_core_model::core::call_site::CallMode;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::refusal::WorkflowRunId;
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt,
+    SkippedTaskNameIds, TaskRunInputKey,
+};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::enqueue_task::{NoticeDrain, SendMode};
+use perennial_core_store::broker::owed_notices::PumpPool;
+use perennial_core_store::broker::published_values::{
+    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
+};
+use perennial_core_store::broker::round_trip_ceilings::{
+    RoundTrips, Written, BEGIN_STEP, INPUT_READ_STEP, NOTICE_OWED_BY_ONE_SEND,
+    NOTICE_RUNG_WITH_ONE_SEND, ONE_SEND_WRITES, PUBLISHED_WORKFLOW_VALUE_READ,
+    SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_UNKEYED, START_OF_ONE_RUN_STATEMENTS,
+    TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM,
+    WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
+};
+use perennial_core_store::broker::send_in_one_statement::{
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::{
+    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
+use perennial_core_store::test_support::round_trip_ceilings::{
+    counted, counted_named, send_item, within, LOG,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::expected_run::ExpectedForm;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
 use std::future::Future;
 use std::time::Duration;
 use uuid::Uuid;
@@ -106,7 +108,7 @@ fn writes_with(notice: Written) -> Vec<Written> {
 /// What `send` writes to the tables of [`ONE_SEND_WRITES`] and to the outbox of the
 /// notices, in the order of [`writes_with`].
 async fn written_by(fx: &TaskSendFixture, send: impl Future<Output = ()>) -> Vec<Written> {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let tables: Vec<&'static str> = writes_with(NOTICE_OWED_BY_ONE_SEND)
         .into_iter()
         .map(|written| written.table)
@@ -461,22 +463,29 @@ async fn the_read_of_a_published_value_of_a_workflow_run_stays_within_its_ceilin
         )
     });
     h.register_builder("wf.pub", 1, |_| {
-        let mut node = crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a");
+        let mut node =
+            perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a");
         node.publish_as = Some("status".to_owned());
-        Ok(crate::workflow_engine::graph_runtime::GraphBlueprint {
-            nodes: vec![crate::workflow_engine::graph_runtime::GraphNodeSpec::task(
-                1,
-                "a",
-                node,
-                vec![],
-            )],
-            end: crate::workflow_engine::graph_runtime::GraphEndRule::all_of(
-                Some(1),
-                vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(
-                    1,
-                )],
-            ),
-        })
+        Ok(
+            perennial_core_store::workflow_engine::graph_runtime::GraphBlueprint {
+                nodes: vec![
+                    perennial_core_store::workflow_engine::graph_runtime::GraphNodeSpec::task(
+                        1,
+                        "a",
+                        node,
+                        vec![],
+                    ),
+                ],
+                end: perennial_core_store::workflow_engine::graph_runtime::GraphEndRule::all_of(
+                    Some(1),
+                    vec![
+                        perennial_core_store::workflow_engine::graph_runtime::GraphEdge::succeeded(
+                            1,
+                        ),
+                    ],
+                ),
+            },
+        )
     });
     let location = WorkflowRunLocation {
         workflow_run_id: h.start_graph("wf.pub", 1, b"{}").await,
@@ -541,7 +550,10 @@ async fn the_input_read_and_the_begin_of_a_step_attempt_stay_within_their_ceilin
         .expect("begin");
     }
     let attempt = claimed_step_attempt(&h).await;
-    assert_eq!(attempt.origin, crate::broker::claims::ORIGIN_WORKFLOW_STEP);
+    assert_eq!(
+        attempt.origin,
+        perennial_core_store::broker::claims::ORIGIN_WORKFLOW_STEP
+    );
     let key = TaskRunInputKey::of_claimed(&attempt);
     let (read_count, read) = counted(&h.pool, read_task_run_inputs(&h.pool, LOG, &[key])).await;
     let scope = read.expect("read").found[&attempt.task_run_id].deadline_scope;
@@ -573,7 +585,8 @@ const STEP_BEGINS: usize = 3;
 #[tokio::test]
 async fn the_begin_update_of_step_attempts_is_prepared_once_for_a_connection_and_a_leaf() {
     let h = graph_harness().await;
-    let one_connection = crate::broker::pools::session_core_pool_for_test_url(h.db.url(), 1);
+    let one_connection =
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(h.db.url(), 1);
     for _ in 0..STEP_BEGINS {
         let attempt = claimed_step_attempt(&h).await;
         let key = TaskRunInputKey::of_claimed(&attempt);

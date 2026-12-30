@@ -77,26 +77,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, retention_leaf_name};
-use crate::broker::core_rows::{checkout_batch, column, query_in, query_unnamed_in, StatementLog};
-use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, CallLock, RerunLineage, SendMode,
-    SendTaskError,
-};
-use crate::broker::error::BrokerError;
-use crate::broker::history_reads::retention_family_of_task_run_id;
-use crate::broker::outbox::{
-    decode_caller_command_payload, encode_applied_answer, encode_task_rerun_applied_answer,
-    AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode, CallerCommandKind,
-    DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind, OutboxError,
-    TaskRerunCommandPayload,
-};
-use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
-use crate::history::errors::HistoryError;
-use crate::history::partitions::call_ranges::RunOfCall;
-use crate::history::partitions::range_of_id::range_of_id;
-use crate::history::reads::TaskAbsenceReason;
 use crate::operations::CallName;
 use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -109,6 +90,27 @@ use perennial_core_db::db::{
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
 use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
+use perennial_core_store::broker::claims::{is_undefined_table, retention_leaf_name};
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, query_in, query_unnamed_in, StatementLog,
+};
+use perennial_core_store::broker::enqueue_task::{
+    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, CallLock, RerunLineage, SendMode,
+    SendTaskError,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::history_reads::retention_family_of_task_run_id;
+use perennial_core_store::broker::outbox::{
+    decode_caller_command_payload, encode_applied_answer, encode_task_rerun_applied_answer,
+    AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode, CallerCommandKind,
+    DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind, OutboxError,
+    TaskRerunCommandPayload,
+};
+use perennial_core_store::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
+use perennial_core_store::history::errors::HistoryError;
+use perennial_core_store::history::partitions::call_ranges::RunOfCall;
+use perennial_core_store::history::partitions::range_of_id::range_of_id;
+use perennial_core_store::history::reads::TaskAbsenceReason;
 
 mod app_databases;
 mod call_time;
@@ -699,7 +701,10 @@ async fn apply_outbox_names_command(
                 start_queues,
                 deadline,
             };
-            let command = crate::broker::outbox::HeldSignalCommand::SignalOrStart { start, values };
+            let command = perennial_core_store::broker::outbox::HeldSignalCommand::SignalOrStart {
+                start,
+                values,
+            };
             signal_apply::apply_signal_command(tx, &apply, command, HeldCallOrigin::Caller).await
         }
     }
@@ -729,8 +734,8 @@ enum PayloadForm {
 
 /// Pure.
 const fn payload_form_of(payload: &[u8]) -> PayloadForm {
-    use crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION;
-    use crate::broker::outbox::COMMAND_PAYLOAD_VERSION;
+    use perennial_core_store::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION;
+    use perennial_core_store::broker::outbox::COMMAND_PAYLOAD_VERSION;
     const NEWEST_KNOWN_VERSION: u8 = if OUTBOX_PAYLOAD_VERSION > COMMAND_PAYLOAD_VERSION {
         OUTBOX_PAYLOAD_VERSION
     } else {
@@ -1297,21 +1302,22 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, ReplayedRunEnd};
-    use crate::broker::outbox::{
+    use perennial_core_model::core::config::app_databases::AppDatabaseName;
+    use perennial_core_model::core::task::SendOnce;
+    use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, ReplayedRunEnd};
+    use perennial_core_store::broker::outbox::{
         call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema,
         outbox_send_batch_in_tx, outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx,
         AppOutbox, AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome,
         CallerSendOutcome, FIXTURE_RETENTION,
     };
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::history::enqueue::{
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
-    use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
-    use perennial_core_model::core::config::app_databases::AppDatabaseName;
-    use perennial_core_model::core::task::SendOnce;
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_store::test_support::{sql, TestDatabase};
 
     fn make_item(
         task_name: &str,
@@ -1329,7 +1335,9 @@ mod tests {
         item
     }
 
-    fn prepare_one(item: &TaskSendItem) -> crate::history::enqueue::PreparedTaskSend {
+    fn prepare_one(
+        item: &TaskSendItem,
+    ) -> perennial_core_store::history::enqueue::PreparedTaskSend {
         prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare task send")
     }
 
@@ -1716,7 +1724,8 @@ mod tests {
         //   2. Single keyed send with Once.forever
         //   3. 2-item batch send
         let base_ms = now.timestamp_millis();
-        let id1 = crate::history::identity::uuid7::mint_task_id_at(base_ms).expect("mint id1");
+        let id1 = perennial_core_store::history::identity::uuid7::mint_task_id_at(base_ms)
+            .expect("mint id1");
         let item1 = prepare_one(&make_item(
             "plain_task",
             id1,
@@ -1725,16 +1734,16 @@ mod tests {
             now,
         ));
 
-        let id2 =
-            crate::history::identity::uuid7::mint_task_id_at(base_ms + 1_000).expect("mint id2");
+        let id2 = perennial_core_store::history::identity::uuid7::mint_task_id_at(base_ms + 1_000)
+            .expect("mint id2");
         let mut spec2 = make_item("plain_task", id2, fx.period_14d_class, b"{\"step\":2}", now);
         spec2.once = Some(SendOnce::forever("outbox-forever-key").expect("valid key"));
         let item2 = prepare_one(&spec2);
 
-        let id3a =
-            crate::history::identity::uuid7::mint_task_id_at(base_ms + 2_000).expect("mint id3a");
-        let id3b =
-            crate::history::identity::uuid7::mint_task_id_at(base_ms + 2_001).expect("mint id3b");
+        let id3a = perennial_core_store::history::identity::uuid7::mint_task_id_at(base_ms + 2_000)
+            .expect("mint id3a");
+        let id3b = perennial_core_store::history::identity::uuid7::mint_task_id_at(base_ms + 2_001)
+            .expect("mint id3b");
         let batch3 = prepare_task_send_batch(
             &TaskSendBatch::new(vec![
                 make_item(

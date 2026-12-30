@@ -144,7 +144,7 @@ from faults.tier1.tests.conftest import (
 # prove the prior defect is fixed, while <= OLD_RETRY_SPAN_S (2s) are controls.
 OLD_RETRY_SPAN_S: Final = 3.5
 # Core child finalizing marker bounds imported from faults/tier1/app/config.py
-# (pinned against core/src/broker/child_writes.rs in test_rubric_and_invariants.py).
+# (pinned against core/store/src/broker/child_writes.rs in test_rubric_and_invariants.py).
 # Under silent blackhole / frozen server, the child waits inside mark_finalizing for up to
 # FINALIZING_MARKER_END_S before handing the result frame to the parent; adding
 # POST_MARKER_OUTAGE_S (10s) guarantees the parent holds and retries the end past OLD_RETRY_SPAN_S.

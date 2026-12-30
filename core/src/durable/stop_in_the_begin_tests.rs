@@ -28,15 +28,15 @@ use super::step_without_body::InProcessStep;
 use super::tests::DurableFixture;
 use super::*;
 use crate::durable_test_support::step_attempts::{long_wake_up, step_end_hook, turn};
-use crate::test_support::isolation::answer_after_a_lock_wait;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::dropped_leaf::leaf_of;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_model::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
 };
 use perennial_core_model::refusal::BoundedText;
+use perennial_core_store::test_support::isolation::answer_after_a_lock_wait;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::port_tests::dropped_leaf::leaf_of;
 
 /// Accepts a cancel for the run `$1`, as the cascade of its parent does: the command is in
 /// the inbox, and the state of the run is as before.

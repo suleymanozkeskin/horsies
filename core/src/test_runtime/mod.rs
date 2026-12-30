@@ -58,7 +58,6 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 use crate::operations::CallName;
 pub use bodies::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
@@ -70,6 +69,7 @@ pub(crate) use perennial_core_model::core::crash_points::{
     crash_site, current_crash_plan, is_crash_payload, with_crash_plan,
 };
 pub use perennial_core_model::core::crash_points::{CrashPlan, CrashPoint, CrashUnwind};
+use perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 pub use stepping::StepError;
 
 use bodies::{overridable_task, OverridableDatabaseStep};
@@ -84,10 +84,6 @@ pub use guard::GuardRefusal;
 use guard::{hold_database, read_schema_state, DatabaseGuard, SchemaState};
 pub use perennial_core_model::core::faults_not_met::{FaultNotMet, FaultsNotMet};
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::SchemaInstallError;
-use crate::broker::migrations::{install_schema_on, InstallLockPlan};
-use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::check::{
     check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DeclaredDefinitions,
     DurableBodyScan, InvalidConfig, RecordUnionDeclaration,
@@ -114,6 +110,10 @@ use perennial_core_model::core::declarations::{QueueDeclaration, TaskKind, Workf
 use perennial_core_model::core::PostgresConfig;
 use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::{Refusal, RegisteredName};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::migrations::SchemaInstallError;
+use perennial_core_store::broker::migrations::{install_schema_on, InstallLockPlan};
+use perennial_core_store::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 
 /// The wake-up crash limit of a test runtime that does not set one: a test
 /// value, not a production default.
@@ -493,7 +493,7 @@ impl TestRuntime {
 
     /// The ids that the registration of the current worker gave (the
     /// retention classes, the queues, the routes).
-    pub async fn registered_ids(&self) -> crate::broker::registries::RegisteredIds {
+    pub async fn registered_ids(&self) -> perennial_core_store::broker::registries::RegisteredIds {
         self.shared.engine.lock().await.worker.ids.clone()
     }
 
@@ -623,7 +623,7 @@ impl TestRuntime {
     #[cfg(test)]
     pub(crate) fn control_pools(
         &self,
-    ) -> Result<Arc<crate::broker::pools::OpenPools>, PoolSettingsError> {
+    ) -> Result<Arc<perennial_core_store::broker::pools::OpenPools>, PoolSettingsError> {
         self.control.pools()
     }
 

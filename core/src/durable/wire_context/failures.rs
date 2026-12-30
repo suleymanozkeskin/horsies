@@ -32,14 +32,14 @@ use crate::durable::wire_context::scalars::{
     Count, HostText, Int32, MessageText, Small, Unsigned32,
 };
 use crate::durable::{DeferredCallCause, DurableBodyError, DurableBodyResult, NewSegmentError};
-use crate::workflow_engine::quarantine::render_quarantine_detail;
-use crate::workflow_engine::version_move::MoveDifference;
 use perennial_core_model::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
 use perennial_core_model::refusal::{CallField, DefectCauseCode, PerennialDefect};
 use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use perennial_core_model::wire::scalars::{Decimal, Text, UserJson};
 use perennial_core_model::wire::shape::{WireShape, WireType};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_store::workflow_engine::quarantine::render_quarantine_detail;
+use perennial_core_store::workflow_engine::version_move::MoveDifference;
 
 /// The count of the reasons of a quarantine.
 const QUARANTINE_REASON_COUNT: usize = QuarantineReason::ALL.len();

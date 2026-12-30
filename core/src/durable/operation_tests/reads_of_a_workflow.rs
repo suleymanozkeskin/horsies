@@ -12,9 +12,6 @@
 use std::sync::Arc;
 
 use super::workflow_world::{durable_turn, name_of, named, publishes_one, run_id, world, yields};
-use crate::broker::workflow_history::{HistoryPosition, HistorySource};
-use crate::broker::workflow_reads::StepSelector;
-use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::reads::answers::{EndHooksAnswer, PublishedRead};
 use crate::operations::reads::definition::{ReadWorkflowDefinition, WorkflowOfRun};
 use crate::operations::reads::history::ReadHistory;
@@ -30,13 +27,16 @@ use crate::operations::reads::tests::support::{
     connect_app, refusal_of, run, ErasableCodec, NO_RUN,
 };
 use crate::operations::wire::families::reads::{PageSize, StepAddress, StepDefinition};
-use crate::workflow_engine::expected_run::ExpectedForm;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use perennial_core_model::refusal::{CallField, NameKind, RefusalKind};
+use perennial_core_store::broker::workflow_history::{HistoryPosition, HistorySource};
+use perennial_core_store::broker::workflow_reads::StepSelector;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::expected_run::ExpectedForm;
 
 fn invalid(code: InvalidCallCode, field: CallField) -> RefusalKind {
     RefusalKind::InvalidCall { code, field }
@@ -105,7 +105,7 @@ async fn a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of_and_not_i
     let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(id));
     let output = encode_stored_bytes(Some(codec.as_ref()), b"1", &context, None)
         .expect("the codec encodes the output");
-    let _ = crate::test_support::connect(h.db.url())
+    let _ = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(
             "SELECT write_status \
@@ -480,7 +480,7 @@ async fn a_history_read_pages_the_events_and_refuses_a_cursor_of_another_list() 
     durable_turn(&h, yields).await;
     h.command_applies(
         id,
-        crate::workflow_engine::lifecycle::WorkflowRunCommandAction::Pause,
+        perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction::Pause,
     )
     .await;
     let history = |page| ReadHistory {

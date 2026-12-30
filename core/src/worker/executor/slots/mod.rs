@@ -137,10 +137,6 @@ mod timeout_order_tests;
 #[cfg(test)]
 mod worker_children_tests;
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::broker::claim_plan::ClaimPlan;
-#[cfg(any(test, feature = "test-support"))]
-use crate::broker::claim_plan::ClaimRoute;
 use crate::worker::executor::protocol::RunWorkflow;
 pub use attempt_begin::{
     AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady, AttemptConfirmationRun,
@@ -173,6 +169,10 @@ pub use dispatch::{TerminalState, WrittenEnd};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
 use perennial_core_model::core::child_start::MemoryLimit;
 use perennial_core_model::core::task::execution::ExecutionMode;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::broker::claim_plan::ClaimPlan;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::broker::claim_plan::ClaimRoute;
 pub(crate) use pool::watched_placement;
 pub use pool::{
     ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,

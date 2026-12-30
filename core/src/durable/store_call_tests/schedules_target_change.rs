@@ -1,21 +1,21 @@
 //! Live PostgreSQL tests of one fire time across a change of a schedule's target between a task and a workflow: the fire time's fixed id is held by the run of the old target's family, so the scheduler's fire and the manual fire of that fire time refuse it with `FireTimeTakenByAnotherRun` and write no run of the new target's family.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
+use crate::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::durable_test_support::schedules_target_change::{TASK, WORKFLOW};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
     create_data_schedule, fire_schedule_now, fire_schedule_slot, update_data_schedule,
     CreateDataScheduleOutcome, CreateDataScheduleRequest, FireScheduleNowRequest,
     FireScheduleSlotOutcome, FireSlotOutcome, FiredRun, ScheduleError, ScheduleTarget,
     UpdateDataScheduleRequest,
 };
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::durable_test_support::schedules_target_change::{TASK, WORKFLOW};
-use crate::history::identity::uuid7::{mint_workflow_id, try_mint_schedule_fire_id};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
-use perennial_core_model::core::declarations::WorkflowForm;
-use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
+use perennial_core_store::history::identity::uuid7::{mint_workflow_id, try_mint_schedule_fire_id};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -128,7 +128,7 @@ async fn change_target(h: &GraphTestHarness, target: Target) {
 }
 
 async fn make_due(h: &GraphTestHarness, schedule_name_id: i32, at: DateTime<Utc>) {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
             "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
@@ -157,7 +157,7 @@ async fn scheduler_fire(h: &GraphTestHarness, schedule_name_id: i32) -> FireSlot
 }
 
 async fn runs_with_id(h: &GraphTestHarness, target: Target, id: Uuid) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let sql = format!(
         "SELECT count(*) FROM perennial.{} WHERE id = $1",
         target.runs_table()
@@ -170,7 +170,7 @@ async fn runs_with_id(h: &GraphTestHarness, target: Target, id: Uuid) -> i64 {
 }
 
 async fn refusals_of(h: &GraphTestHarness, schedule: i32, fire_time: DateTime<Utc>) -> i64 {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_schedule_fire_refusals \
@@ -203,7 +203,7 @@ async fn a_fire_time_fired_before_the_change_is_held(before: Target, after: Targ
     change_target(&h, after).await;
     let manual = FireScheduleNowRequest {
         name: SCHEDULE.to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(fire_time)
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(fire_time)
             .expect("a fire time in whole microseconds"),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire the held fire time".to_owned(),

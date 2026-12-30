@@ -22,9 +22,6 @@ use super::claim_fence_tests::database_target;
 use super::started_step_tests::{cancel, cancel_with};
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::handle_for_test_url;
 use crate::durable_test_support::step_attempts::{
     long_wake_up, runs_no_code, states_after_the_ending, step_end_hook, step_run_end, turn,
     turn_of, StepRunEnd,
@@ -37,6 +34,9 @@ use crate::host::{
 use perennial_core_model::catalog::{
     AttemptEndedBy, EndingTaskPolicy, RunEndKind, SeatEndCode, WorkflowRunState,
 };
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::handle_for_test_url;
 
 /// What asks the run to stop while the body of its inline step runs.
 #[derive(Debug, Clone, Copy)]

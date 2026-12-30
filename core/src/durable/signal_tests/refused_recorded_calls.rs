@@ -1,8 +1,5 @@
 //! Live PostgreSQL tests of the recorded calls of a durable function that end without their effect: a refused signal-or-start leaves no row of the start that it refused, and a value that the value codec does not encode quarantines the run and records nothing.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::error::BrokerError;
 use crate::durable::frontier::{
     run_durable_wake_up, DurableContext, DurableRunOptions, DurableWakeUpReport,
 };
@@ -13,22 +10,25 @@ use crate::durable::recorded_calls::{
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::signals::{approval, at, count, durable, until_hour, BodyFuture};
-use crate::history::enqueue::DeclaredRunLimitBinding;
-use crate::history::identity::keys::workflow_key_digest;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::signals::signal_or_start::{
-    prepare_signal_or_start, signal_or_start, SignalOrStartAnswer, SignalOrStartRequest,
-};
-use crate::workflow_engine::signals::{
-    SignalDedup, SignalMatchKey, SignalRefusal, SignalSendRequest, SignalSender,
-};
-use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::core::task::send_types::SendOnce;
 use perennial_core_model::core::value_codec::{CodecContext, CodecRole, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::history::identity::keys::workflow_key_digest;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::signals::signal_or_start::{
+    prepare_signal_or_start, signal_or_start, SignalOrStartAnswer, SignalOrStartRequest,
+};
+use perennial_core_store::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalRefusal, SignalSendRequest, SignalSender,
+};
+use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
@@ -306,7 +306,9 @@ async fn a_recorded_signal_whose_payload_the_codec_does_not_encode_is_made_again
     let peer = h.start_graph(PEER, 1, b"{}").await;
     let signal = SignalSendRequest {
         target: at(&h, peer),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(PEER.to_owned()),
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+            PEER.to_owned(),
+        ),
         signal_name: "ask".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

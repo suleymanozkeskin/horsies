@@ -29,7 +29,6 @@ use super::relay::{
 };
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
-use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ParentFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -37,6 +36,7 @@ use crate::worker::executor::protocol::{
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_store::test_support::LogCapture;
 
 /// The reply that the fake runner gives.
 fn answer() -> AttemptReply {

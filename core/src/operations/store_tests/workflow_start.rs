@@ -1,26 +1,28 @@
 //! The tests of `broker::workflow_start` that use the layer operations.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::workflow_start::tests::setup_workflow_fixture;
-use crate::history::commands::CoverageOptions;
-use crate::workflow_engine::start::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::workflow_start::tests::setup_workflow_fixture;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
-use crate::workflow_engine::start_statement::{start_workflow, StartMode, StartWorkflowError};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError,
+};
 
 /// A class that is kept for ever has no id range: it is open once each of its partitions exists. A start before
 /// that is refused as not open, in the form of the engine and in the form of a caller's transaction, also when
 /// only a table that a later write needs has no partition. The next coverage pass opens the class.
 #[tokio::test]
 async fn a_start_before_the_partitions_of_a_class_kept_for_ever_exist_is_refused_as_not_open() {
-    use crate::broker::caller_transaction::runner::CallerRun;
     use crate::operations::caller::test_adapter::TestCallerTransaction;
-    use crate::workflow_engine::start_statement::inline::{
+    use perennial_core_store::broker::caller_transaction::runner::CallerRun;
+    use perennial_core_store::workflow_engine::start_statement::inline::{
         apply_start_inline_in_caller, InlineStartError,
     };
-    use crate::workflow_engine::start_statement::StartLineage;
+    use perennial_core_store::workflow_engine::start_statement::StartLineage;
 
     let fx = setup_workflow_fixture().await;
     let class = fx.forever_class_id;

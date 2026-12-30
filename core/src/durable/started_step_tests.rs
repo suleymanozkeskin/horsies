@@ -27,16 +27,16 @@ use std::sync::Arc;
 use super::frontier::{load_child_run_row_in, load_durable_run_row_in};
 use super::tests::DurableFixture;
 use super::*;
-use crate::broker::core_rows::{execute_unnamed_in, roll_back, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
-    WorkflowRunCommandAction,
-};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CheckoutClass, IsolationLevel, ParameterType};
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_store::broker::core_rows::{execute_unnamed_in, roll_back, StatementLog};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
 
 /// One turn of the parent: it starts the child `dur.child` and waits on it.
 async fn start_a_child_and_wait(fx: &DurableFixture) -> DurableWakeUpReport {
@@ -72,7 +72,7 @@ pub(super) async fn cancel_with(
     running_steps: EndingTaskPolicy,
 ) {
     let command = WorkflowRunCommand {
-        target: crate::broker::workflow_reads::WorkflowRunLocation {
+        target: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: run,
             retention_class_id: fx.wf_rc_id,
         },
@@ -154,7 +154,7 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let run_leaf = run_leaf_of(&fx, run).await;
-    let lift_the_form_check = crate::test_support::schema_rules::lift_statement(
+    let lift_the_form_check = perennial_core_store::test_support::schema_rules::lift_statement(
         fx.db.client(),
         "perennial_workflow_runs",
         "perennial_workflow_runs_graph_facts_by_form",
@@ -176,7 +176,7 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
         &mut tx,
         StatementLog::Off,
         &run_leaf,
-        crate::broker::workflow_reads::WorkflowRunLocation {
+        perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: run,
             retention_class_id: fx.wf_rc_id,
         },

@@ -16,7 +16,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::connected::Connected;
 use crate::client_calls::calls::app_call::{BuildOfCall, BuiltOperation, OperationSource};
 use crate::client_calls::calls::ClientCalls;
 use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
@@ -25,6 +24,7 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use perennial_core_model::refusal::{RefusalCode, SubjectTarget};
+use perennial_core_store::broker::connected::Connected;
 
 /// What a call answers when its last try failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

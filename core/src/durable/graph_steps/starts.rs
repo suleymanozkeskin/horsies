@@ -33,15 +33,15 @@ use super::root_dispatch::{
 use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
 use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
 use super::{DispatchStepResult, StaticInput, StepRow};
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::query_unnamed_in;
-use crate::broker::error::BrokerError;
-use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
-use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
-use crate::workflow_engine::value_refusal::ValueRefusal;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::query_unnamed_in;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use perennial_core_store::workflow_engine::value_refusal::ValueRefusal;
 
 /// The statement that reads the static inputs of the nodes of a pass.
 const READ_STATIC_INPUTS: &str = "graph_steps_read_static_inputs";
@@ -391,9 +391,11 @@ mod tests {
     use super::*;
     use crate::durable::graph_steps::run_steps::StepEnd;
     use crate::durable::graph_steps::test_graphs::{built_run_of, run_step, shape_of, task};
-    use crate::workflow_engine::args_merge::NodeInputBinding;
-    use crate::workflow_engine::graph_runtime::{GraphEdge, GraphNodeSpec, GraphTaskNodeSpec};
-    use crate::workflow_engine::join_tree::GraphJoinTree;
+    use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+    use perennial_core_store::workflow_engine::graph_runtime::{
+        GraphEdge, GraphNodeSpec, GraphTaskNodeSpec,
+    };
+    use perennial_core_store::workflow_engine::join_tree::GraphJoinTree;
 
     /// Steps 1 and 3 have ended. The consumer takes the outcomes of the steps 1 and 2.
     #[test]

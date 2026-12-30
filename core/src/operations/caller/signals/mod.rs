@@ -1,7 +1,7 @@
 //! The signal and the signal-or-start in the caller's transaction.
 //!
 //! - [`held`]: the held write on the Perennial database and the outbox write on
-//!   a separate app database, on any [`CallerTransaction`](crate::history::rerun::CallerTransaction).
+//!   a separate app database, on any [`CallerTransaction`](perennial_core_store::history::rerun::CallerTransaction).
 //! - [`signal_workflow`]: the operation `SignalWorkflowInCaller`.
 //! - [`convert`]: the conversion of their failures.
 

@@ -27,15 +27,15 @@ use super::tests::{
     END_WAIT, TASK_NAME,
 };
 use super::wake_up_seat_tests::counter_total;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::worker_state::{
-    read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
-};
-use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::worker_state::{
+    read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
+};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest that the probes may take to show the stop of a worker.
 const ANSWER_BOUND: Duration = Duration::from_secs(5);
@@ -282,14 +282,14 @@ async fn install_fail_first_snapshot_trigger(database: &TestDatabase) {
 /// snapshot loop: the next interval writes a snapshot row.
 #[tokio::test]
 async fn a_failed_snapshot_write_is_logged_and_the_next_interval_writes_again() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     install_fail_first_snapshot_trigger(&database).await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
     let mut document = worker_document_on(database.url(), &command);
     document["recovery"]["worker_state_snapshot_interval_micros"] = json!(1_000_000);
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let guard = capture.set_default();
     let worker = RunningWorker::start(parsed(&document), definitions());
     let pool = session_core_pool_for_test_url(database.url(), 2);

@@ -2,10 +2,10 @@
 
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use perennial_core_model::catalog::QuarantineReason;
 
 /// The reason that the first wake-up of a run of `node` quarantines the
 /// run with.

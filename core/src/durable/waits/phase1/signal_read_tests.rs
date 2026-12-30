@@ -15,27 +15,27 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 use uuid::Uuid;
 
 use super::{signals_of_wait, Phase1Wait};
-use crate::broker::claims::load_retention_classes_on;
-use crate::broker::core_rows::{checkout_batch, query_unnamed_in, StatementLog};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::frontier::LeafNames;
 use crate::durable::waits::store::tests::leaves_of;
 use crate::durable::waits::EarlyLook;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use crate::durable_test_support::run_end::durable_spec;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::partitions::covered_workflow_range;
-use crate::test_support::LogCapture;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::signals::matching::{
+use perennial_core_db::db::{IsolationLevel, ParameterType, Transaction, TypedStatement};
+use perennial_core_db::db_test_support::errors::test_deadline;
+use perennial_core_store::broker::claims::load_retention_classes_on;
+use perennial_core_store::broker::core_rows::{checkout_batch, query_unnamed_in, StatementLog};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::partitions::covered_workflow_range;
+use perennial_core_store::test_support::LogCapture;
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::signals::matching::{
     OpenSignalWait, OpenWaitKind, SignalMember, UnconsumedSignal,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
     SignalSender,
 };
-use perennial_core_db::db::{IsolationLevel, ParameterType, Transaction, TypedStatement};
-use perennial_core_db::db_test_support::errors::test_deadline;
 
 /// The durable function that receives the signals, and the signals that it takes.
 const RECEIVER: &str = "dur.receiver";
@@ -119,9 +119,10 @@ impl Receiver {
         let prepared = prepare_signal(
             SignalSendRequest {
                 target: self.run,
-                expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                    RECEIVER.to_owned(),
-                ),
+                expected:
+                    perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                        RECEIVER.to_owned(),
+                    ),
                 signal_name: name.to_owned(),
                 payload: b"1".to_vec(),
                 match_key,

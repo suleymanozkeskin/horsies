@@ -23,12 +23,12 @@ use super::tests::DurableFixture;
 use super::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch, DurableTurnOutcome,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::test_support::queue_plans::{
+use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of,
 };
-use crate::test_support::LogCapture;
-use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_store::test_support::LogCapture;
 
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module("durable::step_batch_count_tests", "sb_");
 

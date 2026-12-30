@@ -225,7 +225,7 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the retention config"),
     },
     Known {
-        file: "core/src/history/enqueue.rs",
+        file: "core/store/src/history/enqueue.rs",
         item: "parse_optional_object",
         kind: SiteKind::ValueDeserialize,
         count: 1,
@@ -243,7 +243,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/history/rerun/input_envelope.rs",
+        file: "core/store/src/history/rerun/input_envelope.rs",
         item: "decode_input_envelope",
         kind: SiteKind::TypedLetParse,
         count: 1,
@@ -277,14 +277,14 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/broker/caller_transaction/values.rs",
+        file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/broker/caller_transaction/values.rs",
+        file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read_opt",
         kind: SiteKind::FromValue,
         count: 1,

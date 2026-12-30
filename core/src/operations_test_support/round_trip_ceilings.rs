@@ -1,16 +1,16 @@
 //! Helpers of the tests of `broker::round_trip_ceilings`.
 
-use crate::broker::connect::{connect_process, ConnectingProcess};
-use crate::broker::connected::{Connected, ConnectedScope};
-use crate::broker::round_trip_ceilings::RoundTrips;
 use crate::operations::dispatch;
 use crate::operations::operation::CoreOperation;
-use crate::test_support::round_trip_ceilings::counted;
 use perennial_core_model::core::call_site::CallMode;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::broker::connect::{connect_process, ConnectingProcess};
+use perennial_core_store::broker::connected::{Connected, ConnectedScope};
+use perennial_core_store::broker::round_trip_ceilings::RoundTrips;
+use perennial_core_store::test_support::round_trip_ceilings::counted;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,9 +28,9 @@ pub(crate) async fn connect_plain(url: &str) -> Connected {
             perennial_core_model::manifest::core_database_url(url),
         )
     };
-    let inputs = crate::broker::connect_inputs::ConnectInputs::parse(
+    let inputs = perennial_core_store::broker::connect_inputs::ConnectInputs::parse(
         &settings,
-        crate::broker::PoolProfile::Producer,
+        perennial_core_store::broker::PoolProfile::Producer,
     )
     .expect("the settings of the test database parse");
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)

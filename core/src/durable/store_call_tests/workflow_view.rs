@@ -1,14 +1,5 @@
 //! Live tests of the read of a workflow view, on a migrated database with durable function runs and graph runs that the engine drives.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::workflow_view::{
-    read_workflow_view, NewestRows, OpenWaitFacts, StepFacts, WorkflowView, WorkflowViewBounds,
-};
-use crate::broker::published_values::{NamedPublishedValue, StoredPublishedForm};
-use crate::broker::workflow_reads::{
-    WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation, WorkflowStepKind,
-    WorkflowStepState,
-};
 use crate::durable::frontier::DurableContext;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
@@ -16,12 +7,23 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::{durable_spec, send_test_signal};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::core::value_codec::{decode_stored_bytes, CodecRole, CodecRoot};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::workflow_view::{
+    read_workflow_view, NewestRows, OpenWaitFacts, StepFacts, WorkflowView, WorkflowViewBounds,
+};
+use perennial_core_store::broker::published_values::{NamedPublishedValue, StoredPublishedForm};
+use perennial_core_store::broker::workflow_reads::{
+    WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation, WorkflowStepKind,
+    WorkflowStepState,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::signals::{SignalDelivery, SignalMatchKey, SignalSendAnswer};
-use perennial_core_model::core::value_codec::{decode_stored_bytes, CodecRole, CodecRoot};
+use perennial_core_store::workflow_engine::signals::{
+    SignalDelivery, SignalMatchKey, SignalSendAnswer,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -258,7 +260,8 @@ fn order_graph() -> GraphBlueprint {
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                    match_key:
+                        perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(HOUR),
                     publish_as: Some("decision".to_owned()),
                 },

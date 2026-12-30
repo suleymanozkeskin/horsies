@@ -145,7 +145,7 @@ macro_rules! wire_caller_family {
 
         /// Runs the operation `name` for the call, on the caller's
         /// transaction `caller`.
-        pub(crate) async fn run<T: $crate::history::rerun::caller::CallerTransaction>(
+        pub(crate) async fn run<T: perennial_core_store::history::rerun::caller::CallerTransaction>(
             name: Name,
             call: $crate::operations::wire::run::CallerWireRequest<'_>,
             caller: &mut T,

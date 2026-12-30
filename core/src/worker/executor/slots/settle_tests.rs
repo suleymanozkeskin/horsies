@@ -10,12 +10,6 @@ use std::sync::Arc;
 use super::outcome_tests::{make_claimed_task, seed_codes};
 use super::scripted::timeout_micros;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::history_reads::read_task_run_attempts;
-use crate::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, ReportedResult, SharedWork, StoredOptionsRefusal,
 };
@@ -25,6 +19,12 @@ use perennial_core_model::core::task::error::TaskError;
 use perennial_core_model::core::task::result::TaskResult;
 use perennial_core_model::core::task::retry::read_stored_options;
 use perennial_core_model::events::AttemptStart;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::history_reads::read_task_run_attempts;
+use perennial_core_store::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::LogCapture;
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -284,14 +284,13 @@ async fn writer(fx: &TaskSendFixture) -> OutcomeWriter {
     let mut routes = HashMap::new();
     routes.insert("default".to_owned(), isolated_route(fx).await);
     OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            4,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 4),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     )
     .with_codec_and_routes(None, routes)
@@ -733,7 +732,7 @@ async fn a_task_that_reached_no_child_leaves_an_entry_of_another_claim_alone() {
 /// Refuses the release of the attempt of `run` with `42501`, an error that no
 /// resend can clear.
 async fn refuse_the_release_of(fx: &TaskSendFixture, run: uuid::Uuid) {
-    crate::test_support::connect(fx.pool.url())
+    perennial_core_store::test_support::connect(fx.pool.url())
         .await
         .batch_execute(&format!(
             "CREATE FUNCTION public.refuse_the_release() RETURNS trigger LANGUAGE plpgsql AS \

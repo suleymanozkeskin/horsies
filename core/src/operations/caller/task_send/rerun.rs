@@ -16,17 +16,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::connected::Connected;
-use crate::broker::enqueue_task::RerunLineage;
-use crate::broker::enqueue_task::SendMode;
-use crate::broker::outbox::call_names::OutboxRow;
-use crate::broker::outbox::task_caller::{outbox_rerun_with_origin, rerun_in_caller_with_origin};
-use crate::broker::outbox::{CallerSendOutcome, DeferredCallRecord, HeldCallOrigin};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::history::rerun::{
-    prepare_task_rerun_on_pool, rerun_send_config, to_rerun_command_payload, CallerCommit,
-    CallerRerunOutcome, CallerTransaction, PrepareTaskRerunOutcome,
-};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::refusals::RERUN_TASK_IN_CALLER_REFUSALS;
@@ -38,6 +28,18 @@ use crate::operations::{CallCopy, CallName, CallerOperation, OperationFuture};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{RefusalCode, RunId, SubjectTarget, TaskRunId};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::enqueue_task::RerunLineage;
+use perennial_core_store::broker::enqueue_task::SendMode;
+use perennial_core_store::broker::outbox::call_names::OutboxRow;
+use perennial_core_store::broker::outbox::task_caller::{
+    outbox_rerun_with_origin, rerun_in_caller_with_origin,
+};
+use perennial_core_store::broker::outbox::{CallerSendOutcome, DeferredCallRecord, HeldCallOrigin};
+use perennial_core_store::history::rerun::{
+    prepare_task_rerun_on_pool, rerun_send_config, to_rerun_command_payload, CallerCommit,
+    CallerRerunOutcome, CallerTransaction, PrepareTaskRerunOutcome,
+};
 
 /// The task rerun of a caller's transaction: prepared on the Perennial
 /// database, or an outbox row with names that the relay resolves.
@@ -122,7 +124,7 @@ impl RerunTaskRunInCaller {
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
         pool: &perennial_core_db::db::CorePool,
-        log: crate::broker::core_rows::StatementLog,
+        log: perennial_core_store::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerRerunAnswer>, perennial_core_model::refusal::Failure> {
@@ -167,13 +169,13 @@ impl RerunTaskRunInCaller {
     pub(crate) async fn apply_in_tx(
         self,
         tx: &mut perennial_core_db::db::Transaction<'_>,
-        log: crate::broker::core_rows::StatementLog,
+        log: perennial_core_store::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         deadline: perennial_core_db::db::WorkDeadline,
     ) -> Result<CallerCommit<CallerRerunAnswer>, perennial_core_model::refusal::Failure> {
-        use crate::history::rerun::caller::OwnTransaction;
-        use crate::history::rerun::rerun_in::prepare_task_rerun_in_tx;
-        use crate::history::rerun::steps::rerun_send_config;
+        use perennial_core_store::history::rerun::caller::OwnTransaction;
+        use perennial_core_store::history::rerun::rerun_in::prepare_task_rerun_in_tx;
+        use perennial_core_store::history::rerun::steps::rerun_send_config;
 
         let site = caller_site(CallName::Rerun);
         let RerunSource::Prepared(rerun) = self.source else {
@@ -193,7 +195,7 @@ impl RerunTaskRunInCaller {
         rerun: RerunTaskRun,
         target: PreparedRerunTarget,
         pool: &perennial_core_db::db::CorePool,
-        log: crate::broker::core_rows::StatementLog,
+        log: perennial_core_store::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerRerunAnswer>, perennial_core_model::refusal::Failure> {
@@ -233,7 +235,10 @@ impl RerunTaskRunInCaller {
 fn ready_rerun(
     outcome: PrepareTaskRerunOutcome,
     rerun: &RerunTaskRun,
-) -> Result<Box<crate::history::rerun::PreparedTaskRerun>, perennial_core_model::refusal::Failure> {
+) -> Result<
+    Box<perennial_core_store::history::rerun::PreparedTaskRerun>,
+    perennial_core_model::refusal::Failure,
+> {
     match outcome {
         PrepareTaskRerunOutcome::Ready(prepared) => Ok(prepared),
         PrepareTaskRerunOutcome::Refused(refusal) => Err(rerun_refusal_failure(
@@ -248,7 +253,7 @@ fn ready_rerun(
 /// database: inline when it has no key, held when it has one.
 async fn write_on_perennial<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    prepared: &crate::history::rerun::PreparedTaskRerun,
+    prepared: &perennial_core_store::history::rerun::PreparedTaskRerun,
     app_database: AppDatabaseName,
     origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerRerunAnswer>, perennial_core_model::refusal::Failure> {

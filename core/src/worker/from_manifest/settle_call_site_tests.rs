@@ -22,13 +22,13 @@ use super::test_child::recorded_handler_spans;
 use super::tests::{ended_run, registered_class, until, END_WAIT};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
 use super::wake_up_tests::assert_nothing_left;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::TestDatabase;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
 use perennial_core_model::core::declarations::TaskOptionsSpec;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The stored options of a task whose timeout is one second.
 const TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;

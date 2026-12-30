@@ -21,12 +21,12 @@
 use std::sync::Arc;
 
 use crate::host::{AppCode, DurableBody, WorkflowCodeKey};
-use crate::workflow_engine::graph_runtime::GraphBuilder;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
 use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::workflow_engine::graph_runtime::GraphBuilder;
 
 /// The code that a wake-up of one workflow version runs.
 #[derive(Clone)]
@@ -101,10 +101,10 @@ mod tests {
     use super::*;
     use crate::durable::DurableBodyResult;
     use crate::host::{AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode};
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_model::core::child_start::ChildStartHook;
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphBuildContext, GraphBuildUserError,
     };
-    use perennial_core_model::core::child_start::ChildStartHook;
     use std::collections::BTreeMap;
 
     fn key(name: &str, version: i16) -> WorkflowCodeKey {

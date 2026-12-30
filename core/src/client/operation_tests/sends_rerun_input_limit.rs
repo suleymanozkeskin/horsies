@@ -15,22 +15,22 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
 use crate::client::operation_tests::wire_sends_test_support::{call, call_in, client_on, key};
 use crate::durable::operation_tests::sends_workflow_start_fixture::{harness, DURABLE};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::history::enqueue::TaskSendItem;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::wire::WireReply;
-use crate::test_support::failed_run::failed_run_of;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::start::{
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::test_support::failed_run::failed_run_of;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
-use crate::workflow_engine::start_statement::{start_workflow, StartMode};
-use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_store::workflow_engine::start_statement::{start_workflow, StartMode};
 
 const MEBIBYTE: usize = 1_048_576;
 
@@ -40,7 +40,7 @@ const INPUT_BYTES: usize = 9 * MEBIBYTE;
 /// Registers `bytes` as the stored value limit of the database at `url`.
 async fn register_limit(url: &str, bytes: usize) {
     let bytes = i64::try_from(bytes).expect("a limit fits bigint");
-    let client = crate::test_support::connect(url).await;
+    let client = perennial_core_store::test_support::connect(url).await;
     let changed = client
         .execute(
             "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = $1",

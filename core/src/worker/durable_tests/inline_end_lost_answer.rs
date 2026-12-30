@@ -1,10 +1,5 @@
 //! Tests of `durable::inline_step::cost_proof_tests::proof_3_lost_answer` that use the layer worker.
 
-use crate::broker::core_rows::{checkout_batch, query_unnamed_in, roll_back, StatementLog};
-use crate::broker::pools::transaction_mode_core_pool_for_test_url;
-use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
-};
 use crate::durable::inline_step::cost_proof_tests::{
     begin_one_inline_step_in_db, read_end_row_counts, run_folded_end_on, EndRowCounts,
     FoldedEndCall, InlineRunLeaves,
@@ -12,13 +7,20 @@ use crate::durable::inline_step::cost_proof_tests::{
 use crate::durable::inline_step::LOCK_RUN_CHECKOUT;
 use crate::durable::tests::DurableFixture;
 use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use chrono::{DateTime, Utc};
 use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, WorkDeadline,
 };
 use perennial_core_db::db_test_support::reply_relay::{Passing, ReplyRelay};
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, query_unnamed_in, roll_back, StatementLog,
+};
+use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
+use perennial_core_store::broker::terminalization::{
+    end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
+};
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_postgres::Client;

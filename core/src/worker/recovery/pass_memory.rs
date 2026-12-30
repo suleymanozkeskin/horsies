@@ -19,11 +19,11 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::history::purge::PurgePlaces;
 use crate::worker::recovery::failure_log::FailureStreaks;
 use crate::worker::recovery::owner_gone::{DeadWorkerClock, OwnerDeathTracker};
 use crate::worker::relay::RelayWalk;
-use crate::workflow_engine::graph_shape_sweep::GraphShapeSweepPosition;
+use perennial_core_store::history::purge::PurgePlaces;
+use perennial_core_store::workflow_engine::graph_shape_sweep::GraphShapeSweepPosition;
 
 /// A deadline tracked on both the monotonic clock and the wall clock.
 ///

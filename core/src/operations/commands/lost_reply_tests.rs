@@ -16,9 +16,6 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::ops::limits::{LimitKeyFilter, LimitRunsRequest};
-use crate::broker::schedules::ScheduleTarget;
-use crate::broker::task_run_cancel::CancelScope;
 use crate::operations::ops::DrainWorker;
 use crate::operations::{CallName, CoreOperation, LostReplyRepair};
 use perennial_core_model::catalog::EndingTaskPolicy;
@@ -26,6 +23,9 @@ use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::id_texts::QuarantineId;
 use perennial_core_model::core::id_texts::WorkerIdText;
 use perennial_core_model::refusal::{RefusalCode, RegisteredName, TaskRunId, WorkflowRunId};
+use perennial_core_store::broker::ops::limits::{LimitKeyFilter, LimitRunsRequest};
+use perennial_core_store::broker::schedules::ScheduleTarget;
+use perennial_core_store::broker::task_run_cancel::CancelScope;
 
 fn name(text: &str) -> RegisteredName {
     RegisteredName::new(text.to_owned()).expect("a name")
@@ -59,8 +59,10 @@ fn definition() -> ScheduleDefinition {
             task_name: "task".to_owned(),
             priority: Some(5),
             deadline_after: Some(
-                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(30))
-                    .expect("a deadline in whole microseconds"),
+                perennial_core_store::broker::schedules::ScheduleDeadline::new(
+                    Duration::from_secs(30),
+                )
+                .expect("a deadline in whole microseconds"),
             ),
         },
         plain_input: b"{}".to_vec(),
@@ -165,8 +167,10 @@ fn the_same_call_again_repairs_a_lost_schedule_queue_limit_or_worker_command() {
     assert_reads_the_state(&resume, CallName::ResumeSchedule);
     let fire = FireSchedule {
         name: name("s"),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(chrono::DateTime::UNIX_EPOCH)
-            .expect("a fire time in whole microseconds"),
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(
+            chrono::DateTime::UNIX_EPOCH,
+        )
+        .expect("a fire time in whole microseconds"),
         command_id: id,
         reason: reason(),
     };

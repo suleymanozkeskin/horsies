@@ -43,23 +43,6 @@ use super::tests::{
     TASK_NAME,
 };
 use super::*;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, CallAnswerOutcome,
-    FIXTURE_RETENTION,
-};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::schedules::{
-    create_data_schedule, list_fires, CreateDataScheduleOutcome, CreateDataScheduleRequest,
-    ScheduleFireEntryKind, ScheduleFiresPageRequest, ScheduleTarget,
-};
-use crate::broker::task_run_cancel::{
-    cancel_task_run, CancelScope, CancelTaskRunOutcome, TaskRunCancel,
-};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::history::reads::detail::DecodedValue;
-use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::executor::slots::scripted::{
     answered_cancels_log, child_answering_every_run, child_ending_its_run_at_a_cancel,
@@ -68,11 +51,6 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::slots::{ChildOfRun, PoolStopReport};
 use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::worker::EndsAtStop;
-use crate::workflow_engine::lifecycle::CommandIssuer;
-use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
-use crate::workflow_engine::start_statement::{
-    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
-};
 use perennial_core_db::db::{CorePool, IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::child_command::ChildCommand;
@@ -87,6 +65,28 @@ use perennial_core_model::core::served_app::ServedApp;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, CallAnswerOutcome,
+    FIXTURE_RETENTION,
+};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::schedules::{
+    create_data_schedule, list_fires, CreateDataScheduleOutcome, CreateDataScheduleRequest,
+    ScheduleFireEntryKind, ScheduleFiresPageRequest, ScheduleTarget,
+};
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, CancelScope, CancelTaskRunOutcome, TaskRunCancel,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::lifecycle::CommandIssuer;
+use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("from_manifest_serve_tests_checkout", "SELECT 1", &[]);
@@ -399,7 +399,7 @@ async fn installed_outbox(app_pool: &CorePool, app: &TestDatabase, wake: RelayWa
 /// relay would refuse and delete the calls of the owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_does_not_start_on_the_outbox_of_another_installation() {
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let app = TestDatabase::create_empty().await;
     let app_pool = session_core_pool_for_test_url(app.url(), 1);
     let every = RelayPollEvery::parse(Duration::from_secs(1)).expect("an interval");
@@ -440,7 +440,10 @@ async fn commit_held_send(
     app_pool: &CorePool,
     outbox: &AppOutbox,
     class: i16,
-) -> (crate::broker::outbox::DeferredCallRecord, Uuid) {
+) -> (
+    perennial_core_store::broker::outbox::DeferredCallRecord,
+    Uuid,
+) {
     let item = TaskSendItem::new(TASK_NAME, class, br#"{"order":1}"#.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let deadline = app_pool.caller_work_deadline();
@@ -540,7 +543,7 @@ pub(super) async fn send_owed_notices(database: &TestDatabase) {
         .client()
         .query_one(
             "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)",
-            &[&crate::broker::owed_notices::DRAIN_ROW_LIMIT],
+            &[&perennial_core_store::broker::owed_notices::DRAIN_ROW_LIMIT],
         )
         .await
         .expect("send the owed notices");
@@ -665,7 +668,7 @@ async fn a_claim_error_that_can_clear_is_logged_and_the_loop_claims_again() {
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let guard = capture.set_default();
     let worker = RunningWorker::start(
         parsed(&worker_document_on(database.url(), &command)),

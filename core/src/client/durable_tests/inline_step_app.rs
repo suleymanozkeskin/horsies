@@ -22,10 +22,6 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::SendItemOutcome;
-use crate::broker::pools::{CoreHandle, PoolProfile};
-use crate::broker::repeat::OutcomeUnknownTaskSend;
 use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task, task_item, whole, workflow_item,
 };
@@ -53,8 +49,6 @@ use crate::operations::wire::families::caller::database::CallerDatabaseWire;
 use crate::operations::wire::operation::BuildFacts;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallName, CallOrigin};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::{ConnectionEnvironment, CorePool, KeptOpen};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::client_family::ClientFamily;
@@ -64,6 +58,12 @@ use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use perennial_core_model::refusal::{RunId, TaskRunId};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::SendItemOutcome;
+use perennial_core_store::broker::pools::{CoreHandle, PoolProfile};
+use perennial_core_store::broker::repeat::OutcomeUnknownTaskSend;
+use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const STEP_OUTPUT: &[u8] = b"{\"called\":true}";
 const WAKE_UP_WAIT: Duration = Duration::from_secs(60);
@@ -679,7 +679,7 @@ async fn send_lost_after_a_deploy(
     let _knows_the_defaults = called(&attempt, "send_task", send_with_left_out_options(), b"{}")
         .await
         .expect("the first send of the step is answered");
-    let deploy = crate::test_support::connect(&url).await;
+    let deploy = perennial_core_store::test_support::connect(&url).await;
     let changed = deploy
         .execute(
             "UPDATE perennial.perennial_queues SET priority = priority + 1",

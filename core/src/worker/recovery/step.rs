@@ -13,9 +13,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::BrokerError;
-use crate::history::errors::HistoryError;
 use crate::worker::relay::RelayError;
+use perennial_core_store::broker::BrokerError;
+use perennial_core_store::history::errors::HistoryError;
 
 /// The number of steps of a reaper pass.
 pub const RECOVERY_STEP_COUNT: usize = 17;

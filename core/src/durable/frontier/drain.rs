@@ -38,8 +38,8 @@ use super::task_stops::{
 };
 use super::*;
 use crate::durable::child_cascade::children_held_by_the_parent_in;
-use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
-use crate::workflow_engine::step_events::record_released_children_in;
+use perennial_core_store::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use perennial_core_store::workflow_engine::step_events::record_released_children_in;
 
 /// The wake-up that drains its run, and the deadline of its transaction.
 #[derive(Clone, Copy)]

@@ -16,15 +16,6 @@ use super::support::{
     plain_codec, raised_defect, started_attempt, DoublingCodec, LostReplies, StartedAttempt,
     XorCodec,
 };
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::output_chunks::cut_output_for_test;
-use crate::broker::output_chunks::{
-    read_output_chunks, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
-    ReadOutputOutcome,
-};
-use crate::broker::pools::open_pools_for_test_url;
 use crate::client_calls::attempt::AttemptHandle;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
@@ -36,6 +27,15 @@ use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::refusal::{
     CallField, ContractDefect, DefectCause, RefusalCode, RefusalKind, SubjectTarget, TaskRunId,
 };
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::output_chunks::cut_output_for_test;
+use perennial_core_store::broker::output_chunks::{
+    read_output_chunks, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
+    ReadOutputOutcome,
+};
+use perennial_core_store::broker::pools::open_pools_for_test_url;
 
 fn write(attempt: &StartedAttempt, bytes: &[u8]) -> WriteOutput {
     WriteOutput {
@@ -237,7 +237,7 @@ async fn a_lost_reply_is_recorded_and_answers_success_and_the_next_chunk_follows
 async fn a_write_after_a_newer_claim_is_recorded_and_answers_success_and_stores_nothing() {
     let attempt = started_attempt("out-lost-claim", plain_codec()).await;
     attempt.give_newer_claim().await;
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     {
         let _capturing = capture.set_default();
         attempt
@@ -396,7 +396,7 @@ async fn a_write_after_a_known_cut_asks_no_database_and_records_nothing() {
         answer.expect("a refused progress write answers success");
     };
 
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _capturing = capture.set_default();
     let before = sent();
     write_again().await;
@@ -419,7 +419,7 @@ async fn a_write_after_a_known_cut_asks_no_database_and_records_nothing() {
 #[tokio::test]
 async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goes_on() {
     let attempt = started_attempt("out-full-table", plain_codec()).await;
-    let client = crate::test_support::connect(attempt.fixture.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(attempt.fixture.pool.url()).await;
     client
         .batch_execute(
             "CREATE FUNCTION public.table_is_full() RETURNS trigger LANGUAGE plpgsql AS $f$ \
@@ -444,7 +444,7 @@ async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goe
         Arc::clone(&attempt.connected),
         FaultSeam::Production,
     );
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _capturing = capture.set_default();
 
     for (bytes, asks_the_database) in [(b"first".as_slice(), true), (b"second".as_slice(), false)] {

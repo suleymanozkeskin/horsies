@@ -39,9 +39,9 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
-use crate::workflow_engine::signals::{SignalRefusal, SignalSendAnswer};
 use perennial_core_model::core::defaults::ERROR_MESSAGE_MAXIMUM;
 use perennial_core_model::wire::scalars::{Decimal, Items, Text};
+use perennial_core_store::workflow_engine::signals::{SignalRefusal, SignalSendAnswer};
 
 /// A name of PostgreSQL (a type name, a transaction control word).
 pub type PostgresNameText = Text<POSTGRES_NAME_BYTES_MAXIMUM>;

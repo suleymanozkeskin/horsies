@@ -32,8 +32,8 @@ use crate::durable::replay::{compute_durable_input_digest, DurableReplayOp, Repl
 use crate::durable::step_definitions::ListedTask;
 use crate::durable::{DurableBodyError, DurableStepOutcome};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::workflow_engine::quarantine::QuarantineDetail;
-use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_store::workflow_engine::quarantine::QuarantineDetail;
+use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
 
 /// A form of a step whose body runs in the process of the wake-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

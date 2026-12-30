@@ -1,8 +1,12 @@
 //! Helpers of the tests of `workflow_engine::port_tests::joins_and_patterns`.
 
-use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::graph_runtime::{GraphBlueprint, GraphEndRule, GraphNodeSpec};
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEndRule, GraphNodeSpec,
+};
 use serde_json::json;
 
 /// A graph run of nodes whose task attempts stay running until a test ends
@@ -63,7 +67,7 @@ impl HeldGraph {
         &self,
         run: uuid::Uuid,
         node: &str,
-    ) -> crate::broker::workflow_reads::WorkflowStepRecord {
+    ) -> perennial_core_store::broker::workflow_reads::WorkflowStepRecord {
         match self
             .h
             .read_step(run, &StepSelector::ByNodeId(node.to_owned()), None)
@@ -77,7 +81,7 @@ impl HeldGraph {
     pub(crate) async fn record(
         &self,
         node: &str,
-    ) -> crate::broker::workflow_reads::WorkflowStepRecord {
+    ) -> perennial_core_store::broker::workflow_reads::WorkflowStepRecord {
         self.record_in(self.run, node).await
     }
 
@@ -154,12 +158,14 @@ impl HeldGraph {
     /// Claims, begins and executes the next wake-up, and answers its result.
     pub(crate) async fn try_next_wake_up(
         &self,
-    ) -> Result<crate::durable::graph_steps::GraphWakeUpOutcome, crate::broker::error::BrokerError>
-    {
-        use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-        use crate::broker::core_rows::StatementLog;
+    ) -> Result<
+        crate::durable::graph_steps::GraphWakeUpOutcome,
+        perennial_core_store::broker::error::BrokerError,
+    > {
         use crate::durable::graph_steps::execute_graph_wake_up;
         use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+        use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+        use perennial_core_store::broker::core_rows::StatementLog;
 
         let claimed = claim_wake_ups(
             &self.h.pool,
@@ -207,9 +213,11 @@ impl HeldGraph {
     /// Ends the held attempt of `node` as recovery ends the attempt of a
     /// worker that died: lost with its worker, no retry.
     pub(crate) async fn lose(&mut self, node: &str) {
-        use crate::broker::core_rows::StatementLog;
-        use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
         use perennial_core_model::core::lifecycle::attempt::AttemptFence;
+        use perennial_core_store::broker::core_rows::StatementLog;
+        use perennial_core_store::broker::terminalization::{
+            end_task_run_batch, EndBatchOptions, EndTaskRunItem,
+        };
 
         let attempt = self.take_held(self.run, node).await;
         let fence = AttemptFence {

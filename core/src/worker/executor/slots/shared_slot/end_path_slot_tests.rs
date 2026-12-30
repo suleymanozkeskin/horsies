@@ -100,7 +100,7 @@ fn progress(dispatch: u64, work: u64) -> ChildFrame {
 /// A bash child that writes back every byte that the parent sends.
 fn echo_command() -> ChildCommand {
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), r#"exec cat <&"$0" >&"$0""#.into()],
     }
 }
@@ -117,7 +117,7 @@ fn answering_command(echoed: usize, dropped: usize, answer: &[u8]) -> ChildComma
         r#"dd bs=1 count={echoed} <&"$0" >&"$0" 2>/dev/null; dd bs=1 count={dropped} <&"$0" >/dev/null 2>&1; printf '{octal}' >&"$0"; exec cat <&"$0" >&"$0""#
     );
     ChildCommand {
-        program: crate::test_support::SCRIPT_SHELL.into(),
+        program: perennial_core_store::test_support::SCRIPT_SHELL.into(),
         args: vec!["-c".into(), script.into()],
     }
 }
@@ -830,7 +830,7 @@ async fn the_end_of_the_held_frame_gives_a_due_backstop_one_gap() {
 /// after the frame of the run `2`, with the kill of the child.
 #[tokio::test]
 async fn a_hold_is_recorded_at_its_start_and_at_its_end_with_its_length() {
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _installed = capture.set_default();
     let lines = |start: &str| capture.lines_starting(tracing::Level::DEBUG, start);
     let (mut slot, until) = slot_in_the_gap_after_a_frame().await;

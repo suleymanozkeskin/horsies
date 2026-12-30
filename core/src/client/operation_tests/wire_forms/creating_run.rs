@@ -4,11 +4,11 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::operations::wire::families::sends::values::RunLimitWire;
 use crate::operations::CallOrigin;
 use perennial_core_model::refusal::RegisteredName;
 use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
 
 fn limit() -> RegisteredName {
     RegisteredName::new("per_run".to_owned()).expect("a name")
@@ -43,8 +43,8 @@ fn a_request_that_names_a_creating_run_is_refused_as_a_shape_failure() {
 
 #[test]
 fn every_golden_key_text_vector_is_accepted_with_its_canonical_bytes_and_other_kinds_are_refused() {
-    use crate::history::enqueue::DeclaredRunLimitBinding;
     use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
 
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/key_text/vectors.json"

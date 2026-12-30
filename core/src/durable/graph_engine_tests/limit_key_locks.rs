@@ -1,6 +1,5 @@
 //! The run limit key locks of a graph run that names more keys than one wake-up may lock: each wake-up starts and cancels the nodes whose keys it locked, and the next one goes on.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::gated_wake_ups::with_locks_counted;
 use crate::durable_test_support::graph_harness::{plain_stored, GraphTestHarness};
@@ -8,11 +7,12 @@ use crate::durable_test_support::limit_key_locks::{
     config_with_a_keyed_task, KEYED_TASK, KEY_FIELD, LOCKS_OF_A_WAKE_UP,
 };
 use crate::durable_test_support::run_end::try_begin_wake_up_of;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use tokio_postgres::Client;
 use uuid::Uuid;
 

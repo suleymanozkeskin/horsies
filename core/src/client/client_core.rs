@@ -17,9 +17,6 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::broker::caller_transaction::rollback_only::end_failed_call;
-use crate::broker::connected::OwnPoolsClosed;
-use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::check::{
     format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
 };
@@ -32,7 +29,6 @@ use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::connect_stage::{ClientStage, ConnectWait};
 use crate::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
 use crate::client_calls::guarded_call::raise_defect;
-use crate::history::rerun::CallerTransaction;
 use crate::live_check::findings::oldest_transaction::{
     oldest_transaction_line, read_oldest_transaction, OldestTransaction,
 };
@@ -49,6 +45,10 @@ use perennial_core_model::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
 };
 use perennial_core_model::worker_manifest::EventHandlers;
+use perennial_core_store::broker::caller_transaction::rollback_only::end_failed_call;
+use perennial_core_store::broker::connected::OwnPoolsClosed;
+use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
+use perennial_core_store::history::rerun::CallerTransaction;
 
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {
@@ -256,7 +256,7 @@ impl ClientCore {
     /// that the caller's transaction did not meet.
     ///
     /// A refusal leaves the transaction able only to roll back
-    /// ([`crate::broker::caller_transaction::rollback_only`]). The call commits and
+    /// ([`perennial_core_store::broker::caller_transaction::rollback_only`]). The call commits and
     /// rolls back nothing itself.
     pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
         &self,

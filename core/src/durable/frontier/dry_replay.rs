@@ -35,11 +35,6 @@ use super::{
     load_durable_run_row_in, DurableContext, DurableRunInput, LeafNames, VersionMeta,
     LOAD_VERSION_META,
 };
-use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
-use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::broker::pools::OpenPools;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::body_panic::{legacy_result, settle_ended_body, BodyFuture, CaughtBody};
 use crate::durable::context_database::ContextDatabase;
 use crate::durable::replay::ReplayCursor;
@@ -48,14 +43,23 @@ use crate::host::hosted_steps::CodeAccess;
 use crate::host::running_body::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
 use crate::host::running_body::wake_up_host::{WakeUpPhaseTracker, WakeUpWorkBell};
 use crate::host::{DurableBody, DurableContextHandle};
-use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
-use crate::workflow_engine::hooks::HookTargetCache;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
-use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
-use crate::workflow_engine::run_origin::load_root_origin_on;
 use perennial_core_db::db::{CorePool, IsolationLevel, WorkDeadline};
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_store::broker::claims::{load_retention_classes_on, retention_leaf_name};
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, query_in, roll_back, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
+use perennial_core_store::workflow_engine::hooks::HookTargetCache;
+use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
+use perennial_core_store::workflow_engine::quarantine::{
+    render_quarantine_detail, QuarantineDetail,
+};
+use perennial_core_store::workflow_engine::run_origin::load_root_origin_on;
 
 /// The end of a dry replay whose run input did not read for `cause`. Pure.
 fn input_not_read(cause: &dyn std::fmt::Display) -> NotReplayable {
@@ -264,8 +268,8 @@ struct ContextParts {
     stored_value_limit: usize,
     decoded_input: super::SharedBytes,
     cursor: ReplayCursor,
-    origin: crate::workflow_engine::run_origin::WorkflowRunOrigin,
-    root_origin: crate::workflow_engine::run_origin::WorkflowRunOrigin,
+    origin: perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin,
+    root_origin: perennial_core_store::workflow_engine::run_origin::WorkflowRunOrigin,
 }
 
 /// The context of the dry replay. Pure.

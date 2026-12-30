@@ -20,11 +20,11 @@ use uuid::Uuid;
 use super::tests::DurableFixture;
 use super::waits::{WaitMember, WaitUntil};
 use super::*;
-use crate::broker::claims::{has_due_unclaimed_wake_up, WakeUpClaimRouteInput};
-use crate::broker::core_rows::StatementLog;
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claims::{has_due_unclaimed_wake_up, WakeUpClaimRouteInput};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The most time between the write of a due time and the statement that
 /// reads it. It is far below the distance between two due times of a case,
@@ -185,7 +185,7 @@ async fn the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection() {
 /// of the body. The second turn finds them in the record, and only such a
 /// turn reads the outcomes of the segment.
 async fn held_statement_texts(fx: &DurableFixture, begun: &BegunWakeUp) -> Vec<(String, String)> {
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _installed = capture.set_default();
     for _turn in ["writes the steps", "finds the steps in the record"] {
         let _next_due = linger_turn(fx, begun, WaitUntil::NoTimeBound, StatementLog::Info).await;
@@ -218,7 +218,9 @@ async fn held_statement_texts(fx: &DurableFixture, begun: &BegunWakeUp) -> Vec<(
 /// statistics.
 #[tokio::test]
 async fn the_kept_plans_of_the_leaf_statements_of_a_turn_read_no_leaf_as_a_whole() {
-    use crate::test_support::queue_plans::{plan_in_a_core_session, whole_relation_reads};
+    use perennial_core_store::test_support::queue_plans::{
+        plan_in_a_core_session, whole_relation_reads,
+    };
 
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
@@ -365,7 +367,7 @@ async fn phase1_reuses_locked_open_wait_and_skips_hook_owner_reads_when_no_hooks
     let fx = DurableFixture::new().await;
     let _run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     {
         let _installed = capture.set_default();
         let _next_due = linger_turn(&fx, &begun, WaitUntil::NoTimeBound, StatementLog::Info).await;

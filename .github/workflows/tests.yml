@@ -877,8 +877,8 @@ jobs:
       - name: Verify row rules baseline is up to date
         run: >-
           python3 tools/row-rules/generate.py
-          --schema core/baseline/0001_schema.sql
-          --out core/baseline/0002_row_rules.sql
+          --schema core/store/baseline/0001_schema.sql
+          --out core/store/baseline/0002_row_rules.sql
           --check
 
       # Clippy on every crate of the workspace and every target, with the core

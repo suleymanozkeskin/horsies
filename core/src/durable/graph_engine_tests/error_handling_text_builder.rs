@@ -2,14 +2,16 @@
 
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::graph_blueprint_data::{
-    GraphTextBuilder, GraphTextFailure, GraphTextFuture, TextGraphBuilder,
-};
-use crate::workflow_engine::graph_runtime::{GraphBuildContext, GraphInputUnreadable};
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::quarantine::detail::QuarantineDetail;
 use perennial_core_model::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::workflow_engine::graph_blueprint_data::{
+    GraphTextBuilder, GraphTextFailure, GraphTextFuture, TextGraphBuilder,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBuildContext, GraphInputUnreadable,
+};
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::quarantine::detail::QuarantineDetail;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -54,7 +56,7 @@ fn one_task_text(extra_field: bool) -> String {
     }
     let body = json!({"TASK": body});
     json!({
-        "data_version": crate::workflow_engine::graph_blueprint_data::GRAPH_BLUEPRINT_DATA_VERSION,
+        "data_version": perennial_core_store::workflow_engine::graph_blueprint_data::GRAPH_BLUEPRINT_DATA_VERSION,
         "nodes": [{
             "step_seq": 1,
             "node_id": "only",
@@ -117,7 +119,7 @@ async fn refused_data_quarantines_with_the_field_path_and_valid_data_builds() {
     assert_eq!(read.build_stage, Some(GraphBuildStage::AwaitingBuild));
     assert_eq!(read.shape_id, None, "a refused build writes no shape");
 
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let steps: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",

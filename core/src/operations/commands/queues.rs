@@ -12,11 +12,6 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::connected::Connected;
-use crate::broker::queue_pauses::{
-    pause_queue, read_queue_entry_counts, read_queue_pause_state, resume_queue, QueuePauseError,
-    QueuePauseOutcome, QueuePauseRequest, QueuePauseState, QueueResumeOutcome, QueueResumeRequest,
-};
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
@@ -34,6 +29,11 @@ use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, Failure, NameKind, NamedTarget, RefusalCode,
     RefusalKind, RegisteredName, SubjectTarget,
+};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::queue_pauses::{
+    pause_queue, read_queue_entry_counts, read_queue_pause_state, resume_queue, QueuePauseError,
+    QueuePauseOutcome, QueuePauseRequest, QueuePauseState, QueueResumeOutcome, QueueResumeRequest,
 };
 
 fn queue_target(queue: &RegisteredName) -> SubjectTarget {

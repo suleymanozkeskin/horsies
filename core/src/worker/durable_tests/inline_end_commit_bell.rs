@@ -1,7 +1,5 @@
 //! Tests of `durable::inline_step::cost_proof_tests::commit_bell_and_gating_tests` that use the layer worker.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
 use crate::durable::inline_step::cost_proof_tests::begin_one_inline_step_in_db;
 use crate::durable::inline_step::cost_proof_tests::commit_bell_and_gating_tests::{
     attempt_of, begun_request_for,
@@ -10,8 +8,10 @@ use crate::durable::inline_step::{end_inline_success_autocommit, InlineResult};
 use crate::durable::tests::DurableFixture;
 use crate::durable::DurableBodyError;
 use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use perennial_core_db::db::StatementFailure;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use std::sync::Arc;
 use std::time::Duration;
 

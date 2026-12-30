@@ -25,15 +25,15 @@ use super::{
     DurableRunOptions, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
     DurableTurnOutcome,
 };
-use crate::broker::core_rows::StatementLog;
 use crate::durable_test_support::graph_harness::DurableBodyFuture;
-use crate::history::enqueue::TaskSendDeadline;
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::caught_future::caught;
 use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::history::enqueue::TaskSendDeadline;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const TASK: &str = "work.echo";
 /// One byte above the stored value limit of the fixture.
@@ -56,7 +56,8 @@ pub(super) fn batch(items: Vec<DurableTaskBatchItem>, items_after: usize) -> Dur
         task_name: TASK.to_owned(),
         items,
         items_after,
-        candidates: crate::workflow_engine::call_candidates::CallCandidates::NotDeclared,
+        candidates:
+            perennial_core_store::workflow_engine::call_candidates::CallCandidates::NotDeclared,
     }
 }
 

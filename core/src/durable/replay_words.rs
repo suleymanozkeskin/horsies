@@ -19,10 +19,10 @@
 use super::replay::{
     DurableReplayOp, RecordedStepRow, NEW_ID_NAME, NOW_NAME, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
-use crate::workflow_engine::quarantine::detail::DetailText;
-use crate::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCallNames};
-use crate::workflow_engine::stored_run::{DurableRecordSubtype, DurableStepKind};
 use perennial_core_model::core::id_texts::WorkflowRunIdText;
+use perennial_core_store::workflow_engine::quarantine::detail::DetailText;
+use perennial_core_store::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCallNames};
+use perennial_core_store::workflow_engine::stored_run::{DurableRecordSubtype, DurableStepKind};
 
 /// One durable call, as the words name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +80,8 @@ impl<'a> Call<'a> {
     }
 
     fn live(op: &'a DurableReplayOp<'a>) -> Self {
-        use crate::workflow_engine::stored_run::DurableRecordSubtype as Subtype;
-        use crate::workflow_engine::stored_run::DurableStepKind as Kind;
+        use perennial_core_store::workflow_engine::stored_run::DurableRecordSubtype as Subtype;
+        use perennial_core_store::workflow_engine::stored_run::DurableStepKind as Kind;
         match op {
             DurableReplayOp::TaskStep { task_name, .. } => Self::named(Kind::QueuedTask, task_name),
             DurableReplayOp::InlineStep { task_name, .. } => {
@@ -117,7 +117,7 @@ impl<'a> Call<'a> {
 
     /// The call in words, for example `the database step "record_batch"`.
     fn words(&self) -> String {
-        use crate::workflow_engine::stored_run::DurableStepKind as Kind;
+        use perennial_core_store::workflow_engine::stored_run::DurableStepKind as Kind;
         match self.kind {
             Kind::QueuedTask => self.with_name("the task step"),
             Kind::InlineTask => self.with_name("the inline step"),
@@ -297,7 +297,9 @@ pub(super) fn another_input(op: &DurableReplayOp<'_>) -> String {
 mod tests {
     use super::*;
     use crate::durable::ChildAtParentEnd;
-    use crate::workflow_engine::stored_run::{DurableStepMetadata, DurableStepState};
+    use perennial_core_store::workflow_engine::stored_run::{
+        DurableStepMetadata, DurableStepState,
+    };
     use uuid::Uuid;
 
     fn row(kind: DurableStepKind, metadata: Option<DurableStepMetadata>) -> RecordedStepRow {

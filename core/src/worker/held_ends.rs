@@ -337,7 +337,9 @@ impl fmt::Debug for HandOverSlotGuard {
 
 /// The bytes that an end charges in the store: the estimated bytes of its
 /// item and [`HELD_END_FIXED_BYTES`]. Pure.
-pub fn held_bytes_of(item: &crate::broker::terminalization::EndTaskRunItem) -> ByteSize {
+pub fn held_bytes_of(
+    item: &perennial_core_store::broker::terminalization::EndTaskRunItem,
+) -> ByteSize {
     let estimated = crate::worker::finalize_batch::estimated_item_bytes(item);
     let estimated = u64::try_from(estimated).unwrap_or(u64::MAX);
     ByteSize::from_bytes(estimated.saturating_add(HELD_END_FIXED_BYTES.size_bytes()))

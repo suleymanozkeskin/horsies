@@ -2,25 +2,9 @@
 //! write through a driver adapter on its own connection and through the core's
 //! own transaction, the failed statement, and the conversions.
 
-use crate::broker::caller_transaction::held_call::HeldCallAnswer;
-use crate::broker::caller_transaction::held_signal::SignalCallerError;
-use crate::broker::caller_transaction::held_signal_or_start::SignalOrStartHeldError;
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::outbox::call_names::{decode_outbox_signal_or_start, OutboxRetention};
-use crate::broker::outbox::{
-    decode_held_signal_payload, encode_held_values, encode_signal_or_start_payload,
-    ensure_app_outbox_schema, outbox_retention_of_class, outbox_signal_or_start_row, AppOutbox,
-    DeferredCallStorage, DeferredVerb, HeldPayloadTooLarge, HeldSignalCommand, HeldSignalKind,
-    PayloadBound, APP_OUTBOX_TABLE,
-};
-use crate::broker::outbox::{HeldCallOrigin, RunDefinition};
-use crate::broker::owed_notices::COMMIT_WATCH_SPAN;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::history::rerun::caller::OwnTransaction;
-use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::signals::signal_or_start::{
     signal_or_start_failure, SignalOrStartWorkflowInCaller,
 };
@@ -29,11 +13,6 @@ use crate::operations::caller::CallerOperation;
 use crate::operations::sends::signals::signal_or_start::SignalOrStartWorkflow;
 use crate::operations::{dispatch_caller, LostReplyRepair, StatementAccess};
 use crate::operations::{CallName, CallSite};
-use crate::workflow_engine::signals::signal_or_start::{
-    PreparedSignalOrStart, SignalOrStartRequest,
-};
-use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey};
-use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -44,6 +23,29 @@ use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::core::task::send_types::SendOnce;
 use perennial_core_model::refusal::{CallerStatementCause, DefectCause, RefusalKind};
 use perennial_core_model::refusal::{Failure, RefusalCode};
+use perennial_core_store::broker::caller_transaction::held_call::HeldCallAnswer;
+use perennial_core_store::broker::caller_transaction::held_signal::SignalCallerError;
+use perennial_core_store::broker::caller_transaction::held_signal_or_start::SignalOrStartHeldError;
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::broker::outbox::call_names::{
+    decode_outbox_signal_or_start, OutboxRetention,
+};
+use perennial_core_store::broker::outbox::{
+    decode_held_signal_payload, encode_held_values, encode_signal_or_start_payload,
+    ensure_app_outbox_schema, outbox_retention_of_class, outbox_signal_or_start_row, AppOutbox,
+    DeferredCallStorage, DeferredVerb, HeldPayloadTooLarge, HeldSignalCommand, HeldSignalKind,
+    PayloadBound, APP_OUTBOX_TABLE,
+};
+use perennial_core_store::broker::outbox::{HeldCallOrigin, RunDefinition};
+use perennial_core_store::broker::owed_notices::COMMIT_WATCH_SPAN;
+use perennial_core_store::history::rerun::caller::OwnTransaction;
+use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
+use perennial_core_store::workflow_engine::signals::signal_or_start::{
+    PreparedSignalOrStart, SignalOrStartRequest,
+};
+use perennial_core_store::workflow_engine::signals::{SignalDedup, SignalMatchKey};
+use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use uuid::Uuid;
 
 static CHECKOUT: TypedStatement = TypedStatement::new("held_sos_tests_checkout", "SELECT 1", &[]);
@@ -90,7 +92,7 @@ fn app_name() -> AppDatabaseName {
 }
 
 async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query_opt(
             "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1 AND kind = 5 AND state = 1",
@@ -249,7 +251,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
             .await
             .expect("own");
     }
-    let rows = crate::broker::core_rows::query_unnamed_in(
+    let rows = perennial_core_store::broker::core_rows::query_unnamed_in(
         &mut tx,
         StatementLog::Off,
         "held_sos_tests_read",
@@ -323,7 +325,7 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_in_the_names_form_and
         "the decoder of a held row refuses an outbox row"
     );
     caller.rollback().await;
-    let after: i64 = crate::test_support::connect(h.db.url())
+    let after: i64 = perennial_core_store::test_support::connect(h.db.url())
         .await
         .query_one(&sql, &[&command_id])
         .await
@@ -390,7 +392,7 @@ fn read_by(
     form: SignalOrStartForm,
     bytes: &[u8],
     prepared: &PreparedSignalOrStart,
-) -> Result<bool, crate::broker::outbox::OutboxError> {
+) -> Result<bool, perennial_core_store::broker::outbox::OutboxError> {
     let run = prepared.start.workflow_run_id;
     match form {
         SignalOrStartForm::Held => {

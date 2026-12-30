@@ -11,12 +11,12 @@ use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableReplayOp, DurableSuspendReason,
     DurableSuspendSignal,
 };
-use crate::workflow_engine::lifecycle::CommandRefusal;
-use crate::workflow_engine::stored_run::{
+use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
+use perennial_core_store::workflow_engine::lifecycle::CommandRefusal;
+use perennial_core_store::workflow_engine::stored_run::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const LIMITED: VersionRunLimit = VersionRunLimit::Limited {
     run_limit_id: 4,
@@ -195,7 +195,7 @@ fn a_wake_up_replays_the_pending_version_that_its_begin_read() {
 fn mismatch(reason: QuarantineReason, step_seq: i32) -> ReplayMismatch {
     ReplayMismatch::of(
         step_seq,
-        crate::test_support::quarantine_detail::sample_detail(reason),
+        perennial_core_store::test_support::quarantine_detail::sample_detail(reason),
     )
 }
 
@@ -284,8 +284,8 @@ fn a_body_end_decides_the_move_only_at_the_end_of_the_recorded_steps() {
         ReplayEnd::Differs(MoveDifference::JournalMismatch { step_seq: 2 })
     );
     let raised: Result<DurableBodyResult, DurableBodyError> = Err(DurableBodyError::Quarantine(
-        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+        perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
             "raised",
         ),
     ));

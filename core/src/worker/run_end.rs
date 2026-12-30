@@ -10,9 +10,9 @@
 //! - `5` (`SELF_STOPPED_BY_LIVENESS`): monotonic liveness watchdog self-stop or
 //!   reaper death declaration.
 
-use crate::broker::{BrokerError, SessionCheckFailure};
 use crate::worker::error::WorkerError;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
+use perennial_core_store::broker::{BrokerError, SessionCheckFailure};
 
 /// Closed process exit codes for the worker process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,8 +303,8 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::registries::RegistrationError;
     use perennial_core_model::core::worker_liveness::LivenessTimingError;
+    use perennial_core_store::broker::registries::RegistrationError;
 
     #[test]
     fn worker_exit_codes_match_public_contract() {

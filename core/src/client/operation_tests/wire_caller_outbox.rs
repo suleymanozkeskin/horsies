@@ -15,20 +15,20 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::call_names::{
-    decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_task_send, OutboxRetention,
-};
-use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::client::operation_tests::wire_sends_test_support::{
     call_in, key, outbox_definitions, slot, task, task_item, whole, workflow_item,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::test_support::TestDatabase;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::call_names::{
+    decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_task_send, OutboxRetention,
+};
+use perennial_core_store::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::TestDatabase;
 use uuid::Uuid;
 
 const APP_DATABASE: &str = "billing_app";
@@ -110,7 +110,7 @@ impl OutboxFixture {
         let payload: Vec<u8> = row.get(1);
         assert_eq!(
             payload.first().copied(),
-            Some(crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION),
+            Some(perennial_core_store::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION),
             "the first byte of the payload is the version of the names form"
         );
         answer
@@ -323,7 +323,7 @@ async fn outbox_start_batch_keyed_writes_a_names_row_with_the_perennial_pool_unr
 async fn outbox_signal_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let payload = b"\"yes\"";
-    let run = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let run = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let call = json!({
         "run": run.to_string(),
         "workflow": WORKFLOW, "form": "GRAPH",
@@ -418,7 +418,7 @@ async fn outbox_calls_check_the_app_definitions_before_they_write_a_row() {
         (record["code"].as_str(), record["field"].as_str()),
         (Some("NAME_INVALID"), Some("workflow"))
     );
-    let run = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let run = perennial_core_store::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let undeclared_signal = json!({
         "run": run.to_string(),
         "workflow": WORKFLOW, "form": "GRAPH",
@@ -527,10 +527,11 @@ async fn outbox_task_rerun_without_a_task_definition_writes_a_task_by_id_row() {
         "{answer}"
     );
     let text = answer["call"]["text"].as_str().expect("call text");
-    let record = crate::broker::outbox::DeferredCallRecord::parse(text).expect("parse text");
+    let record =
+        perennial_core_store::broker::outbox::DeferredCallRecord::parse(text).expect("parse text");
     assert_eq!(
         record.definition,
-        crate::broker::outbox::RunDefinition::TaskById
+        perennial_core_store::broker::outbox::RunDefinition::TaskById
     );
 }
 
@@ -562,10 +563,11 @@ async fn outbox_workflow_rerun_without_a_workflow_definition_writes_a_workflow_b
             "{answer}"
         );
         let text = answer["call"]["text"].as_str().expect("call text");
-        let record = crate::broker::outbox::DeferredCallRecord::parse(text).expect("parse text");
+        let record = perennial_core_store::broker::outbox::DeferredCallRecord::parse(text)
+            .expect("parse text");
         assert_eq!(
             record.definition,
-            crate::broker::outbox::RunDefinition::WorkflowById {
+            perennial_core_store::broker::outbox::RunDefinition::WorkflowById {
                 form: expected_form,
             }
         );

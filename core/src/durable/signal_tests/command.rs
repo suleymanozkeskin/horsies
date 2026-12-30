@@ -1,8 +1,5 @@
 //! Live PostgreSQL tests of the recorded commands of a durable function to another workflow run, of the definition checks of its recorded calls and steps (the step list, the registry of a sent run, the observed list of a reply member), and of the quarantines of its code: a raised body, an unreadable record, and the change wait that a quarantine answers.
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::task_run_cancel::CancelScope;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
 use crate::durable::frontier::{
     DurableChildRequest, DurableContext, DurableTaskRequest, DurableWakeUpReport,
@@ -17,18 +14,6 @@ use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig
 use crate::durable_test_support::signals::{
     at, count, durable, request, send, state_of, turn, until_hour, waits_for_ask,
 };
-use crate::history::enqueue::TaskSendItem;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::change_waiters::{
-    run_change_waiter_pass, ObservedFact, SeenToken, TaskRunLocation, WatchedFact, WorkflowRunFact,
-};
-use crate::workflow_engine::lifecycle::{
-    CommandAnswer, CommandRefusal, StoredAnswer, WorkflowRunCommandAction,
-};
-use crate::workflow_engine::signals::{
-    SentSignalRef, SignalDedup, SignalMatchKey, SignalSendRequest,
-};
-use crate::workflow_engine::start::WorkflowStartItem;
 use chrono::{DateTime, Utc};
 use perennial_core_model::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
@@ -36,6 +21,21 @@ use perennial_core_model::catalog::{
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::WaitTarget;
 use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::task_run_cancel::CancelScope;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::change_waiters::{
+    run_change_waiter_pass, ObservedFact, SeenToken, TaskRunLocation, WatchedFact, WorkflowRunFact,
+};
+use perennial_core_store::workflow_engine::lifecycle::{
+    CommandAnswer, CommandRefusal, StoredAnswer, WorkflowRunCommandAction,
+};
+use perennial_core_store::workflow_engine::signals::{
+    SentSignalRef, SignalDedup, SignalMatchKey, SignalSendRequest,
+};
+use perennial_core_store::workflow_engine::start::WorkflowStartItem;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -219,7 +219,7 @@ async fn asks_and_waits_for_the_reply(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: receiver,
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             receiver_name.to_owned(),
         ),
         signal_name: "ask".to_owned(),
@@ -309,7 +309,7 @@ const COMMAND_ROWS: &str = "SELECT count(*) FROM perennial.perennial_operator_co
      WHERE subject_id = $1 AND issued_by_run_id IS NOT NULL AND issued_by_step_seq IS NOT NULL";
 
 async fn state_change_codes(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     client
         .query(
             "SELECT code FROM perennial.perennial_workflow_run_events \
@@ -429,7 +429,7 @@ async fn a_recorded_command_records_a_refusal_and_an_absent_target_as_a_failed_s
         matches!(answers[2], RecordedWorkflowCommand::Absent(_)),
         "{answers:?}"
     );
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let codes: Vec<String> = client
         .query(
             "SELECT c.code FROM perennial.perennial_workflow_run_step_outcomes o \
@@ -463,8 +463,8 @@ async fn records_then_raises(
     let now = ctx.now().await?;
     seen.lock().expect("seen").push(now);
     Err(DurableBodyError::Quarantine(
-        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+        perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
             "the code raised",
         ),
     ))
@@ -480,15 +480,15 @@ async fn waits_for_ask_then_raises(
     });
     let _answer = ctx.wait_first(&[ask], until_hour()).await?;
     Err(DurableBodyError::Quarantine(
-        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+        perennial_core_store::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            perennial_core_store::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
             "the code raised",
         ),
     ))
 }
 
 async fn current_quarantine(h: &GraphTestHarness, run: Uuid) -> QuarantineId {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let seq: i64 = client
         .query_one(
             "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
@@ -586,7 +586,7 @@ async fn a_recorded_command_of_a_run_older_than_the_operator_command_sweep_mark_
     let target = h.start_graph("dur.peer", 1, b"{}").await;
     let _parked = turn(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
     let _boss = h.start_graph("dur.boss", 1, b"{}").await;
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let marked = client
         .execute(
             "UPDATE perennial.perennial_sweep_marks SET deleted_below = now() + interval '1 day' \
@@ -675,7 +675,7 @@ async fn a_recorded_value_that_does_not_decode_quarantines_the_run_as_unreadable
     })
     .await;
     assert!(matches!(recorded.outcome, DurableTurnOutcome::Yield { .. }));
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let broken = client
         .execute(
             "UPDATE perennial.perennial_workflow_run_step_outcomes SET envelope = '\\xff'::bytea \

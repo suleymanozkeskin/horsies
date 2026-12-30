@@ -18,17 +18,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::connected::Connected;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::call_names::OutboxRow;
-use crate::broker::outbox::HeldCallOrigin;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::history::rerun::caller::{OwedAtCommit, OwnTransaction};
-use crate::history::rerun::workflow::prepare_workflow_rerun_in_tx;
-use crate::history::rerun::{
-    prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerCommit,
-    CallerRerunWriteError, CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
-};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::send::prelude_site;
@@ -43,6 +33,16 @@ use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::outbox::call_names::OutboxRow;
+use perennial_core_store::broker::outbox::HeldCallOrigin;
+use perennial_core_store::history::rerun::caller::{OwedAtCommit, OwnTransaction};
+use perennial_core_store::history::rerun::workflow::prepare_workflow_rerun_in_tx;
+use perennial_core_store::history::rerun::{
+    prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerCommit,
+    CallerRerunWriteError, CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
+};
 
 /// A rerun of an ended workflow run that did not complete, in the caller's
 /// transaction (v9: `transaction.rerun` and `transaction.rerun_keyed` of a
@@ -112,7 +112,7 @@ impl RerunWorkflowRunInCaller {
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
         pool: &perennial_core_db::db::CorePool,
-        log: crate::broker::core_rows::StatementLog,
+        log: perennial_core_store::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, perennial_core_model::refusal::Failure>

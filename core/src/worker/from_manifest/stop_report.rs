@@ -5,12 +5,12 @@
 //! left to the reaper.
 
 use super::WorkerStopped;
-use crate::broker::pools::CloseOutcome;
 use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::finalize_batch::CloseReport;
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::worker::{CoordinatorStopped, EndsAtStop};
+use perennial_core_store::broker::pools::CloseOutcome;
 
 /// Logs a warning for each part of the stop that did not finish, with its
 /// count or its error. A clean stop logs nothing.
@@ -99,11 +99,11 @@ mod tests {
     use super::super::services::AppOutboxRelaysEnd;
     use super::super::wake_ups::UnhostedWakeUps;
     use super::*;
-    use crate::broker::error::BrokerError;
-    use crate::test_support::LogCapture;
     use crate::worker::cancel_router::StopRoutes;
     use crate::worker::children::ChildrenStopped;
     use crate::worker::linger_wakes::LingerWakeEnd;
+    use perennial_core_store::broker::error::BrokerError;
+    use perennial_core_store::test_support::LogCapture;
 
     fn clean_stop() -> WorkerStopped {
         WorkerStopped {

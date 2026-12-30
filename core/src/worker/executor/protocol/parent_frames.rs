@@ -23,7 +23,6 @@ use super::metadata::{
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
 use super::run_workflow::RunWorkflow;
 use super::PROTOCOL_VERSION;
-use crate::broker::core_rows::StatementLog;
 use crate::client_calls::config::{OtlpEndpointText, SendsAndStarts};
 use crate::host::running_body::wake_up_report::WakeUpCancelCause;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
@@ -53,6 +52,7 @@ use perennial_core_model::events::{
 };
 use perennial_core_model::manifest::PoolIdleClose;
 use perennial_core_model::worker_manifest::WorkerEndedSpans;
+use perennial_core_store::broker::core_rows::StatementLog;
 
 /// The database URL a child connects with. It holds a password, so it
 /// travels in the init frame (never in argv, which `ps` shows) and its debug
@@ -374,7 +374,7 @@ pub enum SharedWork {
 /// Run one already-begun attempt in an isolated child. The body is the decoded
 /// task input; for a hook task run (`origin` 5 or 6), the end hook input text
 /// that the parent built from the run's subject
-/// ([`crate::workflow_engine::hooks::input_text`]).
+/// ([`perennial_core_store::workflow_engine::hooks::input_text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFrame {
     pub task_id: Uuid,

@@ -17,8 +17,8 @@ use crate::client::operation_tests::wire_commands_test_support::{
     invalid_call_of, shape_refused_path, REASON,
 };
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
-use crate::test_support::sql;
 use perennial_core_model::core::schedule_times::parse_schedule_pattern;
+use perennial_core_store::test_support::sql;
 
 /// The input of the schedules of the tests, in its value slot.
 const INPUT: &[u8] = br#"{"k":"v"}"#;

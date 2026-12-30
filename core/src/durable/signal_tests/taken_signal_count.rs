@@ -1,11 +1,11 @@
 //! The exact number of statements of a wait that takes a signal from the buffer.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::waits::WaitFirstAnswer;
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::signals::{approval, fixture, request, turn, until_hour};
-use crate::workflow_engine::signals::{prepare_signal, send_signal, SignalSender};
 use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::signals::{prepare_signal, send_signal, SignalSender};
 use std::sync::{Arc, Mutex};
 
 const OWN_PROCESS: OwnProcess =

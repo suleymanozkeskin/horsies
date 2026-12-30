@@ -17,23 +17,23 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions};
-use crate::history::errors::HistoryError;
-use crate::history::outcomes::{
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions};
+use perennial_core_store::history::errors::HistoryError;
+use perennial_core_store::history::outcomes::{
     AnalyzePassReport, CoveragePassReport, DropPassReport, PartitionUnit, PartitionUnitFailure,
     RangeCloseOutcome, SubStepOutcome,
 };
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 const FAIL_EVERY_PASS_PASSES: usize = 3;
 
 fn releaser_of(fx: &TaskSendFixture) -> TaskEndDeadWorkerReleaser {
     TaskEndDeadWorkerReleaser::new(
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     )
 }
 
@@ -352,7 +352,8 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
 async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded_as_a_step_failure()
 {
     let fx = TaskSendFixture::new().await;
-    let closed_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
+    let closed_pool =
+        perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
     closed_pool.close();
 
     let err = run_deadline_pass(
@@ -480,7 +481,7 @@ fn url_with_application_name(url: &str, name: &str) -> String {
 /// Installs triggers logging `TG_TABLE_NAME` and `application_name` for
 /// attempt-queue updates (recovery) and partition-range updates (maintenance).
 async fn install_pool_routing_triggers(fx: &TaskSendFixture) {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
             "CREATE TABLE perennial.test_pool_writes (
@@ -507,8 +508,12 @@ async fn install_pool_routing_triggers(fx: &TaskSendFixture) {
 /// Seeds one expired claimed attempt and advances the test clock by 2 days so
 /// one reaper pass runs both lease expiry and partition coverage.
 async fn seed_expired_claim_and_advance_clock(fx: &TaskSendFixture) {
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use perennial_core_store::broker::enqueue_task::{
+        send_task, NoticeDrain, SendItemOutcome, SendMode,
+    };
+    use perennial_core_store::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendItem,
+    };
 
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
@@ -546,7 +551,7 @@ async fn seed_expired_claim_and_advance_clock(fx: &TaskSendFixture) {
 /// partition maintenance DDL on `session_pool`.
 #[tokio::test]
 async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool() {
-    use crate::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
 
     let fx = TaskSendFixture::new().await;
     seed_expired_claim_and_advance_clock(&fx).await;
@@ -617,7 +622,7 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
 /// typed `HistoryError` and does not stop the next eligible range from closing.
 #[tokio::test]
 async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass() {
-    use crate::history::maintenance::pruning::close_eligible_ranges;
+    use perennial_core_store::history::maintenance::pruning::close_eligible_ranges;
 
     let fx = TaskSendFixture::new().await;
     fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
@@ -637,7 +642,7 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
     let (fail_id, fail_class) = eligible[0];
     let (ok_id, ok_class) = eligible[1];
 
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(&format!(
             "CREATE FUNCTION perennial.test_fail_one_range_close() RETURNS trigger
@@ -687,10 +692,16 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
 /// (`perennial_task_run_ends_c{class}` and `perennial_task_runs_c{class}`) are at
 /// least one heap page and eligible for `ANALYZE`.
 async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, String) {
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
-    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use perennial_core_model::core::lifecycle::AttemptFence;
+    use perennial_core_store::broker::enqueue_task::{
+        send_task, NoticeDrain, SendItemOutcome, SendMode,
+    };
+    use perennial_core_store::broker::terminalization::{
+        end_task_run_batch, EndBatchOptions, EndTaskRunItem,
+    };
+    use perennial_core_store::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendItem,
+    };
 
     let item = TaskSendItem::new("plain_task", fx.forever_class, b"{}".to_vec());
     let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
@@ -750,8 +761,8 @@ async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, Stri
 /// leaf from being analyzed.
 #[tokio::test]
 async fn a_failing_analyze_unit_does_not_block_the_other_leaves_of_the_analyze_pass() {
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::history::maintenance::coverage::analyze_grown_open_leaves;
+    use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+    use perennial_core_store::history::maintenance::coverage::analyze_grown_open_leaves;
 
     let fx = TaskSendFixture::new().await;
     let (blocked_leaf, healthy_leaf) = seed_two_nonempty_forever_leaves(&fx).await;
@@ -767,7 +778,7 @@ async fn a_failing_analyze_unit_does_not_block_the_other_leaves_of_the_analyze_p
     .await
     .expect("set short lock_timeout on test db");
 
-    let mut locker = crate::test_support::connect(fx.pool.url()).await;
+    let mut locker = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let lock_tx = locker.transaction().await.expect("lock tx");
     // SHARE UPDATE EXCLUSIVE allows pg_relation_size (AccessShareLock) in the candidate
     // discovery query to succeed, while blocking ANALYZE (ShareUpdateExclusiveLock) on

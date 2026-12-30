@@ -16,15 +16,15 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_leaf_in, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::workflow_engine::step_events::{
-    record_step_changes_in, step_change_has_own_event, StepEventScope, StepStateChange,
-};
-use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, WorkDeadline};
+use perennial_core_store::broker::contract_breach::ContractBreach;
+use perennial_core_store::broker::core_rows::{first_row, query_leaf_in, StatementLog};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::step_events::{
+    record_step_changes_in, step_change_has_own_event, StepEventScope, StepStateChange,
+};
+use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
 /// The statement that writes the rows of a set of step ends.
 pub(super) const END_STEP_ROWS: &str = "durable_end_step_rows";
@@ -168,7 +168,9 @@ fn ended_count(row: Option<Row>) -> Result<i64, BrokerError> {
 #[cfg(test)]
 mod linear_batch_tests {
     use super::*;
-    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+    use perennial_core_store::test_support::queue_plans::{
+        assert_linear_in_the_batch, BatchStatement,
+    };
 
     #[tokio::test]
     async fn the_update_of_the_ended_steps_is_linear() {

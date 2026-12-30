@@ -18,18 +18,18 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::core_rows::StatementLog;
 use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
-use crate::test_support::fault_proxy::TaskFaultProxy;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{FailureDetail, ProcessId};
 use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::events::{LostClaimEnd, SpanEndState};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::fault_proxy::TaskFaultProxy;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::LogCapture;
 
 /// No server listens on port 1: each connect is refused at once, a failure
 /// that may clear.
@@ -59,11 +59,11 @@ fn liveness() -> LivenessState {
 /// The outcome writer of worker 1 on `url`, holding its ends in `ends`.
 fn writer_on(url: &str, ends: HeldEnds) -> OutcomeWriter {
     OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(url, 1)),
+        Arc::new(perennial_core_store::broker::pools::session_core_pool_for_test_url(url, 1)),
         StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(url),
+        perennial_core_store::broker::pools::open_pools_for_test_url(url),
         ends,
     )
 }
@@ -219,13 +219,11 @@ async fn a_release_at_a_drain_is_sent_again_through_a_cut_database_and_applied_o
     let state = liveness();
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), PROXY_SETTLE_BOUND);
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            &url, 1,
-        )),
+        Arc::new(perennial_core_store::broker::pools::session_core_pool_for_test_url(&url, 1)),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(&url),
+        perennial_core_store::broker::pools::open_pools_for_test_url(&url),
         ends.clone(),
     );
     proxy.cut_connections();
@@ -327,8 +325,8 @@ async fn a_write_that_cannot_reach_the_database_is_held_until_t_self_and_stops_t
 /// asked to stop.
 #[tokio::test]
 async fn a_write_error_that_cannot_clear_is_not_sent_again() {
-    let missing = crate::test_support::with_database(
-        &crate::test_support::server_url(),
+    let missing = perennial_core_store::test_support::with_database(
+        &perennial_core_store::test_support::server_url(),
         &format!("perennial_p2_missing_{}", Uuid::new_v4().simple()),
     );
     let state = liveness();
@@ -361,14 +359,18 @@ async fn a_held_end_is_sent_again_through_a_cut_database_and_written_once() {
     let state = liveness();
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), PROXY_SETTLE_BOUND);
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            &proxy.proxy_url_for(fx.pool.url()),
-            1,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(
+                &proxy.proxy_url_for(fx.pool.url()),
+                1,
+            ),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(&proxy.proxy_url_for(fx.pool.url())),
+        perennial_core_store::broker::pools::open_pools_for_test_url(
+            &proxy.proxy_url_for(fx.pool.url()),
+        ),
         ends.clone(),
     );
     proxy.cut_connections();
@@ -420,14 +422,13 @@ async fn a_failure_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
     let state = liveness();
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), SELF_STOP_AFTER);
     let writer = OutcomeWriter::new(
-        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            fx.pool.url(),
-            1,
-        )),
+        Arc::new(
+            perennial_core_store::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 1),
+        ),
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         ends,
     );
 

@@ -10,12 +10,6 @@ use super::feed_points::{
 };
 use super::recovery_points::purge_rows_of;
 use super::WorkerTelemetry;
-use crate::feed::health::PendingGroups;
-use crate::history::identity::uuid7::mint_task_id_at;
-use crate::history::purge::{
-    PinnedRange, PinnedRangeAdmission, PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome,
-    RangePurged, SealOutcome,
-};
 use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{
     QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
@@ -24,6 +18,12 @@ use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_store::feed::health::PendingGroups;
+use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::history::purge::{
+    PinnedRange, PinnedRangeAdmission, PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome,
+    RangePurged, SealOutcome,
+};
 use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::labels::{ReaperAction, RunFamily, SignalOutcome};
 use perennial_core_telemetry::telemetry::registry::SampleValue;
@@ -255,9 +255,9 @@ fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_
 /// the next pass that handles the same rows counts each of them once.
 #[test]
 fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_counts_the_rows() {
-    use crate::broker::BrokerError;
     use crate::worker::recovery::{ReaperPassReport, StepOutcome};
     use crate::worker::relay::{RelayError, RelayPassReport};
+    use perennial_core_store::broker::BrokerError;
     let watched = WatchedTelemetry::new();
 
     watched.telemetry.reaper_pass(&ReaperPassReport {

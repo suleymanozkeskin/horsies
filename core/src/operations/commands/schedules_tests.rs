@@ -21,21 +21,21 @@ use super::test_kit::{
     app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
 };
 use super::types::{AppliedByRepeat, CommandEffect, CommandId, OperatorReason};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::schedules::{
-    FiredRun, ScheduleError, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleOwner,
-    ScheduleTarget,
-};
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::{CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 use perennial_core_model::refusal::{
     CallField, Failure, PerennialDefect, RefusalCode, RefusalKind, RegisteredName, RunId,
 };
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::registries::code_schedules::declare_code_schedules;
+use perennial_core_store::broker::schedules::{
+    FiredRun, ScheduleError, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleOwner,
+    ScheduleTarget,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 fn name(text: &str) -> RegisteredName {
     RegisteredName::new(text.to_owned()).expect("a schedule name")
@@ -307,8 +307,10 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
         .expect("created");
     let op = FireSchedule {
         name: name("data.fire"),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(made(created).first_fire_at)
-            .expect("a fire time in whole microseconds"),
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(
+            made(created).first_fire_at,
+        )
+        .expect("a fire time in whole microseconds"),
         command_id: CommandId::mint().expect("an id"),
         reason: reason(),
     };
@@ -317,7 +319,7 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
     assert!(matches!(fired.run, RunId::Task(_)));
     assert_eq!(
         fired.target,
-        crate::broker::schedules::FiredRunTarget::Task {
+        perennial_core_store::broker::schedules::FiredRunTarget::Task {
             task_name: "plain_task".to_owned()
         }
     );
@@ -337,7 +339,7 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
     assert_eq!(matched.run, fired.run);
     assert_eq!(matched.target, fired.target);
     let off = FireSchedule {
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(
+        fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(
             made(created).first_fire_at + chrono::Duration::seconds(1),
         )
         .expect("a fire time in whole microseconds"),
@@ -373,8 +375,10 @@ async fn the_fires_of_a_schedule_list_its_fired_run() {
         &on,
         FireSchedule {
             name: name("data.history"),
-            fire_time: crate::broker::schedules::ScheduleFireTime::new(made(created).first_fire_at)
-                .expect("a fire time in whole microseconds"),
+            fire_time: perennial_core_store::broker::schedules::ScheduleFireTime::new(
+                made(created).first_fire_at,
+            )
+            .expect("a fire time in whole microseconds"),
             command_id: CommandId::mint().expect("an id"),
             reason: reason(),
         },

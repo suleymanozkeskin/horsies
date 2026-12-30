@@ -281,13 +281,13 @@ mod tests {
         use std::os::unix::net::UnixStream;
 
         use crate::host::running_body::wake_up_report::ChildAfterFrame;
-        use crate::test_support::LogCapture;
         use crate::worker::executor::protocol::{
             decode_child_frame, ChildFrame, FrameReader, NoLeftWork, ReportedResult, ResultFrame,
             RunEnd,
         };
         use perennial_core_model::core::reported_work::RssReading;
         use perennial_core_model::process_exit::ProcessExit;
+        use perennial_core_store::test_support::LogCapture;
 
         let capture = LogCapture::new();
         let _default = capture.set_default();

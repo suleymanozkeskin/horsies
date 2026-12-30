@@ -1,22 +1,22 @@
 //! Structural inventory guard over task-run terminal and retry writers.
 //!
-//! Enforces four invariants statically across `core/baseline/*.sql` and the
+//! Enforces four invariants statically across `core/store/baseline/*.sql` and the
 //! active production module tree of `core/src/`, and verifies the installed
 //! PostgreSQL catalog on a live baseline database:
 //!
-//! 1. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
+//! 1. Only `perennial_end_task_run_batch` in `core/store/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_ends` in SQL, and only
 //!    `durable/inline_step.rs` inserts directly into an
 //!    `ends_leaf` in production Rust (for inline step success), paired with
 //!    `perennial_feed_pending` via `perennial_feed_event(...)` in the same
 //!    statement.
-//! 2. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
+//! 2. Only `perennial_end_task_run_batch` in `core/store/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_superseded_attempts`.
 //! 3. `perennial_attempt_queue` CHECK admits only non-terminal states `1..7`
 //!    (`state IN (1, 2, 3, 4, 5, 6, 7)`).
 //! 4. Every `INSERT INTO perennial_task_runs`, `INSERT INTO perennial_task_run_ends`,
 //!    or `INSERT INTO perennial_task_run_superseded_attempts` in
-//!    `core/baseline/0004_task_functions.sql` pairs with
+//!    `core/store/baseline/0004_task_functions.sql` pairs with
 //!    `INSERT INTO perennial_feed_pending` in the same SQL statement.
 
 use std::collections::BTreeSet;
@@ -375,18 +375,18 @@ fn a_write_with_or_without_the_schema_compacts_to_one_form() {
 #[test]
 fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairing() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let baseline_dir = manifest_dir.join("baseline");
+    let baseline_dir = manifest_dir.join("store/baseline");
 
-    // 1. Scan all core/baseline/*.sql files.
+    // 1. Scan all core/store/baseline/*.sql files.
     let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
-        .expect("read core/baseline")
+        .expect("read core/store/baseline")
         .map(|e| e.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
         .collect();
     sql_files.sort();
     assert!(
         !sql_files.is_empty(),
-        "core/baseline must contain SQL files"
+        "core/store/baseline must contain SQL files"
     );
 
     let mut ends_writers: Vec<(String, String)> = Vec::new();
@@ -509,7 +509,7 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
 
     // 2. Verify perennial_attempt_queue and perennial_wake_up_queue CHECK constraints in 0001_schema.sql.
     let schema_sql = fs::read_to_string(baseline_dir.join("0001_schema.sql"))
-        .expect("read core/baseline/0001_schema.sql");
+        .expect("read core/store/baseline/0001_schema.sql");
     let compact_schema = compact_sql(&schema_sql);
     assert!(
         compact_schema.contains("CONSTRAINTPERENNIAL_ATTEMPT_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,3,4,5,6,7))"),
@@ -612,9 +612,9 @@ fn changes_a_wake_up_record(compact: &str) -> bool {
 #[test]
 fn no_statement_updates_or_deletes_a_wake_up_record() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let baseline_dir = manifest_dir.join("baseline");
+    let baseline_dir = manifest_dir.join("store/baseline");
     let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
-        .expect("read core/baseline")
+        .expect("read core/store/baseline")
         .map(|e| e.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
         .collect();

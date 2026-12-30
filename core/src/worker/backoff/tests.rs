@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::*;
-use crate::broker::error::InstallLockFailure;
-use crate::broker::migrations::{install_lock_key, SchemaInstallError};
-use crate::broker::PoolProfile;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::LoopWork;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::error::InstallLockFailure;
+use perennial_core_store::broker::migrations::{install_lock_key, SchemaInstallError};
+use perennial_core_store::broker::PoolProfile;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest a live start of these tests takes: three refused connects
 /// and two waits of at most 250 ms.

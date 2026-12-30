@@ -31,19 +31,19 @@ use super::claim_fence_tests::{create_ledger, database_target, ledger_rows};
 use super::started_step_tests::cancel;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;
 
 use crate::host::running_body::wake_up_host::{
     PostgresWakeUpCommitter, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
 };
 
-use crate::test_support::pass_time;
+use perennial_core_store::test_support::pass_time;
 
-use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode, WorkflowRunState,
 };
+use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// More time than one unit of database work has on the pools of the fixture
 /// (30 s, the default `pool_timeout_seconds`).
@@ -597,7 +597,8 @@ async fn an_ending_cancels_a_step_that_waits_for_its_next_attempt() {
             ),
             "{kind:?}: the run, its step and the end hook"
         );
-        let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+        let _events =
+            perennial_core_store::feed::support::assert_pending_events_known(fx.db.url()).await;
     }
 }
 

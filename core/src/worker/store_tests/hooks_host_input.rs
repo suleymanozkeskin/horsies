@@ -1,6 +1,5 @@
 //! The tests of `workflow_engine::hooks::host_input_tests` that use the layer worker.
 
-use crate::broker::core_rows::StatementLog;
 use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
@@ -12,14 +11,15 @@ use crate::durable_test_support::hooks::{
 };
 use crate::durable_test_support::hooks_host_input::{complete_recording, parsed, Inputs};
 use crate::worker_test_support::hook_attempts::begin_hook_attempts;
-use crate::workflow_engine::graph_runtime::GraphTaskNodeSpec;
 use perennial_core_model::core::declarations::{HookTargetSpec, WorkflowForm};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec;
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// The plain JSON of the stored input of task run `id`.
 async fn task_input(h: &GraphTestHarness, id: Uuid) -> serde_json::Value {
-    let client = crate::test_support::connect(h.db.url()).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
     let stored: Vec<u8> = client
         .query_one(
             "SELECT input FROM perennial.perennial_task_runs WHERE id = $1",

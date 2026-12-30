@@ -22,11 +22,11 @@ use uuid::Uuid;
 use super::tests::DurableFixture;
 use super::waits::{WaitMember, WaitUntil};
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
 use crate::durable_test_support::step_attempts::long_wake_up;
-use crate::test_support::LogCapture;
 use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::LogCapture;
 
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module("durable::frontier_row_read_tests", "fr_");
 

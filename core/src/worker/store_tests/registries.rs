@@ -1,15 +1,17 @@
 //! The tests of `broker::registries` that use the layer worker.
 
-use crate::broker::registries::{register_worker, RegistrationError, RegistrationRequest};
-use crate::test_support::registries::{
-    empty_request, queued_task, simple_version, simple_workflow, uncapped_queue,
-};
 use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
     WorkflowForm, WorkflowVersionDeclaration,
 };
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationError, RegistrationRequest,
+};
+use perennial_core_store::test_support::registries::{
+    empty_request, queued_task, simple_version, simple_workflow, uncapped_queue,
+};
 
 /// The count of the workflow versions that the worker `worker_id` serves.
 async fn served_versions(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
@@ -27,7 +29,7 @@ async fn served_versions(client: &tokio_postgres::Client, worker_id: i32) -> i64
 /// was declared dead stay for the reaper, which deletes them with its claims.
 #[tokio::test]
 async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("declared-dead");
     request.queues.push(uncapped_queue("default", 50));
@@ -48,8 +50,8 @@ async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
         .await
         .expect("declare the worker dead");
 
-    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
-    let log = crate::broker::core_rows::StatementLog::Off;
+    let pool = perennial_core_store::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = perennial_core_store::broker::core_rows::StatementLog::Off;
     let stopped = write_own_stop(&pool, log, worker_id).await;
 
     assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
@@ -58,7 +60,7 @@ async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
 
 #[tokio::test]
 async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     // Part A: retired source version still served by a live worker blocks cycle until that worker stops.
@@ -135,8 +137,8 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     ));
 
     // Worker 1 stops cleanly: wf.src_a v1 is no longer a source.
-    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
-    let log = crate::broker::core_rows::StatementLog::Off;
+    let pool = perennial_core_store::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = perennial_core_store::broker::core_rows::StatementLog::Off;
     let stopped = write_own_stop(&pool, log, ids1.worker_id).await;
     assert!(
         matches!(stopped, OwnStopWrite::Written { .. }),
@@ -271,7 +273,7 @@ async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
     const SHARED_LIMIT: &str = "lim.shared";
     /// The limit of `wf.kept` v2.
     const KEPT_LIMIT: &str = "lim.kept";
-    let db = crate::test_support::installed_database().await;
+    let db = perennial_core_store::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut removed = limited_version("wf.removed", 1, SHARED_LIMIT);
     removed
@@ -298,8 +300,8 @@ async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
         .await
         .expect("the first build registers")
         .worker_id;
-    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
-    let log = crate::broker::core_rows::StatementLog::Off;
+    let pool = perennial_core_store::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = perennial_core_store::broker::core_rows::StatementLog::Off;
     let stopped = write_own_stop(&pool, log, worker_id).await;
     assert!(
         matches!(stopped, OwnStopWrite::Written { .. }),

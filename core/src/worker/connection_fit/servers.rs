@@ -31,8 +31,8 @@ use super::{
     read_connection_limit_on, ConnectionLimitUnreadable, ServerConnectionLimit,
     WorkerConnectionNeed,
 };
-use crate::broker::core_rows::StatementLog;
 use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment, CorePool, UrlError};
+use perennial_core_store::broker::core_rows::StatementLog;
 
 /// The server that a connection URL reaches: each of its hosts (a host name,
 /// an address, or a Unix socket directory) with its port, each once, in

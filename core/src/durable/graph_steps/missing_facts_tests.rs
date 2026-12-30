@@ -9,7 +9,7 @@ use chrono::DateTime;
 use uuid::Uuid;
 
 use super::*;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphChildNodeSpec, GraphEndRule, GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
 };
 

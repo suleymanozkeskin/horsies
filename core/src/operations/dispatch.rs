@@ -14,7 +14,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::connected::Connected;
 use crate::operations::call_in_place::{AppCall, CallOf};
 use crate::operations::operation::Tried;
 use crate::operations::repair::beside_earlier_call;
@@ -29,6 +28,7 @@ use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     PerennialDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
 };
+use perennial_core_store::broker::connected::Connected;
 
 /// How the apply of an operation ended, before the shared steps judge it.
 #[derive(Debug)]

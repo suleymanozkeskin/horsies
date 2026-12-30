@@ -34,11 +34,11 @@ use super::test_child::core_test_child_command;
 use super::tests::registered_class;
 use super::wake_up_seat_tests::{manifest_document_of, Children};
 use super::wake_up_tests::{assert_nothing_left, start_when_open, workflow_class};
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The children of the worker: a graph runs two isolated tasks at once.
 const CHILDREN: Children = Children {

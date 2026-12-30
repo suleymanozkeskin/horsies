@@ -14,13 +14,6 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::output_chunks::{
-    append_output_chunk, AppendOutputChunkRequest, AppendOutputOutcome,
-};
-use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::operation_tests::wire_support::connect;
 use crate::client::ClientCore;
@@ -31,18 +24,25 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
-};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::refusal::TaskRunId;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::output_chunks::{
+    append_output_chunk, AppendOutputChunkRequest, AppendOutputOutcome,
+};
+use perennial_core_store::broker::published_values::{publish_task_value, PublishTaskValueRequest};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
 
 /// A bound of a wait that the test means to pass: 100 ms, in microseconds.
 /// A test connects its client first ([`connect`](crate::client::operation_tests::wire_support::connect)):
@@ -160,14 +160,16 @@ impl WorkflowWorld {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                "dur.w".to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    "dur.w".to_owned(),
+                ),
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
             dedup: SignalDedup::ByKey("ask-1".to_owned()),
-            request_id: crate::history::identity::uuid7::mint_workflow_id().expect("an id"),
+            request_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+                .expect("an id"),
         };
         let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
         send_signal(&self.h.pool, StatementLog::Off, None, None, &prepared)

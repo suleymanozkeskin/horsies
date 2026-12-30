@@ -23,8 +23,6 @@ use tokio::sync::{oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
 use crate::durable::claim_fence_tests::{
     create_ledger, database_target, ledger_rows, steal_the_claim, written_by,
 };
@@ -35,11 +33,13 @@ use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions, DurableWa
 use crate::durable::step_retry::StepRetry;
 use crate::durable::tests::{database_step_attempts, flaky_retry_options, DurableFixture};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use perennial_core_db::db::{CorePool, StatementFailure};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const LEDGER_ROW: &str = "INSERT INTO app_ledger VALUES (1, 'once')";
 
@@ -313,7 +313,7 @@ fn lock_row_one_and_await_go(
     let go = Arc::new(Notify::new());
     let blocker_go = Arc::clone(&go);
     let handle = tokio::spawn(async move {
-        let client = crate::test_support::connect(&blocker_url).await;
+        let client = perennial_core_store::test_support::connect(&blocker_url).await;
         client
             .batch_execute("BEGIN")
             .await
@@ -842,7 +842,7 @@ async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and
     let fx = Arc::new(DurableFixture::new().await);
     create_ledger(&fx).await;
     let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
-    let proxied = Arc::new(crate::broker::pools::core_pool_for_test_url(
+    let proxied = Arc::new(perennial_core_store::broker::pools::core_pool_for_test_url(
         &proxy.proxy_url_for(fx.db.url()),
     ));
     let run = fx.start_parent(b"{}").await;

@@ -30,13 +30,6 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::connect::{
-    connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError,
-};
-use crate::broker::connected::Connected;
-use crate::broker::connected::ConnectedScope;
-use crate::broker::connected::SchemaCheckRefused;
-use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
@@ -46,6 +39,13 @@ use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
 use perennial_core_model::refusal::{
     defect_of_panic, CoreComponent, DefectSubject, PerennialDefect,
 };
+use perennial_core_store::broker::connect::{
+    connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError,
+};
+use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::connected::SchemaCheckRefused;
+use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 
 /// The stage of one client.
 pub(crate) enum ClientStage {
@@ -362,8 +362,8 @@ async fn settle_connected(
         true => {
             let closed = connected.close_own_pools().await;
             let pools = match closed {
-                crate::broker::connected::OwnPoolsClosed::Closed(outcome) => outcome,
-                crate::broker::connected::OwnPoolsClosed::NoneOwned => {
+                perennial_core_store::broker::connected::OwnPoolsClosed::Closed(outcome) => outcome,
+                perennial_core_store::broker::connected::OwnPoolsClosed::NoneOwned => {
                     PoolsCloseOutcome::AlreadyIdle
                 }
             };

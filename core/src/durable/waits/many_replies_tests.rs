@@ -20,13 +20,13 @@ use super::many_runs_tests::{
     all_of, completes, first_of, harness, suspends, SeenAll, SeenFirst, MANY, WAITER,
 };
 use super::*;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::durable::journal_state::StoredChangeAnswer;
 use crate::durable_test_support::graph_harness::{plain_stored, GraphTestHarness};
-use crate::test_support::partitions::covered_workflow_range;
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_db::db_test_support::errors::test_deadline;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::partitions::covered_workflow_range;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("many_replies_tests_checkout", "SELECT 1", &[]);

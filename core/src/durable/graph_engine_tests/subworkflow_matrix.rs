@@ -1,19 +1,19 @@
 //! Live PostgreSQL tests for child workflow matrix behavior: lazy first-wake-up child graph build, multi-level root/parent/depth lineage, direct child error preservation without wrapper codes, max depth 32 enforcement (`CHILD_DEPTH_LIMIT_REACHED`), `AnyOf`/`QuorumOf` joins with child nodes, and `completes_when` requiring child workflows.
 
-use crate::broker::workflow_reads::{
-    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
-};
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
-use crate::history::reads::detail::DecodedValue;
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::catalog::{GraphBuildStage, WorkflowOrigin, WorkflowRunState};
+use perennial_core_store::broker::workflow_reads::{
+    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
+};
+use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };
-use perennial_core_model::catalog::{GraphBuildStage, WorkflowOrigin, WorkflowRunState};
 use serde_json::json;
 
 #[tokio::test]
@@ -301,7 +301,7 @@ async fn child_depth_exceeding_32_fails_step_with_child_depth_limit_reached() {
             match step.outcome {
                 Some(WorkflowStepOutcomeRead::SystemFailure {
                     code:
-                        crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                        perennial_core_store::broker::workflow_reads::StepFailureCode::BuiltIn(
                             perennial_core_model::catalog::BuiltInCode::ChildDepthLimitReached,
                         ),
                     ..
