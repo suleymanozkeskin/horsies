@@ -55,10 +55,11 @@ def test_an_entry_agrees_with_the_manifest_of_its_crate(crate: CoreCrate) -> Non
 
 
 def test_a_top_level_module_belongs_to_one_crate() -> None:
+    # A `mod name;` line has a file. An inline module of `core/src/lib.rs` only gives paths of the lower crates again.
     owners: dict[str, list[str]] = {}
     for crate in listed_crates():
         text = (REPOSITORY / crate.root_file).read_text(encoding='utf-8')
-        for name in re.findall(r'^\s*(?:pub(?:\([^)]*\))? )?mod (\w+)', text, re.MULTILINE):
+        for name in re.findall(r'^\s*(?:pub(?:\([^)]*\))? )?mod (\w+);', text, re.MULTILINE):
             owners.setdefault(name, []).append(crate.package)
     assert {name: crates for name, crates in owners.items() if len(set(crates)) > 1} == {}
 
