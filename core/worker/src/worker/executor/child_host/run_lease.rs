@@ -277,8 +277,8 @@ pub(super) fn lease_end_line(
 ) -> String {
     let cause = format!(
         "the run lease ended {overdue_ms} ms ago while the child holds {runs} run(s): the worker \
-         confirmed no claim in its fail-closed window, so the reaper may recover their rows; the \
-         child ends with exit code {RUN_LEASE_ENDED_EXIT_CODE}"
+         confirmed none of their claims within its fail-closed window, so the reaper may soon \
+         recover their rows; the child ends itself with exit code {RUN_LEASE_ENDED_EXIT_CODE}"
     );
     match format {
         LogFormat::Text => format!("Perennial child {pid}: {cause}\n"),
