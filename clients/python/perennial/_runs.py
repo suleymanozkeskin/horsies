@@ -1547,21 +1547,21 @@ class QueueState:
 @dataclass(frozen=True, slots=True)
 class CrashedAlone:
     """This run was alone in a new child process, and the process died."""
-    run: TaskRunId
+    run_id: TaskRunId
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class BlockedEventLoop:
     """This run held the event loop of its child process."""
-    run: TaskRunId
+    run_id: TaskRunId
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Stuck:
     """The body of this run did not stop."""
-    run: TaskRunId
+    run_id: TaskRunId
 
 
 @final

@@ -1467,11 +1467,11 @@ pub struct QueueState {
 #[non_exhaustive]
 pub enum RunsAloneCause {
     /// This run was alone in a new child process, and the process died.
-    CrashedAlone { run: TaskRunId },
+    CrashedAlone { run_id: TaskRunId },
     /// This run held the event loop of its child process.
-    BlockedEventLoop { run: TaskRunId },
+    BlockedEventLoop { run_id: TaskRunId },
     /// The body of this run did not stop.
-    Stuck { run: TaskRunId },
+    Stuck { run_id: TaskRunId },
     /// An operator decided it, with this reason. Only `share_again` ends it.
     SetByOperator { reason: String },
 }
@@ -1509,11 +1509,11 @@ pub enum TaskPlacementCode {
 #[non_exhaustive]
 pub enum TaskPlacementCause {
     /// This run was alone in a new child process, and the process died.
-    CrashedAlone { run: TaskRunId },
+    CrashedAlone { run_id: TaskRunId },
     /// This run held the event loop of its child process.
-    BlockedEventLoop { run: TaskRunId },
+    BlockedEventLoop { run_id: TaskRunId },
     /// The body of this run did not stop.
-    Stuck { run: TaskRunId },
+    Stuck { run_id: TaskRunId },
     /// An operator decided it, with this reason.
     SetByOperator { reason: String },
     /// 100 attempts of the task in sequence ran alone and ended without a crash.

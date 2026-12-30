@@ -116,14 +116,18 @@ fn task_placement_of(
     let shares = |cause| (TaskPlacementCode::SharesProcess, cause);
     match change {
         TaskPlacementChangeNotice::CrashedAlone { run } => {
-            alone(TaskPlacementCause::CrashedAlone { run: run_of(*run) })
+            alone(TaskPlacementCause::CrashedAlone {
+                run_id: run_of(*run),
+            })
         }
         TaskPlacementChangeNotice::BlockedEventLoop { run } => {
-            alone(TaskPlacementCause::BlockedEventLoop { run: run_of(*run) })
+            alone(TaskPlacementCause::BlockedEventLoop {
+                run_id: run_of(*run),
+            })
         }
-        TaskPlacementChangeNotice::Stuck { run } => {
-            alone(TaskPlacementCause::Stuck { run: run_of(*run) })
-        }
+        TaskPlacementChangeNotice::Stuck { run } => alone(TaskPlacementCause::Stuck {
+            run_id: run_of(*run),
+        }),
         TaskPlacementChangeNotice::SetAloneByOperator { reason } => {
             alone(TaskPlacementCause::SetByOperator {
                 reason: reason.as_str().to_owned(),

@@ -856,11 +856,11 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
 function placementChangeOf(change: TaskPlacementChangeNotice): Pick<TaskPlacementChangedEvent, "placement" | "cause"> {
   switch (change.tag) {
     case "CrashedAlone":
-      return { placement: "RUNS_ALONE", cause: { kind: "CRASHED_ALONE", run: makeTaskRunIdFromUuid(change.run) } };
+      return { placement: "RUNS_ALONE", cause: { kind: "CRASHED_ALONE", runId: makeTaskRunIdFromUuid(change.run) } };
     case "BlockedEventLoop":
-      return { placement: "RUNS_ALONE", cause: { kind: "BLOCKED_EVENT_LOOP", run: makeTaskRunIdFromUuid(change.run) } };
+      return { placement: "RUNS_ALONE", cause: { kind: "BLOCKED_EVENT_LOOP", runId: makeTaskRunIdFromUuid(change.run) } };
     case "Stuck":
-      return { placement: "RUNS_ALONE", cause: { kind: "STUCK", run: makeTaskRunIdFromUuid(change.run) } };
+      return { placement: "RUNS_ALONE", cause: { kind: "STUCK", runId: makeTaskRunIdFromUuid(change.run) } };
     case "SetAloneByOperator":
       return { placement: "RUNS_ALONE", cause: { kind: "SET_BY_OPERATOR", reason: change.reason } };
     case "RanWithoutCrash":

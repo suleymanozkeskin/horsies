@@ -234,13 +234,13 @@ fn runs_alone_cause_of(cause: CoreRunsAloneCause) -> RunsAloneCause {
     let run_of = TaskRunId::of_core;
     match cause {
         CoreRunsAloneCause::CrashedAlone { task_run } => RunsAloneCause::CrashedAlone {
-            run: run_of(task_run),
+            run_id: run_of(task_run),
         },
         CoreRunsAloneCause::BlockedEventLoop { task_run } => RunsAloneCause::BlockedEventLoop {
-            run: run_of(task_run),
+            run_id: run_of(task_run),
         },
         CoreRunsAloneCause::Stuck { task_run } => RunsAloneCause::Stuck {
-            run: run_of(task_run),
+            run_id: run_of(task_run),
         },
         CoreRunsAloneCause::SetByOperator { reason } => RunsAloneCause::SetByOperator { reason },
     }

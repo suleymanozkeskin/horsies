@@ -1640,9 +1640,9 @@ export interface QueueState {
  * `BLOCKED_EVENT_LOOP`: the run held the event loop of its child process. `STUCK`: the body of the run did not stop.
  * `SET_BY_OPERATOR`: an operator decided it, with this reason; only `shareAgain` ends it. */
 export type RunsAloneCause =
-  | { readonly kind: "CRASHED_ALONE"; readonly run: TaskRunId }
-  | { readonly kind: "BLOCKED_EVENT_LOOP"; readonly run: TaskRunId }
-  | { readonly kind: "STUCK"; readonly run: TaskRunId }
+  | { readonly kind: "CRASHED_ALONE"; readonly runId: TaskRunId }
+  | { readonly kind: "BLOCKED_EVENT_LOOP"; readonly runId: TaskRunId }
+  | { readonly kind: "STUCK"; readonly runId: TaskRunId }
   | { readonly kind: "SET_BY_OPERATOR"; readonly reason: string };
 /** Where the attempts of a task run (`app.tasks.state`). `SHARES_PROCESS`: on the seats of its declared execution.
  * `ON_TEST`: the task stood in an incident of a shared child process; `runsLeft` of its attempts still have to end alone

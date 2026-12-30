@@ -1493,7 +1493,7 @@ function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRUNSALONECause): RunsA
     case "CRASHED_ALONE":
     case "BLOCKED_EVENT_LOOP":
     case "STUCK":
-      return { kind: cause.code, run: makeTaskRunIdFromUuid(cause.taskRun) };
+      return { kind: cause.code, runId: makeTaskRunIdFromUuid(cause.taskRun) };
     case "SET_BY_OPERATOR":
       return { kind: "SET_BY_OPERATOR", reason: cause.reason };
   }
