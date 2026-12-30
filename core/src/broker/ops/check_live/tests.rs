@@ -1267,9 +1267,7 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 // The producers of the live codes that had no finding.
 // ---------------------------------------------------------------------------
 
-use super::settings::{
-    findings_of_settings, read_server_settings, ServerSettings, StatementLimit,
-};
+use super::settings::{findings_of_settings, read_server_settings, ServerSettings, StatementLimit};
 use super::{
     DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit, SynchronousReplicationGap,
 };

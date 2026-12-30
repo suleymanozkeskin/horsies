@@ -267,7 +267,9 @@ fn call_place<'a>(
     if callee == METHOD && before_callee.is_some_and(|token| is_punct(token, '.')) {
         let arguments = parts_of(inner);
         return match arguments.len() {
-            ARGUMENTS_OF_A_TRANSACTION | ARGUMENTS_OF_A_CONNECTION => NamePlace::Gives(arguments[0]),
+            ARGUMENTS_OF_A_TRANSACTION | ARGUMENTS_OF_A_CONNECTION => {
+                NamePlace::Gives(arguments[0])
+            }
             ARGUMENTS_WITH_A_LEAF_READ => NamePlace::NoPlace,
             _ => NamePlace::NoName,
         };

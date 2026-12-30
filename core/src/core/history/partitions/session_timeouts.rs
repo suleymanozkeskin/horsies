@@ -108,7 +108,11 @@ pub(crate) async fn reset_session_timeouts_on(
                 .run_script_text(RESET_SESSION_TIMEOUTS.name(), &text, deadline)
                 .await
         }
-        None => connection.run_script(&RESET_SESSION_TIMEOUTS, deadline).await,
+        None => {
+            connection
+                .run_script(&RESET_SESSION_TIMEOUTS, deadline)
+                .await
+        }
     };
     if reset.is_err() {
         connection.discard();
