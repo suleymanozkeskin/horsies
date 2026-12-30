@@ -206,7 +206,7 @@ struct WaitingCall<'a>(&'a CountedPlaces);
 
 impl WaitingCall<'_> {
     /// The call got its place. One change of the state: between two of them the place would look free.
-    fn is_served(self) {
+    fn gets_its_place(self) {
         self.0.change(|state| {
             state.waiting -= 1;
             state.held += 1;
@@ -356,7 +356,7 @@ impl CountedPlaces {
         match self.free.acquire().await {
             Ok(permit) => {
                 permit.forget();
-                waiting.is_served();
+                waiting.gets_its_place();
                 Ok(HeldPlace(Arc::clone(self)))
             }
             Err(_closed) => Err(PlacesClosed),
