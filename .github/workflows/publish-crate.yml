@@ -1,7 +1,8 @@
 name: Publish a crate
 
 # Publishes one crate of a release to crates.io. release.yml calls it once for
-# each published crate, in dependency order. It has no start of its own.
+# each published crate, one at a time and in dependency order. It has no start
+# of its own.
 #
 # crates.io reads the workflow of a trusted publisher from the OIDC claim
 # workflow_ref, which names the workflow that started the run. So the trusted
