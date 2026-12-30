@@ -396,7 +396,7 @@ async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metri
     let h = fixture().await;
     let watched = WatchedTelemetry::new();
     let worker = watched_coordinator(&h, &watched);
-    let _run = h.start_graph(FLOW, 1, b"{}").await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
     let wake_up = next_wake_up(&worker).await.expect("the wake-up");
     h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
         .await;
@@ -408,6 +408,21 @@ async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metri
     assert_eq!(
         watched.series(MetricId::WorkflowStepsRecorded),
         vec![(Vec::new(), SampleValue::Counter(2))]
+    );
+    let ended_how: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT ended_how FROM perennial.perennial_workflow_run_wake_ups \
+                 WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("one record of the wake-up")
+            .get(0);
+    assert_eq!(
+        ended_how,
+        SeatEndCode::NotHeldByWorker.to_db_code(),
+        "the worker lives, and it does not hold the wake-up"
     );
     stop(worker, h).await;
 }

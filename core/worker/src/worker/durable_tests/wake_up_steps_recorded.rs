@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
-use perennial_core_durable::durable::wake_up::{reconcile_worker_claimed_wake_ups, WakeUpPolicy};
+use perennial_core_durable::durable::wake_up::{release_unheld_wake_ups, WakeUpPolicy};
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
@@ -38,6 +38,7 @@ use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
 use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEvent};
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -104,7 +105,8 @@ fn two_steps(seat_end: SeatEndCode) -> (i16, i32) {
 /// after it lost a reply: it holds none of them.
 async fn reconcile(h: &GraphTestHarness) -> usize {
     let held = HashSet::new();
-    reconcile_worker_claimed_wake_ups(&h.pool, StatementLog::Off, h.ids.worker_id, &held)
+    let cause = LostWorkCause::NotHeldByWorker;
+    release_unheld_wake_ups(&h.pool, StatementLog::Off, h.ids.worker_id, &held, cause)
         .await
         .expect("the reconcile")
         .released_unhosted
@@ -173,9 +175,28 @@ async fn the_reconcile_records_the_steps_of_a_lost_wake_up_and_writes_no_record_
     assert_eq!(reconcile(&h).await, 2);
     assert_eq!(
         records_of(&h, lost).await,
-        vec![two_steps(SeatEndCode::WorkerLost)]
+        vec![two_steps(SeatEndCode::NotHeldByWorker)]
     );
     assert!(records_of(&h, claimed).await.is_empty());
+    h.teardown().await;
+}
+
+/// A step of a test runtime plays a worker that died, so the turn that it left
+/// ends as lost with its worker.
+#[tokio::test]
+async fn a_wake_up_released_for_a_dead_worker_ends_as_lost_with_it() {
+    let h = fixture().await;
+    let (lost, _begun) = run_with_a_dead_wake_up(&h).await;
+    let (held, died) = (HashSet::new(), LostWorkCause::WorkerDied);
+    let released =
+        release_unheld_wake_ups(&h.pool, StatementLog::Off, h.ids.worker_id, &held, died)
+            .await
+            .expect("the release");
+    assert_eq!(released.released_unhosted, 1);
+    assert_eq!(
+        records_of(&h, lost).await,
+        vec![two_steps(SeatEndCode::WorkerLost)]
+    );
     h.teardown().await;
 }
 
@@ -209,7 +230,7 @@ async fn the_record_of_a_lost_graph_wake_up_counts_the_step_that_it_ended_and_th
         records_of(&h, run).await,
         vec![
             (SeatEndCode::Suspended.to_db_code(), 1),
-            two_steps(SeatEndCode::WorkerLost)
+            two_steps(SeatEndCode::NotHeldByWorker)
         ]
     );
     h.teardown().await;

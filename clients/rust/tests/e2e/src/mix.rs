@@ -229,6 +229,7 @@ fn is_process_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::WorkerShutdownDrainBound
         | WakeUpEndCode::TimeLimitAloneInOwnCode
         | WakeUpEndCode::EndNotRecorded
+        | WakeUpEndCode::NotHeldByWorker
         | WakeUpEndCode::LostInReusedChildProcess
         | WakeUpEndCode::TimeLimitOnSharedSeat
         | WakeUpEndCode::TimeLimitInDatabaseCall

@@ -215,6 +215,11 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
         "The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason.",
     ),
     (
+        "WakeUpEndCode",
+        "NOT_HELD_BY_WORKER",
+        "The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end.",
+    ),
+    (
         "WhenFull",
         "WAIT",
         "The run waits in arrival order, bounded by its deadline.",

@@ -388,6 +388,7 @@ export type BuiltInCode =
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER"
+  | "ATTEMPT_LOST_NOT_HELD_BY_WORKER"
   | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
   | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT"
@@ -1952,7 +1953,10 @@ export type WakeUpEndCode =
   /** The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is
    * due again after 30 seconds. This end counts toward `wakeUpCrashLimit`. At the limit the run is quarantined with this
    * reason. */
-  | "RESULT_REFUSED_BY_VALUE_CODEC";
+  | "RESULT_REFUSED_BY_VALUE_CODEC"
+  /** The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+   * its end. */
+  | "NOT_HELD_BY_WORKER";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly runId: WorkflowRunId;

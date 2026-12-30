@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (41 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (42 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by Perennial for task runs, attempts, and steps.
@@ -92,6 +92,11 @@ pub enum BuiltInCode {
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    /// The database shows the attempt begun by a worker that lives and does not
+    /// hold it: a failover lost the record of its end. The body has normally run
+    /// to its end, so the code is no process loss: a retry policy retries it only
+    /// when it names the code itself.
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
@@ -156,7 +161,7 @@ pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCo
 pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -177,6 +182,7 @@ impl BuiltInCode {
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
         Self::AttemptLostWithWorker,
+        Self::AttemptLostNotHeldByWorker,
         Self::AttemptLostAtWorkerShutdown,
         Self::AttemptLostSeatLeaseExpired,
         Self::AttemptLostSeatDefect,
@@ -224,6 +230,7 @@ impl BuiltInCode {
                 "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
             }
             Self::AttemptLostWithWorker => "ATTEMPT_LOST_WITH_WORKER",
+            Self::AttemptLostNotHeldByWorker => "ATTEMPT_LOST_NOT_HELD_BY_WORKER",
             Self::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             Self::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
             Self::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
@@ -278,6 +285,7 @@ impl BuiltInCode {
                 Some(Self::AttemptLostWhenReusedChildProcessDied)
             }
             "ATTEMPT_LOST_WITH_WORKER" => Some(Self::AttemptLostWithWorker),
+            "ATTEMPT_LOST_NOT_HELD_BY_WORKER" => Some(Self::AttemptLostNotHeldByWorker),
             "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" => Some(Self::AttemptLostAtWorkerShutdown),
             "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" => Some(Self::AttemptLostSeatLeaseExpired),
             "ATTEMPT_LOST_SEAT_DEFECT" => Some(Self::AttemptLostSeatDefect),
@@ -2050,10 +2058,13 @@ pub enum SeatEndCode {
     /// away for a while. This end counts toward `wake_up_crash_limit`. At the limit
     /// the run is quarantined with this reason.
     ResultRefusedByValueCodec,
+    /// The database showed the attempt or the wake-up begun, and its worker lived and did not hold
+    /// it: a failover lost the record of its end.
+    NotHeldByWorker,
 }
 
 impl SeatEndCode {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2084,6 +2095,7 @@ impl SeatEndCode {
         Self::DatabaseStatementRefused,
         Self::RecordUnreadable,
         Self::ResultRefusedByValueCodec,
+        Self::NotHeldByWorker,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2118,6 +2130,7 @@ impl SeatEndCode {
             Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
             Self::RecordUnreadable => "RECORD_UNREADABLE",
             Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
+            Self::NotHeldByWorker => "NOT_HELD_BY_WORKER",
         }
     }
 
@@ -2157,6 +2170,7 @@ impl SeatEndCode {
             "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
             "RECORD_UNREADABLE" => Some(Self::RecordUnreadable),
             "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
+            "NOT_HELD_BY_WORKER" => Some(Self::NotHeldByWorker),
             _ => None,
         }
     }
@@ -2193,6 +2207,7 @@ impl SeatEndCode {
             Self::DatabaseStatementRefused => 28,
             Self::RecordUnreadable => 29,
             Self::ResultRefusedByValueCodec => 30,
+            Self::NotHeldByWorker => 31,
         }
     }
 
@@ -2228,11 +2243,12 @@ impl SeatEndCode {
             28 => Some(Self::DatabaseStatementRefused),
             29 => Some(Self::RecordUnreadable),
             30 => Some(Self::ResultRefusedByValueCodec),
+            31 => Some(Self::NotHeldByWorker),
             _ => None,
         }
     }
 
-    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27).
+    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27, 31).
     pub const fn is_attempt_code(self) -> bool {
         matches!(
             self,
@@ -2253,6 +2269,7 @@ impl SeatEndCode {
                 | Self::SeatOccupantLeaseExpired
                 | Self::SeatDefect
                 | Self::InlineStepStoppedByDatabaseFailure
+                | Self::NotHeldByWorker
         )
     }
 
@@ -2267,7 +2284,7 @@ impl SeatEndCode {
     }
 
     /// Valid for `perennial_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26,
-    /// 28, 29, 30).
+    /// 28, 29, 30, 31).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
             self,
@@ -2296,6 +2313,7 @@ impl SeatEndCode {
                 | Self::DatabaseStatementRefused
                 | Self::RecordUnreadable
                 | Self::ResultRefusedByValueCodec
+                | Self::NotHeldByWorker
         )
     }
 
@@ -2366,6 +2384,7 @@ impl SeatEndCode {
             }
             Self::TimeLimitAloneInOwnCode => Some(BuiltInCode::TaskTimeout),
             Self::WorkerLost => Some(BuiltInCode::AttemptLostWithWorker),
+            Self::NotHeldByWorker => Some(BuiltInCode::AttemptLostNotHeldByWorker),
             Self::LostWithSharedChildProcess => {
                 Some(BuiltInCode::AttemptLostWithSharedChildProcess)
             }
@@ -2460,10 +2479,13 @@ pub enum WakeUpEndCode {
     /// away for a while. This end counts toward `wake_up_crash_limit`. At the limit
     /// the run is quarantined with this reason.
     ResultRefusedByValueCodec,
+    /// The database showed the wake-up begun, and its worker lived and did not hold
+    /// it: a failover lost the record of its end.
+    NotHeldByWorker,
 }
 
 impl WakeUpEndCode {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2489,6 +2511,7 @@ impl WakeUpEndCode {
         Self::DatabaseStatementRefused,
         Self::RecordUnreadable,
         Self::ResultRefusedByValueCodec,
+        Self::NotHeldByWorker,
     ];
 
     /// The seat end code of this wake-up end code.
@@ -2519,6 +2542,7 @@ impl WakeUpEndCode {
             Self::DatabaseStatementRefused => SeatEndCode::DatabaseStatementRefused,
             Self::RecordUnreadable => SeatEndCode::RecordUnreadable,
             Self::ResultRefusedByValueCodec => SeatEndCode::ResultRefusedByValueCodec,
+            Self::NotHeldByWorker => SeatEndCode::NotHeldByWorker,
         }
     }
 
@@ -2556,6 +2580,7 @@ impl WakeUpEndCode {
             SeatEndCode::DatabaseStatementRefused => Some(Self::DatabaseStatementRefused),
             SeatEndCode::RecordUnreadable => Some(Self::RecordUnreadable),
             SeatEndCode::ResultRefusedByValueCodec => Some(Self::ResultRefusedByValueCodec),
+            SeatEndCode::NotHeldByWorker => Some(Self::NotHeldByWorker),
             SeatEndCode::BodyEnded
             | SeatEndCode::StoppedAtStopRequest
             | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
@@ -3722,7 +3747,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 41);
+        assert_eq!(BuiltInCode::ALL.len(), 42);
         assert_eq!(PROCESS_LOSS_CODES.len(), 10);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3735,7 +3760,7 @@ mod tests {
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 10);
-        assert_eq!(SeatEndCode::ALL.len(), 30);
+        assert_eq!(SeatEndCode::ALL.len(), 31);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
@@ -4019,12 +4044,12 @@ mod tests {
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
         assert_eq!(AttemptEndedBy::from_db_code(11), None);
 
-        // SeatEndCode: 1..=30
+        // SeatEndCode: 1..=31
         let mut attempt_codes = Vec::new();
         let mut wake_up_codes = Vec::new();
         let mut blamed_codes = Vec::new();
-        for code in 1..=30_i16 {
-            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=30");
+        for code in 1..=31_i16 {
+            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=31");
             assert_eq!(seat.to_db_code(), code);
             if seat.is_attempt_code() {
                 attempt_codes.push(code);
@@ -4037,16 +4062,16 @@ mod tests {
             }
         }
         assert_eq!(SeatEndCode::from_db_code(0), None);
-        assert_eq!(SeatEndCode::from_db_code(31), None);
+        assert_eq!(SeatEndCode::from_db_code(32), None);
         assert_eq!(
             attempt_codes,
-            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27]
+            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31]
         );
         assert_eq!(
             wake_up_codes,
             vec![
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25, 26, 28,
-                29, 30
+                29, 30, 31
             ]
         );
         assert_eq!(blamed_codes, vec![8, 9, 13, 14]);

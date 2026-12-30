@@ -13,7 +13,7 @@
 //! with no such word is unsettled: the worker lost sight of an entry that may
 //! be begun, and no other actor ends a begun entry of a live worker.
 //!
-//! Three readers:
+//! Four readers:
 //! - the claim of the worker skips the runs of the held claims
 //!   ([`HeldClaims::runs`]): a run has at most one attempt held by one
 //!   worker;
@@ -26,7 +26,10 @@
 //!   for a seat, so its run cannot begin here before one is free. The begin
 //!   comes first then, the database refuses it, and the hold ends with it;
 //! - the recovery turn ends the begun entries of the unsettled claims
-//!   ([`crate::worker::worker::WorkerCoordinator::end_unsettled_attempts`]).
+//!   ([`crate::worker::worker::WorkerCoordinator::end_unsettled_attempts`]);
+//! - the look for lost ends takes a begun entry of the worker that is neither
+//!   held nor unsettled for one whose end a failover lost
+//!   ([`crate::worker::worker::lost_ends`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -166,6 +169,22 @@ impl HeldClaims {
             .take(limit)
             .map(|(_, key)| key)
             .collect()
+    }
+
+    /// How many claims the worker holds or lost sight of.
+    pub fn known(&self) -> usize {
+        let claims = self.lock();
+        claims.held.len() + claims.unsettled.len()
+    }
+
+    /// Takes each entry out of `entries` whose claim the worker holds or lost
+    /// sight of.
+    pub fn retain_unknown<T>(&self, entries: &mut Vec<T>, claim_of: impl Fn(&T) -> ClaimKey) {
+        let claims = self.lock();
+        entries.retain(|entry| {
+            let key = claim_of(entry);
+            !claims.held.contains_key(&key) && !claims.unsettled.contains_key(&key)
+        });
     }
 
     /// Forgets the unsettled claims `keys`: a read showed that the worker has
