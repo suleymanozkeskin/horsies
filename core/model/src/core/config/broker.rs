@@ -475,6 +475,17 @@ impl PostgresConfig {
         matches!(self.session_database, SessionDatabase::Separate { .. })
     }
 
+    /// A copy for the same one URL whose main pool prepares no statement by name, as behind a
+    /// transaction pooler: for a URL whose sessions could not be checked.
+    pub fn without_statement_names(&self) -> Self {
+        Self {
+            session_database: SessionDatabase::Separate {
+                url: self.effective_session_database_url().to_owned(),
+            },
+            ..self.clone()
+        }
+    }
+
     /// Return the URL used for schema initialization, partition maintenance,
     /// and LISTEN/NOTIFY.
     pub fn effective_session_database_url(&self) -> &str {

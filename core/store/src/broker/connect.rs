@@ -42,6 +42,7 @@
 
 use std::sync::Arc;
 
+use tokio_postgres::error::SqlState;
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::{
@@ -62,12 +63,12 @@ use crate::broker::pools::{
     CloseOutcome, CoreHandle, OpenPools, PoolProfile, PoolSettingsError, SessionPool,
 };
 use crate::broker::process_listener::{
-    probe_session_listen_capability, ListenProbeFailure, ProcessListener, SessionCheckFailure,
-    SESSION_CAPABILITY_TIMEOUT,
+    probe_session_listen_capability, ListenError, ProcessListener, SessionCheckFailure,
+    SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_NOTIFY,
 };
 use perennial_core_db::db::{
-    CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
-    TypedStatement, UrlError,
+    CheckoutClass, ConnectPlanError, EnvironmentError, ListenerStartFailure, LoopWork,
+    NotSentCause, PoolRole, StatementFailure, SubscribeError, Transience, TypedStatement, UrlError,
 };
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::{PostgresConfig, SessionDatabase};
@@ -483,14 +484,51 @@ pub async fn connect_until_stopped(
     let core = CoreHandle::open(config, plan.profile, plan.loops).map_err(settings_error)?;
     let log = StatementLog::from_echo(config.echo);
     let listener = listener_of(config, plan);
-    let steps = async {
-        check_session(&core, config, &listener, plan, log).await?;
-        run_schema_and_installation_steps(&core, family, plan, log).await
+    let checked = tokio::select! {
+        biased;
+        () = stop.cancelled() => None,
+        found = check_session(&core, config, &listener, plan, log) => Some(found),
     };
+    let core = match checked {
+        None => {
+            return Ok(ConnectEnd::Stopped {
+                pools: core.close().await,
+            })
+        }
+        Some(Ok(SessionFound::AsConfigured)) => core,
+        Some(Ok(SessionFound::OnAStandby)) => {
+            let _closed: CloseOutcome = core.close().await;
+            tracing::warn!(
+                "the database URL of the app leads to a standby, which takes no LISTEN, so its \
+                 sessions cannot be checked; the app reads with statements that have no name, \
+                 and the server plans each one again",
+            );
+            CoreHandle::open(&config.without_statement_names(), plan.profile, plan.loops)
+                .map_err(settings_error)?
+        }
+        Some(Err(error)) => {
+            let _closed: CloseOutcome = core.close().await;
+            return Err(error);
+        }
+    };
+    finish_connect((core, listener), family, plan, log, stop).await
+}
+
+/// Steps 3 to 5 of a connect whose session check ended, on the pools of `core`. Ends and
+/// fails as [`connect_until_stopped`], and closes the pools then.
+async fn finish_connect(
+    (core, listener): (CoreHandle, ProcessListener),
+    family: ClientFamily,
+    plan: ProcessPlan,
+    log: StatementLog,
+    stop: &CancellationToken,
+) -> Result<ConnectEnd, ProcessConnectError> {
     let ended = tokio::select! {
         biased;
         () = stop.cancelled() => None,
-        steps_ended = steps => Some(steps_ended),
+        steps_ended = run_schema_and_installation_steps(&core, family, plan, log) => {
+            Some(steps_ended)
+        }
     };
     match ended {
         None => Ok(ConnectEnd::Stopped {
@@ -537,6 +575,17 @@ fn listener_of(config: &PostgresConfig, plan: ProcessPlan) -> ProcessListener {
     )
 }
 
+/// What the session check of a process found, when it does not refuse the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionFound {
+    /// The pools of the config can serve: the sessions of the one URL keep their state, or
+    /// the main pool uses no statement names.
+    AsConfigured,
+    /// The one URL leads to a standby, which takes no `LISTEN`: nothing can show whether its
+    /// sessions keep their state, so no statement may have a name.
+    OnAStandby,
+}
+
 /// Step 2 of the connect: the session check of the process, on the listener that
 /// `plan` names. `kept` is the listener of the process.
 ///
@@ -548,10 +597,12 @@ async fn check_session(
     kept: &ProcessListener,
     plan: ProcessPlan,
     log: StatementLog,
-) -> Result<(), ProcessConnectError> {
+) -> Result<SessionFound, ProcessConnectError> {
     let open = core.pools().map_err(settings_error)?;
     let checked = match plan.session {
-        SessionUse::CheckedOnTheKeptListener => check_worker_session(&open, kept, log).await,
+        SessionUse::CheckedOnTheKeptListener => check_worker_session(&open, kept, log)
+            .await
+            .map(|()| SessionFound::AsConfigured),
         SessionUse::CheckedOnItsOwnListener => check_app_session(&open, config, plan).await,
     };
     checked.map_err(ProcessConnectError::SessionCheck)
@@ -561,12 +612,9 @@ async fn check_session(
 /// which closes when this function ends. The listener connects with the plan of the
 /// main pool when the session URL is the URL of that pool.
 ///
-/// Only the proof that the session URL keeps no session state, or names another
-/// database, refuses the app: the LISTEN was accepted, the NOTIFY was sent, and it
-/// did not arrive. After every other end of the probe the app goes on, because its
-/// waits poll when their listener cannot connect. A main database that does not
-/// answer is refused by the next step: the listener does not start, so the fault is
-/// named once, by that step.
+/// The proof that the session URL keeps no session state, or names another database,
+/// refuses the app: the LISTEN was accepted, the NOTIFY was sent, and it did not arrive.
+/// What another end of the probe means depends on the URLs ([`end_of_unfinished_check`]).
 ///
 /// Bounded: the connection of the main pool by [`CorePool::first_checkout`]; then the
 /// LISTEN, the NOTIFY and the wait for it by [`SESSION_CAPABILITY_TIMEOUT`] each, and
@@ -574,12 +622,13 @@ async fn check_session(
 /// has the time to dial each host of the URL. A separate session URL has no such time:
 /// the app goes on, and its listener dials each host at its first wait.
 ///
-/// Errors: [`SessionCheckFailure::NotCapable`].
+/// Errors: [`SessionCheckFailure::NotCapable`]; for an app with one URL also the reason
+/// why the check did not finish.
 async fn check_app_session(
     open: &OpenPools,
     config: &PostgresConfig,
     plan: ProcessPlan,
-) -> Result<(), SessionCheckFailure> {
+) -> Result<SessionFound, SessionCheckFailure> {
     let listener = match &config.session_database {
         SessionDatabase::SameAsDatabaseUrl => {
             ProcessListener::on_loaded_plan(Arc::clone(open.main().connect_plan()))
@@ -595,15 +644,25 @@ async fn check_app_session_on(
     open: &OpenPools,
     config: &PostgresConfig,
     listener: &ProcessListener,
-) -> Result<(), SessionCheckFailure> {
+) -> Result<SessionFound, SessionCheckFailure> {
     match open.main().first_checkout(CheckoutClass::Batch).await {
         // Back to the pool: the NOTIFY of the probe takes it again.
         Ok(connection) => drop(connection),
-        // The next step of the connect meets the same fault and names it.
-        Err(_named_by_the_next_step) => return Ok(()),
+        Err(cause) => {
+            return match &config.session_database {
+                SessionDatabase::SameAsDatabaseUrl => {
+                    Err(SessionCheckFailure::Notify(StatementFailure::NotSent {
+                        statement: SESSION_CHECK_NOTIFY,
+                        cause: NotSentCause::Checkout(cause),
+                    }))
+                }
+                // The next step of the connect meets the same fault and names it.
+                SessionDatabase::Separate { .. } => Ok(SessionFound::AsConfigured),
+            };
+        }
     }
     let probe = probe_session_listen_capability(open.main(), listener, SESSION_CAPABILITY_TIMEOUT);
-    // One bound for each of the three steps. An app that meets it goes on.
+    // One bound for each of the three steps.
     let steps = SESSION_CAPABILITY_TIMEOUT * 3;
     let bound = match &config.session_database {
         SessionDatabase::SameAsDatabaseUrl => {
@@ -611,43 +670,72 @@ async fn check_app_session_on(
         }
         SessionDatabase::Separate { .. } => steps,
     };
-    match tokio::time::timeout(bound, probe).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(refused @ ListenProbeFailure::NotDelivered { .. })) => {
-            Err(SessionCheckFailure::from(refused))
+    let failure = match tokio::time::timeout(bound, probe).await {
+        Ok(Ok(())) => return Ok(SessionFound::AsConfigured),
+        Ok(Err(failed)) => SessionCheckFailure::from(failed),
+        Err(_elapsed) => SessionCheckFailure::NoAnswer { bound },
+    };
+    match failure {
+        refused @ SessionCheckFailure::NotCapable { .. } => Err(refused),
+        unfinished @ (SessionCheckFailure::PoolSettings(_)
+        | SessionCheckFailure::SessionPool(_)
+        | SessionCheckFailure::Subscribe(_)
+        | SessionCheckFailure::Notify(_)
+        | SessionCheckFailure::Interrupted(_)
+        | SessionCheckFailure::NoAnswer { .. }) => end_of_unfinished_check(config, unfinished),
+    }
+}
+
+/// What the session check of an app means that ended with `failure` and proved nothing.
+///
+/// With one URL the main pool prepares its statements by name, and only this check says that
+/// its sessions keep them. So the connect fails, and the next call checks again. A standby
+/// never lets the check finish: an app whose URL allows one (`target_session_attrs=any`)
+/// reads there without names.
+///
+/// With a separate session URL the main pool uses no names. The app goes on, and its waits
+/// poll until their listener connects.
+///
+/// Errors: `failure`, for an app with one URL.
+fn end_of_unfinished_check(
+    config: &PostgresConfig,
+    failure: SessionCheckFailure,
+) -> Result<SessionFound, SessionCheckFailure> {
+    match &config.session_database {
+        SessionDatabase::SameAsDatabaseUrl if listens_on_a_standby(&failure) => {
+            Ok(SessionFound::OnAStandby)
         }
-        Ok(Err(
-            unproven @ (ListenProbeFailure::Subscribe(_)
-            | ListenProbeFailure::Notify(_)
-            | ListenProbeFailure::Interrupted(_)),
-        )) => {
-            note_unchecked_session(config, &unproven);
-            Ok(())
-        }
-        Err(_elapsed) => {
-            note_unchecked_session(
-                config,
-                &format_args!(
-                    "it gave no answer within {} s, the bound of the three steps of the check",
-                    bound.as_secs()
-                ),
+        SessionDatabase::SameAsDatabaseUrl => Err(failure),
+        SessionDatabase::Separate { .. } => {
+            tracing::warn!(
+                error = %failure,
+                "the session URL of the app could not be checked ({failure}); the app goes on, \
+                 and its waits poll until their listener connects",
             );
-            Ok(())
+            Ok(SessionFound::AsConfigured)
         }
     }
 }
 
-/// Logs that the session URL of an app was not checked for `cause`. It logs nothing
-/// when the session URL is the main URL: the next step of the connect uses that URL
-/// and names its fault.
-fn note_unchecked_session(config: &PostgresConfig, cause: &dyn std::fmt::Display) {
-    match &config.session_database {
-        SessionDatabase::SameAsDatabaseUrl => {}
-        SessionDatabase::Separate { .. } => tracing::warn!(
-            error = %cause,
-            "the session URL of the app could not be checked ({cause}); the app goes on, and its \
-             waits poll until their listener connects",
-        ),
+/// Whether the server refused the `LISTEN` of the check because it takes no writes
+/// (`25006`). Pure.
+fn listens_on_a_standby(failure: &SessionCheckFailure) -> bool {
+    match failure {
+        SessionCheckFailure::Subscribe(ListenError::Subscribe(SubscribeError::StartFailed {
+            cause,
+        })) => match cause.as_ref() {
+            ListenerStartFailure::Listen(error) => {
+                error.code() == Some(&SqlState::READ_ONLY_SQL_TRANSACTION)
+            }
+            ListenerStartFailure::Connect(_) | ListenerStartFailure::ListenTimedOut { .. } => false,
+        },
+        SessionCheckFailure::Subscribe(_)
+        | SessionCheckFailure::NotCapable { .. }
+        | SessionCheckFailure::PoolSettings(_)
+        | SessionCheckFailure::SessionPool(_)
+        | SessionCheckFailure::Notify(_)
+        | SessionCheckFailure::Interrupted(_)
+        | SessionCheckFailure::NoAnswer { .. } => false,
     }
 }
 
