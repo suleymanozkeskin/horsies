@@ -432,8 +432,7 @@ services:
       - fault_shared:/fault-shared
       - ./out:/fault-out
       - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
-      - ../../core/src:/workspace/core/src:ro
-      - ../../core/store/baseline:/workspace/core/store/baseline:ro
+      - ../../core:/workspace/core:ro
     depends_on:
       postgres:
         condition: service_healthy
