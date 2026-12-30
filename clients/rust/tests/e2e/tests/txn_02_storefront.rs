@@ -33,7 +33,7 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const HOLD_OUTBOX_DELETE: &str = "
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
