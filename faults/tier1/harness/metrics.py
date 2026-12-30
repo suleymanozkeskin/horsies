@@ -27,11 +27,30 @@ FLEET_QUERY_NAMES: Final[tuple[str, ...]] = (
     'open_waits',
     'schedules',
 )
-# class_coverage is derived from queue_tasks, wake_up_backlog, and workers; its failed gauge
-# is set, but it has no independent error total.
-FLEET_EVENT_QUERY_NAMES: Final[tuple[str, ...]] = tuple(
-    q for q in FLEET_QUERY_NAMES if q != 'class_coverage'
-)
+# The gauges that the fleet collector writes from the answers of its queries: the metrics with the recorder "fleet collector"
+# of core/telemetry/src/telemetry/catalog_snapshot.txt, less the three about the queries themselves. Pinned in the unit tests.
+# A query that fails writes none of its gauges (core/src/cluster_gauges/fleet.rs).
+FLEET_STATE_GAUGES: Final[frozenset[str]] = frozenset({
+    'perennial_queue_tasks',
+    'perennial_queue_waiting_more_than',
+    'perennial_queue_oldest_waiting_age_seconds',
+    'perennial_workflow_wake_ups_waiting',
+    'perennial_workflow_wake_ups_oldest_waiting_age_seconds',
+    'perennial_fleet_workers',
+    'perennial_fleet_workers_telemetry_down',
+    'perennial_fleet_seats',
+    'perennial_fleet_seats_in_use',
+    'perennial_fleet_unserved_classes',
+    'perennial_workflows',
+    'perennial_workflow_open_waits',
+    'perennial_schedule_last_run_age_seconds',
+})
+# The state gauges that an answered query always writes, also on an empty database: one series for each worker state and for
+# each kind of wait.
+FLEET_STATE_GAUGES_ALWAYS_WRITTEN: Final[frozenset[str]] = frozenset({
+    'perennial_fleet_workers',
+    'perennial_workflow_open_waits',
+})
 
 _SAMPLE_LINE_RE: Final = re.compile(
     r'^([a-zA-Z_:][a-zA-Z0-9_:]*)'
@@ -124,8 +143,7 @@ class FleetMetricsSnapshot:
 
     failed_by_query: Mapping[str, int]
     errors_by_query: Mapping[str, int]
-    schema_version_present: bool
-    schema_version_value: int | None
+    state_gauges: frozenset[str]
 
     @property
     def failed_queries_count(self) -> int:
@@ -141,11 +159,10 @@ class FleetMetricsSnapshot:
 
 
 def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
-    """Parse fleet collector failure gauges, error counters, and ``perennial_schema_version``. Pure."""
+    """Parse fleet collector failure gauges and error counters, and the names of its state gauges. Pure."""
     failed: dict[str, int] = {}
     errors: dict[str, int] = {}
-    schema_present = False
-    schema_val: int | None = None
+    state_gauges: set[str] = set()
 
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -157,23 +174,21 @@ def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
         name = match.group(1)
         sample_labels = _parse_labels(match.group(2))
         val = float(match.group(3))
-        if name in ('perennial_exporter_collect_failed', 'perennial_fleet_query_failed'):
+        if name == 'perennial_fleet_query_failed':
             query = sample_labels.get('query')
             if query:
                 failed[query] = int(round(val))
-        elif name in ('perennial_exporter_collect_errors_total', 'perennial_fleet_query_errors_total'):
+        elif name == 'perennial_fleet_query_errors_total':
             query = sample_labels.get('query')
             if query:
                 errors[query] = int(round(val))
-        elif name == 'perennial_schema_version' and not sample_labels:
-            schema_present = True
-            schema_val = int(round(val))
+        elif name in FLEET_STATE_GAUGES:
+            state_gauges.add(name)
 
     return FleetMetricsSnapshot(
         failed_by_query=failed,
         errors_by_query=errors,
-        schema_version_present=schema_present,
-        schema_version_value=schema_val,
+        state_gauges=frozenset(state_gauges),
     )
 
 
