@@ -1,7 +1,7 @@
 ---
 title: Migrating to 0.10.0
 section: site
-summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the stop of all 0.9.0 processes before the upgrade, the database migration, and the new error code of an attempt that its worker does not hold.
+summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the stop of all 0.9.0 processes before the upgrade, the database migration, the new error code of an attempt that its worker does not hold, and the Rust log filters that name a module of the core.
 related: [../changelog, migration-to-0-9-0, ../operations/upgrading-the-release-line, ../operations/deployment-topology, ../workers/heartbeats-recovery]
 tags: [migration, 0.10.0, breaking-changes, database]
 ---
@@ -43,16 +43,33 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
 
-## Rust: Log Filters
+## Rust: The Core Is Divided into Crates
 
-The core is divided into several crates, and the target of a log event begins with the name of its crate. A filter that names a module of the core covers no event any more, and nothing reports it:
+`perennial-core` depends on seven internal crates: `perennial-core-model`, `perennial-core-telemetry`, `perennial-core-db`, `perennial-core-store`, `perennial-core-operations`, `perennial-core-durable` and `perennial-core-worker`.
+
+- Change nothing in your `Cargo.toml`. Cargo adds the crates to your lock file.
+- Do not name one of them as a dependency. They promise no stable API. Use `perennial-engine`.
+- The public modules of `perennial-core` keep their paths and their names.
+
+### Log Filters That Name a Module
+
+The target of a log event begins with the name of its crate.
+
+- `perennial_core=debug` still covers every event of the core.
+- A filter with a module, such as `perennial_core::worker=debug`, can cover no event any more. Nothing reports it.
+- The logger names, such as `perennial.worker`, do not change in any client. Python and TypeScript need no change.
 
 | Filter in 0.9.0 | In 0.10.0 |
 |-----------------|-----------|
-| `perennial_core=debug` | No change: it covers every event of the core. |
-| `perennial_core::worker=debug` | `perennial_core_worker::worker=debug` |
-
-The logger names, such as `perennial.worker`, do not change in any client.
+| `perennial_core::worker` | `perennial_core_worker::worker` |
+| `perennial_core::workflow_engine` | `perennial_core_durable::durable` and `perennial_core_store::workflow_engine` |
+| `perennial_core::broker` | `perennial_core_store::broker` |
+| `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
+| `perennial_core::db` | `perennial_core_db::db` |
+| `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+| `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
+| `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
+| `perennial_core::web` | `perennial_core::web`, no change |
 
 ## Idle Connections Close
 
