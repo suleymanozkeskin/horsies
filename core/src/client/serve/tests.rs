@@ -310,8 +310,8 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
-            &[],
+             VALUES ($1, 'breaking', now(), '\\x00'::bytea, 0, $1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a breaking version while the worker runs");

@@ -4,9 +4,11 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::{core_pool_for_test_url, core_pool_of_one_for_test_url};
 use crate::test_support::TestDatabase;
 
+/// The version of the build in the tests that read no database.
 const OWN: i64 = 2;
 
 fn read(newest_version: i64, newest_minimum: i64) -> SchemaRead {
@@ -101,19 +103,21 @@ fn a_read_that_gave_nothing_latches_nothing_and_is_read_again_at_the_next_call()
 async fn the_read_inside_the_interval_does_not_touch_the_database() {
     let database = crate::test_support::installed_database().await;
     let pool = core_pool_for_test_url(database.url());
+    let own = expected_schema_version();
+    let newer = own + 1;
     database
         .client()
         .execute(
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
-            &[],
+             VALUES ($1, 'breaking', now(), '\\x00'::bytea, 0, $1)",
+            &[&newer],
         )
         .await
         .expect("record a breaking version");
     let start = Instant::now();
-    let watch = SchemaWatch::admitted_at(OWN, start);
+    let watch = SchemaWatch::admitted_at(own, start);
 
     let inside = watch.check(&pool, StatementLog::Off, start).await;
     assert_eq!(inside, Ok(()), "no read inside the interval");
@@ -124,7 +128,7 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
     let Err(SchemaCheckRefused::Stopped(stop)) = after else {
         panic!("the read after the interval sees the breaking version: {after:?}");
     };
-    assert_eq!(stop.minimum_compatible, 3);
+    assert_eq!(stop.minimum_compatible, newer);
     pool.close();
     database.drop().await;
 }
@@ -133,19 +137,21 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
 async fn a_latched_refusal_stays_after_the_database_changes() {
     let database = crate::test_support::installed_database().await;
     let pool = core_pool_for_test_url(database.url());
+    let own = expected_schema_version();
+    let newer = own + 1;
     database
         .client()
         .execute(
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
-            &[],
+             VALUES ($1, 'breaking', now(), '\\x00'::bytea, 0, $1)",
+            &[&newer],
         )
         .await
         .expect("record a breaking version");
     let start = Instant::now();
-    let watch = SchemaWatch::admitted_at(OWN, start);
+    let watch = SchemaWatch::admitted_at(own, start);
     let first = watch
         .check(&pool, StatementLog::Off, start + SCHEMA_CHECK_INTERVAL)
         .await;
@@ -153,8 +159,8 @@ async fn a_latched_refusal_stays_after_the_database_changes() {
     database
         .client()
         .execute(
-            "DELETE FROM perennial.perennial_migrations WHERE version = 3",
-            &[],
+            "DELETE FROM perennial.perennial_migrations WHERE version = $1",
+            &[&newer],
         )
         .await
         .expect("remove the version");
