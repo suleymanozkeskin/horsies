@@ -78,7 +78,6 @@ from faults.tier1.app.config import (
     ProfileTiming,
 )
 from faults.tier1.app.instance import (
-    END_WRITE_SPAN_ENDED_EVENTS_FILE,
     EVENTS_DIR_NAME,
     fault_echo,
     fault_l1_batch_finalize,

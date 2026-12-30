@@ -85,11 +85,6 @@ SYNC_MIN_ACK_WAIT_RATIO: Final = 0.8
 ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
 
 # Default-bounds reference constants retained for direct unit tests and documentation.
-SYNC_REPL_LATENCY_MS: Final = SYNC_REPL_LATENCY_CAP_MS
-SYNC_REPL_LATENCY_S: Final = SYNC_REPL_LATENCY_MS / 1_000.0
-SYNC_ACK_WAIT_TOLERANCE_S: Final = round(SYNC_REPL_LATENCY_S * (1.0 - SYNC_MIN_ACK_WAIT_RATIO), 3)
-SYNC_MIN_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * SYNC_MIN_ACK_WAIT_RATIO, 3)
-ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RATIO, 3)
 
 # Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
 # +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
@@ -3410,53 +3405,6 @@ class L26SendErrorClassification:
     retryable: bool
     cause_class: str
     cause_sqlstate: str | None = None
-
-
-def classify_l26_send_error(
-    *,
-    is_enqueue_failed: bool,
-    retryable: bool,
-    cause: object,
-) -> L26SendErrorClassification:
-    """Classify an L26 probe send error using typed ``perennial`` core causes. Pure.
-
-    Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
-    ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
-    reading error text or falling back to ``getattr``.
-    """
-    from perennial import CoreConnectionError, CoreServerError
-
-    cause_class = type(cause).__name__
-    if not is_enqueue_failed:
-        return L26SendErrorClassification(
-            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
-            retryable=False,
-            cause_class=cause_class,
-        )
-    if isinstance(cause, CoreServerError):
-        sqlstate = str(cause.sqlstate)
-        kind = (
-            L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
-            if sqlstate == '57014'
-            else L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
-        )
-        return L26SendErrorClassification(
-            kind=kind,
-            retryable=retryable,
-            cause_class=cause_class,
-            cause_sqlstate=sqlstate,
-        )
-    if isinstance(cause, CoreConnectionError):
-        return L26SendErrorClassification(
-            kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
-            retryable=retryable,
-            cause_class=cause_class,
-        )
-    return L26SendErrorClassification(
-        kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
-        retryable=retryable,
-        cause_class=cause_class,
-    )
 
 
 def classify_l26_send_outcome(outcome: object) -> L26SendErrorClassification:

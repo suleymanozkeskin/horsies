@@ -47,9 +47,6 @@ from faults.tier2.harness.replication import (
     parse_worker_liveness_rows,
 )
 from faults.tier2.harness.verdicts import (
-    ASYNC_MAX_ACK_WAIT_S,
-    SYNC_MIN_ACK_WAIT_S,
-    SYNC_REPL_LATENCY_MS,
     AsyncControlObservation,
     L24DeadlineBelowRttObservation,
     L24Observation,
@@ -84,11 +81,14 @@ from faults.tier2.tests.conftest import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+DEFAULT_REPL_LATENCY = derive_sync_repl_latency_bounds(DEFAULT_BOUNDS_TIMING)
+
+
 def _clean_sync_burst() -> SyncCommitBurstObservation:
     return SyncCommitBurstObservation(
-        repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
+        repl_latency_toxic_ms=DEFAULT_REPL_LATENCY.repl_latency_ms,
         repl_latency_toxic_verified=True,
-        min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
+        min_sync_ack_wait_s=DEFAULT_REPL_LATENCY.min_sync_ack_wait_s,
         plain_send_ack_wait_s=2.55,
         keyed_send_ack_wait_s=2.54,
         task_end_ack_wait_s=2.58,
@@ -115,7 +115,7 @@ def _clean_async_control() -> AsyncControlObservation:
         control_error=None,
         async_primary_verified=True,
         repl_latency_toxic_verified=True,
-        max_async_ack_wait_s=ASYNC_MAX_ACK_WAIT_S,
+        max_async_ack_wait_s=DEFAULT_REPL_LATENCY.max_async_ack_wait_s,
         plain_send_ack_wait_s=0.02,
         keyed_send_ack_wait_s=0.03,
         task_end_ack_wait_s=0.08,

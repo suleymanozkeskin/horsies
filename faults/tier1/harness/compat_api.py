@@ -81,10 +81,6 @@ def is_ok(value: object) -> bool:
     return isinstance(value, Ok)
 
 
-def is_err(value: object) -> bool:
-    return isinstance(value, Err)
-
-
 class TaskHandle:
     """Old-style handle view over one redesigned task run ref."""
 

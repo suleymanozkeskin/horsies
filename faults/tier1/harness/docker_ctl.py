@@ -208,8 +208,6 @@ class CgroupV2Absent:
 
 type CgroupMemoryRead = CgroupMemorySnapshot | CgroupV2Absent
 
-CGROUP_V2_ABSENT_EXIT_CODE = 2
-
 
 def _parse_cgroup_limit_int(raw: str | None) -> int | None:
     if raw is None:
