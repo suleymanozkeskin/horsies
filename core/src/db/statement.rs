@@ -1024,9 +1024,11 @@ async fn run_together_read(
     client: &ClientWrapper,
     read: TogetherRead<'_>,
 ) -> Result<CountedRows, AttemptError> {
-    let metered = metered(read.values.iter().copied(), read.sent);
     let rows = client
-        .query_raw(&read.prepared, metered.iter().map(as_parameter))
+        .query_raw(
+            &read.prepared,
+            metered_iter(read.values.iter().copied(), read.sent),
+        )
         .await
         .map_err(at(Stage::Run))?;
     read_rows(rows, read.sql, read.read)
@@ -1041,10 +1043,7 @@ pub(crate) async fn prepared_text(
     sql: &str,
     parameter_types: &[ParameterType],
 ) -> Result<Statement, AttemptError> {
-    let postgres_types: Vec<Type> = parameter_types
-        .iter()
-        .map(|parameter_type| parameter_type.postgres_type())
-        .collect();
+    let postgres_types = InlineTypes::from_parameter_types(parameter_types);
     client
         .prepare_typed_cached(sql, &postgres_types)
         .await

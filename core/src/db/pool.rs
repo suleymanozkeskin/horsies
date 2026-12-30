@@ -2738,7 +2738,7 @@ impl PooledConnection {
         let meters: Vec<(ParameterBytes, LargestRow)> =
             reads.iter().map(|_read| Default::default()).collect();
         let group = Box::pin(run_group(&self.pooled().client, reads, held, &meters));
-        let outcome = run_bounded(group, bounding).await;
+        let outcome = run_bounded(group, bounding, || self.cancel_target()).await;
         for (read, (sent, largest)) in reads.iter().zip(&meters) {
             self.carried(read.name, Payload::SentParameters(sent.encoded()));
             self.carried(read.name, Payload::ReadRow(largest.bytes()));
