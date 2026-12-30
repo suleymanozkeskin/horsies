@@ -11,7 +11,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::schedules::{ScheduleFiringState, ScheduleOwner};
 use crate::db::{CorePool, ParameterType, TypedStatement};
@@ -119,7 +119,7 @@ pub(crate) async fn read_due_schedules(
     let after_at = after.map(|c| c.next_fire_at);
     let after_id = after.map(|c| c.schedule_name_id);
 
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &SCAN_DUE_SCHEDULES

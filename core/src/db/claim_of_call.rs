@@ -146,7 +146,9 @@ impl ClaimOfCall {
                 .value(&waits)
                 .finish(),
         };
-        let _one_row = connection.execute(&statement, deadline).await?;
+        let _one_row = connection
+            .execute_in_transaction(&statement, deadline)
+            .await?;
         Ok(())
     }
 }

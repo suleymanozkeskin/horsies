@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::broker::claims::NextDue;
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
-    query_on, query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
+    query_unnamed_in, read_on, required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
@@ -607,7 +607,7 @@ pub(crate) async fn read_next_arrival(
     let statement = &READ_NEXT_ARRIVAL;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
     let answered_at = Instant::now();
     let row = one_row(rows, statement)?;
     let seconds_away: Option<f64> = column(&row, statement, "next_arrival_seconds")?;
@@ -758,7 +758,7 @@ pub async fn run_workflow_arrival_pass(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &SCAN_DUE_STATE7_WAKE_UP_BATCH, deadline).await?;
 
-    let scanned = query_on(
+    let scanned = read_on(
         &mut conn,
         log,
         &SCAN_DUE_STATE7_WAKE_UP_BATCH
@@ -1335,7 +1335,7 @@ async fn read_pending_growths(
     deadline: WorkDeadline,
 ) -> Result<Vec<PendingGrowth>, BrokerError> {
     let list = LIST_PENDING_GROWTHS.bind().finish();
-    let rows = query_on(conn, log, &list, deadline).await?;
+    let rows = read_on(conn, log, &list, deadline).await?;
     rows.iter()
         .map(|row| -> Result<PendingGrowth, BrokerError> {
             Ok(PendingGrowth {
@@ -1604,7 +1604,7 @@ pub(crate) async fn read_holders_over_maximum(
         .value(&run_limit_id)
         .value(&max_open)
         .finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &COUNT_HOLDERS_OVER_MAXIMUM)?;
     let over: i64 = column(&row, &COUNT_HOLDERS_OVER_MAXIMUM, "holders_over")?;
     Ok(count_column(
@@ -1623,7 +1623,7 @@ pub async fn read_run_limit_facts(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_RUN_LIMIT_FACTS, deadline).await?;
     let stmt = READ_RUN_LIMIT_FACTS.bind().value(&name).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };

@@ -144,7 +144,7 @@ pub async fn read_connection_limit_on(
     let statement = &CONNECTION_LIMIT;
     let bound = statement.bind().finish();
     log.log(statement);
-    let read = pool.query(
+    let read = pool.read(
         CheckoutClass::Batch,
         &bound,
         pool.worker_parent_work_deadline(),

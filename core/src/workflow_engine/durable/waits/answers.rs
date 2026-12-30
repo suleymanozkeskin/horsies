@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, execute_in, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
+    column, execute_in, query_in, query_unnamed_in, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -526,7 +526,7 @@ pub(super) async fn load_answer_sizes_on(
         .value(&step_seq)
         .finish();
     Ok(answer_sizes_of(
-        &query_on(conn, log, &statement, deadline).await?,
+        &read_on(conn, log, &statement, deadline).await?,
     )?)
 }
 

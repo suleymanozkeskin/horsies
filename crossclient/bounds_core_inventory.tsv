@@ -643,6 +643,7 @@ core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
 core/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no
+core/src/db/transaction.rs	SHORTEST_STATEMENT_LIMIT	Duration	Duration::from_millis(1)	yes
 core/src/db/url.rs	DEFAULT_CONNECT_TIMEOUT	Duration	Duration::from_secs(10)	no
 core/src/db/url.rs	DEFAULT_PORT	u16	5432	no
 core/src/db/url.rs	MAX_CONNECT_TIMEOUT_SECONDS	u64	3600	no

@@ -14,7 +14,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, query_on, RowDecodeError, StatementLog,
+    checkout_batch, column, one_row, query_in, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
@@ -61,7 +61,7 @@ pub(crate) async fn read_engine_time(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &READ_ENGINE_CLOCK, deadline).await?;
     let statement = READ_ENGINE_CLOCK.bind().finish();
-    let rows = query_on(&mut conn, log, &statement, deadline).await?;
+    let rows = read_on(&mut conn, log, &statement, deadline).await?;
     // A select with no `FROM`: one row always.
     let row = one_row(rows, &READ_ENGINE_CLOCK)?;
     Ok(column(&row, &READ_ENGINE_CLOCK, "db_now")?)

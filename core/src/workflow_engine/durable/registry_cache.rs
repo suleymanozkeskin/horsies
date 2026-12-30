@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, StatementLog,
+    checkout_batch, column, first_row, query_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RetentionFamily, RetentionKind};
@@ -251,7 +251,7 @@ impl DurableRegistryCache {
                 .value(&kind_code)
                 .finish(),
         };
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };
@@ -273,7 +273,7 @@ impl DurableRegistryCache {
         let mut conn = checkout_batch(pool, &LOOKUP_TASK_DEFAULT_CLASS, deadline).await?;
         let name_text = task_name.to_owned();
         let bound = LOOKUP_TASK_DEFAULT_CLASS.bind().value(&name_text).finish();
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(Err(crate::catalog::DeployCode::TaskNotRegistered));
         };
@@ -308,7 +308,7 @@ impl DurableRegistryCache {
             Some(ver) => statement.bind().value(&name_text).value(ver).finish(),
             None => statement.bind().value(&name_text).finish(),
         };
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };
@@ -340,7 +340,7 @@ impl DurableRegistryCache {
             .bind()
             .value(&retention_class_id)
             .finish();
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };

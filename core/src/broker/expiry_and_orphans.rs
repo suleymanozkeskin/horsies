@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
     checkout_reserved, column, count_column, first_row, one_row, query_in, query_on,
-    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    query_unnamed_in, read_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
@@ -590,7 +590,7 @@ async fn scan_expired_waiters(
         .value(&at)
         .value(&run)
         .finish();
-    let rows = query_on(conn, log, &scan, deadline).await?;
+    let rows = read_on(conn, log, &scan, deadline).await?;
     let mut scanned = ScannedWaiters {
         runs: Vec::with_capacity(rows.len()),
         behind: start,

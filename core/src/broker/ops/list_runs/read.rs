@@ -22,7 +22,7 @@ use super::statements::{
     STEPS_OF, TASK_RERUNS, WORKFLOW_RERUNS,
 };
 use super::summary::{decode_summary, RunForm, RunState, RunSummary};
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunState};
@@ -167,7 +167,7 @@ async fn fetch_page(
 ) -> Result<RunPage, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or(RowDecodeError::Shape {
         statement: statement.name(),
         reason: "no feed counter row: the feed was never seeded".to_owned(),

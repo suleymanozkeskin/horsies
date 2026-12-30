@@ -43,8 +43,10 @@ impl ServerIdleLimit {
 /// What the `BEGIN` of a connection does for the bound of its transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IdleBoundAtBegin {
-    /// Nothing: the session has the bound from its setup.
-    HeldBySession,
+    /// The session has the bound from its setup, and also a `statement_timeout` of
+    /// `statement_limit` for the statements that run alone. A transaction whose
+    /// unit of work can be longer takes the value of the server in its place.
+    HeldBySession { statement_limit: Duration },
     /// The connection goes through PgBouncer in transaction mode, so it has no
     /// session of its own and each `BEGIN` sets the bound. The value of the server is
     /// read once, when the connection opens: it is a setting of the server, the
@@ -54,31 +56,39 @@ pub(crate) enum IdleBoundAtBegin {
 }
 
 impl IdleBoundAtBegin {
-    /// Whether `BEGIN` needs a `SET LOCAL idle_in_transaction_session_timeout`
-    /// statement after it for `bound`. Pure.
-    pub(crate) const fn needs_statement_after_begin(self, bound: Duration) -> bool {
+    /// Whether a `BEGIN` for a unit with the idle bound `bound` needs a `SET LOCAL`
+    /// after it. No: the session or the shorter value of the server holds, and no
+    /// statement of the transaction can be longer than the limit of the session. Pure.
+    pub(crate) fn needs_statement_after_begin(self, bound: Duration) -> bool {
         match self {
-            Self::HeldBySession => false,
-            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) => {
-                // `Duration` comparison in const fn via nanos/secs.
-                bound.as_secs() < limit.as_secs()
-                    || (bound.as_secs() == limit.as_secs()
-                        && bound.subsec_nanos() < limit.subsec_nanos())
-            }
+            Self::HeldBySession { statement_limit } => statement_limit < bound,
+            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) => bound < limit,
             Self::SetForEachTransaction(ServerIdleLimit::NoLimit) => true,
         }
     }
 
-    /// Appends the `SET LOCAL idle_in_transaction_session_timeout` statement
-    /// directly into `out` without intermediate allocations. Caller must have
-    /// checked [`Self::needs_statement_after_begin`]. Pure.
-    pub(crate) fn push_statement_after_begin(bound: Duration, out: &mut String) {
-        let millis = duration_millis_rounded_up(bound);
-        let mut num = itoa::Buffer::new();
-        out.push_str("SET LOCAL idle_in_transaction_session_timeout = '");
-        out.push_str(num.format(millis));
-        out.push_str("ms'");
+    /// Appends the `SET LOCAL` of [`Self::needs_statement_after_begin`] to `out`, with
+    /// no allocation of its own. It holds up to the end of the transaction. It takes no
+    /// snapshot, so the first statement of a transaction at `REPEATABLE READ` still
+    /// does. Pure.
+    pub(crate) fn push_statement_after_begin(self, bound: Duration, out: &mut String) {
+        match self {
+            Self::HeldBySession { .. } => out.push_str("SET LOCAL statement_timeout TO DEFAULT"),
+            Self::SetForEachTransaction(_) => {
+                out.push_str("SET LOCAL idle_in_transaction_session_timeout = '");
+                push_postgres_millis(bound, out);
+                out.push('\'');
+            }
+        }
     }
+}
+
+/// Appends the value of a PostgreSQL time setting for `duration`, as
+/// [`postgres_millis_setting`] writes it, with no allocation of its own. Pure.
+pub(super) fn push_postgres_millis(duration: Duration, out: &mut String) {
+    let mut number = itoa::Buffer::new();
+    out.push_str(number.format(duration_millis_rounded_up(duration)));
+    out.push_str("ms");
 }
 
 /// The read of [`ServerIdleLimit`] in milliseconds, for a connection that keeps no
@@ -94,6 +104,17 @@ pub(crate) fn session_idle_bound_sql(bound: Duration) -> String {
         "SELECT set_config('idle_in_transaction_session_timeout', '{bound}', false) \
          WHERE current_setting('idle_in_transaction_session_timeout')::interval \
                NOT BETWEEN interval '1 ms' AND interval '{bound}'"
+    )
+}
+
+/// The statement that sets the longest run of a statement of a session to `limit`
+/// when its present value is no limit or a longer one. Pure.
+pub(crate) fn session_statement_limit_sql(limit: Duration) -> String {
+    let limit = postgres_millis_setting(limit);
+    format!(
+        "SELECT set_config('statement_timeout', '{limit}', false) \
+         WHERE current_setting('statement_timeout')::interval \
+               NOT BETWEEN interval '1 ms' AND interval '{limit}'"
     )
 }
 

@@ -47,7 +47,7 @@ use self::batch_statement::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, query_in, query_leaf_in, query_on, RowDecodeError, StatementLog,
+    column, query_in, query_leaf_in, query_on, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -1290,7 +1290,7 @@ async fn end_prepared_on<'item>(
 ) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
     if needs_the_registered_limit(options, &prepared) {
         let read = READ_REGISTERED_LIMIT.bind().finish();
-        let rows = query_on(connection, log, &read, deadline).await?;
+        let rows = read_on(connection, log, &read, deadline).await?;
         prepared = prepared_under_registered_limit(&rows, codec, |i| &items[i], options, prepared)?;
     }
     prepared.sort_by_key(|item| item.task_run_id);

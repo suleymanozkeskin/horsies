@@ -8,6 +8,21 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Added
+- **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
+  the client goes through a transaction pooler and `statement_timeout` is 0.
+  Then nothing ends a statement whose caller waits no more.
+
+### Fixed
+- **A commit that waits for a synchronous standby is never cancelled.** At its
+  deadline the outcome is unknown, and the connection stays in its place of the
+  pool until the server answers. Before, the core cancelled the wait: the commit
+  was then visible on the primary, and a failover could lose it after
+  `app.wait` had given `Completed`. A single statement that writes follows the
+  same rule. The server ends one that still waits for a lock at the
+  `statement_timeout` that the core now sets for each session (40 s with the
+  default settings).
+
 ### Changed
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is

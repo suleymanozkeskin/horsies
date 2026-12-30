@@ -22,7 +22,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::{column, one_row, query_in, query_on, StatementLog};
+use crate::broker::core_rows::{column, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
 pub(crate) use crate::workflow_engine::call_candidates::CallCandidates;
@@ -159,7 +159,7 @@ pub(crate) async fn listed_task_on(
     deadline: WorkDeadline,
 ) -> Result<ListedTask, DurableBodyError> {
     let statement = STEP_TASK.bind().value(&task_name).finish();
-    let rows = query_on(conn, log, &statement, deadline).await?;
+    let rows = read_on(conn, log, &statement, deadline).await?;
     let Some(row) = rows.first() else {
         return Err(DurableBodyError::Quarantine(
             QuarantineDetail::StepNotInDefinitions {
@@ -207,7 +207,7 @@ async fn require_step_listed_on(
         .value(&target_kind)
         .value(&target_id)
         .finish();
-    let rows = query_on(conn, log, &statement, deadline).await?;
+    let rows = read_on(conn, log, &statement, deadline).await?;
     listed_or_quarantine(rows, step_seq, definition)
 }
 

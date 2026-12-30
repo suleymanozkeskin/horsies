@@ -571,10 +571,7 @@ The numbers in the table are the values of this run. They are no bounds for othe
 | The replication to an **asynchronous** standby is cut, and then the standby is promoted | What the standby had was kept. What it had not received was lost: sends, starts, a cancel and a task end. A keyed call that was repeated made a new run | `L46` |
 | PostgreSQL restarts while 8 graphs run | All 8 graphs completed with the right results | `L4` |
 
-**A cancelled wait for the synchronous standby is a limit.** With synchronous replication, a commit waits until the standby has it. When this wait is cancelled, PostgreSQL leaves the commit applied on the primary only, and other sessions can read it. A failover to that standby then loses the commit. These events cancel the wait:
-
-- The standby does not answer, and the commit reaches its time limit in Perennial (30 s with the default settings). The call that wrote gives an unknown outcome, never a confirmed one.
-- An operator cancels or ends the waiting session, stops PostgreSQL in the fast mode, or removes the standby from `synchronous_standby_names`.
+**A cancelled wait for the synchronous standby is a limit.** With synchronous replication, a commit waits until the standby has it. When this wait is cancelled, PostgreSQL leaves the commit applied on the primary only, and other sessions can read it. A failover to that standby then loses the commit. Perennial never cancels it: at its time limit (30 s with the default settings) the call gives an unknown outcome, and nobody reads the write before the standby has it. The wait ends early only when an operator cancels or ends the waiting session, stops PostgreSQL in the fast mode, or removes the standby from `synchronous_standby_names`.
 
 A read can see such a commit before the failover. Then `app.wait` gives `Completed` with a value. After the failover the task is not completed: it can run again and give another value, or end with `ATTEMPT_LOST_WITH_WORKER` when it has no retry.
 

@@ -26,7 +26,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, first_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::DEFAULT_BEAT_INTERVAL_MICROS;
@@ -138,7 +138,7 @@ impl RunStopWatch<'_> {
             .value(&self.run.workflow_run_id)
             .value(&self.run.retention_class_id)
             .finish();
-        let rows = query_on(&mut conn, self.log, &statement, deadline).await?;
+        let rows = read_on(&mut conn, self.log, &statement, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(RunStopLook::goes_on(None));
         };

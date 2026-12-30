@@ -21,7 +21,7 @@
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::AppOutbox;
 use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -142,6 +142,6 @@ async fn start_in_outbox(
         .value(&workflow_run_id)
         .value(&START_BATCHES_SEARCHED)
         .finish();
-    let row = one_row(query_on(&mut conn, log, &bound, deadline).await?, statement)?;
+    let row = one_row(read_on(&mut conn, log, &bound, deadline).await?, statement)?;
     Ok(StartOfRun::of(column(&row, statement, "start_is_queued")?))
 }

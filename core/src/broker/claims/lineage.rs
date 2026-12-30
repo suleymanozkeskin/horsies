@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::{decode_unnamed_col, is_undefined_table};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
@@ -416,7 +416,7 @@ async fn query_roots(
                  WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM perennial.{leaf} r WHERE r.id = ANY($1) AND r.retention_class_id = $2"
     );
-    query_unnamed_on(
+    read_unnamed_on(
         conn,
         log,
         READ_WORKFLOW_ROOT,

@@ -21,7 +21,7 @@ use std::num::NonZeroU32;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{query_unnamed_in, query_unnamed_on};
+use crate::broker::core_rows::{query_unnamed_in, read_unnamed_on};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::PartitionUnitFailure;
 use crate::core::history::partitions::catalog::{checkout_maintenance, unnamed_column};
@@ -155,7 +155,7 @@ async fn read_end_page(
     let (period, limit) = (job.period_days(), i64::from(page_size.get()));
     let rows = match cursor {
         PageCursor::Start => {
-            query_unnamed_on(
+            read_unnamed_on(
                 &mut conn,
                 job.log,
                 END_PAGE,
@@ -167,7 +167,7 @@ async fn read_end_page(
             .await?
         }
         PageCursor::After { ended_at, id } => {
-            query_unnamed_on(
+            read_unnamed_on(
                 &mut conn,
                 job.log,
                 END_PAGE,

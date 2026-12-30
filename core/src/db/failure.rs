@@ -893,9 +893,22 @@ pub enum UnknownOutcomeCause {
         grace: Duration,
         cancel: CancelRequestOutcome,
     },
+    /// No reply to a commit came within its bound. The core did not cancel it,
+    /// so the server can still commit it, and nobody reads it before that. The
+    /// commit waits for a synchronous standby, or work inside it still runs.
+    ///
+    /// One statement that writes with no transaction around it has this outcome too:
+    /// it can still wait for a lock then. The server ends such a statement at the
+    /// `statement_timeout` that the core sets for the session, 10 s after
+    /// the longest unit of work of the pool.
+    #[error(
+        "no answer to the commit within {bound:?}; it was not cancelled and can still be \
+         committed"
+    )]
+    CommitNotAnswered { bound: Duration },
     /// The reply was success, and before it the server warned that it
     /// cancelled the wait for synchronous replication (a cancel request
-    /// reached the statement during that wait). The statement committed on
+    /// of an operator reached it during that wait). The statement committed on
     /// the primary and may not be on a standby; a failover can lose it.
     #[error(
         "the server cancelled the wait for synchronous replication: the statement committed \

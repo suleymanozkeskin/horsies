@@ -76,7 +76,7 @@ use super::{
     READ_EXISTING_COMMAND_STATE,
 };
 use crate::broker::core_rows::{
-    checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, query_on,
+    checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, read_on,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -1066,7 +1066,7 @@ async fn query_page(
     deadline: WorkDeadline,
 ) -> Result<Vec<Row>, RelayError> {
     let mut conn = checkout_batch(pool, bound.statement(), deadline).await?;
-    let rows = query_on(&mut conn, log, bound, deadline)
+    let rows = read_on(&mut conn, log, bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     Ok(rows)

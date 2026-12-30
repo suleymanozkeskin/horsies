@@ -32,8 +32,8 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_in, query_on, query_unnamed_in,
-    query_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, query_in, query_unnamed_in, read_on,
+    read_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -193,7 +193,7 @@ pub async fn resolve_task_value_name_id(
         .value(&task_name_id)
         .value(&name)
         .finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
@@ -382,7 +382,7 @@ pub async fn read_published_value(
            AND retention_class_id = $3"
     );
 
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         &mut conn,
         log,
         "published_values_read_one_leaf",

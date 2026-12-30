@@ -26,7 +26,7 @@ use crate::broker::claims::{
     is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
@@ -232,7 +232,7 @@ pub async fn read_workflow_published_snapshot(
         outcomes: leaf("perennial_workflow_run_step_outcomes")?,
         signals: leaf("perennial_workflow_run_signals")?,
     };
-    let rows = query_unnamed_on(
+    let rows = read_unnamed_on(
         &mut conn,
         log,
         READ_WORKFLOW_PUBLISHED,
