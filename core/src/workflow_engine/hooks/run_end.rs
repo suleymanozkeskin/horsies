@@ -15,9 +15,8 @@ use crate::broker::core_rows::{
     column, first_row, one_row, query_in, query_leaf_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::{hold_leaf_read, WorkflowRunLocation};
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::db::read_ahead::AheadRead;
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
 use crate::workflow_engine::durable::{lookup_error_code_id_in, stored_error_code_of};
@@ -126,31 +125,6 @@ fn run_facts_sql(run_leaf: &str) -> String {
                 run_span_id \
          FROM perennial.{run_leaf} WHERE id = $1 AND retention_class_id = $2"
     )
-}
-
-/// The statements that [`read_hook_owner_in`] sends for `run`, whose row is in `run_leaf` and
-/// whose version is `workflow_version_id`, in their order, for a transaction that reads them
-/// ahead.
-pub(crate) fn hook_owner_reads<'v>(
-    run: &'v WorkflowRunLocation,
-    run_leaf: &'v &'v str,
-    workflow_version_id: &'v i32,
-) -> [AheadRead<'v>; 3] {
-    [
-        hold_leaf_read(run_leaf),
-        AheadRead::of_leaf(
-            RUN_FACTS_STATEMENT,
-            run_facts_sql(run_leaf),
-            &RUN_FACTS_PARAMETERS,
-            vec![&run.workflow_run_id, &run.retention_class_id],
-        ),
-        AheadRead::of(
-            &READ_VERSION_HOOKS
-                .bind()
-                .value(workflow_version_id)
-                .finish(),
-        ),
-    ]
 }
 
 async fn read_run_facts_in(

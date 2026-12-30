@@ -10,7 +10,7 @@
 //! may move into the statement of the lock: that one has its snapshot from before its wait.
 //!
 //! When phase 1 writes, the answers that are left are dropped, and the later reads go to the
-//! server. So the open waits of a wake-up with inbox items are read again after its writes.
+//! server. So a wake-up with inbox items reads its open waits after its writes.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,7 +26,6 @@ use crate::broker::core_rows::read_ahead_in;
 use crate::db::read_ahead::AheadRead;
 use crate::workflow_engine::durable::waits::open_wait_read;
 use crate::workflow_engine::engine_clock::clock_and_stored_value_limit_read;
-use crate::workflow_engine::hooks::run_end::hook_owner_reads;
 
 /// The most change items of an inbox that one transaction reads, as the claim read counts
 /// them. Pure.
@@ -35,11 +34,13 @@ pub(super) fn targets_of_one_transaction() -> i64 {
 }
 
 /// Sends the first reads of the wake-up `begun` in one round trip: its claim, the row of its
-/// run with the row lock, and its open wait. The claim is read before any lock.
+/// run with the row lock, and its open wait. The claim is read before any lock. The row leaves
+/// out the input that `kept_front` holds, as the call of phase 1 asks for it.
 pub(super) async fn read_up_to_the_lock_in(
     tx: &mut Transaction<'_>,
     begun: &BegunWakeUp,
     leaves: &LeafNames,
+    kept_front: &KeptFront,
     deadline: WorkDeadline,
 ) {
     let targets = targets_of_one_transaction();
@@ -47,6 +48,7 @@ pub(super) async fn read_up_to_the_lock_in(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
+    let kept_segment = kept_front.input().map(|input| input.segment);
     let claim = READ_WAKE_UP_CLAIMED_AT
         .bind()
         .value(&begun.workflow_run_id)
@@ -60,7 +62,7 @@ pub(super) async fn read_up_to_the_lock_in(
             LOAD_DURABLE_RUN_ROW,
             durable_run_row_sql(&leaves.run_leaf, true),
             &RUN_ROW_PARAMETERS,
-            vec![&run.workflow_run_id, &run.retention_class_id],
+            vec![&run.workflow_run_id, &run.retention_class_id, &kept_segment],
         ),
         open_wait_read(leaves, &run),
     ];
@@ -71,7 +73,6 @@ pub(super) async fn read_up_to_the_lock_in(
 pub(super) struct ReadsBehindTheLock<'a> {
     run: WorkflowRunLocation,
     leaves: &'a LeafNames,
-    run_leaf: &'a str,
     workflow_version_id: i32,
     /// The last step that an earlier turn of the wake-up read.
     after_seq: i32,
@@ -89,16 +90,18 @@ impl<'a> ReadsBehindTheLock<'a> {
         Self {
             run,
             leaves,
-            run_leaf: &leaves.run_leaf,
             workflow_version_id,
             after_seq,
         }
     }
 
     /// The reads, in the order in which phase 1 calls them. Pure.
+    ///
+    /// When a step is open with work, phase 1 reads its hook lists behind the steps. That
+    /// read depends on the steps, so it is not here, and it drops the two answers behind it.
     pub(super) fn reads(&self) -> Vec<AheadRead<'_>> {
         let run_id = &self.run.workflow_run_id;
-        let mut reads = vec![
+        vec![
             open_wait_read(self.leaves, &self.run),
             clock_and_stored_value_limit_read(),
             AheadRead::of(
@@ -113,19 +116,8 @@ impl<'a> ReadsBehindTheLock<'a> {
                 &SEGMENT_STEPS_PARAMETERS,
                 vec![run_id, &self.run.retention_class_id, &self.after_seq],
             ),
-        ];
-        reads.extend(hook_owner_reads(
-            &self.run,
-            &self.run_leaf,
-            &self.workflow_version_id,
-        ));
-        reads.push(AheadRead::of(
-            &LOAD_INBOX_ITEMS.bind().value(run_id).finish(),
-        ));
-        reads.push(open_wait_read(self.leaves, &self.run));
-        reads.push(AheadRead::of(
-            &LOAD_OPEN_WAITS.bind().value(run_id).finish(),
-        ));
-        reads
+            AheadRead::of(&LOAD_INBOX_ITEMS.bind().value(run_id).finish()),
+            AheadRead::of(&LOAD_OPEN_WAITS.bind().value(run_id).finish()),
+        ]
     }
 }
