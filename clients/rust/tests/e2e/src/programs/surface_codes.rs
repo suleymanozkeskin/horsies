@@ -13,7 +13,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use perennial::{
+use perennial::{StoredValueLimit, 
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
@@ -935,7 +935,7 @@ pub fn alternate_definitions() -> Definitions {
 }
 
 fn cluster() -> Cluster {
-    Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES)
+    Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES))
 }
 
 /// The base profile: `isolated` isolated processes, six async and six thread seats.

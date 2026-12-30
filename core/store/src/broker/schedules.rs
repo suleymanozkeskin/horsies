@@ -24,6 +24,9 @@
 //!   reads the fired task runs and root workflow runs of both run families
 //!   with leaf-named, `SAVEPOINT`-guarded (`42P01`-safe) queries (`fire_list`).
 
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1036,9 +1039,11 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
 /// time of a schedule is after the wait.
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
-    "SELECT \
-         perennial.perennial_clock_timestamp() AS db_now, \
-         (SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1) AS stored_value_limit",
+    concat!(
+        "SELECT perennial.perennial_clock_timestamp() AS db_now, ",
+        value_limit_columns!("cs"),
+        " FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[],
 );
 
@@ -1730,18 +1735,14 @@ fn fire_id_of(schedule: &str, fire_time: DateTime<Utc>) -> Result<Uuid, Contract
 
 fn check_cluster_value_limit(
     encoded_len: usize,
-    cluster_limit: Option<i64>,
+    registered: ClusterValueLimit,
 ) -> Result<(), ScheduleError> {
-    let Some(limit) = cluster_limit else {
-        return Err(ScheduleError::ClusterSettingsNotRegistered);
+    let max_bytes = match registered {
+        ClusterValueLimit::Registered { bytes } => bytes,
+        ClusterValueLimit::NoSettingsRow => {
+            return Err(ScheduleError::ClusterSettingsNotRegistered)
+        }
     };
-    let in_range = (STORED_VALUE_MIN_BYTES as i64..=STORED_VALUE_MAXIMUM as i64).contains(&limit);
-    let max_bytes = usize::try_from(limit)
-        .ok()
-        .filter(|_| in_range)
-        .ok_or_else(|| {
-            ContractBreach::outside_its_set("the cluster", "stored value limit", limit)
-        })?;
     if encoded_len > max_bytes {
         return Err(ScheduleError::ValueOverRegisteredLimit {
             actual_bytes: encoded_len,
@@ -2544,13 +2545,9 @@ pub async fn create_data_schedule(
             one_row(clock_rows, &READ_CLOCK_AND_VALUE_LIMIT).map_err(BrokerError::from)?;
         let db_now: DateTime<Utc> =
             column(&clock_row, &READ_CLOCK_AND_VALUE_LIMIT, "db_now").map_err(BrokerError::from)?;
-        let stored_value_limit: Option<i64> = column(
-            &clock_row,
-            &READ_CLOCK_AND_VALUE_LIMIT,
-            "stored_value_limit",
-        )
-        .map_err(BrokerError::from)?;
-        check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
+        let registered = cluster_value_limit(&clock_row, &READ_CLOCK_AND_VALUE_LIMIT)
+            .map_err(BrokerError::from)?;
+        check_cluster_value_limit(def.encoded_input.len(), registered)?;
 
         let (target_kind, task_name_id, workflow_id, workflow_version) =
             resolve_target_and_class_in_tx(
@@ -2869,13 +2866,9 @@ pub async fn update_data_schedule(
             one_row(clock_rows, &READ_CLOCK_AND_VALUE_LIMIT).map_err(BrokerError::from)?;
         let db_now: DateTime<Utc> =
             column(&clock_row, &READ_CLOCK_AND_VALUE_LIMIT, "db_now").map_err(BrokerError::from)?;
-        let stored_value_limit: Option<i64> = column(
-            &clock_row,
-            &READ_CLOCK_AND_VALUE_LIMIT,
-            "stored_value_limit",
-        )
-        .map_err(BrokerError::from)?;
-        check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
+        let registered = cluster_value_limit(&clock_row, &READ_CLOCK_AND_VALUE_LIMIT)
+            .map_err(BrokerError::from)?;
+        check_cluster_value_limit(def.encoded_input.len(), registered)?;
 
         let (target_kind, task_name_id, workflow_id, workflow_version) =
             resolve_target_and_class_in_tx(

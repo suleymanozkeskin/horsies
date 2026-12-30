@@ -209,7 +209,7 @@ def l49_cluster() -> perennial.Cluster:
 
     The results of ``L49-bytes-fill`` have 32 MiB with default bounds, above the default limit of 8 MiB.
     """
-    return perennial.Cluster(stored_value_limit_bytes=read_core_held_end_byte_bounds().stored_value_maximum)
+    return perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(read_core_held_end_byte_bounds().stored_value_maximum))
 
 
 def build_l49_worker_app(

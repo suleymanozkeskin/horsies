@@ -48,6 +48,7 @@ import type {
   CapInternal,
   IdleCloseInternal,
   OutputLimitInternal,
+  StoredValueLimitInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
@@ -79,6 +80,7 @@ import type {
   MatchKey,
   Schema,
   ValueCodec,
+  StoredValueLimit,
 } from "./types.ts";
 
 /** What each fault of the members of a `ctx.waitFirst` says. */
@@ -269,6 +271,16 @@ function serializeCap(cap: CapInternal): unknown {
   return cap._limit === null
     ? { kind: "UNLIMITED" }
     : { kind: "AT_MOST", limit: cap._limit, stripes: cap._stripes ?? null };
+}
+
+/** The stored value limit of the cluster as declared, or the default of the core. Pure. */
+function serializeStoredValueLimit(limit: StoredValueLimit | undefined): unknown {
+  if (limit === undefined) {
+    return { kind: "AT_MOST_BYTES", bytes: CLIENT_DEFAULTS.cluster.storedValueLimitBytes };
+  }
+
+  // SAFETY: a stored value limit is made by `StoredValueLimit`, which builds a `StoredValueLimitInternal`.
+  return (limit as unknown as StoredValueLimitInternal)._limit;
 }
 
 /** The output limit of a task as declared, or `null` for none: the core applies its default. Pure. */
@@ -520,7 +532,7 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
   const cap = cluster?.clusterCap as unknown as CapInternal | undefined;
 
   return {
-    stored_value_limit: cluster?.storedValueLimitBytes ?? CLIENT_DEFAULTS.cluster.storedValueLimitBytes,
+    stored_value_limit: serializeStoredValueLimit(cluster?.storedValueLimit),
     cluster_cap: cap === undefined ? { kind: "UNLIMITED" } : serializeCap(cap),
     worker_snapshot_days: declaredDaysOrDefault(cluster?.workerSnapshots, CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds, "cluster.workerSnapshots",
     ),

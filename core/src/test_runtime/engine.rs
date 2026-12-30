@@ -348,7 +348,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
 /// Defect: a limit below zero; the registration of the worker refuses it
 /// before the options are made.
 fn end_options_of(definitions: &AppDefinitions) -> EndBatchOptions {
-    let limit = u64::try_from(definitions.cluster_settings.stored_value_limit)
+    let limit = u64::try_from(definitions.cluster_settings.stored_value_limit.bytes())
         .expect("the registration kept the stored value limit above zero");
     EndBatchOptions::of_declared_limit(limit)
 }

@@ -87,10 +87,11 @@ SELECT am_check('the health read lists the task names without a body of the live
 \echo '== the cluster settings row and the sweep mark'
 SELECT am_check('the setup registered one row', (SELECT count(*) = 1 FROM perennial_cluster_settings));
 -- one window for every side record of a request, request_record_days; the cluster cap: none here.
-INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit, registered_by, cluster_cap, worker_snapshot_days,
+INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit_kind, stored_value_limit, registered_by, cluster_cap, worker_snapshot_days,
     incident_record_days, request_record_days, batches_at_once)
-VALUES (perennial_now(), 1048576, 2, NULL, 30, 30, 2, 0)
-ON CONFLICT ((true)) DO UPDATE SET registered_at = excluded.registered_at, stored_value_limit = excluded.stored_value_limit,
+VALUES (perennial_now(), 1, 1048576, 2, NULL, 30, 30, 2, 0)
+ON CONFLICT ((true)) DO UPDATE SET registered_at = excluded.registered_at,
+    stored_value_limit_kind = excluded.stored_value_limit_kind, stored_value_limit = excluded.stored_value_limit,
     registered_by = excluded.registered_by, cluster_cap = excluded.cluster_cap,
     worker_snapshot_days = excluded.worker_snapshot_days, incident_record_days = excluded.incident_record_days,
     request_record_days = excluded.request_record_days;

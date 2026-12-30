@@ -207,7 +207,7 @@ operation key is text: true | fencing token is a number: true
 | `retention` | no | `defaultRetention` of `Definitions`, 7 days | How long the record of an ended run is kept: `Retention.days(n)` (1 to 18,250) or `Retention.forever()`. |
 | `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time that the body has after a stop request, before Perennial ends the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/perennial/typescript/tasks/cancellation/). |
 | `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body: the body must call `attempt.stopRequest()` or use `attempt.stopSignal`. `perennial check` lists a body that does neither with the finding `STOP_REQUEST_NOT_READ`. |
-| `outputLimit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.atMost(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/perennial/typescript/tasks/retrieving-results/#live-output). |
+| `outputLimit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/perennial/typescript/tasks/retrieving-results/#live-output). |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/perennial/typescript/tasks/retrieving-results/). |
 | `runLimit` | no | none | A `RunLimit` that bounds the open runs of this kind. See [Sending Tasks](/perennial/typescript/tasks/sending-tasks/). |
 

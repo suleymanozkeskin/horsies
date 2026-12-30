@@ -16,6 +16,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::ClusterValueLimit;
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -168,17 +169,15 @@ impl PreparedInsertRow {
     }
 }
 
-/// The registered stored value limit in bytes, bounded by the global maximum.
+/// The registered stored value limit in bytes.
 ///
 /// Errors: [`StartWorkflowError::ClusterSettingsNotRegistered`] when the
 /// cluster has no settings row.
-pub(super) fn stored_limit_of(registered: Option<i64>) -> Result<usize, StartWorkflowError> {
-    let Some(limit) = registered else {
-        return Err(StartWorkflowError::ClusterSettingsNotRegistered);
-    };
-    Ok(usize::try_from(limit)
-        .unwrap_or(STORED_VALUE_MAXIMUM)
-        .min(STORED_VALUE_MAXIMUM))
+pub(super) fn stored_limit_of(registered: ClusterValueLimit) -> Result<usize, StartWorkflowError> {
+    match registered {
+        ClusterValueLimit::Registered { bytes } => Ok(bytes),
+        ClusterValueLimit::NoSettingsRow => Err(StartWorkflowError::ClusterSettingsNotRegistered),
+    }
 }
 
 /// The sizes and the run id clock of the items of a fresh call, at the
@@ -190,7 +189,7 @@ pub(super) fn stored_limit_of(registered: Option<i64>) -> Result<usize, StartWor
 pub(crate) fn check_start_items(
     items: &[PreparedWorkflowStart],
     db_now: CallClock,
-    registered_limit: Option<i64>,
+    registered_limit: ClusterValueLimit,
 ) -> Result<(), StartWorkflowError> {
     let limit = stored_limit_of(registered_limit)?;
     let mut total_bytes: usize = 0;

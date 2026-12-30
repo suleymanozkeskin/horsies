@@ -1644,7 +1644,8 @@ mod tests {
             kind: RetentionKind::Period { days: 30 },
         };
 
-        let make_req = |pid: i32, name: &str| RegistrationRequest {
+        let make_req = |pid: i32, name: &str| {
+            RegistrationRequest {
             worker: WorkerIdentity {
                 pid,
                 hostname: "wu-host".to_owned(),
@@ -1793,7 +1794,7 @@ mod tests {
             ],
             code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
-                stored_value_limit: 8_388_608,
+                stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8_388_608),
                 cluster_cap: None,
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
@@ -1802,6 +1803,7 @@ mod tests {
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
+        }
         };
 
         let ids_a = register_worker(&mut reg_client, &make_req(1001, "wu-worker-a"))

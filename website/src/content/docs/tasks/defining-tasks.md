@@ -249,7 +249,7 @@ explode: failed with UNHANDLED_EXCEPTION
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
 | `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then Perennial stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
 | `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()` or `attempt.wait_stop_request()`. `perennial check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. |
-| `output_limit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/perennial/tasks/retrieving-results/#live-output). |
+| `output_limit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.at_most_bytes(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/perennial/tasks/retrieving-results/#live-output). |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/perennial/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
 

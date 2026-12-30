@@ -54,14 +54,27 @@ class Cap:
 
 @final
 class OutputLimit:
-    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    """How much live output one attempt of a task stores: `OutputLimit.at_most_bytes(limit)` or `OutputLimit.UNLIMITED`.
     The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
     not stored: the output is cut there, and the body goes on."""
     UNLIMITED: Final[OutputLimit] = ...
     """No limit. The output of an attempt then ends only before chunk number 2,147,483,647."""
     @staticmethod
-    def at_most(limit: int) -> OutputLimit:
+    def at_most_bytes(limit: int) -> OutputLimit:
         """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
+
+@final
+class StoredValueLimit:
+    """The size limit of one stored value: an input, a result, a signal payload or a published value.
+    `StoredValueLimit.at_most_bytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+    `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`."""
+    LARGEST_STORABLE: Final[StoredValueLimit] = ...
+    """The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+    follows the release when a later one can store more. A large value costs memory: several copies of it exist at once in
+    the worker, in the child process and in PostgreSQL."""
+    @staticmethod
+    def at_most_bytes(limit: int) -> StoredValueLimit:
+        """At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value."""
 
 @final
 class Queue:
@@ -485,12 +498,12 @@ class ScheduleSet:
 @final
 class Cluster:
     """Settings of the whole database, given once in `Definitions` (all optional with defaults).
-    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    Defaults: `stored_value_limit` `StoredValueLimit.at_most_bytes(8_388_608)` (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
     `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 255 MiB; `repeat_records`, `worker_snapshots`
+    `cluster_cap` `Cap.UNLIMITED`. Bounds: `repeat_records`, `worker_snapshots`
     and `incident_records` are whole days, 1 to 1,825 (`perennial check` refuses a part of a day); `batches_at_once` 0 to 10,000."""
     def __init__(
-        self, *, stored_value_limit_bytes: int = 8_388_608, repeat_records: timedelta = ...,
+        self, *, stored_value_limit: StoredValueLimit = ..., repeat_records: timedelta = ...,
         worker_snapshots: timedelta = ..., incident_records: timedelta = ..., batches_at_once: int = 4,
         lock_entries_for_other_apps: int = 1_000, cluster_cap: Cap = ...,
     ) -> None: ...

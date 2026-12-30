@@ -232,7 +232,7 @@ impl RefusalOf for CallerTxError {
                 },
                 CoreComponent::Conversion,
             ),
-            CallerTxError::NullInRequiredColumn { .. } => defect(
+            CallerTxError::NullInRequiredColumn { .. } | CallerTxError::StoredRow(_) => defect(
                 DefectCause::StoredValueCorrupt {
                     what: StoredWhat::RowShape,
                 },

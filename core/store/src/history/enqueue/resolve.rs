@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::ClusterValueLimit;
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -88,17 +89,15 @@ pub(crate) struct PeriodRequests {
     pub ids: Vec<Uuid>,
 }
 
-/// The stored value limit of the cluster, clamped to the stored value maximum.
+/// The stored value limit of the cluster in bytes.
 ///
 /// Errors: [`SendTaskError::ClusterSettingsNotRegistered`] when the cluster
 /// has no settings row.
-pub(crate) fn stored_limit_of(stored_value_limit: Option<i64>) -> Result<usize, SendTaskError> {
-    let Some(limit) = stored_value_limit else {
-        return Err(SendTaskError::ClusterSettingsNotRegistered);
-    };
-    Ok(usize::try_from(limit)
-        .unwrap_or(STORED_VALUE_MAXIMUM)
-        .min(STORED_VALUE_MAXIMUM))
+pub(crate) fn stored_limit_of(registered: ClusterValueLimit) -> Result<usize, SendTaskError> {
+    match registered {
+        ClusterValueLimit::Registered { bytes } => Ok(bytes),
+        ClusterValueLimit::NoSettingsRow => Err(SendTaskError::ClusterSettingsNotRegistered),
+    }
 }
 
 /// Checks the stored size, the combined stored size and the clock skew of the

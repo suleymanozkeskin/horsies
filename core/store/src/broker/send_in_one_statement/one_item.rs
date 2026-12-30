@@ -29,6 +29,7 @@ use super::{
     send_failure, CallFacts, Doorbells, ItemTimes, OneStatementRequest, StatementRows,
     CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
 };
+use crate::broker::cluster_value_limit::within_value_limit;
 use crate::broker::core_rows::{checkout_batch, query_on, query_with_follower_on, StatementLog};
 use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
@@ -77,7 +78,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          WHERE t.options_id = coalesce($21::integer, t.options_id) \
              AND q.priority = coalesce($22::smallint, q.priority) \
              AND t.retention_class_id = coalesce($23::smallint, t.retention_class_id) \
-             AND $26::bigint <= s.stored_value_limit \
+             AND ", within_value_limit!("$26::bigint", "s"), " \
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
              AND held.at IS NOT NULL \
              AND ($24::timestamptz IS NULL \

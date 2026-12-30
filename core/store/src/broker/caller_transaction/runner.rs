@@ -21,6 +21,7 @@ use crate::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused,
 };
+use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// Why a statement on the caller's transaction gave no result, or why a call
@@ -52,6 +53,10 @@ pub enum CallerTxError {
         statement: &'static str,
         column: &'static str,
     },
+    /// The columns of a stored row do not fit together: a row that the CHECKs of
+    /// its table refuse, or one that a later release wrote.
+    #[error(transparent)]
+    StoredRow(#[from] RowDecodeError),
     /// The transaction is on another Perennial database than the client that
     /// makes the call. The call ran the one read that found it.
     #[error(

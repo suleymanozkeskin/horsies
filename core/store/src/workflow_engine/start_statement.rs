@@ -30,6 +30,7 @@
 //! 9. Owe one route notice per distinct route with a state-1 entry, commit
 //!    synchronously, and drain the owed notices as the caller's [`NoticeDrain`] says.
 
+use crate::broker::cluster_value_limit::value_limit_columns;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -56,12 +57,12 @@ use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_
 
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "wf_start_read_clock_and_settings",
-    "SELECT \
-         perennial.perennial_now() AS db_now, \
-         perennial.perennial_clock_timestamp() AS called_at, \
-         cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe \
-     LEFT JOIN perennial.perennial_cluster_settings cs ON true",
+    concat!(
+        "SELECT perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS called_at, ",
+        value_limit_columns!("cs"),
+        " FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[],
 );
 
