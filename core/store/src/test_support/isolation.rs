@@ -103,7 +103,7 @@ pub async fn answer_after_a_lock_wait<T: Debug>(
 }
 
 /// Returns once a session of the test database waits for a lock.
-async fn until_a_session_waits_for_a_lock(observer: &Client) {
+pub async fn until_a_session_waits_for_a_lock(observer: &Client) {
     let started = Instant::now();
     loop {
         let waiting: i64 = observer

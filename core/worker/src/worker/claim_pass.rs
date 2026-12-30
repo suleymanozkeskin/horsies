@@ -80,9 +80,9 @@ use perennial_core_store::broker::claim_plan::{ClaimPlan, ClaimRoute};
 use perennial_core_store::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, count_failed_begin,
     read_replaced_wake_ups, read_task_run_inputs, release_attempt,
-    release_attempt_to_isolated_route, send_attempt_alone, BeginAttemptItem, BeginAttemptOutcome,
+    release_attempt_to_isolated_route, send_attempts_alone, BeginAttemptItem, BeginAttemptOutcome,
     BeginBatchResult, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedPlacement,
-    ClaimedWakeUp, FailedBeginCause, FailedBeginOutcome, FailedRead, LeftInRoutes,
+    ClaimedWakeUp, FailedBeginCause, FailedBeginOutcome, FailedRead, HeldClaim, LeftInRoutes,
     RefusedForItsRow, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey,
     ReplacedWakeUpRead, SendAloneOutcome, SentAlone, StopRequestFacts, TaskRunInputKey,
     TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
@@ -847,6 +847,7 @@ impl ClaimPass<'_> {
         outcome: &mut ClaimPassOutcome,
     ) -> Vec<ClaimInPass> {
         let mut hosted = Vec::with_capacity(claims.len());
+        let mut leaving = Vec::new();
         let mut missing_body_seen: HashSet<i32> = HashSet::new();
         for claim in claims {
             let Some(claim) = self.go_on_with(claim, outcome) else {
@@ -861,7 +862,7 @@ impl ClaimPass<'_> {
                 .hosting(task_name_id, route_mode, plan)
             {
                 Hosting::SeatsOfTheRoute => match wants_to_leave(&claim.claimed) {
-                    true => hosted.extend(self.send_alone(claim, outcome).await),
+                    true => leaving.push(claim),
                     false => hosted.push(claim),
                 },
                 Hosting::IsolatedSeat { declared } => {
@@ -882,39 +883,53 @@ impl ClaimPass<'_> {
                 }
             }
         }
+        hosted.extend(self.send_alone(leaving, outcome).await);
         hosted
     }
 
-    /// Sends `claim`, whose task wants its attempts alone, to the `ISOLATED`
-    /// route of its queue. Gives the claim back when the task owes no test any
-    /// more: it begins on its shared seat then. A send that failed is handled as
-    /// in [`Self::settle_release`].
+    /// Sends `claims`, whose tasks want their attempts alone, to the `ISOLATED` routes
+    /// of their queues, in one call. Gives back each claim whose task has its one open
+    /// test already, or owes none any more: it begins on its shared seat then. A send that
+    /// failed is handled as in [`Self::settle_failed_release`]. No call for no claim.
     async fn send_alone(
         &self,
-        claim: ClaimInPass,
+        claims: Vec<ClaimInPass>,
         outcome: &mut ClaimPassOutcome,
-    ) -> Option<ClaimInPass> {
-        let sent = Instant::now();
-        let answer = send_attempt_alone(
-            self.pool,
-            self.log,
-            claim.claimed.task_run_id,
-            self.worker_id,
-            claim.claimed.claim_generation,
-            self.drain,
-        )
-        .await;
-        let released = match answer {
-            Ok(SendAloneOutcome::Shares) => return Some(claim),
-            Ok(SendAloneOutcome::Ended(released)) => Ok(released),
-            Err(error) => Err(error),
-        };
-        if matches!(released, Ok(ReleaseAttemptOutcome::Released)) {
-            outcome.moved_to_isolated_route += 1;
+    ) -> Vec<ClaimInPass> {
+        if claims.is_empty() {
+            return Vec::new();
         }
-        let reason = ClaimReleaseReason::MovedToIsolatedRoute;
-        Self::settle_release(claim, reason, (released, sent.elapsed()), outcome);
-        None
+        let sent = Instant::now();
+        let held: Vec<HeldClaim> = claims
+            .iter()
+            .map(|claim| HeldClaim {
+                task_run_id: claim.claimed.task_run_id,
+                claim_generation: claim.claimed.claim_generation,
+            })
+            .collect();
+        let answers =
+            match send_attempts_alone(self.pool, self.log, self.worker_id, &held, self.drain).await
+            {
+                Ok(answers) => answers,
+                Err(error) => {
+                    Self::settle_failed_release(claims, &error, sent.elapsed(), outcome);
+                    return Vec::new();
+                }
+            };
+        let mut shared = Vec::new();
+        for claim in claims {
+            match answers[&claim.claimed.task_run_id] {
+                SendAloneOutcome::Shares => shared.push(claim),
+                SendAloneOutcome::Ended(released) => {
+                    if released == ReleaseAttemptOutcome::Released {
+                        outcome.moved_to_isolated_route += 1;
+                    }
+                    let reason = ClaimReleaseReason::MovedToIsolatedRoute;
+                    Self::settle_release(claim, reason, (Ok(released), sent.elapsed()), outcome);
+                }
+            }
+        }
+        shared
     }
 
     /// Releases `claim`, whose task this build declares `declared`, to the
@@ -996,19 +1011,30 @@ impl ClaimPass<'_> {
                 log_claim_release(claim.claimed.task_run_id, named, &release);
                 claim.hold.settled_as(release.settlement());
             }
-            Err(error) => {
-                let named = AttemptLog::of_claim(&claim.claimed);
-                tracing::warn!(
-                    task_run_id = %claim.claimed.task_run_id,
-                    attempt = named.attempt.get(),
-                    workflow_run_id = named.step.run_field(),
-                    step_seq = named.step.seq_field(),
-                    %error,
-                    "the release of a claimed attempt failed ({error}); it is sent again"
-                );
-                outcome.failed([claim], &error, waited);
-            }
+            Err(error) => Self::settle_failed_release(vec![claim], &error, waited, outcome),
         }
+    }
+
+    /// Logs the release of `claims` that failed with `error` after `waited`, and keeps
+    /// the claims for the next try.
+    fn settle_failed_release(
+        claims: Vec<ClaimInPass>,
+        error: &BrokerError,
+        waited: Duration,
+        outcome: &mut ClaimPassOutcome,
+    ) {
+        for claim in &claims {
+            let named = AttemptLog::of_claim(&claim.claimed);
+            tracing::warn!(
+                task_run_id = %claim.claimed.task_run_id,
+                attempt = named.attempt.get(),
+                workflow_run_id = named.step.run_field(),
+                step_seq = named.step.seq_field(),
+                %error,
+                "the release of a claimed attempt failed ({error}); it is sent again"
+            );
+        }
+        outcome.failed(claims, error, waited);
     }
 
     /// Reads the task runs of `hosted` from their exact leaves, before the

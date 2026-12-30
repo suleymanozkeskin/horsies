@@ -25,13 +25,14 @@ const QUEUE: &str = "perennial_attempt_queue";
 const END_BATCH: &str = "perennial_end_task_run_batch";
 
 /// The words before the name of a table that take rows out of it.
-const DELETING_WORDS: [&str; 6] = [
+const DELETING_WORDS: [&str; 7] = [
     "delete from",
     "delete from only",
     "merge into",
     "truncate",
     "truncate table",
     "drop table",
+    "drop table if exists",
 ];
 
 /// The reason, for the message of each test.
@@ -39,14 +40,28 @@ const REASON: &str = "a queue entry can carry the mark of a test (sent_alone), a
                       perennial_end_task_run_batch settles the mark. End the run through that \
                       function, or settle the mark in the same transaction and change this test";
 
-/// The words of `text` in lower case, with no comment of SQL and no quotation mark. Pure.
+/// The words of `text` in lower case, and each comma as a word, with no comment of SQL and no
+/// quotation mark. Pure.
 fn words(text: &str) -> Vec<String> {
     text.lines()
         .map(|line| line.split("--").next().unwrap_or(line))
-        .flat_map(|line| line.split(|ch: char| !(ch.is_alphanumeric() || "_.".contains(ch))))
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
+        .map(|line| line.replace(',', " , ").to_lowercase())
+        .flat_map(|line| {
+            line.split(|ch: char| !(ch.is_alphanumeric() || "_.,".contains(ch)))
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        })
         .collect()
+}
+
+/// The place of the first name of the list of tables (`a, b, c`) that has a name at `at`. Pure.
+fn start_of_the_list(words: &[String], at: usize) -> usize {
+    let names_before = (1..)
+        .map_while(|n: usize| at.checked_sub(2 * n))
+        .take_while(|&name| words[name + 1] == ",")
+        .count();
+    at - 2 * names_before
 }
 
 /// How many statements of `text` take rows out of the queue. Pure.
@@ -56,7 +71,8 @@ fn deletes(text: &str) -> usize {
         .iter()
         .enumerate()
         .filter(|(_, word)| word.trim_start_matches("perennial.") == QUEUE)
-        .filter(|(at, _)| {
+        .map(|(at, _)| start_of_the_list(&words, at))
+        .filter(|at| {
             DELETING_WORDS.iter().any(|deleting| {
                 let before: Vec<&str> = deleting.split(' ').collect();
                 at.checked_sub(before.len())
@@ -119,6 +135,9 @@ fn the_scan_finds_each_form_of_a_delete_and_no_other_statement() {
         "delete\n  from perennial.perennial_attempt_queue",
         "DELETE FROM ONLY perennial_attempt_queue",
         "TRUNCATE perennial_attempt_queue",
+        "TRUNCATE perennial_wake_up_queue, perennial.perennial_attempt_queue",
+        "TRUNCATE TABLE a, b, perennial_attempt_queue, c",
+        "DROP TABLE IF EXISTS perennial_attempt_queue",
         "MERGE INTO perennial.perennial_attempt_queue q USING s ON true WHEN MATCHED THEN DELETE",
     ] {
         assert_eq!(deletes(deleting), 1, "{deleting}");
@@ -129,6 +148,8 @@ fn the_scan_finds_each_form_of_a_delete_and_no_other_statement() {
         "DELETE FROM perennial_attempt_queue_history",
         "-- DELETE FROM perennial_attempt_queue",
         "DELETE FROM perennial_wake_up_queue",
+        "DELETE FROM perennial_wake_up_queue w USING a, perennial_attempt_queue q",
+        "SELECT 1 FROM a, perennial_attempt_queue",
     ] {
         assert_eq!(deletes(other), 0, "{other}");
     }

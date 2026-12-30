@@ -994,8 +994,8 @@ CREATE TABLE perennial_attempt_queue (
     cluster_stripe smallint NULL,         -- the stripe of the queue permit (cluster pool) this entry holds
     sent_alone smallint NULL,             -- the claim moved this attempt to the ISOLATED route because of its task: 1 a
                                           -- test (placement 2), 2 a counted attempt (placement 3). The end of the
-                                          -- attempt settles it on the row of the task name. A retry entry starts with
-                                          -- NULL
+                                          -- attempt settles it on the row of the task name, and a parked attempt gives
+                                          -- it back. A retry entry starts with NULL
     CONSTRAINT perennial_attempt_queue_pkey PRIMARY KEY (task_run_id),
     CONSTRAINT perennial_attempt_queue_state_known CHECK (state IN (1, 2, 3, 4, 5, 6, 7)),
     CONSTRAINT perennial_attempt_queue_worker_by_state CHECK ((state IN (2, 3, 5)) = (worker_id IS NOT NULL)),

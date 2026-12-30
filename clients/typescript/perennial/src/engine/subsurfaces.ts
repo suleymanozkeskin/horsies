@@ -98,7 +98,7 @@ import type {
   ListRunsReqFilterOpenTaskRunsTarget,
   ListRunsReqFilterOpenWorkflowRunsTarget,
   ReadTaskPlacementAnsState,
-  ReadTaskPlacementAnsStateRunsAloneCause,
+  ReadTaskPlacementAnsStateRUNSALONECause,
   RegisterFeedReaderReqStart,
   RepeatAnsRepaired,
 } from "../_catalog/wire_ops.ts";
@@ -1488,7 +1488,7 @@ function refusedTaskCommand(call: "RUN_TASK_ALONE" | "SHARE_TASK_AGAIN", name: s
   return notUtf8 === undefined ? undefined : makeInvalidCall("TEXT_NOT_UTF8", call, notUtf8.message, notUtf8.field);
 }
 
-function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRunsAloneCause): RunsAloneCause {
+function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRUNSALONECause): RunsAloneCause {
   switch (cause.code) {
     case "CRASHED_ALONE":
     case "BLOCKED_EVENT_LOOP":

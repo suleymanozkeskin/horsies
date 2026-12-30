@@ -226,12 +226,14 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// Parks a claimed step attempt whose workflow run is stopped. The begin holds
+/// Parks a claimed step attempt whose workflow run is stopped, and gives back the test
+/// that it was sent alone for: the row of the task name first, the permit last. The begin holds
 /// `S(R)` of the run, so the time is read under the lock.
 static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_park_claimed_attempt",
     "WITH prev AS ( \
-         SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
+         SELECT q.task_run_id, q.task_name_id, q.sent_alone, q.route_id, q.queue_stripe, \
+                q.cluster_stripe \
          FROM perennial.perennial_attempt_queue q \
          WHERE q.task_run_id = $1 \
            AND q.worker_id = $2 \
@@ -243,6 +245,7 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_attempt_queue q \
          SET state = 4, \
              parked_at = perennial.perennial_clock_timestamp(), \
+             sent_alone = NULL, \
              worker_id = NULL, \
              claim_generation = NULL, \
              claimed_at = NULL, \
@@ -251,10 +254,13 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
              cluster_stripe = NULL \
          FROM prev \
          WHERE q.task_run_id = prev.task_run_id \
-         RETURNING prev.route_id, prev.queue_stripe, prev.cluster_stripe \
+         RETURNING prev.task_run_id, prev.task_name_id, prev.sent_alone, prev.route_id, \
+                   prev.queue_stripe, prev.cluster_stripe \
      ) \
      SELECT \
          p.route_id, \
+         CASE WHEN p.sent_alone IS NOT NULL THEN perennial.perennial_give_back_sent_alone( \
+             ARRAY[p.task_name_id], ARRAY[p.task_run_id], ARRAY[p.sent_alone]) END, \
          perennial.perennial_return_attempt_permits(p.route_id, p.queue_stripe, p.cluster_stripe) \
      FROM parked p",
     &[
@@ -313,13 +319,13 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
     ],
 );
 
-static CALL_SEND_ATTEMPT_ALONE: TypedStatement = TypedStatement::new(
-    "claims_send_attempt_alone",
-    "SELECT perennial.perennial_send_attempt_alone($1, $2, $3) AS outcome",
+static CALL_SEND_ATTEMPTS_ALONE: TypedStatement = TypedStatement::new(
+    "claims_send_attempts_alone",
+    "SELECT task_run_id, outcome FROM perennial.perennial_send_attempts_alone($1, $2, $3)",
     &[
-        ParameterType::Uuid,
+        ParameterType::UuidArray,
         ParameterType::Int4,
-        ParameterType::Int8,
+        ParameterType::Int8Array,
     ],
 );
 
@@ -473,7 +479,7 @@ pub struct ClaimAttemptsRequest {
 }
 
 /// Why a claim moved an attempt to the `ISOLATED` route
-/// (`perennial_attempt_queue.sent_alone`, written by `perennial_send_attempt_alone`).
+/// (`perennial_attempt_queue.sent_alone`, written by `perennial_send_attempts_alone`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SentAlone {
     /// It did not: the attempt is on the route that its send, its retry or its
@@ -515,7 +521,7 @@ pub enum ClaimedPlacement {
     SharesProcess,
     /// Alone in a child process: the task runs alone, or it owes a test and none is
     /// open. An
-    /// attempt on a shared route goes to [`send_attempt_alone`].
+    /// attempt on a shared route goes to [`send_attempts_alone`].
     RunsAlone,
 }
 
@@ -1111,7 +1117,7 @@ pub enum ReleaseAttemptOutcome {
     TaskAbsent,
 }
 
-/// Outcome of [`send_attempt_alone`].
+/// Outcome of one claim of [`send_attempts_alone`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendAloneOutcome {
     /// The task owes no test any more and shares a process: nothing changed, and
@@ -2930,44 +2936,70 @@ pub async fn release_attempt_to_isolated_route(
     Ok(outcome)
 }
 
-/// Sends a claimed-not-begun (`state = 2`) attempt of a task that wants its
-/// attempts alone ([`ClaimedPlacement::RunsAlone`]) to the `ISOLATED` route of
-/// its queue, via `perennial_send_attempt_alone`. The database decides again under
-/// a lock: another claim can have taken the test. The attempt number, the
-/// due time and the priority stay; the body has not begun.
+/// A claim that a worker holds: the task run, and the generation of the claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldClaim {
+    pub task_run_id: Uuid,
+    pub claim_generation: i64,
+}
+
+/// Sends the claimed-not-begun (`state = 2`) attempts `claims` of tasks that want
+/// their attempts alone ([`ClaimedPlacement::RunsAlone`]) to the `ISOLATED` route of
+/// their queue, in one call of `perennial_send_attempts_alone`. The database decides
+/// again under a lock: a task has one open test, and another claim can have taken it.
+/// The attempt number, the due time and the priority stay; no body has begun. Gives the
+/// outcome of each claim. `claims` names each run once.
 ///
-/// Errors: as [`release_attempt_to_isolated_route`]. After a lost reply the
-/// statement may have committed, and the same call sent again answers
-/// `Ended(LostClaim)` then.
-pub async fn send_attempt_alone(
+/// Errors: [`BrokerError`] when the statement fails or answers something else than one
+/// listed outcome for each claim. The statement is one transaction: nothing moved, or a
+/// lost reply hides that all of it did. The same call sent again answers
+/// `Ended(LostClaim)` for a claim that moved.
+pub async fn send_attempts_alone(
     pool: &CorePool,
     log: StatementLog,
-    task_run_id: Uuid,
     worker_id: i32,
-    claim_generation: i64,
+    claims: &[HeldClaim],
     drain: NoticeDrain<'_>,
-) -> Result<SendAloneOutcome, BrokerError> {
-    let statement = &CALL_SEND_ATTEMPT_ALONE;
+) -> Result<HashMap<Uuid, SendAloneOutcome>, BrokerError> {
+    let statement = &CALL_SEND_ATTEMPTS_ALONE;
+    let run_ids: Vec<Uuid> = claims.iter().map(|claim| claim.task_run_id).collect();
+    let generations: Vec<i64> = claims.iter().map(|claim| claim.claim_generation).collect();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
     let bound = statement
         .bind()
-        .value(&task_run_id)
+        .value(&run_ids)
         .value(&worker_id)
-        .value(&claim_generation)
+        .value(&generations)
         .finish();
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
-    let row = one_row(rows, statement)?;
-    let status: String = column(&row, statement, "outcome")?;
-    match status.as_str() {
-        "SHARES" => Ok(SendAloneOutcome::Shares),
-        released => {
-            let outcome = release_attempt_outcome_named(statement, released)?;
-            if outcome == ReleaseAttemptOutcome::Released {
-                drain.after_commit();
+    let mut outcomes = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let status: String = column(row, statement, "outcome")?;
+        let outcome = match status.as_str() {
+            "SHARES" => SendAloneOutcome::Shares,
+            released => {
+                SendAloneOutcome::Ended(release_attempt_outcome_named(statement, released)?)
             }
-            Ok(SendAloneOutcome::Ended(outcome))
+        };
+        let _first = outcomes.insert(column(row, statement, "task_run_id")?, outcome);
+    }
+    if outcomes
+        .values()
+        .any(|outcome| *outcome == SendAloneOutcome::Ended(ReleaseAttemptOutcome::Released))
+    {
+        drain.after_commit();
+    }
+    match claims
+        .iter()
+        .find(|claim| !outcomes.contains_key(&claim.task_run_id))
+    {
+        None => Ok(outcomes),
+        Some(unanswered) => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("no outcome for task run {}", unanswered.task_run_id),
         }
+        .into()),
     }
 }
 

@@ -52,6 +52,7 @@ import type {
   FeedEvent,
   HeldCallDefinition,
   HeldCallRun,
+  TaskPlacementChangedEvent,
   Origin,
   RunEndKind,
   StepKind,

@@ -1255,9 +1255,34 @@ async fn lookup_run_limit_id(
     Ok(row.get(0))
 }
 
+/// With [`SuspectedTasks::KeepShared`], locks every row of the task names in the order of
+/// their ids, before the first write of one of them. An incident and the end of an attempt
+/// lock these rows in the same order and read the setting after it, so none of them puts a
+/// task on test beside this registration or after it. Nothing with
+/// [`SuspectedTasks::TestAlone`]: that registration locks the rows of its own tasks.
+async fn lock_task_names_of_suspicions(
+    tx: &Transaction<'_>,
+    suspected_tasks: SuspectedTasks,
+) -> Result<(), RegistrationError> {
+    match suspected_tasks {
+        SuspectedTasks::TestAlone => Ok(()),
+        SuspectedTasks::KeepShared => {
+            let _locked = tx
+                .execute(
+                    "SELECT 1 FROM perennial.perennial_task_names \
+                     ORDER BY task_name_id FOR NO KEY UPDATE",
+                    &[],
+                )
+                .await?;
+            Ok(())
+        }
+    }
+}
+
 /// With [`SuspectedTasks::KeepShared`], the tasks on test and the tasks that the
 /// engine found share a process again. A task that an operator set alone stays.
-/// Nothing with [`SuspectedTasks::TestAlone`].
+/// Nothing with [`SuspectedTasks::TestAlone`]. The caller holds the rows
+/// ([`lock_task_names_of_suspicions`]).
 async fn forget_suspicions(
     tx: &Transaction<'_>,
     suspected_tasks: SuspectedTasks,
@@ -1926,6 +1951,7 @@ async fn write_declaration_in_tx(
 ) -> Result<RegisteredIds, RegistrationError> {
     let mut ids = RegisteredIds::of_worker(worker_id);
     write_queues_and_limits_in_tx(tx, req, &mut ids).await?;
+    lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
     let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
     write_tasks_in_tx(tx, &tasks, &mut ids).await?;
     write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;

@@ -324,7 +324,7 @@ const PERMIT_RETURNING_FUNCTIONS: [&str; 25] = [
     "perennial_return_wake_up_permits",
     "perennial_run_limit_arrive_attempt_locked",
     "perennial_run_limit_arrive_wake_up_locked",
-    "perennial_send_attempt_alone",
+    "perennial_send_attempts_alone",
     "perennial_wake_up_claim_expiry_pass",
 ];
 

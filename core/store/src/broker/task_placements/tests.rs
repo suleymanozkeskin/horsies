@@ -11,17 +11,22 @@ use super::{
     PlaceTaskRequest, TaskPlacement, TaskPlacementError,
 };
 use crate::broker::claims::{
-    claim_attempts, send_attempt_alone, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt,
-    ClaimedPlacement, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone, SkippedTaskNameIds,
+    claim_attempts, send_attempts_alone, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt,
+    ClaimedPlacement, HeldClaim, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone,
+    SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::registries::register_worker;
 use crate::history::enqueue::TaskSendItem;
+use crate::test_support::isolation::until_a_session_waits_for_a_lock;
+use crate::test_support::registries::{empty_request, queued_task, uncapped_queue};
 use crate::test_support::round_trip_ceilings::send_item;
 use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::SuspectedTasks;
 use perennial_core_model::core::task::execution::ExecutionMode;
 
 const LOG: StatementLog = StatementLog::Off;
@@ -104,24 +109,58 @@ impl Shared {
 
     /// The task stood in an incident.
     async fn incident(&self) {
+        self.incident_of(&[self.fx.ids.task_names[TASK]]).await;
+    }
+
+    /// The tasks `task_name_ids` stood in an incident.
+    async fn incident_of(&self, task_name_ids: &[i32]) {
         self.execute(&format!(
-            "SELECT perennial.perennial_suspect_tasks(ARRAY[task_name_id]) \
-             FROM perennial.perennial_task_names WHERE name = '{TASK}'"
+            "SELECT perennial.perennial_suspect_tasks(ARRAY{task_name_ids:?}::integer[])"
         ))
         .await;
     }
 
     async fn send_alone(&self, claimed: &ClaimedAttempt) -> SendAloneOutcome {
-        send_attempt_alone(
-            &self.fx.core,
-            LOG,
-            claimed.task_run_id,
-            self.fx.ids.worker_id,
-            claimed.claim_generation,
-            NoticeDrain::LeaveInOutbox,
+        self.send_all_alone(std::slice::from_ref(claimed)).await[0]
+    }
+
+    /// The outcome of each of `claimed`, which go in one call.
+    async fn send_all_alone(&self, claimed: &[ClaimedAttempt]) -> Vec<SendAloneOutcome> {
+        let held: Vec<HeldClaim> = claimed
+            .iter()
+            .map(|attempt| HeldClaim {
+                task_run_id: attempt.task_run_id,
+                claim_generation: attempt.claim_generation,
+            })
+            .collect();
+        let worker_id = self.fx.ids.worker_id;
+        let drain = NoticeDrain::LeaveInOutbox;
+        let outcomes = send_attempts_alone(&self.fx.core, LOG, worker_id, &held, drain)
+            .await
+            .expect("a send alone");
+        held.iter()
+            .map(|claim| outcomes[&claim.task_run_id])
+            .collect()
+    }
+
+    /// Whether another session can lock the row of the task name `name` now.
+    async fn is_free(&self, name: &str) -> bool {
+        sql::query_scalar::<i64>(
+            "SELECT count(*) FROM ( \
+                 SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 \
+                 FOR NO KEY UPDATE SKIP LOCKED) free",
         )
+        .bind(name)
+        .fetch_one(&self.fx.pool)
         .await
-        .expect("a send alone")
+        .expect("a probe of the row")
+            == 1
+    }
+
+    /// Waits until a session of this database waits for a lock.
+    async fn until_one_waits(&self) {
+        let observer = crate::test_support::connect(self.fx.pool.url()).await;
+        until_a_session_waits_for_a_lock(&observer).await;
     }
 
     /// One run of the task is moved to the isolated route and claimed there.
@@ -176,6 +215,7 @@ impl Shared {
             SeatEndCode::CrashedAloneInFreshChildProcess => {
                 Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned())
             }
+            SeatEndCode::TimeLimitAloneInOwnCode => Some("TASK_TIMEOUT".to_owned()),
             _ => Some("ATTEMPT_LOST_WITH_WORKER".to_owned()),
         })
         .fetch_one(&self.fx.pool)
@@ -374,4 +414,233 @@ async fn a_name_that_no_queued_task_has_is_refused() {
             Err(TaskPlacementError::TaskNotRegistered { .. })
         ));
     }
+}
+
+/// An incident says nothing about a task that did not stand in it: another task can have
+/// caused it on another worker. The suspected task still owes its test.
+#[tokio::test]
+async fn an_incident_without_the_task_leaves_the_test_that_it_owes() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    shared.incident_of(&[]).await;
+    assert_eq!(shared.runs_left().await, Some(1), "wake-ups alone");
+    let other = shared.fx.ids.task_names[RETRYING_TASK];
+    shared.incident_of(&[other]).await;
+    assert_eq!(shared.runs_left().await, Some(1), "another task");
+
+    let alone = shared.one_attempt_alone().await;
+    let crash = SeatEndCode::CrashedAloneInFreshChildProcess;
+    shared.end(&alone, crash, 1).await;
+    assert!(matches!(
+        shared.placement().await,
+        TaskPlacement::RunsAlone { .. }
+    ));
+}
+
+/// A run that reached its time limit alone did not end its process: the test is passed. So a
+/// task that always reaches its limit does not stay on test without end.
+#[tokio::test]
+async fn a_test_that_reached_its_time_limit_is_passed() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    let alone = shared.one_attempt_alone().await;
+    let time_limit = SeatEndCode::TimeLimitAloneInOwnCode;
+    shared.end(&alone, time_limit, 1).await;
+    assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
+}
+
+/// A step attempt of a paused workflow run can wait for days. It gives its test back when it
+/// is parked, and another attempt of the task makes the test.
+#[tokio::test]
+async fn a_parked_attempt_gives_its_test_back() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    shared.send(1).await;
+    let claimed = shared.claim(shared.route, 1).await.remove(0);
+    let _sent = shared.send_alone(&claimed).await;
+    let workflow_run = Uuid::from_u128(7);
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET origin = 4, step_seq = 1, workflow_run_id = '{workflow_run}' \
+             WHERE task_run_id = '{}'",
+            claimed.task_run_id
+        ))
+        .await;
+    let parked: i32 = sql::query_scalar(
+        "SELECT perennial.perennial_park_waiting_step_tasks($1, perennial.perennial_now())",
+    )
+    .bind(workflow_run)
+    .fetch_one(&shared.fx.pool)
+    .await
+    .expect("a park");
+    assert_eq!(parked, 1);
+
+    let other = shared.one_attempt_alone().await;
+    assert_eq!(other.sent_alone, SentAlone::Test);
+    shared.end(&other, SeatEndCode::BodyEnded, 1).await;
+    assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
+}
+
+/// All claims of a pass go in one call. Each attempt of a task that runs alone moves; a claim
+/// that the worker does not hold any more changes nothing.
+#[tokio::test]
+async fn one_call_sends_every_claim_of_a_task_that_runs_alone() {
+    let shared = Shared::new().await;
+    let set = shared.fx.mint_id_at_db_now().await;
+    let _alone = shared.command(OperatorPlacement::RunAlone, set).await;
+    shared.send(3).await;
+    let mut claimed = shared.claim(shared.route, 3).await;
+    claimed[2].claim_generation += 1;
+    assert_eq!(
+        shared.send_all_alone(&claimed).await,
+        [
+            SendAloneOutcome::Ended(ReleaseAttemptOutcome::Released),
+            SendAloneOutcome::Ended(ReleaseAttemptOutcome::Released),
+            SendAloneOutcome::Ended(ReleaseAttemptOutcome::LostClaim),
+        ]
+    );
+    assert_eq!(shared.claim(shared.alone, 3).await.len(), 2);
+}
+
+/// A task that passed its test shares a process, and its count of incidents in sequence
+/// stays. The command of the operator forgets it: the next incident asks for one test.
+#[tokio::test]
+async fn share_again_forgets_the_incidents_of_a_task_that_shares_a_process() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    let alone = shared.one_attempt_alone().await;
+    shared.end(&alone, SeatEndCode::BodyEnded, 1).await;
+    let share = shared.fx.mint_id_at_db_now().await;
+    assert!(matches!(
+        shared.command(OperatorPlacement::ShareAgain, share).await,
+        Ok(PlaceTaskOutcome::Applied { .. })
+    ));
+    let again = shared.fx.mint_id_at_db_now().await;
+    assert!(matches!(
+        shared.command(OperatorPlacement::ShareAgain, again).await,
+        Ok(PlaceTaskOutcome::AlreadyInTargetState { .. })
+    ));
+    shared.incident().await;
+    assert_eq!(shared.runs_left().await, Some(1));
+}
+
+/// One command id for two tasks at the same time: the second call waits for the first, and
+/// is refused by the name of its fault.
+#[tokio::test]
+async fn one_command_id_for_two_tasks_at_once_is_refused_for_the_second() {
+    let shared = Shared::new().await;
+    let id = shared.fx.mint_id_at_db_now().await;
+    let mut first = crate::test_support::connect(shared.fx.pool.url()).await;
+    let first = first.transaction().await.expect("a transaction");
+    let row = first
+        .query_one(
+            "SELECT outcome FROM perennial.perennial_place_task( \
+                 $1, $2, 21::smallint, 'a reason', interval '1 minute')",
+            &[&id, &RETRYING_TASK],
+        )
+        .await
+        .expect("the first command");
+    assert_eq!(row.get::<_, String>(0), "APPLIED");
+
+    let (second, ()) = tokio::join!(shared.command(OperatorPlacement::RunAlone, id), async {
+        shared.until_one_waits().await;
+        first.commit().await.expect("the commit of the first");
+    });
+    assert!(matches!(
+        second,
+        Err(TaskPlacementError::CommandIdReused { .. })
+    ));
+    assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
+}
+
+/// An incident that waits while a registration turns the tests off puts no task on test.
+#[tokio::test]
+async fn an_incident_beside_a_registration_that_turns_the_tests_off_suspects_nobody() {
+    let shared = Shared::new().await;
+    let mut registration = crate::test_support::connect(shared.fx.pool.url()).await;
+    let registration = registration.transaction().await.expect("a transaction");
+    registration
+        .batch_execute(
+            "SELECT 1 FROM perennial.perennial_task_names ORDER BY task_name_id FOR NO KEY UPDATE; \
+             UPDATE perennial.perennial_cluster_settings SET suspected_tasks = 2;",
+        )
+        .await
+        .expect("the writes of the registration");
+    tokio::join!(shared.incident(), async {
+        shared.until_one_waits().await;
+        registration.commit().await.expect("the commit");
+    });
+    assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
+}
+
+/// Registers the two tasks of the lock order tests, in the order `names`.
+async fn register_two(shared: &Shared, names: [&str; 2], suspected_tasks: SuspectedTasks) {
+    let mut request = empty_request("lock-order");
+    request.queues = vec![uncapped_queue("default", 50)];
+    request.tasks = names
+        .iter()
+        .map(|name| queued_task(name, "default", ExecutionMode::SharedAsync))
+        .collect();
+    request.cluster_settings.suspected_tasks = suspected_tasks;
+    let mut client = crate::test_support::connect(shared.fx.pool.url()).await;
+    let _ids = register_worker(&mut client, &request)
+        .await
+        .expect("a registration");
+}
+
+/// Each writer of the task names locks the rows in the order of their ids. So a writer that
+/// waits for the first row holds no later one, and two writers cannot wait for each other.
+#[tokio::test]
+async fn an_incident_and_a_registration_lock_the_task_names_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    register_two(&shared, ["first", "second"], SuspectedTasks::TestAlone).await;
+    let ids: Vec<i32> = sql::query_scalar(
+        "SELECT array_agg(task_name_id ORDER BY name) FROM perennial.perennial_task_names \
+         WHERE name IN ('first', 'second')",
+    )
+    .fetch_one(&shared.fx.pool)
+    .await
+    .expect("the ids");
+    let (low, high) = match ids[0] < ids[1] {
+        true => ("first", "second"),
+        false => ("second", "first"),
+    };
+    for suspected_tasks in [SuspectedTasks::TestAlone, SuspectedTasks::KeepShared] {
+        let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+        let holder = holder.transaction().await.expect("a transaction");
+        let _held = holder
+            .execute(
+                "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+                &[&low],
+            )
+            .await
+            .expect("the first row");
+        tokio::join!(register_two(&shared, [high, low], suspected_tasks), async {
+            shared.until_one_waits().await;
+            assert!(
+                shared.is_free(high).await,
+                "a registration holds a later row"
+            );
+            holder.commit().await.expect("the release of the first row");
+        });
+    }
+    register_two(&shared, [low, high], SuspectedTasks::TestAlone).await;
+
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+            &[&low],
+        )
+        .await
+        .expect("the first row");
+    let mut reversed = ids.clone();
+    reversed.sort_unstable_by(|left, right| right.cmp(left));
+    tokio::join!(shared.incident_of(&reversed), async {
+        shared.until_one_waits().await;
+        assert!(shared.is_free(high).await, "an incident holds a later row");
+        holder.commit().await.expect("the release of the first row");
+    });
 }
