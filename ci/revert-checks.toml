@@ -552,11 +552,11 @@ timeout_minutes = 45
 [[check]]
 id = "the-input-read-is-held-prepared-for-its-leaf"
 file = "core/src/broker/claims.rs"
-find = '''    query_leaf_on(
+find = '''    read_leaf_on(
         conn,
         log,
         "claims_read_task_run_inputs_leaf",'''
-replace = '''    crate::broker::core_rows::query_unnamed_on(
+replace = '''    crate::broker::core_rows::read_unnamed_on(
         conn,
         log,
         "claims_read_task_run_inputs_leaf",'''
@@ -567,8 +567,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-linger-read-is-held-prepared-for-its-leaves"
 file = "core/src/workflow_engine/durable/linger.rs"
-find = "    let rows = match query_leaf_on("
-replace = "    let rows = match crate::broker::core_rows::query_unnamed_on("
+find = "    let rows = match read_leaf_on("
+replace = "    let rows = match crate::broker::core_rows::read_unnamed_on("
 command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::linger_due_time_tests::the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection --exact'
 expect = "fail"
 timeout_minutes = 45

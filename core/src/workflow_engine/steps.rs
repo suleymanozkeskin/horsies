@@ -35,8 +35,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
-    query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
+    query_unnamed_in, read_on, read_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -1869,7 +1869,7 @@ async fn pin_child_workflow_versions_on(
         return Ok(ChildVersionPins::Pinned(pinned));
     }
     let name_list: Vec<String> = names.into_iter().collect();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS
@@ -2759,7 +2759,7 @@ async fn load_run_stage_probe_on(
     deadline: WorkDeadline,
 ) -> Result<Option<RunStageProbe>, BrokerError> {
     let sql = build_run_stage_probe_sql(leaf);
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         log,
         PROBE_RUN_STAGE,
@@ -2826,7 +2826,7 @@ async fn load_stage2_build_row_on(
     deadline: WorkDeadline,
 ) -> Result<Option<Stage2BuildRow>, BrokerError> {
     let sql = build_stage2_build_row_sql(leaf);
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         log,
         LOAD_STAGE2_BUILD_ROW,
@@ -2980,7 +2980,7 @@ async fn load_workflow_version_meta_on(
     workflow_version_id: i32,
     deadline: WorkDeadline,
 ) -> Result<WorkflowVersionMeta, BrokerError> {
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_WORKFLOW_VERSION_META
@@ -3096,7 +3096,7 @@ async fn load_inbox_on(
     workflow_run_id: Uuid,
     deadline: WorkDeadline,
 ) -> Result<Vec<InboxRow>, BrokerError> {
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_INBOX_ITEMS.bind().value(&workflow_run_id).finish(),

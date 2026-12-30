@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{query_on, StatementLog};
+use crate::broker::core_rows::{read_on, StatementLog};
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
     ParameterType, PartitionDdlBound, PooledConnection, SessionSetup, SqlScript, StatementFailure,
@@ -77,7 +77,7 @@ pub(crate) async fn set_session_timeouts_on(
         .value(&lock_wait)
         .value(&run)
         .finish();
-    match query_on(connection, log, &bound, timeouts.settings_deadline()).await {
+    match read_on(connection, log, &bound, timeouts.settings_deadline()).await {
         Ok(_rows) => Ok(()),
         Err(failure) => {
             connection.discard();

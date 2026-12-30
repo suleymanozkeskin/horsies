@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, one_row, query_in, query_on, run_ddl_on, run_ddl_steps_in, StatementLog,
+    column, one_row, query_in, read_on, run_ddl_on, run_ddl_steps_in, StatementLog,
 };
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 #[cfg(test)]
@@ -1188,7 +1188,7 @@ pub async fn analyze_grown_open_leaves(
         .value(&min_bytes)
         .value(&schema)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);
 
     let mut to_analyze = Vec::with_capacity(rows.len());
@@ -1244,7 +1244,7 @@ async fn collect_open_leaf_names(
     }
 
     let mut conn = checkout_maintenance(pool, LIST_OPEN_RANGES.name(), deadline).await?;
-    let rows = query_on(&mut conn, log, &LIST_OPEN_RANGES.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &LIST_OPEN_RANGES.bind().finish(), deadline).await?;
     for row in &rows {
         let class_id: i16 = column(row, &LIST_OPEN_RANGES, "retention_class_id")?;
         let lower_id: Uuid = column(row, &LIST_OPEN_RANGES, "lower_id")?;

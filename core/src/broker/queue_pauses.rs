@@ -26,7 +26,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, execute_in, first_row, one_row, query_in, query_on,
+    checkout_batch, column, count_column, execute_in, first_row, one_row, query_in, read_on,
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -691,7 +691,7 @@ pub(crate) async fn read_queue_pause_state(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_QUEUE_PAUSE_STATE, deadline).await?;
     let stmt = READ_QUEUE_PAUSE_STATE.bind().value(&queue_name).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline)
+    let rows = read_on(&mut conn, log, &stmt, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
@@ -769,7 +769,7 @@ pub(crate) async fn read_queue_entry_counts(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &COUNT_QUEUE_ENTRIES, deadline).await?;
     let stmt = COUNT_QUEUE_ENTRIES.bind().value(&queue_id).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline)
+    let rows = read_on(&mut conn, log, &stmt, deadline)
         .await
         .map_err(BrokerError::from)?;
     let row = one_row(rows, &COUNT_QUEUE_ENTRIES).map_err(BrokerError::from)?;
@@ -790,7 +790,7 @@ pub(crate) async fn list_paused_queues(
 ) -> Result<Vec<PausedQueueInfo>, QueuePauseError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_PAUSED_QUEUES, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_PAUSED_QUEUES.bind().finish(),

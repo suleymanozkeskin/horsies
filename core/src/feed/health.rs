@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{column, count_column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{column, count_column, one_row, read_on, StatementLog};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -171,7 +171,7 @@ pub(crate) async fn read_pending(
 ) -> Result<PendingSnapshot, FeedHealthError> {
     let (mut connection, deadline) = connection_for(pool, &READ_PENDING).await?;
     let bound = READ_PENDING.bind().value(&PENDING_COUNT_CAP).finish();
-    let rows = query_on(&mut connection, log, &bound, deadline)
+    let rows = read_on(&mut connection, log, &bound, deadline)
         .await
         .map_err(FeedHealthError::Statement)?;
     let row = one_row(rows, &READ_PENDING)?;
@@ -206,7 +206,7 @@ pub(crate) async fn read_lag_facts(
 ) -> Result<FeedLagFacts, FeedHealthError> {
     let pending = read_pending(pool, log).await?;
     let (mut connection, deadline) = connection_for(pool, &READ_COUNTER_FACTS).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut connection,
         log,
         &READ_COUNTER_FACTS.bind().finish(),
@@ -220,7 +220,7 @@ pub(crate) async fn read_lag_facts(
         column(&row, &READ_COUNTER_FACTS, "newest_sequenced_at")?;
     let listed = READER_LIST_CAP + 1;
     let bound = READ_READERS.bind().value(&listed).finish();
-    let reader_rows = query_on(&mut connection, log, &bound, deadline)
+    let reader_rows = read_on(&mut connection, log, &bound, deadline)
         .await
         .map_err(FeedHealthError::Statement)?;
     let mut readers = Vec::with_capacity(reader_rows.len());

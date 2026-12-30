@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::check::WakeUpTimeLimit;
 use crate::db::{CorePool, SessionSetup, TypedStatement};
@@ -160,7 +160,7 @@ pub(crate) async fn read_server_settings(
 ) -> Result<ServerSettings, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &SERVER_SETTINGS, deadline).await?;
-    let rows = query_on(&mut conn, log, &SERVER_SETTINGS.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &SERVER_SETTINGS.bind().finish(), deadline).await?;
     let row = one_row(rows, &SERVER_SETTINGS)?;
     let idle_ms: i64 = column(&row, &SERVER_SETTINGS, "idle_timeout_ms")?;
     let statement_ms: i64 = column(&row, &SERVER_SETTINGS, "statement_timeout_ms")?;

@@ -42,8 +42,8 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_in, query_leaf_on,
-    query_on, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_in, query_on,
+    query_unnamed_in, read_leaf_on, read_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -1240,7 +1240,7 @@ pub(crate) async fn load_classes_on(
         return Ok(found);
     }
     let stmt = LOAD_RETENTION_CLASSES.bind().value(&missing).finish();
-    let rows = query_on(conn, log, &stmt, deadline).await?;
+    let rows = read_on(conn, log, &stmt, deadline).await?;
     let read = decode_retention_classes(&rows)?;
     conn.retention_class_cache().remember(&read);
     found.extend(read);
@@ -1521,7 +1521,7 @@ async fn run_input_read(
     attempts: &[i16],
     deadline: WorkDeadline,
 ) -> Result<Vec<crate::db::Row>, crate::db::StatementFailure> {
-    query_leaf_on(
+    read_leaf_on(
         conn,
         log,
         "claims_read_task_run_inputs_leaf",
@@ -3027,7 +3027,7 @@ pub(crate) async fn poll_attempt_stop_states(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &POLL_ATTEMPT_STOP_STATES, deadline).await?;
     let stmt = POLL_ATTEMPT_STOP_STATES.bind().value(&unique_ids).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
 
     struct RawPollRow {
         worker_id: Option<i32>,

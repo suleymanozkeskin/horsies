@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::{QuarantineDetail, QuarantineId, QuarantineStanding, QuarantinedState};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
@@ -322,7 +322,7 @@ pub async fn list_quarantined_runs(
                 .value(&start.run)
                 .value(&limit)
                 .finish();
-            let rows = query_on(&mut conn, log, &bound, deadline).await?;
+            let rows = read_on(&mut conn, log, &bound, deadline).await?;
             (&LIST_QUARANTINED_OF_EVERY_VERSION, rows)
         }
         Some(ids) => {
@@ -337,7 +337,7 @@ pub async fn list_quarantined_runs(
                 .value(&start.run)
                 .value(&limit)
                 .finish();
-            let rows = query_on(&mut conn, log, &bound, deadline).await?;
+            let rows = read_on(&mut conn, log, &bound, deadline).await?;
             (&LIST_QUARANTINED_OF_VERSIONS, rows)
         }
     };
@@ -360,7 +360,7 @@ pub(crate) async fn first_quarantined_of(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &FIRST_QUARANTINED_OF, deadline).await?;
     let bound = FIRST_QUARANTINED_OF.bind().value(&runs).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let first = rows
         .first()
         .map(|row| column(row, &FIRST_QUARANTINED_OF, "id"))
@@ -384,7 +384,7 @@ async fn version_ids(
         } => (workflow_name, Some(*version)),
     };
     let bound = RESOLVE_VERSIONS.bind().value(name).value(&version).finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     let ids = rows
         .iter()
         .map(|row| column(row, &RESOLVE_VERSIONS, "workflow_version_id"))
