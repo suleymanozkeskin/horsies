@@ -66,7 +66,7 @@ and there is no migration contract between pre-1.0 versions.
   the new code.
 - **The event feed keeps up with a long backlog and a high write rate.** The
   sequencer takes up to 100,000 writing transactions at once, before 1,000, and
-  does not read the groups that it has moved. With 2 million groups waiting and
+  does not read the groups that it has moved, also when no vacuum runs. With 2 million groups waiting and
   5,000 new ones per second, the backlog is gone in under 20 seconds. Before, it
   grew.
 - **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
