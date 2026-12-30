@@ -1263,16 +1263,16 @@ SELECT ddl_case('G', 'every stored-value column has its length CHECK with its bo
                 (c.conname IN ('perennial_task_runs_input_length', 'perennial_task_run_ends_result_length',
                                'perennial_workflow_runs_input_length', 'perennial_workflow_run_signals_payload_length',
                                'perennial_task_run_published_values_shape', 'perennial_workflow_run_steps_static_input_length')
-                 AND c.definition LIKE '%<= 268435456)%')
+                 AND c.definition LIKE '%<= 267386880)%')
                 OR (c.conname IN ('perennial_task_run_ends_error_data_length',
                                   'perennial_task_run_superseded_attempts_error_data_length',
                                   'perennial_workflow_runs_result_or_error_length',
                                   'perennial_workflow_run_step_outcomes_envelope_length',
                                   'perennial_caller_commands_payload_length')
-                    AND c.definition LIKE '%<= 269484032)%'))) <> 11
+                    AND c.definition LIKE '%<= 268435456)%'))) <> 11
            OR (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c
                WHERE c.conname = 'perennial_cluster_settings_stored_value_limit_range'
-                 AND c.definition LIKE '%268435456%') <> 1 THEN
+                 AND c.definition LIKE '%267386880%') <> 1 THEN
             RAISE check_violation USING CONSTRAINT = 'a34_bounds_missing';
         END IF;
     END $d$$q$);

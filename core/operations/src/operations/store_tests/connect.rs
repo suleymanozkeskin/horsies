@@ -477,9 +477,44 @@ async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
     database.drop().await;
 }
 
-/// An app handle on a database whose bookkeeping holds a version that this
-/// build does not ship (a gap before its newest version) is refused as not
-/// this build's chain.
+/// An app on a database that an older release installed is refused with its own code
+/// and the two versions. The connect writes nothing.
+#[tokio::test]
+async fn an_app_on_a_database_of_0_9_0_is_refused_with_no_upgrade_path() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    database
+        .client()
+        .execute(
+            "UPDATE perennial.perennial_migrations \
+             SET version = 1, min_compatible_version = 1, checksum = '\\x0a'::bytea",
+            &[],
+        )
+        .await
+        .expect("write the row of 0.9.0");
+
+    let refused = connect_app(database.url())
+        .await
+        .err()
+        .expect("a database of 0.9.0 refuses the app");
+
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SchemaHasNoUpgradePath { stored: 1, own }
+                if *own == expected_schema_version()
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(
+        deploy_code_of(refused),
+        Some(DeployCode::DatabaseSchemaHasNoUpgradePath)
+    );
+    database.drop().await;
+}
+
+/// An app handle on a database whose bookkeeping holds a version that no build
+/// ships is refused as not this build's chain.
 #[tokio::test]
 async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain() {
     let database = perennial_core_store::test_support::installed_database().await;
@@ -488,7 +523,7 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
         .batch_execute(
             "ALTER TABLE perennial.perennial_migrations \
                  DROP CONSTRAINT perennial_migrations_min_compatible_range; \
-             UPDATE perennial.perennial_migrations SET version = 0 WHERE version = 1",
+             UPDATE perennial.perennial_migrations SET version = 0",
         )
         .await
         .expect("record a version below the baseline");
@@ -503,7 +538,7 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
             &refused,
             ProcessConnectError::SchemaNotOwnChain {
                 content: SchemaContent::OtherVersions { versions }
-            } if versions.lowest == [0, 2] && versions.above_build == NewestAboveBuild::NoVersion
+            } if versions.lowest == [0] && versions.above_build == NewestAboveBuild::NoVersion
         ),
         "{refused:?}"
     );

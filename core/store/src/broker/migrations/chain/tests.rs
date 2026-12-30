@@ -70,6 +70,24 @@ fn a_stored_prefix_of_the_shipped_chain_is_older() {
     );
 }
 
+/// A build whose first version is 2: a stored version 1 is of an older release, also
+/// with later versions of that release after it. A version below 1 is of no release.
+#[test]
+fn a_stored_version_below_the_first_shipped_one_is_of_an_older_release() {
+    let build = ShippedChain::single(shipped(2, 20)).then(shipped(3, 30));
+    let older = ChainState::Refused(ChainRefusal::BeforeBaseline { stored: 1, own: 3 });
+    assert_eq!(state_of(&[stored(1, 10)], &build), older);
+    assert_eq!(state_of(&[stored(1, 10), stored(2, 20)], &build), older);
+    assert_eq!(
+        state_of(&[stored(1, 10), stored_with_minimum(9, 90, 9)], &build),
+        older
+    );
+    assert!(matches!(
+        state_of(&[stored(0, 10)], &build),
+        ChainState::Refused(ChainRefusal::NotOwnChain { .. })
+    ));
+}
+
 #[test]
 fn a_newer_row_that_raises_the_minimum_above_the_build_refuses_the_build() {
     let state = state_of(

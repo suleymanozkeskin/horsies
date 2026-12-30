@@ -711,14 +711,14 @@ jobs:
           done
 
       # perennial-core-store compiles in the SQL files of the schema
-      # (core/store/baseline/ and core/store/migrations/, include_str!), and perennial-core, with the `web`
+      # (core/store/baseline/, include_str!), and perennial-core, with the `web`
       # feature, the web UI build (include_dir!). A package without them does not
       # build or does not serve the web UI. The client crate has its own copy of
       # none of them.
       - name: Verify which crate carries the schema SQL files and the web UI build
         run: |
           set -euo pipefail
-          for place in "perennial-core-store core/store baseline" "perennial-core-store core/store migrations" "perennial-core core webui-dist"; do
+          for place in "perennial-core-store core/store baseline" "perennial-core core webui-dist"; do
             read -r crate root folder <<< "$place"
             core="target/package/$crate-${VERSION}.crate"
             core_files="$(tar -tzf "$core" | sed "s|^$crate-${VERSION}/||")"

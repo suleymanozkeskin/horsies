@@ -33,6 +33,7 @@ The refusals, the exit codes and the schema rules are the same in each client. A
 | The schema of this build | Registers its definitions. |
 | A schema that a newer build raised above this build | Refuses to start: `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. |
 | A migration that needs a newer minimum build, and live workers of an older build | Refuses to start until those workers stop: `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`. The refusal names the first live workers below the minimum. |
+| A `perennial` schema of an older release that this build cannot upgrade | Refuses: `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`. Use a new database, or drop the schema. |
 | A `perennial` schema that is not the chain of this build | Refuses: `DATABASE_SCHEMA_NOT_OWN_CHAIN`. |
 | A migration whose stored text differs from this build | Refuses: `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`. |
 

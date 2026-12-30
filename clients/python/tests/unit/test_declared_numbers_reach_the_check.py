@@ -64,8 +64,8 @@ MAX_DELAY_BOUND: Final = '1..=9223372036854775807'
 """The longest wait of an exponential policy in microseconds (above 0; core `MAX_RETRY_DURATION_MICROS`)."""
 JITTER_BOUND: Final = '0..=100'
 """`jitter_pct` (spec: 0..100; core `MAX_JITTER_PERCENT`)."""
-STORED_VALUE_BOUND: Final = '1024..=268435456'
-"""`Cluster.stored_value_limit_bytes` (spec: 1 KiB..256 MiB)."""
+STORED_VALUE_BOUND: Final = '1024..=267386880'
+"""`Cluster.stored_value_limit_bytes` (spec: 1 KiB..255 MiB)."""
 BATCHES_BOUND: Final = '0..=10000'
 """`Cluster.batches_at_once` (spec: 0..10,000)."""
 LOCK_ENTRIES_BOUND: Final = '0..=4294967295'

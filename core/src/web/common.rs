@@ -104,6 +104,7 @@ pub(crate) enum ApiCode {
     DatabasePartitionMissing,
     /// The schema holds no version row: it is not the chain of this build.
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     /// The schema is of a version above the one of this build.
     DatabaseSchemaNewerThanClient,
     /// The schema is of a version below the one of this build.
@@ -515,6 +516,7 @@ mod tests {
             ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             ApiCode::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
             ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            ApiCode::DatabaseSchemaHasNoUpgradePath => "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
             ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
             ApiCode::SchemaMigrationBlockedByOlderWorkers => {
@@ -539,7 +541,7 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 50] = [
+    const EVERY_CODE: [ApiCode; 51] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
@@ -574,6 +576,7 @@ mod tests {
         ApiCode::DatabaseSchemaObjectMissing,
         ApiCode::DatabasePartitionMissing,
         ApiCode::DatabaseSchemaNotOwnChain,
+        ApiCode::DatabaseSchemaHasNoUpgradePath,
         ApiCode::DatabaseSchemaNewerThanClient,
         ApiCode::DatabaseSchemaOlderThanClient,
         ApiCode::SchemaMigrationBlockedByOlderWorkers,

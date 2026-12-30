@@ -17,7 +17,7 @@ use crate::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
 
 /// Validate a cluster `stored_value_limit_bytes` setting against the locked
 /// engine bounds (`STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM`, 1 KiB to
-/// 256 MiB).
+/// 255 MiB).
 pub fn validate_stored_value_limit_bytes(limit_bytes: u64) -> Result<u64, String> {
     if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as u64).contains(&limit_bytes) {
         return Err(format!(
