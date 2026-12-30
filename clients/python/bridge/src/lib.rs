@@ -25,6 +25,7 @@
 
 mod app_code;
 mod attempt;
+mod body_starts;
 mod bridge;
 mod build_text;
 mod caller_tx;
