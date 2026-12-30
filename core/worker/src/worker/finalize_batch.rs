@@ -66,7 +66,7 @@ use perennial_core_db::db::{Transience, WorkDeadline, WORST_END_AFTER_DEADLINE};
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
 use perennial_core_model::core::config::ByteSize;
-use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
+use perennial_core_model::core::defaults::{END_BATCH_MAXIMUM, PAYLOAD_LIMIT};
 use perennial_core_store::broker::terminalization::{
     EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
 };
@@ -82,9 +82,10 @@ pub use statement::CoreEndBatchWriter;
 /// Maximum items in one unified end batch (`END_BATCH_MAXIMUM` = 64).
 pub const END_BATCH_MAX_ROWS: usize = END_BATCH_MAXIMUM;
 
-/// Soft payload byte cap per multi-row batch (8 MiB). A single item whose
-/// payload exceeds this cap is flushed alone without refusal.
-pub const END_BATCH_MAX_BYTES: ByteSize = ByteSize::from_mebibytes(8);
+/// Soft payload byte cap per multi-row batch: [`PAYLOAD_LIMIT`], because a batch
+/// is one statement, and a larger statement costs its connection. A single item
+/// whose payload exceeds this cap is flushed alone without refusal.
+pub const END_BATCH_MAX_BYTES: ByteSize = PAYLOAD_LIMIT;
 
 /// The part of the time for a send of its own that a row keeps at least in a
 /// batch that it shares: one half. Engine tuning: a smaller part lets a row

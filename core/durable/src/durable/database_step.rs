@@ -1793,6 +1793,7 @@ fn classify_caller_statement_failure(error: &CallerTxError, bound: StepBound) ->
         | CallerTxError::Row(_)
         | CallerTxError::RowBound(_)
         | CallerTxError::NullInRequiredColumn { .. }
+        | CallerTxError::StoredRow(_)
         | CallerTxError::OtherInstallation { .. }
         | CallerTxError::InstallationNotRead(_) => CallerStatementEffect::BodyError,
     };

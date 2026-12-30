@@ -195,7 +195,10 @@ pub(crate) fn clean_definitions() -> AppDefinitions {
         ],
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 1_048_576,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    1_048_576,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 7,
@@ -2760,9 +2763,25 @@ fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_de
 }
 
 #[test]
+fn the_largest_storable_value_is_no_problem_and_bounds_a_schedule_input_by_the_ceiling() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.cluster_settings.stored_value_limit =
+        perennial_core_model::core::declarations::StoredValueLimitDeclaration::LargestStorable;
+    // An input that the default limit of 8 MiB refuses.
+    let above_the_default = vec![0; 8 * 1024 * 1024 + 1];
+    fixture.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![schedule("s", above_the_default)],
+    );
+    let found = fixture.problems();
+    assert!(!found.contains(&CheckProblemCode::ValueOutOfBound));
+    assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
+}
+
+#[test]
 fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
     let mut fixture = Fixture::clean();
-    fixture.defs.cluster_settings.stored_value_limit = 1;
+    fixture.defs.cluster_settings.stored_value_limit =
+        perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(1);
     fixture.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
         vec![schedule("s", vec![0; 2_000])],
     );
@@ -3265,7 +3284,10 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             });
         }),
         ("stored value limit", |d, n| {
-            d.cluster_settings.stored_value_limit = n;
+            d.cluster_settings.stored_value_limit =
+                perennial_core_model::check_words::declared::DeclaredStoredValueLimit::AtMostBytes(
+                    n,
+                );
         }),
         ("worker snapshot days", |d, n| {
             d.cluster_settings.worker_snapshot_days = n;

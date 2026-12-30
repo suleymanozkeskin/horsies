@@ -1771,7 +1771,7 @@ def test_a_worker_that_answers_no_scrape_is_a_failed_setup_with_its_cause(monkey
 def test_every_l49_payload_is_below_the_registered_value_limit(profile: str) -> None:
     bounds = derive_l49_bounds(load_profile_timing(profile))
     core_bounds = read_core_held_end_byte_bounds()
-    limit = l49_cluster()._stored_value_limit_bytes
+    limit = l49_cluster()._stored_value_limit._bytes
     assert limit == core_bounds.stored_value_maximum
     for payload_bytes in (
         bounds.bytes_variant_payload_bytes,

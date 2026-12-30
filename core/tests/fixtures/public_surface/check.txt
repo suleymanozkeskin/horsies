@@ -55,6 +55,7 @@ use DeclaredScheduleSet
 use DeclaredScheduleTarget
 use DeclaredSign
 use DeclaredSignal
+use DeclaredStoredValueLimit
 use DeclaredStripes
 use DeclaredTargetRetention
 use DeclaredTask

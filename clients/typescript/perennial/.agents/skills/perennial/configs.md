@@ -108,7 +108,7 @@ const FULL_WORKER: Worker = {
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wakeUpTimeLimit` 60 s,
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Definitions({ cluster })` holds the settings of the whole database: `storedValueLimitBytes` (8 MiB), `repeatRecords` 1 day, `workerSnapshots` 7 days,
+- `Definitions({ cluster })` holds the settings of the whole database: `storedValueLimit` (8 MiB; `StoredValueLimit.atMostBytes(n)`, or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeatRecords` 1 day, `workerSnapshots` 7 days,
   `incidentRecords` 30 days, `batchesAtOnce` 4, `lockEntriesForOtherApps` 1,000, `clusterCap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `OK` with `{ cause, stoppedAt }`, or `ERR`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.

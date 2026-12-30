@@ -175,7 +175,10 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
 
 fn declared_cluster_settings() -> ClusterSettingsDeclaration {
     ClusterSettingsDeclaration {
-        stored_value_limit: 8_388_608,
+        stored_value_limit:
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                8_388_608,
+            ),
         cluster_cap: None,
         worker_snapshot_days: 7,
         incident_record_days: 30,
@@ -2103,6 +2106,34 @@ async fn a_live_worker_with_other_cluster_settings_is_workers_disagree_on_cluste
 }
 
 #[tokio::test]
+async fn the_largest_storable_value_and_its_number_of_bytes_are_two_settings_of_the_cluster() {
+    use perennial_core_model::core::declarations::StoredValueLimitDeclaration;
+    use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut largest = own_registry();
+    largest.cluster_settings.stored_value_limit = StoredValueLimitDeclaration::LargestStorable;
+    register(&harness, &largest).await;
+    let mut in_bytes = largest.clone();
+    in_bytes.cluster_settings.stored_value_limit =
+        StoredValueLimitDeclaration::AtMostBytes(STORED_VALUE_MAXIMUM as i64);
+    let fields_that_differ = |found: Vec<LiveFinding>| {
+        found.into_iter().find_map(|finding| {
+            if let LiveFinding::WorkersDisagreeOnClusterSettings { fields, .. } = finding {
+                Some(fields)
+            } else {
+                None
+            }
+        })
+    };
+    let same = run(&harness, &largest, &config, None, &[]).await;
+    assert_eq!(fields_that_differ(same), None);
+    let other = run(&harness, &in_bytes, &config, None, &[]).await;
+    assert_eq!(fields_that_differ(other), Some(vec!["stored_value_limit"]));
+    harness.teardown().await;
+}
+
+#[tokio::test]
 async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
     let fx = TaskSendFixture::new().await;
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
@@ -3151,7 +3182,10 @@ async fn the_registration_findings_need_one_connection_of_the_pool() {
     // A checkout of the pool of one waits 2 s at most.
     let one = perennial_core_store::broker::pools::core_pool_of_one_for_test_url(h.db.url(), 2);
     let cluster = ClusterSettingsDeclaration {
-        stored_value_limit: 8_388_608,
+        stored_value_limit:
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                8_388_608,
+            ),
         cluster_cap: None,
         worker_snapshot_days: 7,
         incident_record_days: 30,

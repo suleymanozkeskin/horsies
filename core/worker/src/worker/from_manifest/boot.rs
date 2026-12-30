@@ -202,7 +202,7 @@ pub(super) fn plan_of(
         .map_err(WorkerStartRefused::LivenessTiming)?;
     let wake_up_policy =
         wake_up_policy_of(&recovery, definitions).map_err(WorkerStartRefused::WakeUpPolicy)?;
-    let bytes = definitions.cluster_settings.stored_value_limit;
+    let bytes = definitions.cluster_settings.stored_value_limit.bytes();
     let Ok(Some(stored_value_limit)) = u64::try_from(bytes).map(StoredValueLimitBytes::new) else {
         return Err(WorkerStartRefused::StoredValueLimit { bytes });
     };

@@ -173,7 +173,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
-| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 255 MiB | The size limit of one stored value. |
+| `Cluster(stored_value_limit=)` | 8 MiB | 1 KiB to 255 MiB, or `StoredValueLimit.LARGEST_STORABLE` | The size limit of one stored value: see [The Size Limit of a Stored Value](/perennial/internals/serialization/#the-size-limit-of-a-stored-value). |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
 
@@ -182,7 +182,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `Worker(parent_cpu=ParentCpu.OWN_CORE)` | `worker: { parentCpu: "OWN_CORE" }` | `Worker::new(name).parent_cpu(ParentCpu::OwnCore)` |
 | `Worker(child_preload=ChildPreload.APP)` | Not there: a child has no import to share | Not there: a child is the program itself |
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
-| `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+| `Cluster(stored_value_limit=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimit, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a Perennial database call is not charged.
 

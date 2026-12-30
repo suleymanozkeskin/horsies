@@ -30,7 +30,7 @@ LIMIT_NAME: Final = 'obs04_limit'
 CUT_CHUNK: Final = b'x' * 250
 CUT_CHUNKS_WRITTEN: Final = 4
 CUT_CHUNKS_STORED: Final = 2
-CUT_LIMIT: Final = perennial.OutputLimit.at_most(1_000)
+CUT_LIMIT: Final = perennial.OutputLimit.at_most_bytes(1_000)
 """A stored chunk of 250 bytes takes 363: its header byte and its row count too. Two chunks take 726, a third would pass
 1,000."""
 BAD_LIMIT: Final = perennial.RunLimit(LIMIT_NAME, initial_max_open=1, when_full=perennial.WhenFull.WAIT)

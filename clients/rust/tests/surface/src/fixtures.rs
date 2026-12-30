@@ -162,7 +162,7 @@ impl Task for Notify {
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Isolated, Duration::from_secs(5))
-            .output_limit(OutputLimit::AtMost(1 << 20))
+            .output_limit(OutputLimit::AtMostBytes(1 << 20))
             .queue(QUEUE)
             .on_stop_request(OnStopRequest::KillAfterGrace)
             .retention(Retention::forever())
