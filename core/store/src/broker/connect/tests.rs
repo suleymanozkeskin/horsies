@@ -198,6 +198,7 @@ fn an_unreadable_setting_and_each_chain_refusal_of_an_app_are_not_retryable() {
             minimum: 3,
         },
         ProcessConnectError::SchemaEdited { version: 1 },
+        ProcessConnectError::SchemaHasNoUpgradePath { stored: 1, own: 2 },
         ProcessConnectError::SchemaNotOwnChain {
             content: SchemaContent::NoChainTable,
         },
@@ -350,7 +351,7 @@ async fn a_worker_connect_on_a_fresh_database_installs_admits_the_family_reads_t
         .expect("read the family row")
         .get(0);
     assert_eq!(family, "RUST");
-    assert_eq!(baseline_rows(&database).await.0, expected_schema_version());
+    assert_eq!(baseline_rows(&database).await.0, 1);
     let _closed = connection.close().await;
     database.drop().await;
 }

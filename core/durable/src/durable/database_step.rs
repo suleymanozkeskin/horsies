@@ -309,7 +309,7 @@ pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
                 reset_all_but_owed_returns!()
             )
         }
-        SessionSetup::SharedSession => {
+        SessionSetup::SharedSession(_) => {
             format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
         }
     };

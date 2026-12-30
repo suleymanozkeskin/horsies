@@ -93,6 +93,7 @@ class DeployCode(StrEnum):
     DATABASE_SCHEMA_OLDER_THAN_CLIENT = "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
     SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS = "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
     DATABASE_SCHEMA_NOT_OWN_CHAIN = "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+    DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH = "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
     DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT = "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
     DATABASE_OF_OTHER_CLIENT_FAMILY = "DATABASE_OF_OTHER_CLIENT_FAMILY"
     DATABASE_READ_ONLY = "DATABASE_READ_ONLY"
@@ -692,7 +693,7 @@ class RunNotFound(_RetryNever):
 
 @final
 class RunDroppedByRetention(_RetryNever):
-    """Retention dropped the id window; if the run existed, its record is gone."""
+    """Retention removed the run, or a part of its record that this read needs."""
     @property
     def code(self) -> Literal[ReasonCode.RUN_DROPPED_BY_RETENTION]: ...
 

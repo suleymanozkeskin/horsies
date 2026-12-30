@@ -531,7 +531,7 @@ def test_decide_l01_verdict_all_outcomes() -> None:
     # Effective outage + declared margin (59.5 + 1.0) > declared tolerance (60.0) -> INCONCLUSIVE.
     refuse_30s_ok = _l1_case('refuse_30s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 30.0)
     assert decide_l01_verdict(
-        L1Observation(True, 150.0, (refuse_30s_ok,), outage_tolerance_s=60.0),
+        L1Observation(True, 150.0, (refuse_30s_ok,), survivable_outage_s=60.0),
     ).verdict is Verdict.GREEN
     assert decide_l01_verdict(
         L1Observation(
@@ -544,7 +544,7 @@ def test_decide_l01_verdict_all_outcomes() -> None:
                     effective_outage_after_last_return_s=59.5,
                 ),
             ),
-            outage_tolerance_s=60.0,
+            survivable_outage_s=60.0,
         ),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l01_verdict(
@@ -611,7 +611,7 @@ def test_decide_l01_verdict_all_outcomes() -> None:
                     max_db_flush_after_restore_s=None,
                 ),
             ),
-            outage_tolerance_s=60.0,
+            survivable_outage_s=60.0,
         ),
     )
     assert nt_decision.verdict is Verdict.RED
@@ -655,10 +655,10 @@ def test_decide_l01_verdict_all_outcomes() -> None:
         error_code='WORKER_CRASHED',
     )
     assert decide_l01_verdict(
-        L1Observation(False, 25.0, (refuse_30s_fail,), outage_tolerance_s=8.0),
+        L1Observation(False, 25.0, (refuse_30s_fail,), survivable_outage_s=8.0),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l01_verdict(
-        L1Observation(False, 25.0, (refuse_5s_fail,), outage_tolerance_s=8.0),
+        L1Observation(False, 25.0, (refuse_5s_fail,), survivable_outage_s=8.0),
     ).verdict is Verdict.RED
 
 
@@ -984,7 +984,6 @@ def test_decide_l07_verdict_all_outcomes() -> None:
             case_id='blackhole',
             mechanism=L7FaultMechanism.BLACKHOLE,
             fault_proven=True,
-            liveness_path_reachable=True,
             worker_exited_during_fault=True,
             worker_exit_code=5,
             time_to_worker_exit_s=94.0,
@@ -1004,7 +1003,6 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         case_id='blackhole',
         mechanism=L7FaultMechanism.BLACKHOLE,
         fault_proven=True,
-        liveness_path_reachable=True,
         worker_exited_during_fault=True,
         worker_exit_code=5,
         time_to_worker_exit_s=94.0,
@@ -1054,13 +1052,11 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert not_sampled.verdict is Verdict.INCONCLUSIVE
     assert not_sampled.reason == L7VerdictReason.CHILD_NOT_SAMPLED.value
 
-    # Fast profile (W - I = 24s <= RB = 25s) cannot isolate exit-79 -> INCONCLUSIVE with explicit reason.
+    # On the fast profile the worker also ends by its liveness rule with exit code 5: the same verdict.
     bh_fast = replace(
         bh_default,
-        liveness_path_reachable=False,
-        worker_exited_during_fault=False,
-        worker_exit_code=1,
-        time_to_worker_exit_s=None,
+        time_to_worker_exit_s=24.6,
+        liveness_exit_upper_bound_s=55.0,
         child_stopped_after_fault_s=24.5,
         child_kill_upper_bound_s=40.0,
     )
@@ -1073,10 +1069,11 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         time_to_worker_exit_s=23.0,
     )
     fast_res = decide_l07_verdict(L7Observation((bh_fast, pause_fast)))
-    assert fast_res.verdict is Verdict.INCONCLUSIVE
-    assert fast_res.reason == L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value
+    assert fast_res.verdict is Verdict.GREEN
+    wrong_code = decide_l07_verdict(L7Observation((replace(bh_fast, worker_exit_code=1), pause_fast)))
+    assert wrong_code.verdict is Verdict.RED
 
-    # Fast profile with PROBE_FAILED -> INCONCLUSIVE with CHILD_PROBE_FAILED (distinct from profile reason).
+    # Fast profile with PROBE_FAILED -> INCONCLUSIVE with CHILD_PROBE_FAILED.
     fast_probe_failed = decide_l07_verdict(
         L7Observation((
             replace(bh_fast, child_state_during_fault=ChildProcState.PROBE_FAILED),
@@ -1163,10 +1160,9 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert _merge_child_state(ChildProcState.GONE, ChildProcState.RUNNING) is ChildProcState.GONE
     assert _merge_child_state(ChildProcState.RUNNING, ChildProcState.PROBE_FAILED) is ChildProcState.PROBE_FAILED
 
-    # Manifest notes for all 3 L7 entries state that only default-bounds can be GREEN, and why.
+    # The notes of all 3 L7 entries name the self-stop of both profiles.
     manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert manifest_text.count('Only default-bounds can be GREEN') == 3
-    assert manifest_text.count('on fast, self_stop_after is 25 s') == 3
+    assert manifest_text.count('self_stop_after (150 s on default-bounds, 25 s on fast)') == 3
 
 
 def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
@@ -1269,49 +1265,51 @@ def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
         ctl.sample_proc_state('worker', 42)
 
 
-def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation() -> None:
-    from faults.tier1.app import config as cfg
-    from faults.tier1.app.config import (
-        DEFAULT_BOUNDS_TIMING,
-        FAST_TIMING,
-        OWNER_GONE_MARGIN_MS,
-        load_profile_timing,
-    )
+def test_profile_timing_follows_the_liveness_rule_of_the_core() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING, load_profile_timing
 
-    assert not hasattr(cfg, 'REAPER_OWNER_GONE_SPAN_S')
-    assert OWNER_GONE_MARGIN_MS == 15_000
+    liveness_rs = (REPO_ROOT / 'core/model/src/core/worker_liveness.rs').read_text(encoding='utf-8')
+    assert (
+        'self.self_stop_after\n'
+        '            .saturating_add(self.beat_interval)\n'
+        '            .saturating_add(self.child_kill_wait)\n'
+        '            .saturating_add(self.liveness_margin)'
+    ) in liveness_rs
+    span_rs = (REPO_ROOT / 'core/worker/src/worker/end_write_span.rs').read_text(encoding='utf-8')
+    assert 'HoldTimeLeft::ReachedSelfStop' in span_rs
 
     assert load_profile_timing('fast') is FAST_TIMING
     assert FAST_TIMING.effective_connect_timeout_s == 1.0
-    assert FAST_TIMING.regain_overhead_s == 17.0
-    assert FAST_TIMING.liveness_regain_bound_s == 25.0
-    assert FAST_TIMING.owner_gone_span_s == 40.0
-    assert FAST_TIMING.fail_closed_window_s == 25.0
-    assert FAST_TIMING.liveness_fail_closed_isolated is False
-    assert 'regain_bound=25s' in FAST_TIMING.liveness_bounds_note()
-    assert 'owner_gone_span=40s' in FAST_TIMING.liveness_bounds_note()
-    assert 'recorded regain_bound + 15s OWNER_GONE_MARGIN' in FAST_TIMING.liveness_bounds_note()
+    assert (FAST_TIMING.self_stop_after_s, FAST_TIMING.held_span_s, FAST_TIMING.fail_closed_window_s) == (25.0, 25.0, 25.0)
+    assert FAST_TIMING.survivable_outage_s == 24.0
+    assert FAST_TIMING.death_span_s == 32.0
+    assert 'stops itself with exit code 5 after 25s' in FAST_TIMING.liveness_bounds_note()
+    assert 'death_span=32s' in FAST_TIMING.liveness_bounds_note()
 
     assert load_profile_timing('default-bounds') is DEFAULT_BOUNDS_TIMING
     assert DEFAULT_BOUNDS_TIMING.effective_connect_timeout_s == 10.0
-    assert DEFAULT_BOUNDS_TIMING.regain_overhead_s == 35.0
-    assert DEFAULT_BOUNDS_TIMING.liveness_regain_bound_s == 95.0
-    assert DEFAULT_BOUNDS_TIMING.owner_gone_span_s == 110.0
-    assert DEFAULT_BOUNDS_TIMING.fail_closed_window_s == 150.0
-    assert DEFAULT_BOUNDS_TIMING.liveness_fail_closed_isolated is True
-    assert 'regain_bound=95s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
-    assert 'owner_gone_span=110s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
-    assert 'recorded regain_bound + 15s OWNER_GONE_MARGIN' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
-    assert 'reaper-before-worker overlap' not in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert (DEFAULT_BOUNDS_TIMING.self_stop_after_s, DEFAULT_BOUNDS_TIMING.held_span_s) == (150.0, 150.0)
+    assert DEFAULT_BOUNDS_TIMING.survivable_outage_s == 120.0
+    assert 'death_span=195s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
 
-    # Strict W - I > RB boundary (exact integer ms): W - I == RB stays False; W - I > RB is True.
-    exact_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_000)
-    assert exact_margin.fail_closed_window_s == 26.0
-    assert exact_margin.liveness_fail_closed_isolated is False
-    above_margin_odd_ms = replace(FAST_TIMING, running_stale_threshold_ms=52_001)
-    assert above_margin_odd_ms.liveness_fail_closed_isolated is True
-    above_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_002)
-    assert above_margin.liveness_fail_closed_isolated is True
+
+def test_core_durations_are_read_from_the_constants_of_the_core() -> None:
+    from faults.tier1.app.core_durations import (
+        CoreDuration,
+        CoreDurationNotFound,
+        core_duration_ms,
+        parse_core_duration_ms,
+    )
+
+    assert all(core_duration_ms(duration) > 0 for duration in CoreDuration)
+    assert parse_core_duration_ms('pub const CHILD_KILL_WAIT_MICROS: u64 = 5_000_000;', CoreDuration.CHILD_KILL_WAIT) == 5_000
+    seconds = 'pub(super) const SPAWNER_STOP_BOUND: Duration = Duration::from_secs(1_0);'
+    assert parse_core_duration_ms(seconds, CoreDuration.SPAWNER_STOP) == 10_000
+    millis = 'pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);'
+    assert parse_core_duration_ms(millis, CoreDuration.LIVENESS_WATCH_INTERVAL) == 100
+    for text in ('', 'const CHILD_KILL_WAIT_MICROS: u64 = 5_000_001;', 'const OLD_CHILD_KILL_WAIT_MICROS: u64 = 5_000;'):
+        with pytest.raises(CoreDurationNotFound, match='CHILD_KILL_WAIT_MICROS'):
+            parse_core_duration_ms(text, CoreDuration.CHILD_KILL_WAIT)
 
 
 def test_validate_session_url_for_profile_enforces_single_host_and_connect_timeout() -> None:
@@ -1992,19 +1990,32 @@ def test_l39_supervisor_restarts_until_cap_and_returns() -> None:
     assert [code for _, code, _ in recorded] == [79, 79, 2]
 
 
+def test_l39b_window_ends_before_a_worker_may_stop_itself() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.harness.verdicts import derive_l39b_window
+
+    for timing, outage_s, total_s in ((FAST_TIMING, 4.0, 17.0), (DEFAULT_BOUNDS_TIMING, 33.0, 100.0)):
+        window = derive_l39b_window(timing)
+        assert window.outage_s == outage_s
+        assert window.min_outage_s > timing.runner_heartbeat_s
+        assert window.outage_s + window.main_pool_wait_s + window.probe_s == total_s < timing.survivable_outage_s
+    with pytest.raises(ValueError, match='lives through 9s'):
+        derive_l39b_window(replace(FAST_TIMING, running_stale_threshold_ms=20_000))
+
+
 def test_decide_l39b_verdict_all_outcomes() -> None:
     from faults.tier1.harness.verdicts import L39BVerdictReason
 
     base = L39BObservation(
         task_count=4,
-        regain_bound_s=25.0,
+        beat_interval_s=1.0,
         notify_poll_interval_s=1.0,
         proxies_disabled_initial=True,
         proxies_disabled_before_probe=True,
         zero_backends_initial=True,
         zero_backends_before_probe=True,
-        elapsed_outage_s=28.0,
-        required_min_outage_s=26.0,
+        elapsed_outage_s=4.0,
+        required_min_outage_s=2.0,
         worker_running_at_outage_end=True,
         worker_pg_enabled_during_probe=True,
         session_proxy_disabled_during_probe=True,
@@ -2040,7 +2051,7 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
     self_stopped = decide_l39b_verdict(
         replace(
             base,
-            elapsed_outage_s=28.0,
+            elapsed_outage_s=4.0,
             worker_running_at_outage_end=False,
             worker_pg_reconnected_during_probe=False,
             probe_elapsed_s=0.0,
@@ -2069,7 +2080,7 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
         replace(base, zero_backends_before_probe=False, tasks_claimed_before_regain=4),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l39b_verdict(
-        replace(base, elapsed_outage_s=20.0, tasks_claimed_before_regain=4),
+        replace(base, elapsed_outage_s=1.5, tasks_claimed_before_regain=4),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l39b_verdict(
         replace(base, worker_running_at_outage_end=False, tasks_claimed_before_regain=4),
@@ -3500,7 +3511,6 @@ def _sample_l40_base() -> tuple[Any, Any]:
         hold_duration_s=24.0,
         fail_closed_window_s=25.0,
         runner_heartbeat_s=1.0,
-        liveness_regain_bound_s=25.0,
         early_exit_tolerance_s=5.0,
         producer_send_returned_ok_during_exhaustion=False,
         producer_send_failed_retryable=True,
@@ -3724,7 +3734,6 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         server_keepalive_config_proven=True,
         client_tcp_config_proven=True,
         worker_row_live_before_cut=True,
-        liveness_path_reachable=False,
         worker_exited_during_fault=True,
         worker_exit_code=5,
         time_to_worker_exit_s=24.8,
@@ -3757,7 +3766,7 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         off_ok,
         case_id='server_keepalive_on',
         server_keepalive_enabled=True,
-        worker_exit_code=1,
+        worker_exit_code=5,
         child_state_during_fault=ChildProcState.STOPPED_OR_ZOMBIE,
         worker_backends_released_before_recovery=True,
         worker_backend_release_s=10.4,
@@ -4027,7 +4036,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (replace(off, attempt2_start_db_s=1_024.7), on), Verdict.RED),
         (lambda off, on: (replace(off, child_gone_db_s=None), on), Verdict.RED),
         (lambda off, on: (replace(off, worker_exited_during_fault=False), on), Verdict.RED),
-        (lambda off, on: (off, replace(on, liveness_path_reachable=True, worker_exit_code=1)), Verdict.RED),
+        (lambda off, on: (off, replace(on, worker_exit_code=1)), Verdict.RED),
         (lambda off, on: (replace(off, worker_exit_code=0), on), Verdict.RED),
         (lambda off, on: (replace(off, time_to_worker_exit_s=50.0), on), Verdict.RED),
         (lambda off, on: (replace(off, recovered=False), on), Verdict.RED),
@@ -4036,13 +4045,6 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (replace(off, fenced_commits=(1, 2)), on), Verdict.RED),
         (lambda off, on: (off, on), Verdict.GREEN),
         (lambda off, on: (replace(off, child_kill_lower_bound_s=90.0), on), Verdict.RED),
-        (
-            lambda off, on: (
-                replace(off, liveness_path_reachable=True, worker_exit_code=5),
-                replace(on, liveness_path_reachable=True, worker_exit_code=5),
-            ),
-            Verdict.GREEN,
-        ),
     ],
     ids=[
         'empty_subcases',
@@ -4067,16 +4069,15 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'stop_gap_below_margin',
         'stop_gap_missing',
         'worker_not_exited',
-        'wrong_exit_code_isolated',
-        'wrong_exit_code_non_isolated',
+        'exit_code_of_another_stop',
+        'exit_code_0',
         'worker_exit_over_bound',
         'not_recovered',
         'wrong_status',
         'wrong_attempts',
         'wrong_fenced_commits',
-        'green_fast',
+        'green',
         'child_stop_below_floor',
-        'green_default_bounds',
     ],
 )
 def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
@@ -4084,7 +4085,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
 
     off_ok, on_ok = _make_l44_base_subcases()
     decision = decide_l44_net_cut_verdict(
-        L44Observation(subcases=mutator(off_ok, on_ok), require_keepalive_contrast=False),
+        L44Observation(subcases=mutator(off_ok, on_ok)),
     )
     assert decision.verdict is expected
     if expected in (Verdict.GREEN, Verdict.RED):
@@ -4092,33 +4093,32 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
 
 
 @pytest.mark.parametrize(
-    ('mutator', 'expect_faster', 'expected', 'expect_doc_ref'),
+    ('mutator', 'expected', 'expect_doc_ref'),
     [
-        (lambda off, on: (), False, Verdict.NOT_EXERCISED, None),
-        (lambda off, on: (replace(off, setup_failed=True), on), False, Verdict.SETUP_FAILED, None),
-        (lambda off, on: (off,), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (on, on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, network_disconnected_proven=False, recovered=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, server_keepalive_config_proven=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, client_tcp_config_proven=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, worker_row_live_before_cut=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, reaper_running_after_fault=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, worker_backends_released_before_recovery=True), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (off, replace(on, worker_backends_released_before_recovery=False, worker_backend_release_s=None)), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (off, replace(on, worker_backend_release_s=25.0)), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, recovered=False), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, recovered_status='FAILED'), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, attempts=(1,)), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, time_to_recovery_s=40.0), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, time_to_recovery_s=65.0), on), False, Verdict.RED, None),
-        (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (), Verdict.NOT_EXERCISED, None),
+        (lambda off, on: (replace(off, setup_failed=True), on), Verdict.SETUP_FAILED, None),
+        (lambda off, on: (off,), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (on, on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, network_disconnected_proven=False, recovered=False), on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, server_keepalive_config_proven=False), on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, client_tcp_config_proven=False), on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, worker_row_live_before_cut=False), on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, reaper_running_after_fault=False), on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, worker_backends_released_before_recovery=True), on), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (off, replace(on, worker_backends_released_before_recovery=False, worker_backend_release_s=None)), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (off, replace(on, worker_backend_release_s=25.0)), Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, recovered=False), on), Verdict.RED, None),
+        (lambda off, on: (replace(off, recovered_status='FAILED'), on), Verdict.RED, None),
+        (lambda off, on: (replace(off, attempts=(1,)), on), Verdict.RED, None),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), Verdict.RED, None),
+        (lambda off, on: (replace(off, time_to_recovery_s=40.0), on), Verdict.RED, None),
+        (lambda off, on: (replace(off, time_to_recovery_s=65.0), on), Verdict.RED, None),
+        (lambda off, on: (off, on), Verdict.GREEN, None),
         (
             lambda off, on: (
                 replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
                 replace(on, time_to_recovery_s=310.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=330.0),
             ),
-            True,
             Verdict.GREEN,
             None,
         ),
@@ -4127,7 +4127,6 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
                 replace(off, time_to_recovery_s=335.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
                 replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
-            True,
             Verdict.AMBER,
             L44_DOC_LIMIT_REF,
         ),
@@ -4136,7 +4135,6 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
                 replace(off, time_to_recovery_s=267.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
                 replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
-            True,
             Verdict.AMBER,
             L44_DOC_LIMIT_REF,
         ),
@@ -4145,7 +4143,6 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
                 replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
                 replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
-            True,
             Verdict.GREEN,
             None,
         ),
@@ -4169,8 +4166,8 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         'attempt1_not_crashed',
         'recovery_below_slack_floor',
         'recovery_above_slack_ceiling',
-        'fast_profile_on_faster_unexercised',
-        'default_bounds_on_not_faster_than_off',
+        'both_in_the_window',
+        'on_not_faster_than_off',
         'default_bounds_in_upper_slack_amber',
         'default_bounds_in_lower_slack_amber',
         'default_bounds_exact_doc_window_green',
@@ -4178,7 +4175,6 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
 )
 def test_decide_l44_silent_peer_verdict(
     mutator: Any,
-    expect_faster: bool,
     expected: Verdict,
     expect_doc_ref: str | None,
 ) -> None:
@@ -4188,7 +4184,6 @@ def test_decide_l44_silent_peer_verdict(
     decision = decide_l44_silent_peer_verdict(
         L44Observation(
             subcases=mutator(off_ok, on_ok),
-            require_keepalive_contrast=expect_faster,
         ),
     )
     assert decision.verdict is expected
@@ -4249,98 +4244,100 @@ def test_decide_l44_socket_verdict(overrides: dict[str, Any], expected: Verdict)
 
 
 def test_parse_fleet_metrics_healthy_and_failed() -> None:
-    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, parse_fleet_metrics
+    from faults.tier1.harness.metrics import (
+        FLEET_QUERY_NAMES,
+        FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
+        parse_fleet_metrics,
+    )
 
     healthy_lines = [
-        '# HELP perennial_exporter_collect_failed 1 when the last read failed.',
-        '# TYPE perennial_exporter_collect_failed gauge',
-        *[f'perennial_exporter_collect_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
-        'perennial_schema_version 1016',
+        '# HELP perennial_fleet_query_failed 1 when the last run of a query failed.',
+        '# TYPE perennial_fleet_query_failed gauge',
+        *[f'perennial_fleet_query_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
+        # A gauge at 0 is there; a family with no series is not.
+        'perennial_fleet_workers{state="RUNNING"} 0',
+        'perennial_workflow_open_waits{kind="SLEEP"} 0',
+        '# HELP perennial_queue_tasks Tasks of a queue.',
+        'perennial_process_start_time_seconds 1',
     ]
     healthy = parse_fleet_metrics('\n'.join(healthy_lines))
     assert healthy.healthy_queries_count == len(FLEET_QUERY_NAMES)
     assert healthy.failed_queries_count == 0
     assert healthy.total_errors == 0
-    assert healthy.schema_version_present is True
-    assert healthy.schema_version_value == 1016
+    assert healthy.state_gauges == FLEET_STATE_GAUGES_ALWAYS_WRITTEN
 
     failed_lines = [
-        *[f'perennial_exporter_collect_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
-        *[f'perennial_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_fleet_query_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_fleet_query_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_fleet_query_duration_seconds_count{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
     ]
     failed = parse_fleet_metrics('\n'.join(failed_lines))
     assert failed.failed_queries_count == len(FLEET_QUERY_NAMES)
     assert failed.healthy_queries_count == 0
     assert failed.total_errors == 2 * len(FLEET_QUERY_NAMES)
-    assert failed.schema_version_present is False
-    assert failed.schema_version_value is None
+    assert failed.state_gauges == frozenset()
 
 
-def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> None:
-    from faults.tier1.app.config import (
-        DEFAULT_BOUNDS_TIMING,
-        FAST_TIMING,
-        WEB_POOL_TIMEOUT_DEFAULT_S,
-        WEB_POOL_TIMEOUT_FAST_S,
-        resolve_web_pool_timeout_s,
+def test_fleet_gauge_names_are_those_of_the_metric_catalog() -> None:
+    from faults.tier1.harness.metrics import (
+        FLEET_QUERY_NAMES,
+        FLEET_STATE_GAUGES,
+        FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
     )
+
+    catalog = (REPO_ROOT / 'core/telemetry/src/telemetry/catalog_snapshot.txt').read_text(encoding='utf-8')
+    fleet_blocks = [
+        block for block in re.split(r'^(?=perennial\.)', catalog, flags=re.MULTILINE)
+        if '  recorder: fleet collector\n' in block
+    ]
+    names = {match[1] for block in fleet_blocks for match in re.finditer(r'^  prometheus: (\S+)$', block, re.MULTILINE)}
+    about_queries = {name for name in names if name.startswith('perennial_fleet_query_')}
+    assert about_queries == {
+        'perennial_fleet_query_duration_seconds',
+        'perennial_fleet_query_errors_total',
+        'perennial_fleet_query_failed',
+    }
+    assert FLEET_STATE_GAUGES == names - about_queries
+    assert FLEET_STATE_GAUGES_ALWAYS_WRITTEN < FLEET_STATE_GAUGES
+    query_label = ' '.join(f'"{query}"' for query in FLEET_QUERY_NAMES)
+    assert f'label query (perennial.collector.query): {query_label}\n' in catalog
+
+
+def test_l15_derived_bounds_follow_the_read_unit_of_the_core() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
     from faults.tier1.tests.test_l15_web_under_db_failure import (
-        CANCEL_GRACE_S,
-        CANCEL_REQUEST_BOUND_S,
         FLEET_COLLECT_INTERVAL_S,
-        FLEET_QUERY_TIMEOUT_S,
         PAUSE_LOWER_TOLERANCE_S,
+        READ_UNIT_END_S,
         derive_l15_bounds,
     )
 
-    # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
-    stmt_src = (REPO_ROOT / 'core/db/src/db/statement.rs').read_text(encoding='utf-8')
     fleet_src = (REPO_ROOT / 'core/src/cluster_gauges/fleet.rs').read_text(encoding='utf-8')
-    assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
-    assert (
-        f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({int(CANCEL_REQUEST_BOUND_S)});'
-        in stmt_src
-    )
     assert (
         f'pub const FLEET_READ_INTERVAL: Duration = Duration::from_secs({int(FLEET_COLLECT_INTERVAL_S)});'
         in fleet_src
     )
+    assert 'let deadline = pool.caller_work_deadline();' in fleet_src
+    assert 'QueryOutcome::Failed { cause, took } => return all_failed(&cause, took),' in fleet_src
 
+    # 30 s of one unit of caller work, then the cancel request and its grace.
+    assert READ_UNIT_END_S == 40.0
     fast = derive_l15_bounds(FAST_TIMING)
-    assert fast.pool_timeout_s == WEB_POOL_TIMEOUT_FAST_S == 5
-    assert fast.connect_timeout_s == 1.0
-    assert fast.cancel_bound_s == 1.0
-    assert fast.refuse_request_upper_bound_s == pytest.approx(14.0)
-    assert fast.pause_request_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert fast.pause_request_upper_bound_s == pytest.approx(15.0)
-    assert fast.web_metrics_pause_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(28.0)
-
+    assert fast.request_upper_bound_s == 44.0
+    assert fast.pause_lower_bound_s == 1.0 - PAUSE_LOWER_TOLERANCE_S
     default_b = derive_l15_bounds(DEFAULT_BOUNDS_TIMING)
-    assert default_b.pool_timeout_s == WEB_POOL_TIMEOUT_DEFAULT_S == 30
-    assert default_b.connect_timeout_s == 10.0
-    assert default_b.cancel_bound_s == 5.0
-    assert default_b.pause_request_lower_bound_s == pytest.approx(10.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert default_b.pause_request_upper_bound_s == pytest.approx(44.0)
-    assert default_b.web_metrics_pause_lower_bound_s == pytest.approx(2.0 - PAUSE_LOWER_TOLERANCE_S)
+    assert default_b.request_upper_bound_s == 44.0
+    assert default_b.pause_lower_bound_s == 10.0 - PAUSE_LOWER_TOLERANCE_S
 
-    # Guard web pool-timeout parity across Python, Rust, and TypeScript.
+    # No fault client declares a wait for a connection that is longer than the unit; then the unit would be that wait.
     rust_src = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(encoding='utf-8')
     ts_src = (TIER1_DIR / 'clients' / 'typescript' / 'app.ts').read_text(encoding='utf-8')
-    assert resolve_web_pool_timeout_s(FAST_TIMING) == WEB_POOL_TIMEOUT_FAST_S
-    assert resolve_web_pool_timeout_s(DEFAULT_BOUNDS_TIMING) == WEB_POOL_TIMEOUT_DEFAULT_S
-    assert (
-        f'Some(if is_default_bounds {{ {WEB_POOL_TIMEOUT_DEFAULT_S} }} else {{ {WEB_POOL_TIMEOUT_FAST_S} }})'
-        in rust_src
-    )
-    assert 'FAULT_WEB_MODE' in rust_src
-    assert f'const WEB_POOL_TIMEOUT_FAST_S = {WEB_POOL_TIMEOUT_FAST_S};' in ts_src
-    assert f'const WEB_POOL_TIMEOUT_DEFAULT_S = {WEB_POOL_TIMEOUT_DEFAULT_S};' in ts_src
-    assert 'FAULT_POOL_TIMEOUT_S' in ts_src
-    assert 'FAULT_WEB_MODE' in ts_src
-    # Guard that Rust and TypeScript reject invalid FAULT_POOL_TIMEOUT_S.
-    assert 'bad FAULT_POOL_TIMEOUT_S' in rust_src
-    assert 'bad FAULT_POOL_TIMEOUT_S' in ts_src
+    assert 'Some(if is_default_bounds { 30 } else { 5 })' in rust_src
+    assert 'const WEB_POOL_TIMEOUT_FAST_S = 5;' in ts_src
+    assert 'const WEB_POOL_TIMEOUT_DEFAULT_S = 30;' in ts_src
+    for source in (rust_src, ts_src):
+        assert 'FAULT_WEB_MODE' in source
+        assert 'bad FAULT_POOL_TIMEOUT_S' in source
 
 
 def _sample_l15_cold_base() -> Any:
@@ -4368,7 +4365,7 @@ def _sample_l15_cold_base() -> Any:
 
 
 def _sample_l15_warm_bases() -> tuple[Any, Any]:
-    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES
+    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, FLEET_STATE_GAUGES_ALWAYS_WRITTEN
     from faults.tier1.harness.verdicts import (
         L15FaultMechanism,
         L15FaultSubcaseObservation,
@@ -4406,17 +4403,15 @@ def _sample_l15_warm_bases() -> tuple[Any, Any]:
         web_metrics_upper_bound_s=20.0,
         web_metrics_failed_queries_count=len(FLEET_QUERY_NAMES),
         expected_fleet_queries=FLEET_QUERY_NAMES,
-        collector_running_during_fault=True,
-        collector_status_during_fault=200,
-        collector_failed_queries_during_fault=len(FLEET_QUERY_NAMES),
-        collector_per_query_errors_delta=per_query_ok,
-        collector_stale_gauge_absent=True,
+        per_query_errors_delta=per_query_ok,
+        state_gauges_before_fault=FLEET_STATE_GAUGES_ALWAYS_WRITTEN | {'perennial_queue_tasks'},
+        state_gauges_during_fault=frozenset(),
+        web_running_during_fault=True,
         web_running_after_fault=True,
-        collector_running_after_fault=True,
         post_recovery_read_status=200,
         post_recovery_meta_schema_state='MATCH',
-        post_recovery_collector_failed_queries=0,
-        post_recovery_collector_schema_gauge_present=True,
+        post_recovery_failed_queries=0,
+        post_recovery_state_gauges=FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
     )
     pause = replace(
         refuse,
@@ -4492,16 +4487,14 @@ def test_decide_l15_cold_boot_verdict_cases(
         ('web_metrics_500_red', False, {'web_metrics_status': 500}, Verdict.RED),
         ('web_metrics_over_bound_red', True, {'web_metrics_elapsed_s': 30.0}, Verdict.RED),
         ('web_metrics_partial_failed_red', False, {'web_metrics_failed_queries_count': 5}, Verdict.RED),
-        ('collector_crashed_during_red', False, {'collector_running_during_fault': False}, Verdict.RED),
-        ('collector_status_500_red', False, {'collector_status_during_fault': 500}, Verdict.RED),
-        ('collector_partial_failed_red', False, {'collector_failed_queries_during_fault': 6}, Verdict.RED),
-        ('collector_stale_gauge_present_red', False, {'collector_stale_gauge_absent': False}, Verdict.RED),
+        ('no_state_gauge_before_the_fault', False, {'state_gauges_before_fault': frozenset({'perennial_queue_tasks'})}, Verdict.INCONCLUSIVE),
+        ('stale_state_gauge_in_the_fault_red', False, {'state_gauges_during_fault': frozenset({'perennial_fleet_workers'})}, Verdict.RED),
+        ('web_dead_during_red', False, {'web_running_during_fault': False}, Verdict.RED),
         ('web_dead_after_red', False, {'web_running_after_fault': False}, Verdict.RED),
-        ('collector_dead_after_red', False, {'collector_running_after_fault': False}, Verdict.RED),
         ('post_recovery_read_503_red', False, {'post_recovery_read_status': 503}, Verdict.RED),
         ('post_recovery_meta_unknown_red', False, {'post_recovery_meta_schema_state': 'UNKNOWN'}, Verdict.RED),
-        ('post_recovery_collector_failed_red', False, {'post_recovery_collector_failed_queries': 1}, Verdict.RED),
-        ('post_recovery_collector_missing_schema_gauge_red', False, {'post_recovery_collector_schema_gauge_present': False}, Verdict.RED),
+        ('post_recovery_query_failed_red', False, {'post_recovery_failed_queries': 1}, Verdict.RED),
+        ('post_recovery_state_gauge_missing_red', False, {'post_recovery_state_gauges': frozenset({'perennial_fleet_workers'})}, Verdict.RED),
     ],
     ids=lambda val: val if isinstance(val, str) else '',
 )
@@ -4520,7 +4513,7 @@ def test_decide_l15_fault_subcase_verdict_cases(
     if expected is Verdict.GREEN:
         assert dec.fault_proof is not None
         assert 'ddl_events=0' in dec.fault_proof
-        assert 'collector_per_query_err_min=1' in dec.fault_proof
+        assert 'per_query_err_min=1' in dec.fault_proof
 
 
 def test_decide_l15_per_query_delta_and_request_edge_cases() -> None:
@@ -4538,7 +4531,7 @@ def test_decide_l15_per_query_delta_and_request_edge_cases() -> None:
         for i, q in enumerate(FLEET_QUERY_NAMES)
     )
     assert decide_l15_fault_subcase_verdict(
-        replace(refuse_ok, collector_per_query_errors_delta=skewed_deltas),
+        replace(refuse_ok, per_query_errors_delta=skewed_deltas),
     ).verdict is Verdict.RED
 
     # A 200 or 409 during fault means DB answered -> fault didn't hold -> INCONCLUSIVE.
@@ -5167,15 +5160,10 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     )
 
     chan_rs = (repo_root / 'core/worker/src/worker/executor/supervisor/channel.rs').read_text(encoding='utf-8')
-    assert 'pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;' in chan_rs
+    assert 'pub const CHILD_KILL_WAIT: Duration = perennial_core_model::core::worker_liveness::CHILD_KILL_WAIT;' in chan_rs
     assert (
         f'pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs({cfg.CHILD_STOP_TIMEOUT_MS // 1_000});'
         in chan_rs
-    )
-    defaults_rs = (repo_root / 'core/model/src/core/defaults.rs').read_text(encoding='utf-8')
-    assert (
-        f'pub const CHILD_KILL_WAIT_MICROS: u64 = {cfg.LIVENESS_CHILD_KILL_WAIT_MS * 1_000:_};'
-        in defaults_rs
     )
 
     handler_rs = (repo_root / 'core/worker/src/worker/executor/handler_child/mod.rs').read_text(encoding='utf-8')
@@ -5191,7 +5179,6 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
         in liveness_rs
     )
     assert cfg.LIVENESS_LOCK_LOST_EXIT_CODE == verdicts_mod.LIVENESS_LOCK_LOST_EXIT_CODE
-    assert 'pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);' in liveness_rs
 
     beats_rs = (repo_root / 'core/worker/src/worker/runner_beats.rs').read_text(encoding='utf-8')
     assert 'DEFAULT_WATCH_INTERVAL' in beats_rs
@@ -5206,18 +5193,15 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     recovery_rs = (repo_root / 'core/worker/src/worker/recovery.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;' in recovery_rs
 
-    # The sums that the harness allows for a stop. The core has no such sum to compare with.
-    assert cfg.STOP_STEPS_AFTER_BATCHER_CLOSE_MS == 77_500
-    assert cfg.FAST_TIMING.held_span_s == 25.0
-    assert cfg.FAST_TIMING.outcome_write_drain_s == 35.0
-    assert cfg.FAST_TIMING.lock_release_bound_ms() == 214_500
-    assert cfg.FAST_TIMING.worker_stop_bound_s == 244.5
-    assert cfg.DEFAULT_BOUNDS_TIMING.held_span_s == 95.0
-    assert cfg.DEFAULT_BOUNDS_TIMING.outcome_write_drain_s == 105.0
-    assert cfg.DEFAULT_BOUNDS_TIMING.lock_release_bound_ms() == 632_500
-    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 662.5
-    with pytest.raises(ValueError, match='claim_budget'):
-        cfg.FAST_TIMING.lock_release_bound_ms(claim_budget=0)
+    # The sum of `stop_grace` of the core: its own test pins the value for a worker with the default times.
+    grace_rs = (repo_root / 'core/worker/src/worker/from_manifest/stop_grace.rs').read_text(encoding='utf-8')
+    default_worker = replace(cfg.DEFAULT_BOUNDS_TIMING, running_stale_threshold_ms=240_000)
+    assert f'Duration::from_secs({default_worker.worker_stop_bound_s:g})' in grace_rs
+    pool_rs = (repo_root / 'core/worker/src/worker/executor/slots/pool.rs').read_text(encoding='utf-8')
+    assert 'POOL_STOP_AFTER_DRAIN_DEADLINE: Duration = AFTER_DRAIN_KILL_WAIT.saturating_mul(2);' in pool_rs
+    assert 'AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;' in pool_rs
+    assert cfg.FAST_TIMING.worker_stop_bound_s == 119.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 592.0
 
 
 def _sample_l20_base() -> Any:
@@ -5226,7 +5210,7 @@ def _sample_l20_base() -> Any:
     return L20Observation(
         expected_tasks=4,
         nominal_outage_s=3.0,
-        outage_tolerance_s=8.0,
+        survivable_outage_s=8.0,
         refuse_proxies_disabled_initial=True,
         refuse_proxies_disabled_before_restore=True,
         pre_outage_backends_connected=True,
@@ -5248,7 +5232,7 @@ def _sample_l20_base() -> Any:
         actual_outage_s=3.02,
         outage_duration_tolerance_s=0.25,
         outage_overflow_max_s=5.0,
-        declared_tolerance_margin_s=1.0,
+        survivable_outage_margin_s=1.0,
         worker_stayed_running_until_restore=True,
         worker_entered_stopping_during_outage=True,
         metrics_scraped_after_sigterm=True,
@@ -5351,8 +5335,8 @@ def _sample_l21_base() -> Any:
 
     return L21Observation(
         expected_tasks=2,
-        regain_bound_s=25.0,
-        owner_gone_span_s=40.0,
+        self_stop_after_s=25.0,
+        death_span_s=32.0,
         exit_lower_bound_s=19.0,
         exit_upper_bound_s=27.75,
         outage_past_rb_min_extra_s=15.0,
@@ -5624,10 +5608,6 @@ def test_l22_l23_constants_pinned_to_core() -> None:
 
     beats_rs = (repo_root / 'core/worker/src/worker/runner_beats.rs').read_text(encoding='utf-8')
     assert (
-        f'const BEAT_RETRY_FIRST_DELAY: Duration = Duration::from_millis({cfg.BEAT_RETRY_FIRST_DELAY_MS});'
-        in beats_rs
-    )
-    assert (
         f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
         in beats_rs
     )
@@ -5649,17 +5629,15 @@ def _sample_l22_base() -> tuple[Any, Any]:
         L22PauseSubcaseObservation,
     )
 
-    # Default-bounds separated baseline: O=35s < 45.05s < T=60s < RB=95s.
+    # Default-bounds separated baseline: beat interval 30s < 45.05s < 60s.
     lock_ok = L22LockSubcaseObservation(
         lock_target_s=45.0,
         actual_lock_s=45.05,
-        outage_tolerance_s=60.0,
-        no_tolerance_regain_bound_s=35.0,
-        regain_bound_s=95.0,
+        survivable_outage_s=60.0,
+        beat_interval_s=30.0,
         lock_duration_tolerance_s=0.35,
         lock_overflow_max_s=5.0,
-        declared_tolerance_margin_s=1.0,
-        regain_bound_margin_s=1.0,
+        survivable_outage_margin_s=1.0,
         lock_granted_proven=True,
         worker_blocked_on_lock=True,
         mode_proven=True,
@@ -5689,13 +5667,11 @@ def _sample_l22_base() -> tuple[Any, Any]:
     pause_ok = L22PauseSubcaseObservation(
         pause_target_s=45.0,
         actual_pause_s=45.12,
-        outage_tolerance_s=60.0,
-        no_tolerance_regain_bound_s=35.0,
-        regain_bound_s=95.0,
+        survivable_outage_s=60.0,
+        beat_interval_s=30.0,
         pause_duration_tolerance_s=0.35,
         pause_overflow_max_s=5.0,
-        declared_tolerance_margin_s=1.0,
-        regain_bound_margin_s=1.0,
+        survivable_outage_margin_s=1.0,
         paused_initial=True,
         paused_before_unpause=True,
         probe_initial=PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
@@ -5731,29 +5707,26 @@ def _sample_l22_base() -> tuple[Any, Any]:
         ('lock_worker_not_blocked', {'worker_blocked_on_lock': False}, {}, Verdict.INCONCLUSIVE),
         ('lock_beats_during_lock', {'beats_during_lock_count': 1}, {}, Verdict.INCONCLUSIVE),
         ('lock_too_short', {'actual_lock_s': 44.0}, {}, Verdict.INCONCLUSIVE),
-        ('lock_past_declared_tolerance', {'lock_target_s': 59.0, 'actual_lock_s': 59.5}, {}, Verdict.INCONCLUSIVE),
-        ('lock_past_regain_bound', {'regain_bound_s': 45.5}, {}, Verdict.INCONCLUSIVE),
+        ('lock_past_survivable_outage', {'lock_target_s': 59.0, 'actual_lock_s': 59.5}, {}, Verdict.INCONCLUSIVE),
         (
-            'fast_profile_lock_below_no_tolerance_bound',
+            'lock_not_longer_than_a_beat_interval',
             {
                 'lock_target_s': 6.0,
                 'actual_lock_s': 6.05,
-                'outage_tolerance_s': 8.0,
-                'no_tolerance_regain_bound_s': 17.0,
-                'regain_bound_s': 25.0,
+                'survivable_outage_s': 24.0,
+                'beat_interval_s': 7.0,
             },
             {},
             Verdict.INCONCLUSIVE,
         ),
         (
-            'fast_profile_pause_below_no_tolerance_bound',
+            'pause_not_longer_than_a_beat_interval',
             {},
             {
                 'pause_target_s': 6.0,
                 'actual_pause_s': 6.08,
-                'outage_tolerance_s': 8.0,
-                'no_tolerance_regain_bound_s': 17.0,
-                'regain_bound_s': 25.0,
+                'survivable_outage_s': 24.0,
+                'beat_interval_s': 7.0,
             },
             Verdict.INCONCLUSIVE,
         ),
@@ -5762,18 +5735,16 @@ def _sample_l22_base() -> tuple[Any, Any]:
             {
                 'lock_target_s': 6.0,
                 'actual_lock_s': 6.05,
-                'outage_tolerance_s': 8.0,
-                'no_tolerance_regain_bound_s': 17.0,
-                'regain_bound_s': 25.0,
+                'survivable_outage_s': 24.0,
+                'beat_interval_s': 1.0,
                 'worker_running_throughout': False,
                 'worker_exit_code': 77,
             },
             {
                 'pause_target_s': 6.0,
                 'actual_pause_s': 6.08,
-                'outage_tolerance_s': 8.0,
-                'no_tolerance_regain_bound_s': 17.0,
-                'regain_bound_s': 25.0,
+                'survivable_outage_s': 24.0,
+                'beat_interval_s': 1.0,
             },
             Verdict.RED,
         ),
@@ -5782,7 +5753,7 @@ def _sample_l22_base() -> tuple[Any, Any]:
         ('pause_not_paused', {}, {'paused_before_unpause': False}, Verdict.INCONCLUSIVE),
         ('pause_probe_answered', {}, {'probe_initial': PostgresProbeResult.ANSWERED}, Verdict.INCONCLUSIVE),
         ('pause_beats_during_pause', {}, {'beats_during_pause_count': 1}, Verdict.INCONCLUSIVE),
-        ('pause_past_regain_bound', {}, {'regain_bound_s': 45.5}, Verdict.INCONCLUSIVE),
+        ('pause_past_survivable_outage', {}, {'survivable_outage_s': 45.5}, Verdict.INCONCLUSIVE),
         ('pause_external_sigkill_137', {}, {'worker_running_throughout': False, 'worker_exit_code': 137}, Verdict.INCONCLUSIVE),
         ('lock_red_beats_pause_inconclusive', {'worker_running_throughout': False, 'worker_exit_code': 77}, {'paused_initial': False}, Verdict.RED),
         ('pause_red_beats_lock_setup_failed', None, {'worker_running_throughout': False, 'worker_exit_code': 77}, Verdict.RED),
@@ -5835,7 +5806,7 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert by_id['L22']['client'] == 'python'
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
-    assert by_id['L22']['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
+    assert by_id['L22']['requires'] == ['docker-toxiproxy']
     assert 'L23' not in by_id, 'L23 is retired in 0.9.0'
 
 
@@ -5882,7 +5853,6 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
         FAST_TIMING,
     )
     from faults.tier1.harness.docker_ctl import (
-        CGROUP_V2_ABSENT_EXIT_CODE,
         CgroupMemorySnapshot,
         CgroupV2Absent,
         ContainerMemoryLimits,
@@ -5894,7 +5864,6 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
         L6_SERVICE,
         L6_SESSION_APP_NAME,
         L6_WORKER_PROCESS_NAME,
-        _compute_min_livez_samples,
         _verify_cgroup_safety,
         _verify_sole_worker_state,
         derive_l6_immediate_crash_bound_s,
@@ -6005,9 +5974,6 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
     assert f'POLLED_EXIT_INTERVAL: Duration = Duration::from_millis({CHILD_POLLED_EXIT_INTERVAL_MS})' in exit_watch_rs
     assert f'CHANNEL_LOST_GRACE: Duration = Duration::from_millis({CHILD_CHANNEL_LOST_GRACE_MS})' in channel_rs
     assert f'DRAIN_DEADLINE: Duration = Duration::from_secs({CHILD_DRAIN_DEADLINE_MS // 1000})' in channel_rs
-
-    assert _compute_min_livez_samples(0.5) == 2
-    assert _compute_min_livez_samples(10.0) == 5
 
 
 @pytest.mark.asyncio
@@ -6409,300 +6375,7 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     assert 'perennial_recovery_rows_total' in catalog_text
 
 
-def _sample_l1_lock_ok() -> Any:
-    from faults.tier1.harness.verdicts import L1LockObservation
-
-    return L1LockObservation(
-        held_span_s=95.0,
-        min_lock_held_s=120.0,
-        span_duration_lower_bound_s=94.5,
-        span_duration_upper_bound_s=108.0,
-        held_1_to_0_lower_bound_s=93.5,
-        held_1_to_0_upper_bound_s=109.0,
-        recovery_upper_bound_s=375.0,
-        lock_granted_initial=True,
-        lock_still_held_before_unlock=True,
-        end_write_blocked_on_lock_seen=True,
-        end_write_blocked_after_lock_start=True,
-        end_write_blocked_statement='perennial_complete_tasks_fused',
-        mode_proven=True,
-        marker_id_matches_sent=True,
-        returning_marker_matches_sent=True,
-        started_before_lock_proven=True,
-        metrics_scrape_ok_count=450,
-        metrics_scrape_failed_count=0,
-        held_ends_seen_during_lock=True,
-        held_ends_after_span_ended=0,
-        held_1_to_0_duration_s=95.3,
-        span_ended_metric_delta=1,
-        span_ended_event_seen=True,
-        span_ended_event_last_send='ROW_UNCHANGED',
-        span_ended_event_record_duration_s=95.2,
-        span_ended_event_during_lock=True,
-        lock_held_s=120.4,
-        worker_running_throughout=True,
-        worker_running_after=True,
-        worker_exit_code=None,
-        worker_restart_count=0,
-        worker_livez_head_attempts=120,
-        worker_livez_head_ok=120,
-        worker_livez_head_before_event=105,
-        worker_livez_head_after_event=15,
-        min_worker_livez_head_samples=60,
-        min_worker_livez_before_event=47,
-        min_worker_livez_after_event=2,
-        worker_livez_tail_attempts=180,
-        worker_livez_tail_ok=180,
-        min_worker_livez_tail_samples=90,
-        worker_livez_ok_after=True,
-        reaper_running_after=True,
-        reaper_restart_count=0,
-        recovered=True,
-        recovered_status='FAILED',
-        recovered_error_code='WORKER_CRASHED',
-        attempts_count=1,
-        recorded_by='recovery',
-        recovery_after_unlock_s=182.5,
-        worker_recovery_running_failed_delta=0,
-        reaper_recovery_running_failed_delta=1,
-        recovery_metrics_scraped=True,
-        followup_task_succeeded=True,
-    )
-
-
-@pytest.mark.parametrize(
-    ('case_id', 'patch', 'expected'),
-    [
-        ('green_reaper_writer', {}, Verdict.GREEN),
-        (
-            'green_worker_recovery_writer',
-            {
-                'worker_recovery_running_failed_delta': 1,
-                'reaper_recovery_running_failed_delta': 0,
-            },
-            Verdict.GREEN,
-        ),
-        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
-        ('post_fault_error', {'post_fault_error': 'RuntimeError: pg'}, Verdict.INCONCLUSIVE),
-        (
-            'external_sigkill_137_during_lock',
-            {'worker_running_throughout': False, 'worker_exit_code': 137},
-            Verdict.INCONCLUSIVE,
-        ),
-        (
-            'external_sigkill_137_after_lock',
-            {'worker_running_after': False, 'worker_exit_code': 137},
-            Verdict.INCONCLUSIVE,
-        ),
-        ('lock_not_granted', {'lock_granted_initial': False}, Verdict.INCONCLUSIVE),
-        ('lock_dropped_early', {'lock_still_held_before_unlock': False}, Verdict.INCONCLUSIVE),
-        ('end_write_not_blocked', {'end_write_blocked_on_lock_seen': False}, Verdict.INCONCLUSIVE),
-        (
-            'end_write_blocked_before_lock_start',
-            {'end_write_blocked_after_lock_start': False},
-            Verdict.INCONCLUSIVE,
-        ),
-        ('mode_not_proven', {'mode_proven': False}, Verdict.INCONCLUSIVE),
-        ('marker_mismatch', {'marker_id_matches_sent': False}, Verdict.INCONCLUSIVE),
-        ('returning_mismatch', {'returning_marker_matches_sent': False}, Verdict.INCONCLUSIVE),
-        ('started_before_unproven', {'started_before_lock_proven': False}, Verdict.INCONCLUSIVE),
-        ('zero_metrics_scrapes', {'metrics_scrape_ok_count': 0}, Verdict.INCONCLUSIVE),
-        ('held_ends_not_seen', {'held_ends_seen_during_lock': False}, Verdict.INCONCLUSIVE),
-        ('reaper_down', {'reaper_running_after': False}, Verdict.INCONCLUSIVE),
-        ('reaper_restarted', {'reaper_restart_count': 1}, Verdict.INCONCLUSIVE),
-        (
-            'inconclusive_before_red_premature_exit_79_unseen_held_ends',
-            {
-                'worker_running_throughout': False,
-                'worker_exit_code': 79,
-                'held_ends_seen_during_lock': False,
-                'lock_still_held_before_unlock': False,
-            },
-            Verdict.INCONCLUSIVE,
-        ),
-        (
-            'inconclusive_before_red_premature_exit_without_end_write_block',
-            {
-                'worker_running_throughout': False,
-                'worker_exit_code': 79,
-                'end_write_blocked_on_lock_seen': False,
-            },
-            Verdict.INCONCLUSIVE,
-        ),
-        ('lock_held_below_floor', {'lock_held_s': 105.2}, Verdict.INCONCLUSIVE),
-        ('head_livez_too_few_total', {'worker_livez_head_attempts': 10}, Verdict.INCONCLUSIVE),
-        ('head_livez_too_few_before_event', {'worker_livez_head_before_event': 5}, Verdict.INCONCLUSIVE),
-        ('head_livez_too_few_after_event', {'worker_livez_head_after_event': 1}, Verdict.INCONCLUSIVE),
-        ('tail_livez_too_few', {'worker_livez_tail_attempts': 5}, Verdict.INCONCLUSIVE),
-        ('recovery_metrics_not_scraped', {'recovery_metrics_scraped': False}, Verdict.INCONCLUSIVE),
-        (
-            'premature_exit_77_after_proven_fault',
-            {'worker_running_throughout': False, 'worker_exit_code': 77},
-            Verdict.RED,
-        ),
-        (
-            'premature_exit_79_after_proven_fault',
-            {'worker_running_throughout': False, 'worker_exit_code': 79, 'lock_held_s': 60.0},
-            Verdict.RED,
-        ),
-        ('worker_exited_after', {'worker_running_after': False, 'worker_exit_code': 1}, Verdict.RED),
-        ('worker_restarted', {'worker_restart_count': 1}, Verdict.RED),
-        ('head_livez_failed_sample', {'worker_livez_head_ok': 119}, Verdict.RED),
-        ('tail_livez_failed_sample', {'worker_livez_tail_ok': 179}, Verdict.RED),
-        ('worker_livez_unhealthy_after', {'worker_livez_ok_after': False}, Verdict.RED),
-        ('span_ended_metric_zero', {'span_ended_metric_delta': 0}, Verdict.RED),
-        ('held_ends_not_cleared', {'held_ends_after_span_ended': 1}, Verdict.RED),
-        ('held_1_to_0_too_fast', {'held_1_to_0_duration_s': 80.0}, Verdict.RED),
-        ('held_1_to_0_too_slow', {'held_1_to_0_duration_s': 120.0}, Verdict.RED),
-        ('held_1_to_0_missing', {'held_1_to_0_duration_s': None}, Verdict.RED),
-        (
-            'span_ended_event_missing_still_red_when_after_event_samples_zero',
-            {'span_ended_event_seen': False, 'worker_livez_head_after_event': 0},
-            Verdict.RED,
-        ),
-        ('span_ended_commit_unknown', {'span_ended_event_last_send': 'COMMIT_UNKNOWN'}, Verdict.RED),
-        ('span_duration_below_lower', {'span_ended_event_record_duration_s': 80.0}, Verdict.RED),
-        ('span_duration_above_upper', {'span_ended_event_record_duration_s': 130.0}, Verdict.RED),
-        ('span_ended_event_outside_lock', {'span_ended_event_during_lock': False}, Verdict.RED),
-        ('not_recovered', {'recovered': False}, Verdict.RED),
-        ('wrong_status_completed', {'recovered_status': 'COMPLETED'}, Verdict.RED),
-        ('wrong_error_code', {'recovered_error_code': 'TASK_TIMEOUT'}, Verdict.RED),
-        ('two_attempts', {'attempts_count': 2}, Verdict.RED),
-        ('recorded_by_worker', {'recorded_by': 'worker'}, Verdict.RED),
-        ('recovered_before_unlock_zero_skew', {'recovery_after_unlock_s': -0.05}, Verdict.RED),
-        ('recovery_exceeded_upper_bound', {'recovery_after_unlock_s': 400.0}, Verdict.RED),
-        ('recovery_timestamp_missing', {'recovery_after_unlock_s': None}, Verdict.RED),
-        (
-            'recovery_counter_zero_on_both',
-            {
-                'worker_recovery_running_failed_delta': 0,
-                'reaper_recovery_running_failed_delta': 0,
-            },
-            Verdict.RED,
-        ),
-        ('followup_failed', {'followup_task_succeeded': False}, Verdict.RED),
-    ],
-    ids=lambda val: val if isinstance(val, str) else '',
-)
-def test_decide_l01_lock_verdict_all_paths(
-    case_id: str,
-    patch: dict[str, Any],
-    expected: Verdict,
-) -> None:
-    from faults.tier1.harness.verdicts import decide_l01_lock_verdict
-
-    dec = decide_l01_lock_verdict(replace(_sample_l1_lock_ok(), **patch))
-    assert dec.verdict is expected, f'{case_id}: got {dec}'
-    if expected in (Verdict.GREEN, Verdict.RED):
-        assert dec.fault_proof is not None
-        assert dec.fault_proof.startswith('db_lock_past_span:')
-
-
-def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
-    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
-    from faults.tier1.harness.db import TableLockWaiter
-    from faults.tier1.tests.test_l01_db_outage_at_finalize import (
-        FINALIZING_MARKER_END_S,
-        L1_LOCK_END_WRITE_SQL_FRAGMENTS,
-        L1_LOCK_MARKER_WRITE_SQL_FRAGMENT,
-        L1_LOCK_PAST_SPAN_MARGIN_S,
-        L1_LOCK_POST_EVENT_MIN_HOLD_S,
-        _classify_l1_lock_waiters,
-        _compute_l1_lock_bounds,
-        _compute_min_livez_samples,
-        _parse_iso_epoch,
-        _should_end_l1_lock_hold,
-    )
-
-    fast_b = _compute_l1_lock_bounds(FAST_TIMING)
-    def_b = _compute_l1_lock_bounds(DEFAULT_BOUNDS_TIMING)
-
-    assert fast_b.held_span_s == 25.0
-    assert fast_b.min_lock_held_s == 25.0 + L1_LOCK_PAST_SPAN_MARGIN_S
-    assert def_b.held_span_s == 95.0
-    assert def_b.min_lock_held_s == 95.0 + L1_LOCK_PAST_SPAN_MARGIN_S
-    # Default-bounds hold floor stays strictly below fail_closed_window (150s).
-    assert def_b.min_lock_held_s < DEFAULT_BOUNDS_TIMING.fail_closed_window_s
-    # Child mark_finalizing end stays below fail_closed_window on both profiles.
-    assert FINALIZING_MARKER_END_S < FAST_TIMING.fail_closed_window_s
-    assert FINALIZING_MARKER_END_S < DEFAULT_BOUNDS_TIMING.fail_closed_window_s
-    # Poll ceiling strictly exceeds min_lock_held_s on both profiles.
-    assert fast_b.lock_poll_ceiling_s > fast_b.min_lock_held_s
-    assert def_b.lock_poll_ceiling_s > def_b.min_lock_held_s
-
-    # Poll loop must NOT unlock immediately when span signals fire before min_lock_held_s.
-    assert not _should_end_l1_lock_hold(
-        lock_elapsed_s=105.27,
-        min_lock_held_s=def_b.min_lock_held_s,
-        all_span_signals_seen=True,
-        post_event_elapsed_s=10.0,
-    )
-    # Poll loop must NOT unlock before post_event_min_hold_s even past min_lock_held_s.
-    assert not _should_end_l1_lock_hold(
-        lock_elapsed_s=def_b.min_lock_held_s + 1.0,
-        min_lock_held_s=def_b.min_lock_held_s,
-        all_span_signals_seen=True,
-        post_event_elapsed_s=0.25,
-    )
-    # Poll loop ends once all signals, min_lock_held_s, and post_event_min_hold_s are met.
-    assert _should_end_l1_lock_hold(
-        lock_elapsed_s=def_b.min_lock_held_s,
-        min_lock_held_s=def_b.min_lock_held_s,
-        all_span_signals_seen=True,
-        post_event_elapsed_s=L1_LOCK_POST_EVENT_MIN_HOLD_S,
-    )
-    assert not _should_end_l1_lock_hold(
-        lock_elapsed_s=def_b.min_lock_held_s + 5.0,
-        min_lock_held_s=def_b.min_lock_held_s,
-        all_span_signals_seen=False,
-        post_event_elapsed_s=None,
-    )
-
-    # Derived /livez sample floors scale with window / interval with a floor of 2.
-    assert _compute_min_livez_samples(0.3) == 2
-    assert _compute_min_livez_samples(50.0) == 25
-    assert _compute_min_livez_samples(120.0) == 60
-    assert _compute_min_livez_samples(180.0) == 90
-
-    # Lock waiter classifier ignores claim/beat queries and extracts exact end-write statement.
-    claim_waiter = TableLockWaiter(
-        pid=10,
-        application_name='fault_worker',
-        mode='RowExclusiveLock',
-        query_start_epoch=1000.0,
-        xact_start_epoch=1000.0,
-        pg_clock_epoch=1001.0,
-        query='SELECT * FROM perennial_claim($1, $2)',
-    )
-    marker_waiter = TableLockWaiter(
-        pid=11,
-        application_name='fault_worker',
-        mode='RowExclusiveLock',
-        query_start_epoch=1002.0,
-        xact_start_epoch=1002.0,
-        pg_clock_epoch=1003.0,
-        query='SELECT outcome FROM perennial_mark_finalizing($1, $2, $3)',
-    )
-    end_waiter = TableLockWaiter(
-        pid=12,
-        application_name='fault_worker',
-        mode='RowExclusiveLock',
-        query_start_epoch=1012.5,
-        xact_start_epoch=1012.5,
-        pg_clock_epoch=1013.0,
-        query='SELECT * FROM perennial_complete_tasks_fused($1, $2, $3, $4, TRUE, $5, $6)',
-    )
-    assert _classify_l1_lock_waiters([claim_waiter]) == (None, None, False)
-    assert _classify_l1_lock_waiters([claim_waiter, marker_waiter]) == (None, None, True)
-    assert _classify_l1_lock_waiters([claim_waiter, marker_waiter, end_waiter]) == (
-        'perennial_complete_tasks_fused',
-        1012.5,
-        True,
-    )
-    assert _parse_iso_epoch('2026-12-01T15:00:00Z') is not None
-    assert _parse_iso_epoch('not-a-timestamp') is None
-
-    # Pin the current L1-lock target tables against the baseline schema.
+def test_the_tables_that_l1_lock_locks_are_in_the_baseline_schema() -> None:
     schema_sql = (REPO_ROOT / 'core' / 'store' / 'baseline' / '0001_schema.sql').read_text(encoding='utf-8')
     assert 'CREATE TABLE perennial_attempt_queue (' in schema_sql
     assert 'CREATE TABLE perennial_task_run_ends (' in schema_sql
@@ -6777,7 +6450,7 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     l7_frozen = by_cell_id[('L5/frozen-server', 'L7')]
     assert l7_frozen['runner'] == 'harness-row'
     assert l7_frozen['client'] == 'python'
-    assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
+    assert l7_frozen['requires'] == ['docker-toxiproxy']
     assert 'One verdict for two cases' in l7_frozen['note']
     assert 'exit code 5' in l7_frozen['note']
 
@@ -8283,7 +7956,6 @@ def test_end_send_wait_pinned_to_core() -> None:
     ) in rs
     assert cfg.END_SEND_LONGEST_WAIT_MS == 5_000
     assert tuple(cfg.end_send_wait_s(n) for n in range(1, 7)) == (0.5, 1.0, 2.0, 4.0, 5.0, 5.0)
-    assert tuple(cfg.phase2_retry_delay_s(n) for n in range(1, 4)) == (0.5, 1.0, 2.0)
 
 
 def test_l36_reset_bound_holds_a_fourth_send() -> None:
@@ -8298,7 +7970,7 @@ def test_l36_reset_bound_holds_a_fourth_send() -> None:
     for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
         bound_s = l36_workflow_reset_bound_s(timing)
         assert bound_s > three_sends_s
-        assert bound_s < min(timing.held_span_s, timing.fail_closed_window_s)
+        assert bound_s < timing.survivable_outage_s
 
     too_short = replace(FAST_TIMING, running_stale_threshold_ms=20_000)
     with pytest.raises(WorkflowResetBoundError, match='fast'):
@@ -8447,7 +8119,7 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
             'outage_length_out_of_bounds',
         ),
         (
-            L1Observation(False, 25.0, (_l1_refuse_failed(30.0),), outage_tolerance_s=8.0),
+            L1Observation(False, 25.0, (_l1_refuse_failed(30.0),), survivable_outage_s=8.0),
             Verdict.INCONCLUSIVE,
             'outage_exceeds_profile_tolerance',
         ),
@@ -8473,7 +8145,7 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
         (L1Observation(True, 150.0, (_l1_refuse_failed(5.0),)), Verdict.RED, 'product_defect'),
         # A fast blackhole past the tolerance: the worker exits 5 and closes its own backends.
         (
-            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=5),), outage_tolerance_s=8.0),
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=5),), survivable_outage_s=8.0),
             Verdict.INCONCLUSIVE,
             'outage_exceeds_profile_tolerance',
         ),
@@ -8482,18 +8154,18 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
                 False,
                 25.0,
                 (replace(_l1_blackhole_failed_closed(worker_exit_code=5), worker_running_after=True),),
-                outage_tolerance_s=8.0,
+                survivable_outage_s=8.0,
             ),
             Verdict.INCONCLUSIVE,
             'outage_not_proven',
         ),
         (
-            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=137),), outage_tolerance_s=8.0),
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=137),), survivable_outage_s=8.0),
             Verdict.INCONCLUSIVE,
             'outage_not_proven',
         ),
         (
-            L1Observation(True, 150.0, (_l1_blackhole_failed_closed(worker_exit_code=5),), outage_tolerance_s=60.0),
+            L1Observation(True, 150.0, (_l1_blackhole_failed_closed(worker_exit_code=5),), survivable_outage_s=60.0),
             Verdict.INCONCLUSIVE,
             'outage_not_proven',
         ),
@@ -8502,7 +8174,7 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
                 True,
                 150.0,
                 (_l1_case('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 5.0),),
-                outage_tolerance_s=60.0,
+                survivable_outage_s=60.0,
             ),
             Verdict.GREEN,
             'all_subcases_passed',
@@ -8513,7 +8185,7 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
                 False,
                 25.0,
                 (_l1_refuse_failed(30.0), replace(_l1_refuse_failed(5.0), mode_proven=False)),
-                outage_tolerance_s=8.0,
+                survivable_outage_s=8.0,
             ),
             Verdict.INCONCLUSIVE,
             'mode_not_proven',
@@ -8525,38 +8197,41 @@ def test_l01_verdict_reasons(observation: L1Observation, verdict: Verdict, reaso
     assert (decision.verdict, decision.reason) == (verdict, reason)
 
 
-def test_l01_refuse_long_outage_is_scaled_per_profile_and_proves_on_fast() -> None:
+def test_l01_long_outage_is_scaled_per_profile_and_proves_on_fast() -> None:
     from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
     from faults.tier1.tests.test_l01_db_outage_at_finalize import (
         OLD_RETRY_SPAN_S,
         OUTAGE_TOLERANCE_MARGIN_S,
         REFUSE_PAST_OLD_SPAN_OUTAGE_S,
         l1_refuse_subcases,
-        refuse_long_outage_s,
+        l1_silent_subcase,
+        long_outage_s,
     )
 
-    assert refuse_long_outage_s(DEFAULT_BOUNDS_TIMING) == 30.0
-    assert refuse_long_outage_s(FAST_TIMING) == 6.0
+    assert long_outage_s(DEFAULT_BOUNDS_TIMING) == 30.0
+    assert long_outage_s(FAST_TIMING) == 18.0
     assert [s.case_id for s in l1_refuse_subcases(DEFAULT_BOUNDS_TIMING)] == [
         'refuse_2s', 'refuse_5s', 'refuse_30s',
     ]
-    assert [s.case_id for s in l1_refuse_subcases(FAST_TIMING)] == ['refuse_2s', 'refuse_5s', 'refuse_6s']
+    assert [s.case_id for s in l1_refuse_subcases(FAST_TIMING)] == ['refuse_2s', 'refuse_5s', 'refuse_18s']
+    assert l1_silent_subcase(FAST_TIMING, L1FaultMode.PAUSE).case_id == 'pause_18s'
+    assert l1_silent_subcase(DEFAULT_BOUNDS_TIMING, L1FaultMode.BLACKHOLE).case_id == 'blackhole_30s'
     for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
-        long_s = refuse_long_outage_s(timing)
+        long_s = long_outage_s(timing)
         assert long_s > max(OLD_RETRY_SPAN_S, REFUSE_PAST_OLD_SPAN_OUTAGE_S)
-        assert long_s + OUTAGE_TOLERANCE_MARGIN_S < timing.outage_tolerance_s
+        assert long_s + OUTAGE_TOLERANCE_MARGIN_S < timing.survivable_outage_s
         assert long_s < timing.fail_closed_window_s
-    # The fast long sub-case with its observed poll overshoot is inside the fast tolerance: GREEN.
+    # The fast long sub-case with its observed poll overshoot is below the outage that a worker lives through: GREEN.
     fast_long = replace(
-        _l1_case('refuse_6s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 6.0),
-        effective_outage_after_last_return_s=6.1,
+        _l1_case('refuse_18s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 18.0),
+        effective_outage_after_last_return_s=18.1,
     )
     decision = decide_l01_verdict(
         L1Observation(
             False,
             FAST_TIMING.fail_closed_window_s,
             (fast_long,),
-            outage_tolerance_s=FAST_TIMING.outage_tolerance_s,
+            survivable_outage_s=FAST_TIMING.survivable_outage_s,
         ),
     )
     assert (decision.verdict, decision.reason) == (Verdict.GREEN, 'all_subcases_passed')
@@ -8580,19 +8255,11 @@ def test_l01_refuse_long_outage_is_scaled_per_profile_and_proves_on_fast() -> No
         ({'reaper_restart_count': 1}, {}, None, Verdict.INCONCLUSIVE, 'reaper_not_running'),
         ({'task_status': 'FAILED'}, {}, None, Verdict.RED, 'product_defect'),
         (
-            {'no_tolerance_regain_bound_s': 50.0},
+            {'beat_interval_s': 50.0},
             {},
             None,
             Verdict.INCONCLUSIVE,
-            'profile_cannot_separate_tolerance_from_overhead',
-        ),
-        # An operational reason of one sub-case comes before the profile limit of the other.
-        (
-            {'no_tolerance_regain_bound_s': 50.0},
-            {'paused_initial': False},
-            None,
-            Verdict.INCONCLUSIVE,
-            'fault_not_proven',
+            'fault_not_longer_than_a_beat_interval',
         ),
     ],
 )
@@ -8617,36 +8284,31 @@ def test_l22_verdict_reasons(
 
 
 _L44Mutator = Callable[[Any, Any], tuple[Any, ...]]
-_L44_REASON_CASES: list[tuple[_L44Mutator, bool, Verdict, str]] = [
-        (lambda off, on: (), True, Verdict.NOT_EXERCISED, 'no_subcases'),
-        (lambda off, on: (replace(off, setup_failed=True), on), True, Verdict.SETUP_FAILED, 'setup_failed'),
-        (lambda off, on: (off,), True, Verdict.INCONCLUSIVE, 'subcases_not_paired'),
+_L44_REASON_CASES: list[tuple[_L44Mutator, Verdict, str]] = [
+        (lambda off, on: (), Verdict.NOT_EXERCISED, 'no_subcases'),
+        (lambda off, on: (replace(off, setup_failed=True), on), Verdict.SETUP_FAILED, 'setup_failed'),
+        (lambda off, on: (off,), Verdict.INCONCLUSIVE, 'subcases_not_paired'),
         (
             lambda off, on: (replace(off, network_disconnected_proven=False), on),
-            True,
             Verdict.INCONCLUSIVE,
             'fault_not_proven',
         ),
         (
             lambda off, on: (replace(off, worker_backends_released_before_recovery=True), on),
-            True,
             Verdict.INCONCLUSIVE,
             'lock_released_without_keepalive',
         ),
         (
             lambda off, on: (off, replace(on, worker_backends_released_before_recovery=False)),
-            True,
             Verdict.INCONCLUSIVE,
             'lock_not_released_with_keepalive',
         ),
-        (lambda off, on: (replace(off, recovered=False), on), True, Verdict.RED, 'product_defect'),
-        (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, 'profile_cannot_compare_keepalive_recovery'),
+        (lambda off, on: (replace(off, recovered=False), on), Verdict.RED, 'product_defect'),
         (
             lambda off, on: (
                 replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
                 replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=139.0),
             ),
-            True,
             Verdict.AMBER,
             'recovery_in_documented_slack',
         ),
@@ -8655,22 +8317,21 @@ _L44_REASON_CASES: list[tuple[_L44Mutator, bool, Verdict, str]] = [
                 replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
                 replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
-            True,
             Verdict.GREEN,
             'all_subcases_passed',
         ),
 ]
 
 
-@pytest.mark.parametrize(('mutator', 'expect_faster', 'verdict', 'reason'), _L44_REASON_CASES)
+@pytest.mark.parametrize(('mutator', 'verdict', 'reason'), _L44_REASON_CASES)
 def test_l44_silent_peer_verdict_reasons(
-    mutator: _L44Mutator, expect_faster: bool, verdict: Verdict, reason: str,
+    mutator: _L44Mutator, verdict: Verdict, reason: str,
 ) -> None:
     from faults.tier1.harness.verdicts import L44Observation, decide_l44_silent_peer_verdict
 
     off_ok, on_ok = _make_l44_base_subcases()
     decision = decide_l44_silent_peer_verdict(
-        L44Observation(subcases=mutator(off_ok, on_ok), require_keepalive_contrast=expect_faster),
+        L44Observation(subcases=mutator(off_ok, on_ok)),
     )
     assert (decision.verdict, decision.reason) == (verdict, reason)
 
@@ -8682,31 +8343,15 @@ def _manifest_entries() -> list[dict[str, Any]]:
     return [e for e in document['entry'] if e['runner'] == 'harness-row']
 
 
-def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verdicts() -> None:
-    from faults.tier1.harness.verdicts import (
-        L1_PROFILE_LIMIT_REASONS,
-        L1VerdictReason,
-        L22VerdictReason,
-        L39BVerdictReason,
-        L44SilentPeerVerdictReason,
-    )
-
-    assert L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE in L1_PROFILE_LIMIT_REASONS
-    expected = {
-        'L1-blackhole': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
-        'L1-pause': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
-        'L7': {L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value},
-        'L22': {L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value},
-        'L39B': {L39BVerdictReason.WORKER_SELF_STOPPED_BEFORE_PROBE.value},
-        'L44-silent-peer': {L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value},
-    }
-    declared: dict[str, set[str]] = {}
-    for entry in _manifest_entries():
-        # Tier 2 rows (docker-tier2) declare their reasons against their own verdicts and are
-        # checked in faults/tier2/tests_unit.
-        if 'fast_inconclusive_reasons' in entry and 'docker-tier2' not in entry.get('requires', []):
-            declared.setdefault(entry['id'], set()).update(entry['fast_inconclusive_reasons'])
-    assert declared == expected
+def test_every_tier1_row_can_prove_its_cell_on_both_profiles() -> None:
+    # Tier 2 rows (docker-tier2) declare their reasons against their own verdicts and are checked in
+    # faults/tier2/tests_unit.
+    limited = [
+        entry['id']
+        for entry in _manifest_entries()
+        if 'fast_inconclusive_reasons' in entry and 'docker-tier2' not in entry.get('requires', [])
+    ]
+    assert limited == []
 
 
 def test_manifest_amber_rows_cite_the_l2_limit_and_no_other_row_allows_amber() -> None:
@@ -8731,7 +8376,7 @@ def test_lost_attempt_end_span_follows_the_core() -> None:
     from faults.tier1.app.config import load_profile_timing
 
     liveness_rs = (
-        Path(__file__).resolve().parents[3] / 'core/worker/src/worker/liveness.rs'
+        Path(__file__).resolve().parents[3] / 'core/model/src/core/worker_liveness.rs'
     ).read_text(encoding='utf-8')
     assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
 
@@ -8756,28 +8401,6 @@ def test_caller_work_bound_pinned_to_core() -> None:
     )
     assert bound_match is not None, 'CALLER_WORK_BOUND not found in core/store/src/broker/pools.rs'
     assert int(bound_match.group(1)) * 1_000 == CALLER_WORK_BOUND_MS
-
-
-def test_finalizing_marker_bound_pinned_to_core() -> None:
-    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/db/src/db/deadline.rs."""
-    from faults.tier1.app.config import (
-        FINALIZING_MARKER_BOUND_MS,
-        FINALIZING_MARKER_END_MS,
-        FINALIZING_MARKER_END_S,
-        WORST_END_AFTER_DEADLINE_MS,
-    )
-
-    deadline_rs = (
-        Path(__file__).resolve().parents[3] / 'core/db/src/db/deadline.rs'
-    ).read_text(encoding='utf-8')
-    marker_match = re.search(
-        r'const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
-        deadline_rs,
-    )
-    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/db/src/db/deadline.rs'
-    assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
-    assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
-    assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0
 
 
 def test_l15_http_request_body_read_timeout_after_error_status_is_a_timed_out_response() -> None:

@@ -21,8 +21,8 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::durable_test_support::step_attempts::long_wake_up;
 use perennial_core_db::db::{
-    CheckoutClass, CorePool, IsolationLevel, RollbackOutcome, SessionLocks, SessionSetup,
-    TypedStatement,
+    CheckoutClass, CorePool, CoreSettings, IsolationLevel, RollbackOutcome, SessionLocks,
+    SessionSetup, TypedStatement,
 };
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::pools::handle_for_test_url;
@@ -293,7 +293,7 @@ async fn the_session_comes_back_with_no_message_more() {
 /// script sets nothing for the session.
 #[test]
 fn the_script_of_a_shared_server_session_sets_no_session_setting() {
-    let shared = engine_session_sql(&SessionSetup::SharedSession);
+    let shared = engine_session_sql(&SessionSetup::SharedSession(CoreSettings::Present));
     assert!(!shared.contains("RESET ALL"), "{shared}");
     assert!(!shared.contains("advisory"), "{shared}");
     for statement in shared.split("; ") {

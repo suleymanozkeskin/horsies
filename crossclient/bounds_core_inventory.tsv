@@ -472,7 +472,7 @@ core/model/src/core/defaults.rs	RELAY_BATCH	usize	64	no
 core/model/src/core/defaults.rs	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
 core/model/src/core/defaults.rs	SIGNAL_OR_START_TRIES	u32	8	no
 core/model/src/core/defaults.rs	STOP_STEPS_MAXIMUM	usize	1_000	no
-core/model/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	268_435_456	no
+core/model/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	267_386_880	no
 core/model/src/core/defaults.rs	STORED_VALUE_WRAPPER_MARGIN	u64	1_048_576	no
 core/model/src/core/defaults.rs	TARGETS_CONFIRMED_AT_ONCE	usize	1_000	no
 core/model/src/core/defaults.rs	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
@@ -740,8 +740,8 @@ core/store/src/broker/enqueue_task/caller_tx.rs	ORIGIN_SENT_BY_RUN	i16	7	no
 core/store/src/broker/history_reads.rs	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/store/src/broker/history_reads/step_values.rs	OUTCOME_KIND_FAILED	i16	2	no
 core/store/src/broker/history_reads/step_values.rs	OUTCOME_KIND_SUCCEEDED	i16	1	no
-core/store/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	1	no
-core/store/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
+core/store/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	2	no
+core/store/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	2	no
 core/store/src/broker/migrations.rs	CHECKSUM_BYTES	usize	48	yes
 core/store/src/broker/migrations.rs	INSTALL_LOCK_POLL	Duration	Duration::from_millis(25)	yes
 core/store/src/broker/migrations.rs	INSTALL_LOCK_WAIT	Duration	Duration::from_secs(300)	yes
@@ -1098,8 +1098,6 @@ core/worker/src/worker/executor/child_host/host.rs	CHILD_START_HOOK_BOUND	Durati
 core/worker/src/worker/executor/child_host/host.rs	INIT_FRAME_TIMEOUT	Duration	Duration::from_secs(30)	no
 core/worker/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2	no
 core/worker/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
-core/worker/src/worker/executor/child_host/host_link.rs	HANDLER_LINK_FRAME_BOUND	usize	1	no
-core/worker/src/worker/executor/child_host/host_link.rs	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
 core/worker/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
 core/worker/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
 core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no

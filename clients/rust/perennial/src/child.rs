@@ -10,7 +10,7 @@
 use perennial_core::host::{
     AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
     ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreWatch, ServedApp, child_mode, run_child_host,
+    HostCoreWatch, LeaseEndLog, ServedApp, child_mode, run_child_host,
 };
 use perennial_core::process_exit::ProcessExit;
 
@@ -74,6 +74,7 @@ pub(crate) fn serve_child(
         host: ChildHostFacts {
             hostname: std::env::var("HOSTNAME").unwrap_or_else(|_| "perennial-child".to_owned()),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers,

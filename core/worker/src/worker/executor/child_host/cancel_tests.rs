@@ -460,6 +460,7 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
         host: Arc::new(ChildHostFacts {
             hostname: "cancel-host".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: super::LeaseEndLog::TracingEvent,
             body_scope: super::BodyScopeSource::Scope(super::BodyScope::NoScope),
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,

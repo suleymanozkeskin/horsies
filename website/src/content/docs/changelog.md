@@ -16,14 +16,17 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 ### Upgrade
-- **Breaking: stop every 0.9.0 worker and every 0.9.0 app before a 0.10.0
-  process starts.** 0.10.0 raises the oldest version that the database serves,
-  and a 0.9.0 process does not work on it. An install with a live 0.9.0 worker
-  is refused. The page
+- **Breaking: 0.10.0 needs a new database.** It does not upgrade a database that
+  0.9.0 installed. A 0.10.0 worker or app on such a database is refused with
+  `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, and nothing changes in the database. The
+  page
   [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/)
   has the steps.
 
 ### Added
+- **The deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, in the Python,
+  TypeScript and Rust clients: an older release installed the database, and this
+  release cannot upgrade it.
 - **The error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, in the Python,
   TypeScript and Rust clients. The database shows the attempt begun, and its
   worker lives and does not hold it. The body has normally run to its end and
@@ -34,6 +37,11 @@ and there is no migration contract between pre-1.0 versions.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
+- **`perennial check --live` reports `POOLED_SESSION_LACKS_PLANNER_SETTINGS`**, a
+  finding, when the sessions of a transaction pooler lack a planner setting that
+  Perennial sets on a direct connection. A claim can then be slower. The finding
+  gives the `connect_query` for the entry in `pgbouncer.ini`, and a worker logs it
+  at its start.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or
@@ -43,16 +51,27 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **An inline step that succeeds at its first attempt makes two row updates
+  less.** Its begin and its end no longer update the row of its run. A reader
+  computes the open steps of the run and the rank of the next end from the last
+  two steps. The answers do not change.
 - **Breaking: an inline step in this state ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
   0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
-- **An inline step that succeeds at its first attempt makes two row updates
-  less.** Its begin and its end no longer update the row of its run. A reader computes the
-  open steps of the run and the rank of the next end from the last two steps.
-  The answers do not change.
+- **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
+  highest `stored_value_limit_bytes` of the cluster settings; the default stays
+  8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
+  as hex. A run whose input and result both had 256 MiB made a database that
+  `pg_dump` refused.
+- **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
+  reports a cycle that goes through an end hook of a graph node or through a
+  child node of a graph, and its detail names the workflows of the cycle in
+  their order. Definitions with such a cycle passed the check before and are
+  refused now. A target that a durable function may start does not count: the
+  body decides whether it starts it.
 - **Rust: a log filter that names a module of the core names its crate.** The
   core is divided into several crates, and the target of a log event begins with
   the name of its crate. `perennial_core=debug` still covers every event of the
@@ -98,6 +117,25 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **Python: `perennial check` reads a decorated durable body like a plain one.** Under
+  a decorator with `functools.wraps`, the check looked up the names of the body in
+  the module of the decorator. So a clock read through an alias (`import time as t`,
+  `t.time()`) passed, and a step target could be refused as one that the check cannot
+  name. A graph builder under such a decorator had the same fault. `create` runs the
+  same check: a body that passed before can now be refused.
+- **A step read does not make up the cause of a cancel.** Retention removes a large
+  workflow run in parts, and the end of a task step, which holds the cause of its
+  cancel, can go before the run. `app.step` and `app.steps` then answered
+  `CANCELLED_BY_WORKFLOW_ENDING` for each such step. They now give
+  `NotRead(RunDroppedByRetention)`, and the detail names the task run. A page
+  of steps is refused only for a step that it holds. The text of the reason is now
+  "Retention removed the run, or a part of its record that this read needs."
+  A cancelled child workflow step had the same fault after retention removed its
+  child: the step now gives the cause that it stored when the child ended.
+- **A Python or TypeScript child always leaves the reason when the lease of its
+  runs ended.** The child ends itself in this case, and its log record could be
+  lost, because another thread writes the log. The child now writes one line
+  directly to the standard error, in the log format of the app.
 - **A commit that waits for a synchronous standby is never cancelled.** At its
   deadline the outcome is unknown, and the connection stays in its place of the
   pool until the server answers. Before, the core cancelled the wait: the commit
@@ -137,6 +175,9 @@ and there is no migration contract between pre-1.0 versions.
   there. The deadline passes also read on behind a full batch of runs that
   they cannot end, for task runs, for workflow runs that wait at a run limit,
   and for workflow runs on a paused queue.
+- **The stop grace that a worker logs at its start is long enough.** It counted
+  one of the two waits for killed children that end a drain. With the default
+  times it is 562 s, not 557 s: give the process supervisor at least that.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

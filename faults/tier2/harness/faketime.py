@@ -344,11 +344,7 @@ class PostJumpSlotsUnread:
     error: str
 
 
-type PostJumpSlotWaitResult = PostJumpSlotsReached | PostJumpSlotsTimedOut | PostJumpSlotsUnread
-
-
 DOMAIN_SCHEDULE_FIRE_ID: Final = b'perennial:0.9:schedule_fire_id'
-_SCHEDULE_SLOT_STATUS_BY_OUTCOME: Final = {1: 'COMPLETED', 2: 'FAILED', 3: 'CANCELLED', 4: 'EXPIRED'}
 
 
 def schedule_slot_task_id(schedule_name: str, fire_time: datetime) -> str:

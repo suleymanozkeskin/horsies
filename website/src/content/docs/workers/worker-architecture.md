@@ -171,7 +171,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
-| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
+| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 255 MiB | The size limit of one stored value. |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
 
@@ -248,7 +248,7 @@ Each child process sets its own `oom_score_adj` to 1000 before its program runs.
 
 Other platforms have no `oom_score_adj`.
 
-Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
+Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
 
 | Supervisor | Setting | Its default |
 |---|---|---|

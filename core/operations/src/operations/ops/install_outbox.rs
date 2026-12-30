@@ -206,6 +206,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
     RefusalCode::DatabaseSchemaNotOwnChain,
+    RefusalCode::DatabaseSchemaHasNoUpgradePath,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,
     RefusalCode::DatabaseAuthorizationSpecificationInvalid,

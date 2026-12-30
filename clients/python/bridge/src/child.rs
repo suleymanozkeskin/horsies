@@ -24,8 +24,8 @@ use std::sync::Arc;
 use perennial_core::host::{
     child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts,
     ChildLogSetup, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LoopSpanDefect,
-    CHILD_MODE_ARGUMENT,
+    HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LeaseEndLog,
+    LoopSpanDefect, CHILD_MODE_ARGUMENT,
 };
 use perennial_core::process_exit::{ExitDrain, ProcessExit};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -261,6 +261,7 @@ pub fn serve_child_blocking(
         host: ChildHostFacts {
             hostname: host_name,
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: LeaseEndLog::StandardError(client.log_format()),
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers,

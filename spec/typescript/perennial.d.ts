@@ -219,6 +219,7 @@ export type DeployCode =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
   | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_READ_ONLY"
@@ -528,7 +529,8 @@ export interface NamedTarget {
 }
 
 /** The schema versions of a schema reason (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`,
- * `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the schema states none. */
+ * `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the
+ * schema states none. */
 export interface SchemaVersions {
   readonly kind: "SCHEMA_VERSIONS";
   readonly found: number;
@@ -805,7 +807,7 @@ export interface RunLimitFull extends FlatReason<"RUN_LIMIT_FULL", "AFTER_TARGET
 }
 /** No run has this id, and its id window is closed: the run never committed and never will. */
 export interface RunNotFound extends FlatReason<"RUN_NOT_FOUND", "NEVER"> {}
-/** Retention dropped the id window; if the run existed, its record is gone. */
+/** Retention removed the run, or a part of its record that this read needs. */
 export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENTION", "NEVER"> {}
 /** Something other than retention dropped the partition of the run; if the run existed, its record is gone. */
 export interface RunDroppedOutsideRetention extends FlatReason<"RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"> {}
@@ -4807,7 +4809,7 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
 /** Settings of the whole database, given once in `Definitions`. Defaults:
- * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 256 MiB).
+ * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 255 MiB).
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
  * - `workerSnapshots`: 7 days, retention window for worker health snapshots (whole days, 1 to 1,825).
  * - `incidentRecords`: 30 days, retention window for child-process crash incident records (whole days, 1 to 1,825).
@@ -5171,6 +5173,7 @@ export type CheckProblemCode =
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
   | "STATEMENT_TIMEOUT_OFF"
+  | "POOLED_SESSION_LACKS_PLANNER_SETTINGS"
   | "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
   | "VALUE_COMPRESSION_WITHOUT_LZ4"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"

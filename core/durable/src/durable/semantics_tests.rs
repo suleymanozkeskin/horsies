@@ -676,7 +676,7 @@ async fn a_record_above_the_stored_maximum_ends_its_step_and_the_next_call_works
             ..
         }, DurableStepOutcome::Succeeded(value)] => {
             assert_eq!(error_code, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD);
-            assert!(message.contains("is above 268435456 bytes"), "{message}");
+            assert!(message.contains("is above 267386880 bytes"), "{message}");
             assert_eq!(value, b"2");
         }
         other => panic!("expected a failed step and a stored value, got {other:?}"),

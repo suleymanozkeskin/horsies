@@ -14,23 +14,18 @@ from faults.tier1.app.config import (
     CALLER_WORK_BOUND_MS,
     CANCEL_GRACE_MS,
     CANCEL_REQUEST_BOUND_MS,
-    END_SEND_FIRST_WAIT_MS,
     END_SEND_LONGEST_WAIT_MS,
     FINALIZE_BATCH_FLUSHERS,
-    FINALIZING_MARKER_BOUND_MS,
-    FINALIZING_MARKER_END_MS,
-    FINALIZING_MARKER_END_S,
     FUSED_BATCH_MAX_BYTES,
     FUSED_BATCH_MAX_ROWS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
-    LIVENESS_PROBE_INTERVAL_MS,
-    LIVENESS_WATCH_INTERVAL_MS,
     RECONNECT_JITTER_MS,
     WORKER_ISOLATED_COUNT,
     WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
     end_send_wait_s,
 )
+from faults.tier1.app.core_durations import CoreDuration, core_duration_ms
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.public_api import TERMINAL_TASK_STATUSES
 from faults.tier1.harness.report import Verdict
@@ -38,8 +33,6 @@ from faults.tier1.harness.verdicts import RecoveryEvidenceKind
 from faults.tier2.app.l49_profile import (
     L49_FLUSHER_BOUND,
     L49_PARENT_POOL_CONNECTIONS,
-    L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S,
-    L49_PGBOUNCER_SERVER_LOGIN_RETRY_S,
     L49_SEATS_PER_WORKER,
     L49_SHARED_CHILDREN_PER_WORKER,
     L49_WORKER_COUNT,
@@ -53,13 +46,10 @@ from faults.tier2.harness.held_ends import (
     held_ends_proven,
 )
 
-# Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
-# and reaper check_interval_s.
-L24_OVERHEAD_MARGIN_S: Final = 5.0
-L24_TOLERANCE_MARGIN_S: Final = 7.0
-L24_FAST_TOLERANCE_MARGIN_S: Final = 2.0
-L24_FAST_MIN_OUTAGE_S: Final = 4.0
-L24_OUTAGE_LOWER_SLACK_S: Final = 0.25
+# Named margins for the L24 outage: past one beat interval, so that a beat had to fail, and below the outage that a worker
+# lives through.
+L24_BEAT_INTERVAL_MARGIN_S: Final = 5.0
+L24_SURVIVABLE_OUTAGE_MARGIN_S: Final = 7.0
 L24_REAPER_PROBE_MARGIN_S: Final = 2.0
 # The reaper looks for gone owners several times a second, so the looks are counted: two of them bound an interval in which
 # it saw the unheld owner and did not judge it.
@@ -73,8 +63,7 @@ L24_REAPER_CONNECT_ALLOWANCE_S: Final = 5.0
 LOST_ATTEMPT_END_EXTRA_S: Final = 45.0
 # Named margins for L25 exit bounds and outage derivation from 0.9.0 self_stop_after,
 # beat_interval, and watch interval.
-L25_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
-L25_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
+L25_LIVENESS_WATCH_INTERVAL_S: Final = core_duration_ms(CoreDuration.LIVENESS_WATCH_INTERVAL) / 1_000.0
 L25_EARLY_EXIT_MARGIN_S: Final = 1.0
 L25_EXIT_POLL_LAG_BOUND_S: Final = 1.0
 L25_EXIT_UPPER_MARGIN_S: Final = 1.5
@@ -96,11 +85,6 @@ SYNC_MIN_ACK_WAIT_RATIO: Final = 0.8
 ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
 
 # Default-bounds reference constants retained for direct unit tests and documentation.
-SYNC_REPL_LATENCY_MS: Final = SYNC_REPL_LATENCY_CAP_MS
-SYNC_REPL_LATENCY_S: Final = SYNC_REPL_LATENCY_MS / 1_000.0
-SYNC_ACK_WAIT_TOLERANCE_S: Final = round(SYNC_REPL_LATENCY_S * (1.0 - SYNC_MIN_ACK_WAIT_RATIO), 3)
-SYNC_MIN_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * SYNC_MIN_ACK_WAIT_RATIO, 3)
-ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RATIO, 3)
 
 # Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
 # +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
@@ -111,7 +95,7 @@ DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 
 # Named harness parameters and margins for L27 (standby stopped at commit -> ReplicationWaitCancelled).
 # Core constants (end_send_wait_s, END_SEND_LONGEST_WAIT_MS, WORST_END_AFTER_DEADLINE_MS,
-# FINALIZING_MARKER_END_S, held_span_s, fail_closed_window_s, liveness_regain_bound_s) are imported
+# held_span_s, fail_closed_window_s) are imported
 # from faults/tier1/app/config.py where they are pinned against core/src.
 L27_END_TASK_COUNT: Final = 2
 L27_PRODUCER_SEND_COUNT: Final = 3
@@ -125,6 +109,7 @@ L27_WAITER_CHECKOUT_ALLOWANCE_S: Final = 0.35
 L27_TASK_END_OBSERVE_SLACK_S: Final = 4.0
 L27_FAILOVER_OBSERVE_SLACK_S: Final = 1.0
 L27_STANDBY_RESTART_ALLOWANCE_S: Final = 10.0
+# Margin of the wait for the first SyncRepWaitForLSN of an end: the marker files and the first poll of the harness.
 L27_SYNCREP_WAIT_MARGIN_S: Final = 15.0
 L27_STANDBY_RETURN_SETTLE_S: Final = 15.0
 L27_EVENT_DELIVERY_MARGIN_S: Final = 10.0
@@ -135,8 +120,6 @@ L27_FAILOVER_KILL_RESERVE_S: Final = 5.0
 # All product constants are derived from faults.tier1.app.config (pinned against core/src).
 L26_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
 L26_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
-L26_FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
-L26_FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
 L26_PROBE_STATEMENT_BOUND_S: Final = CALLER_WORK_BOUND_MS / 1_000.0
 L26_PROBE_TIMEOUT_MIN_S: Final = 1
 L26_PROBE_TIMEOUT_CAP_S: Final = 5
@@ -145,9 +128,10 @@ L26_STMT_UPPER_SLACK_S: Final = 2.0
 # Margin below P + CANCEL_GRACE separating a discarded connection (reconnect times out near P)
 # from a kept dead connection (statement hits P + cancel + CANCEL_GRACE >= P + 5 s).
 L26_SECOND_SEND_GRACE_MARGIN_S: Final = 1.5
-# Time from the end of the finalizing marker to the parent's read of the end (the read reserves
-# the end in the held ends), plus the gate poll and the returning-marker file write before the
-# marker: in-process steps; 2 s absorbs CPU contention on a 2-vCPU host.
+# Time from the release of a body to the moment when the parent holds its end: the gate poll, the returning-marker file
+# write, the encode of the result and one frame to the parent. The product does no database step before it holds the end
+# (`write_held_end` of core/worker/src/worker/end_write_span.rs holds it, then sends), so no bound of the product stands
+# for this time. All steps are in memory of one host; 2 s absorbs CPU contention on a 2-vCPU host.
 L26_HELD_END_REPORT_SLACK_S: Final = 2.0
 L26_HELD_TASK_COUNT: Final = 2
 L26_WF_NODE_COUNT: Final = 2
@@ -179,7 +163,6 @@ class Tier2VerdictReason(str, Enum):
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
     FROZEN_SOCKET_NOT_PROVEN = 'frozen_socket_not_proven'
     FROZEN_SOCKET_PROBE_SUCCEEDED = 'frozen_socket_probe_succeeded'
-    PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
     PGBOUNCER_CONFIG_NOT_PROVEN = 'pgbouncer_config_not_proven'
     LOCK_CONTENTION_NOT_PROVEN = 'lock_contention_not_proven'
     CANCEL_ROUTING_NOT_PROVEN = 'cancel_routing_not_proven'
@@ -188,7 +171,6 @@ class Tier2VerdictReason(str, Enum):
     METRICS_SCRAPE_FAILED = 'metrics_scrape_failed'
     SCHEDULE_PRECONDITION_NOT_MET = 'schedule_precondition_not_met'
     SCHEDULE_DRAIN_TIMED_OUT = 'schedule_drain_timed_out'
-    PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE = 'profile_cannot_prove_held_ends_below_tolerance'
     WIRE_TAP_NOT_PROVEN = 'wire_tap_not_proven'
     WORKER_LOAD_NOT_PROVEN = 'worker_load_not_proven'
     PARENT_MEMORY_SAMPLE_NOT_PROVEN = 'parent_memory_sample_not_proven'
@@ -196,12 +178,9 @@ class Tier2VerdictReason(str, Enum):
     WORKER_OUTAGE_SAMPLE_MISSING = 'worker_outage_sample_missing'
     WORKER_FINAL_SAMPLE_MISSING = 'worker_final_sample_missing'
     WORKER_DRAIN_SAMPLE_MISSING = 'worker_drain_sample_missing'
-    SPAN_EVENTS_NOT_READ = 'span_events_not_read'
     SPAN_STARTS_NOT_READ = 'span_starts_not_read'
     NO_SPAN_ENDED_IN_CUT = 'no_span_ended_in_cut'
     NO_SPAN_OPEN_AFTER_RETURN = 'no_span_open_after_return'
-    NO_WINDOW_BETWEEN_HELD_SPAN_AND_SELF_STOP_AFTER = 'no_window_between_held_span_and_self_stop_after'
-    OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -290,10 +269,9 @@ def derive_l24_deadline_below_rtt_bounds(timing: ProfileTiming) -> L24DeadlineBe
 class L24OutageWindow:
     """Profile-derived outage bounds for L24 short synchronous failover."""
 
-    regain_overhead_s: float
-    outage_tolerance_s: float
-    regain_bound_s: float
-    tolerance_separable: bool
+    beat_interval_s: float
+    survivable_outage_s: float
+    self_stop_after_s: float
     nominal_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
@@ -304,8 +282,8 @@ class L24OutageWindow:
 class L25OutageWindow:
     """Profile-derived exit and outage bounds for L25 long synchronous failover."""
 
-    regain_bound_s: float
-    owner_gone_span_s: float
+    self_stop_after_s: float
+    death_span_s: float
     exit_lower_bound_s: float
     exit_upper_bound_s: float
     nominal_outage_s: float
@@ -323,38 +301,29 @@ class L25OwnerGoneBoundsCheck:
 
 
 def derive_l24_outage_window(timing: ProfileTiming) -> L24OutageWindow:
-    """Derive L24 outage targets and bounds strictly from profile O, T, RB, and check_interval. Pure."""
-    overhead_s = timing.regain_overhead_s
-    tolerance_s = timing.outage_tolerance_s
-    regain_bound_s = timing.liveness_regain_bound_s
-    separable = tolerance_s > overhead_s + 2.0 * L24_OVERHEAD_MARGIN_S
+    """Derive the L24 outage: longer than a beat interval, below the outage that a worker lives through. Pure.
+
+    The target also gives the promotion, the reconnect of the reaper, one recovery check and the flush of the
+    statistics their time, when the profile has it. fast: 6 to 24 s, target 17 s; default-bounds: 35 to 120 s,
+    target 47.5 s.
+
+    Raises ``ValueError`` when the profile leaves no such outage: a defect of the profile, not a verdict.
+    """
+    lower_bound_s = timing.runner_heartbeat_s + L24_BEAT_INTERVAL_MARGIN_S
+    target_cap_s = timing.survivable_outage_s - L24_SURVIVABLE_OUTAGE_MARGIN_S
+    if target_cap_s <= lower_bound_s:
+        raise ValueError(
+            f'Profile {timing.name!r} leaves no L24 outage between {lower_bound_s:g}s and {target_cap_s:g}s',
+        )
     reaper_min_probe_s = timing.check_interval_s + L24_REAPER_PROBE_MARGIN_S
-
-    if separable:
-        min_for_overhead = overhead_s + L24_OVERHEAD_MARGIN_S
-        target_cap = tolerance_s - L24_TOLERANCE_MARGIN_S
-        # Hold worker cut past O + margin and promotion/reconnect + check_interval + stats flush, while staying < T.
-        desired = max(
-            min_for_overhead,
-            reaper_min_probe_s + L24_STATS_FLUSH_ALLOWANCE_S + L24_REAPER_CONNECT_ALLOWANCE_S,
-        )
-        nominal_outage_s = round(min(target_cap, max(min_for_overhead, desired)), 2)
-        lower_bound_s = round(min_for_overhead, 2)
-    else:
-        nominal_outage_s = round(
-            max(L24_FAST_MIN_OUTAGE_S, tolerance_s - L24_FAST_TOLERANCE_MARGIN_S),
-            2,
-        )
-        lower_bound_s = round(max(0.0, nominal_outage_s - L24_OUTAGE_LOWER_SLACK_S), 2)
-
+    desired_s = reaper_min_probe_s + L24_STATS_FLUSH_ALLOWANCE_S + L24_REAPER_CONNECT_ALLOWANCE_S
     return L24OutageWindow(
-        regain_overhead_s=overhead_s,
-        outage_tolerance_s=tolerance_s,
-        regain_bound_s=regain_bound_s,
-        tolerance_separable=separable,
-        nominal_outage_s=nominal_outage_s,
-        outage_lower_bound_s=lower_bound_s,
-        outage_upper_bound_s=tolerance_s,
+        beat_interval_s=timing.runner_heartbeat_s,
+        survivable_outage_s=timing.survivable_outage_s,
+        self_stop_after_s=timing.self_stop_after_s,
+        nominal_outage_s=round(min(target_cap_s, max(lower_bound_s, desired_s)), 2),
+        outage_lower_bound_s=round(lower_bound_s, 2),
+        outage_upper_bound_s=timing.survivable_outage_s,
         reaper_min_probe_window_s=round(reaper_min_probe_s, 2),
     )
 
@@ -368,7 +337,7 @@ def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
     (``self_stop_after + beat_interval + child_kill_wait + liveness_margin``).
     """
     self_stop_after_s = timing.self_stop_after_s
-    owner_gone_span_s = timing.death_span_s
+    death_span_s = timing.death_span_s
     exit_lower_bound_s = round(
         max(0.0, self_stop_after_s - timing.runner_heartbeat_s - L25_EARLY_EXIT_MARGIN_S),
         2,
@@ -383,8 +352,8 @@ def derive_l25_outage_window(timing: ProfileTiming) -> L25OutageWindow:
     nominal_outage_s = round(exit_upper_bound_s + L25_OUTAGE_PAST_UPPER_BOUND_MARGIN_S, 2)
     exit_wait_cutoff_s = round(max(nominal_outage_s, exit_upper_bound_s + L25_EXIT_WAIT_EXTRA_S), 2)
     return L25OutageWindow(
-        regain_bound_s=self_stop_after_s,
-        owner_gone_span_s=owner_gone_span_s,
+        self_stop_after_s=self_stop_after_s,
+        death_span_s=death_span_s,
         exit_lower_bound_s=exit_lower_bound_s,
         exit_upper_bound_s=exit_upper_bound_s,
         nominal_outage_s=nominal_outage_s,
@@ -437,16 +406,16 @@ def evaluate_l25_owner_gone_bounds(
     term_epoch: float,
     pg_promoted_epoch: float,
     pg_worker_exit_epoch: float,
-    owner_gone_span_s: float,
+    death_span_s: float,
     clock_epsilon_s: float = L25_CLOCK_ROUNDING_EPSILON_S,
 ) -> L25OwnerGoneBoundsCheck:
     """Evaluate L25 ``OWNER_GONE`` timing against promotion anchor, worker exit, and span on PG's single clock. Pure."""
-    eligible_epoch = lock_free_epoch + owner_gone_span_s
+    eligible_epoch = lock_free_epoch + death_span_s
     return L25OwnerGoneBoundsCheck(
         lock_free_after_promotion=lock_free_epoch >= (pg_promoted_epoch - clock_epsilon_s),
         eligible_after_exit=eligible_epoch > pg_worker_exit_epoch,
         terminal_after_lock_free_span=term_epoch >= (eligible_epoch - clock_epsilon_s),
-        terminal_after_promotion_span=term_epoch >= (pg_promoted_epoch + owner_gone_span_s - clock_epsilon_s),
+        terminal_after_promotion_span=term_epoch >= (pg_promoted_epoch + death_span_s - clock_epsilon_s),
     )
 
 
@@ -581,12 +550,10 @@ class L24Observation:
     """Observables for Fault Row L24 (short synchronous failover: no-loss, regain, owner-gone)."""
 
     expected_held_tasks: int
-    regain_overhead_s: float
-    outage_tolerance_s: float
+    survivable_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
-    regain_bound_s: float
-    tolerance_separable: bool
+    self_stop_after_s: float
     actual_outage_s: float | None
 
     # Pre-failover synchronous replication and liveness preconditions
@@ -764,7 +731,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
 
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'outage={obs.actual_outage_s:.2f}s<T({obs.outage_tolerance_s:g}s), '
+        f'outage={obs.actual_outage_s:.2f}s<survivable({obs.survivable_outage_s:g}s), '
         f'held_ends={describe_held_ends_during_outage(obs.held_ends_during_outage)}, '
         f'{_format_sync_burst_proof(obs.sync_burst, obs.async_control)}'
     )
@@ -826,18 +793,13 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
         )
-    if obs.tolerance_separable and obs.actual_outage_s <= obs.regain_overhead_s + L24_OVERHEAD_MARGIN_S:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
-        )
 
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'outage={obs.actual_outage_s:.2f}s(O={obs.regain_overhead_s:g}s,T={obs.outage_tolerance_s:g}s), '
+        f'outage={obs.actual_outage_s:.2f}s(survivable={obs.survivable_outage_s:g}s), '
         f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
         f'reaper_gen={obs.pre_reaper_generation}->{obs.post_reaper_generation}, '
-        f'regain={obs.liveness_regain_elapsed_s}s<=RB({obs.regain_bound_s:g}s)'
+        f'regain={obs.liveness_regain_elapsed_s}s<={obs.self_stop_after_s:g}s'
     )
 
     product_ok = (
@@ -848,7 +810,7 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
         and obs.worker_regained_new_generation
         and obs.reaper_regained_new_generation
         and obs.liveness_regain_elapsed_s is not None
-        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+        and obs.liveness_regain_elapsed_s <= obs.self_stop_after_s
         and obs.followup_healthcheck_ok
     )
     if not product_ok:
@@ -856,11 +818,6 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.RED,
             Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
-        )
-    if not obs.tolerance_separable:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
@@ -883,11 +840,6 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
         )
-    if obs.tolerance_separable and obs.actual_outage_s <= obs.regain_overhead_s + L24_OVERHEAD_MARGIN_S:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
-        )
     if (
         obs.reaper_unheld_owners_stats_error is not None
         or not obs.reaper_unheld_owners_track_enabled
@@ -898,7 +850,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.REAPER_UNHELD_PROBE_NOT_PROVEN.value,
         )
-    if obs.tolerance_separable and (
+    if (
         obs.reaper_probe_window_s is None
         or obs.reaper_unheld_owners_calls_delta < L24_REAPER_PROBES_MINIMUM
     ):
@@ -909,7 +861,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
 
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'outage={obs.actual_outage_s:.2f}s(O={obs.regain_overhead_s:g}s,T={obs.outage_tolerance_s:g}s), '
+        f'outage={obs.actual_outage_s:.2f}s(survivable={obs.survivable_outage_s:g}s), '
         f'reaper_probe_window={obs.reaper_probe_window_s}s, '
         f'unheld_owners_calls_delta={obs.reaper_unheld_owners_calls_delta}, '
         f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
@@ -924,7 +876,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
         and obs.worker_regained_new_generation
         and obs.reaper_regained_new_generation
         and obs.liveness_regain_elapsed_s is not None
-        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+        and obs.liveness_regain_elapsed_s <= obs.self_stop_after_s
         and obs.held_tasks_owner_gone_count == 0
         and obs.held_tasks_completed_count == obs.expected_held_tasks
         and obs.held_tasks_single_attempt_count == obs.expected_held_tasks
@@ -935,11 +887,6 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.RED,
             Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
-        )
-    if not obs.tolerance_separable:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
@@ -953,8 +900,8 @@ class L25Observation:
     """Observables for Fault Row L25 (long synchronous failover past regain bound: no-loss, past-bound)."""
 
     expected_held_tasks: int
-    regain_bound_s: float
-    owner_gone_span_s: float
+    self_stop_after_s: float
+    death_span_s: float
     exit_lower_bound_s: float
     exit_upper_bound_s: float
     actual_worker_outage_s: float | None
@@ -1417,7 +1364,6 @@ class L27StandbyLostBounds:
     end_send_longest_wait_s: float
     held_span_s: float
     fail_closed_window_s: float
-    liveness_regain_bound_s: float
     max_child_unbeat_span_s: float
     waiter_poll_s: float
     waiter_deadline_lower_tolerance_s: float
@@ -1445,7 +1391,6 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
     end_send_longest_wait_s = END_SEND_LONGEST_WAIT_MS / 1_000.0
     held_span_s = timing.held_span_s
     fail_closed_window_s = timing.fail_closed_window_s
-    liveness_regain_bound_s = timing.liveness_regain_bound_s
     # Last successful runner beat may precede standby stop by up to one heartbeat interval I.
     max_child_unbeat_span_s = round(fail_closed_window_s - end_write_deadline_s, 3)
 
@@ -1500,11 +1445,12 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
             f'Profile {timing.name!r} max_child_unbeat_span_s={max_child_unbeat_span_s}s must be > 0',
         )
 
-    syncrep_wait_timeout_s = round(FINALIZING_MARKER_END_S + L27_SYNCREP_WAIT_MARGIN_S, 3)
+    # One send that ends at its deadline and the wait before the next one: by then a second send runs.
     primary_local_commit_poll_timeout_s = round(
         end_write_deadline_s + worst_end_after_deadline_s + first_wait_s,
         3,
     )
+    syncrep_wait_timeout_s = round(primary_local_commit_poll_timeout_s + L27_SYNCREP_WAIT_MARGIN_S, 3)
     terminal_wait_s = round(
         end_write_deadline_s
         + worst_end_after_deadline_s
@@ -1529,7 +1475,6 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
         end_send_longest_wait_s=end_send_longest_wait_s,
         held_span_s=held_span_s,
         fail_closed_window_s=fail_closed_window_s,
-        liveness_regain_bound_s=liveness_regain_bound_s,
         max_child_unbeat_span_s=max_child_unbeat_span_s,
         waiter_poll_s=waiter_poll_s,
         waiter_deadline_lower_tolerance_s=waiter_deadline_lower_tolerance_s,
@@ -1766,7 +1711,6 @@ class L27StandbyLostObservation:
     child_unbeat_span_s: float | None
     max_child_unbeat_span_s: float
     proxy_outage_s: float | None
-    liveness_regain_bound_s: float
     end_held_total_s: float | None
     held_span_s: float
     worker_alive_zero_restarts: bool
@@ -1868,7 +1812,7 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
         f'exact={obs.final_result_exact},ack_post={obs.end_ack_after_promotion},'
         f'held_post={obs.held_ends_after_promotion}), '
         f'spans(child_unbeat={obs.child_unbeat_span_s}s<{obs.max_child_unbeat_span_s}s,'
-        f'proxy_outage={obs.proxy_outage_s}s<{obs.liveness_regain_bound_s}s,'
+        f'proxy_outage={obs.proxy_outage_s}s<{obs.held_span_s}s,'
         f'end_held={obs.end_held_total_s}s<{obs.held_span_s}s), '
         f'worker_alive={obs.worker_alive_zero_restarts}'
     )
@@ -1930,7 +1874,7 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
         or obs.child_unbeat_span_s >= obs.max_child_unbeat_span_s
         or obs.proxy_outage_s is None
         or obs.proxy_outage_s <= 0.0
-        or obs.proxy_outage_s >= obs.liveness_regain_bound_s
+        or obs.proxy_outage_s >= obs.held_span_s
         or obs.end_held_total_s is None
         or obs.end_held_total_s <= 0.0
         or obs.end_held_total_s >= obs.held_span_s
@@ -3463,53 +3407,6 @@ class L26SendErrorClassification:
     cause_sqlstate: str | None = None
 
 
-def classify_l26_send_error(
-    *,
-    is_enqueue_failed: bool,
-    retryable: bool,
-    cause: object,
-) -> L26SendErrorClassification:
-    """Classify an L26 probe send error using typed ``perennial`` core causes. Pure.
-
-    Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
-    ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
-    reading error text or falling back to ``getattr``.
-    """
-    from perennial import CoreConnectionError, CoreServerError
-
-    cause_class = type(cause).__name__
-    if not is_enqueue_failed:
-        return L26SendErrorClassification(
-            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
-            retryable=False,
-            cause_class=cause_class,
-        )
-    if isinstance(cause, CoreServerError):
-        sqlstate = str(cause.sqlstate)
-        kind = (
-            L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
-            if sqlstate == '57014'
-            else L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
-        )
-        return L26SendErrorClassification(
-            kind=kind,
-            retryable=retryable,
-            cause_class=cause_class,
-            cause_sqlstate=sqlstate,
-        )
-    if isinstance(cause, CoreConnectionError):
-        return L26SendErrorClassification(
-            kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
-            retryable=retryable,
-            cause_class=cause_class,
-        )
-    return L26SendErrorClassification(
-        kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
-        retryable=retryable,
-        cause_class=cause_class,
-    )
-
-
 def classify_l26_send_outcome(outcome: object) -> L26SendErrorClassification:
     """Classify the outcome of a send or a read for L26 without parsing error text. Pure."""
     from perennial import LostReply, MaybeSent, NotRead, NotSent, RetryCondition, TransientError
@@ -3585,12 +3482,9 @@ class L26FrozenPrimaryBounds:
     target_worker_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
-    regain_bound_s: float
-    finalizing_marker_bound_s: float
-    finalizing_marker_end_s: float
+    self_stop_after_s: float
     held_ends_due_after_gates_s: float
     held_ends_sample_before_s: float
-    held_ends_reachable_below_tolerance: bool
 
 
 def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
@@ -3606,22 +3500,14 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
     ``default-bounds``). The producer proxy moves to the new primary after both probes.
 
     Held-end sample window, measured from the pause on the runner's monotonic clock:
-    - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
-      marker written through the core, ``FINALIZING_MARKER_BOUND`` plus the cancel request and
-      its grace, ``core/db/src/db/deadline.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
-      ``SHARED_ASYNC`` body released by its gate writes the marker on the frozen primary; the
-      seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
-      bound), the run reports its end, and the parent's read of the end reserves it in the
-      held ends. The gauge
-      ``perennial_finalize_held_ends`` is set in the same critical section as the reservation and
-      ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
-      ``gates_written + held_ends_due_after_gates_s`` reads every held end.
+    - ``held_ends_due_after_gates_s`` = ``L26_HELD_END_REPORT_SLACK_S``. A body released by its gate returns, and the
+      parent holds its end before the first send of its write. The gauge ``perennial_finalize_held_ends`` changes at
+      that hold and ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
+      ``gates_written + held_ends_due_after_gates_s`` reads every held end. The row proves that the ends are held from
+      then to the repoint and stored once after it. It proves no bound of the product for the time before the hold.
     - ``held_ends_sample_before_s`` = ``target_worker_outage_s``: the worker and reaper proxies
-      move to the promoted standby at this time, after which the ends may be stored.
-
-    On ``fast``, the repoint (6 s) comes before the due time (22 s), so held ends cannot be
-    read during the pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On
-    ``default-bounds``, due (22 s) < repoint (47.5 s) < ``T`` (60 s).
+      move to the promoted standby at this time, after which the ends may be stored: 17 s on ``fast``, 47.5 s on
+      ``default-bounds``.
     """
     probe_pool_timeout_s = min(
         L26_PROBE_TIMEOUT_CAP_S,
@@ -3638,16 +3524,6 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         3,
     )
     outage = derive_l24_outage_window(timing)
-    held_ends_due_after_gates_s = round(
-        L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S,
-        3,
-    )
-    held_ends_sample_before_s = outage.nominal_outage_s
-    # A separable outage window keeps nominal_outage_s below T (derive_l24_outage_window).
-    held_ends_reachable = (
-        outage.tolerance_separable
-        and held_ends_due_after_gates_s < held_ends_sample_before_s
-    )
     return L26FrozenPrimaryBounds(
         probe_pool_timeout_s=probe_pool_timeout_s,
         stmt_min_elapsed_s=stmt_min_elapsed_s,
@@ -3658,12 +3534,9 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         target_worker_outage_s=outage.nominal_outage_s,
         outage_lower_bound_s=outage.outage_lower_bound_s,
         outage_upper_bound_s=outage.outage_upper_bound_s,
-        regain_bound_s=outage.regain_bound_s,
-        finalizing_marker_bound_s=L26_FINALIZING_MARKER_BOUND_S,
-        finalizing_marker_end_s=L26_FINALIZING_MARKER_END_S,
-        held_ends_due_after_gates_s=held_ends_due_after_gates_s,
-        held_ends_sample_before_s=held_ends_sample_before_s,
-        held_ends_reachable_below_tolerance=held_ends_reachable,
+        self_stop_after_s=outage.self_stop_after_s,
+        held_ends_due_after_gates_s=L26_HELD_END_REPORT_SLACK_S,
+        held_ends_sample_before_s=outage.nominal_outage_s,
     )
 
 
@@ -3817,12 +3690,11 @@ class L26FrozenPrimaryObservation:
     post_standby_timeline: int
     proxies_repointed_verified: bool
     held_ends_during_pause: L26HeldEndsDuringPause
-    held_ends_reachable_below_tolerance: bool
     actual_worker_outage_s: float | None
     target_worker_outage_s: float
     outage_lower_bound_s: float
     outage_upper_bound_s: float
-    regain_bound_s: float
+    self_stop_after_s: float
     stmt_min_elapsed_s: float
     stmt_max_elapsed_s: float
     frozen_stmt_elapsed_s: float | None
@@ -3892,12 +3764,8 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
     the other client did not end within ``P + E``, or if the call after it opened no new connection,
     because a cancelled read must not leave its connection in the pool; if the client of the sends
     failed to reach the promoted standby after the repoint, which closes its connection; if any
-    pre-failover or held commit was lost; or if worker/reaper failed to regain within ``RB`` with zero
+    pre-failover or held commit was lost; or if worker/reaper did not beat again within ``self_stop_after`` with zero
     restarts.
-
-    When all product checks pass on ``fast`` (``held_ends_reachable_below_tolerance=False``),
-    returns ``INCONCLUSIVE`` with ``PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE`` (while
-    still returning ``RED`` for any product defect observed on ``fast``).
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
@@ -3947,9 +3815,7 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
         )
-    if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven(
-        obs.held_ends_during_pause,
-    ):
+    if not _l26_held_ends_proven(obs.held_ends_during_pause):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
@@ -4004,7 +3870,7 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
     )
     proof = (
         f'primary_paused=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<T={obs.outage_upper_bound_s:g}s), '
+        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<{obs.outage_upper_bound_s:g}s), '
         f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},'
         f'{obs.first_send_max_elapsed_s:g}]s,timed_out={obs.frozen_stmt_timed_out},'
         f'outcome={probe1_kind},cause={obs.frozen_stmt_cause_class},'
@@ -4086,18 +3952,13 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
         and obs.post_reaper_generation is not None
         and obs.post_reaper_generation > obs.pre_reaper_generation
         and obs.liveness_regain_elapsed_s is not None
-        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+        and obs.liveness_regain_elapsed_s <= obs.self_stop_after_s
     )
     if not (frozen_stmt_ok and second_send_ok and read_ok and new_primary_ok and durable_ok and liveness_ok):
         return Tier2VerdictDecision(
             Verdict.RED,
             Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
-        )
-    if not obs.held_ends_reachable_below_tolerance:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
@@ -4120,23 +3981,13 @@ L49_ENVELOPE_HEADROOM_BYTES: Final = 4_096
 L49_COUNT_VARIANT_PAYLOAD_BYTES: Final = 64 * 1024
 L49_ABOVE_BUDGET_FAST_BYTES: Final = 40 * 1024 * 1024
 L49_ABOVE_BUDGET_DEFAULT_BYTES: Final = 300 * 1024 * 1024
-# The short outage: the last held end's first send after the repoint (one liveness probe interval
-# for the lock confirmation, then the reconnect jitter min(J, left / 2)) plus
-# L49_HELD_LANDING_MARGIN_S must stay inside the held span. fast: 15 + 5 + min(5, 2.5) + 2 = 24.5
-# <= 25; default-bounds: 80 + 5 + min(5, 5) + 2 = 92 <= 95. A fast outage of 20 s leaves no time.
+# The short outage: the last held end's first send after the repoint (the wait of a failed beat before
+# its next send, then the reconnect jitter min(J, left / 2)) plus L49_HELD_LANDING_MARGIN_S must stay
+# inside the held span. fast: 15 + 1 + min(5, 4.5) + 2 = 22.5 <= 25; default-bounds:
+# 80 + 5 + min(5, 32.5) + 2 = 92 <= 150.
 L49_FAST_SHORT_OUTAGE_S: Final = 15.0
 L49_DEFAULT_SHORT_OUTAGE_S: Final = 80.0
 L49_HELD_LANDING_MARGIN_S: Final = 2.0
-L49_PAST_SPAN_UPPER_SLACK_S: Final = 25.0
-# L49-past-span releases the 8 cut ends of each worker in two waves: the first 4 right after the
-# cut, the other 4 at L49PastSpanLayout.wave_two_release_s.
-L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER // 2
-# The longest the repoint of ``worker-pg`` takes: one Toxiproxy delete, create and two read-backs on
-# the loopback of the harness host (0.1 s measured on the lab). The run is INCONCLUSIVE when it takes
-# longer (``L49CutWindow.repoint_within_bound``), so the layout can place wave two after it.
-L49_REPOINT_BOUND_S: Final = 1.0
-L49_SESSION_RESTORE_FAST_S: Final = 6.0
-L49_SESSION_RESTORE_DEFAULT_S: Final = 20.0
 L49_OUTAGE_LOWER_SLACK_S: Final = 0.5
 # Memory limit of one worker container: an allowance for the idle parent and child, the declared
 # parent growth bound, and L49_RESULT_COPIES copies of each result the child builds at once (the
@@ -4294,22 +4145,6 @@ def derive_l49_parent_memory_bounds(
 
 
 @dataclass(frozen=True, slots=True)
-class L49PastSpanLayout:
-    """The return allowance and the two-wave timeline of ``L49-past-span``, in seconds after the cut start.
-
-    ``derive_l49_past_span_layout`` gives the derivation of each field.
-    """
-
-    return_allowance_s: float
-    beat_read_bound_s: float
-    wave_two_read_by_s: float
-    read_budget_s: float
-    wave_two_release_s: float
-    outage_s: float
-    session_restore_s: float
-
-
-@dataclass(frozen=True, slots=True)
 class L49Bounds:
     """Profile-derived budgets, payloads, parent memory bounds, send bounds and outage windows for L49."""
 
@@ -4327,136 +4162,18 @@ class L49Bounds:
     single_send_end_bound_s: float
     held_span_s: float
     short_outage_s: float
-    past_span: L49PastSpanLayout
 
 
-def l49_held_landing_s(*, outage_s: float, held_span_s: float) -> float:
+def l49_held_landing_s(*, outage_s: float, held_span_s: float, beat_interval_s: float) -> float:
     """Latest first send after the repoint of a held end read at the outage start, plus the margin. Pure.
 
-    One liveness probe interval until the lock confirmation, then the reconnect jitter
+    A failed beat is sent again after at most ``min(BEAT_RETRY_MAX_DELAY, beat_interval)``; the first one that
+    commits confirms the database, then the reconnect jitter
     ``min(J, left / 2)`` with ``left`` the span left at the confirmation.
     """
-    confirmed_s = outage_s + LIVENESS_PROBE_INTERVAL_MS / 1_000.0
+    confirmed_s = outage_s + min(BEAT_RETRY_MAX_DELAY_MS / 1_000.0, beat_interval_s)
     jitter_s = min(RECONNECT_JITTER_MS / 1_000.0, max(0.0, held_span_s - confirmed_s) / 2.0)
     return confirmed_s + jitter_s + L49_HELD_LANDING_MARGIN_S
-
-
-def l49_pgbouncer_ready_after_return_s() -> float:
-    """The longest time from the return of the main pool until PgBouncer serves a client again. Pure.
-
-    PgBouncer 1.24 (``objects.c``): after a failed server login, a client request that finds no
-    server is refused at once with the cached error, and it starts a new login only when
-    ``server_login_retry`` has passed since the last login started. Logins start only on a client
-    request. So after the return: the login in flight ends within ``server_connect_timeout`` (C);
-    the next login can start ``max(C, server_login_retry)`` after the return; a held end sends
-    again within ``END_SEND_LONGEST_WAIT``, and a refused send fails at once; that login takes at
-    most C. 3 + 5 + 3 = 11 s.
-    """
-    connect_s = L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
-    next_login_s = max(connect_s, L49_PGBOUNCER_SERVER_LOGIN_RETRY_S)
-    return next_login_s + END_SEND_LONGEST_WAIT_MS / 1_000.0 + connect_s
-
-
-def l49_send_span_after_ready_s(statement_bound_s: float) -> float:
-    """The span left when PgBouncer is ready that gives a held end one send with the full I. Pure.
-
-    The wait of the worker before the next send of a held end is ``min(backoff, left / 2)`` when
-    ``left >= 2 x END_SEND_FIRST_WAIT``, else ``min(backoff, left)``, with ``backoff <=
-    END_SEND_LONGEST_WAIT`` (5 s). Sends before PgBouncer is ready fail at once, so the first send
-    after it ends the wait chosen at the last failed send. With ``left`` the span left when
-    PgBouncer is ready, that send has at least ``max(left - 5, left / 2)`` left: at least I when
-    ``left >= min(I + 5, 2 x I)``, 2 s fast and 35 s default-bounds. Under the wait
-    ``min(backoff, left)`` alone the bound is ``I + 5``: 6 s fast, the same 35 s default-bounds.
-    """
-    longest_wait_s = END_SEND_LONGEST_WAIT_MS / 1_000.0
-    return min(statement_bound_s + longest_wait_s, 2 * statement_bound_s)
-
-
-def l49_past_span_return_allowance_s(statement_bound_s: float) -> float:
-    """After the return of the main pool, the time within which a held end with its span open is stored. Pure.
-
-    PgBouncer is ready within ``l49_pgbouncer_ready_after_return_s``. An end with
-    ``l49_send_span_after_ready_s`` of its span left then sends with the full I, and one write fits
-    I at peak load (the deployment rule of I). So an end whose span ends at least this long after
-    the return must be stored; an end whose span ends before that may be given up. fast (I = 1 s):
-    11 + 2 = 13 s; default-bounds (I = 30 s): 11 + 35 = 46 s.
-    """
-    return l49_pgbouncer_ready_after_return_s() + l49_send_span_after_ready_s(statement_bound_s)
-
-
-def l49_beat_read_bound_s(timing: ProfileTiming) -> float:
-    """The latest read of a cut end, in seconds after the cut start, that keeps its worker up. Pure.
-
-    A running dispatch keeps the beat registry of its worker non-empty, and in the cut no beat
-    lands. The worker fails closed ``fail_closed_window`` after its last landed beat, which landed
-    less than one beat interval I before the cut. A beat pass with an empty registry confirms the
-    coverage without a write, and failed passes repeat after ``min(BEAT_RETRY_MAX_DELAY, I)``. The
-    registry is checked only at the start of a pass, so a pass that started before the last task
-    finished can still write: through PgBouncer, with no server, that write waits at most
-    ``server_connect_timeout`` (C). So the last read of a worker must come by
-    ``fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY, I) - C``: fast 25 - 1 - 1 - 3 = 20 s,
-    default-bounds 150 - 30 - 5 - 3 = 112 s.
-    """
-    interval_s = timing.runner_heartbeat_s
-    retry_s = min(BEAT_RETRY_MAX_DELAY_MS / 1_000.0, interval_s)
-    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
-
-
-def l49_past_span_applicable(timing: ProfileTiming) -> bool:
-    """True iff the profile leaves an outage window strictly between ``held_span_s`` and ``self_stop_after_s``. Pure."""
-    return timing.held_span_s < timing.self_stop_after_s
-
-
-def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
-    """Derive the return allowance A and the two-wave timeline of ``L49-past-span``. Pure.
-
-    Times are after the cut start; H is the held span.
-
-    - Wave two must be read by ``min(H, l49_beat_read_bound_s)``. The beat bound keeps the
-      workers up. H keeps every cut end held at one time: a wave-one end read at ``t >= 0`` is
-      held until ``t + H``.
-    - Read budget ``R = (wave_two_read_by - A - D) / 2``, with D ``L49_REPOINT_BOUND_S``. Wave one
-      is released at the cut and read by R, so its spans end by ``H + R``, the outage:
-      ``ended_in_cut``.
-    - Wave two is released at ``R + A + D``, so its spans end after ``H + R + A + D``. The repoint
-      returns by the outage plus D, so they end at least A after it: ``open_after_return``. Wave
-      two is read by ``R + A + D + R = wave_two_read_by``.
-    - The liveness session, the reaper and the producer return before the wave-two release.
-
-    fast: A 13, D 1, read by 20, R 3, release 17, outage 28. default-bounds: A 46, D 1, read by
-    95, R 24, release 71, outage 119.
-
-    Raises ``ValueError`` when the constants leave no read budget, put the session return at or
-    after the wave-two release, or make I shorter than ``END_SEND_FIRST_WAIT`` (then the half
-    term of the wait rule does not apply at ``2 x I`` left): a programmer defect of this module,
-    not a verdict.
-    """
-    statement_bound_s = timing.runner_heartbeat_s
-    if statement_bound_s < END_SEND_FIRST_WAIT_MS / 1_000.0:
-        raise ValueError(f'I={statement_bound_s}s is shorter than END_SEND_FIRST_WAIT={END_SEND_FIRST_WAIT_MS}ms')
-    return_allowance_s = l49_past_span_return_allowance_s(statement_bound_s)
-    beat_read_bound_s = l49_beat_read_bound_s(timing)
-    wave_two_read_by_s = min(timing.held_span_s, beat_read_bound_s)
-    repoint_bound_s = L49_REPOINT_BOUND_S
-    read_budget_s = (wave_two_read_by_s - return_allowance_s - repoint_bound_s) / 2
-    if read_budget_s <= 0:
-        raise ValueError(
-            f'wave two read by {wave_two_read_by_s}s leaves no read budget after A={return_allowance_s}s '
-            f'and D={repoint_bound_s}s',
-        )
-    wave_two_release_s = read_budget_s + return_allowance_s + repoint_bound_s
-    session_restore_s = L49_SESSION_RESTORE_FAST_S if timing.name == 'fast' else L49_SESSION_RESTORE_DEFAULT_S
-    if session_restore_s >= wave_two_release_s:
-        raise ValueError(f'session restore at {session_restore_s}s is not before the wave-two release at {wave_two_release_s}s')
-    return L49PastSpanLayout(
-        return_allowance_s=return_allowance_s,
-        beat_read_bound_s=beat_read_bound_s,
-        wave_two_read_by_s=wave_two_read_by_s,
-        read_budget_s=read_budget_s,
-        wave_two_release_s=wave_two_release_s,
-        outage_s=timing.held_span_s + read_budget_s,
-        session_restore_s=session_restore_s,
-    )
 
 
 def l49_release_waves[T](variant: L49Variant, ends_of_worker: Sequence[T]) -> tuple[tuple[T, ...], ...]:
@@ -4472,16 +4189,6 @@ def l49_release_waves[T](variant: L49Variant, ends_of_worker: Sequence[T]) -> tu
         case L49Variant.COUNT_FILL:
             wave_size = L49_COUNT_FILL_WAVE_ENDS
     return tuple(tuple(ends_of_worker[start:start + wave_size]) for start in range(0, len(ends_of_worker), wave_size))
-
-
-def l49_past_span_waves[T](cut_ends_of_worker: Sequence[T]) -> tuple[tuple[T, ...], tuple[T, ...]]:
-    """Split the 8 cut ends of one worker into wave one (the first 4) and wave two (the other 4). Pure."""
-    assert len(cut_ends_of_worker) == L49_BYTES_VARIANT_ENDS_PER_WORKER, (
-        f'{len(cut_ends_of_worker)} cut ends, not {L49_BYTES_VARIANT_ENDS_PER_WORKER}'
-    )
-    wave_one = tuple(cut_ends_of_worker[:L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER])
-    wave_two = tuple(cut_ends_of_worker[L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER:])
-    return wave_one, wave_two
 
 
 def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
@@ -4507,7 +4214,11 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
     )
     held_span_s = timing.held_span_s
     short_outage_s = L49_FAST_SHORT_OUTAGE_S if timing.name == 'fast' else L49_DEFAULT_SHORT_OUTAGE_S
-    landing_s = l49_held_landing_s(outage_s=short_outage_s, held_span_s=held_span_s)
+    landing_s = l49_held_landing_s(
+        outage_s=short_outage_s,
+        held_span_s=held_span_s,
+        beat_interval_s=timing.runner_heartbeat_s,
+    )
     if landing_s > held_span_s:
         raise ValueError(
             f'short_outage_s={short_outage_s} lands held ends at {landing_s}s, past held_span_s={held_span_s}',
@@ -4537,7 +4248,6 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
         single_send_end_bound_s=single_send_span_s + WORST_END_AFTER_DEADLINE_MS / 1_000.0,
         held_span_s=held_span_s,
         short_outage_s=short_outage_s,
-        past_span=derive_l49_past_span_layout(timing),
     )
 
 
@@ -4709,15 +4419,6 @@ class L49WorkerObservation:
     outage: L49OutageSamples | L49OutageNotSampled
     final: L49FinalSample | L49FinalSampleMissing
     parent_memory: L49ParentMemory
-
-
-@dataclass(frozen=True, slots=True)
-class L49WorkerEnd:
-    """One worker of the above-budget or past-span sub-case: its lifecycle and final scrape."""
-
-    service: str
-    lifecycle: WorkerLifecycle
-    final: L49FinalSample | L49FinalSampleMissing
 
 
 @dataclass(frozen=True, slots=True)
@@ -5134,64 +4835,6 @@ def decide_l49_short_failover_verdict(obs: L49ShortFailoverObservation) -> Tier2
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
 
-class OversizedSendProof(str, Enum):
-    """How the row proves that one oversized end's single send ended inside the outage."""
-
-    SPAN_ENDED_BEFORE_REPOINT = 'span_ended_before_repoint'
-    UNHELD_COUNTED_BEFORE_SEND_BOUND = 'unheld_counted_before_send_bound'
-    NOT_PROVEN = 'not_proven'
-
-
-def prove_oversized_send(
-    *,
-    span_ended_before_repoint: bool,
-    unheld_counted_at_mono: float | None,
-    repoint_mono: float,
-    single_send_end_bound_s: float,
-) -> OversizedSendProof:
-    """Classify the proof that one oversized end's send ended (failed) before the repoint. Pure.
-
-    ``unheld_counted_at_mono`` is when a scrape that returned saw the worker's
-    ``perennial_finalize_unheld_ends_total`` above its baseline (``None``: never seen before the
-    repoint). The end was read before that scrape returned, and its one send ends within
-    ``min(I, F) + E`` of the read; so a repoint at least that long after the scrape comes after
-    the send ended, inside the outage.
-    """
-    if span_ended_before_repoint:
-        return OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT
-    if unheld_counted_at_mono is not None and repoint_mono - unheld_counted_at_mono >= single_send_end_bound_s:
-        return OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND
-    return OversizedSendProof.NOT_PROVEN
-
-
-@dataclass(frozen=True, slots=True)
-class L49OversizedEnd:
-    """One oversized end (one per worker) of ``L49-above-budget``."""
-
-    service: str
-    send_proof: OversizedSendProof
-    sends_on_wire: int
-    span_ended_event: bool
-    recovered_worker_crashed: bool
-    single_attempt: bool
-
-
-@dataclass(frozen=True, slots=True)
-class L49AboveBudgetObservation:
-    """Observables for ``L49-above-budget`` (variant c: payload > M, single send, EndWriteSpanEnded)."""
-
-    bounds: L49Bounds
-    failover: L49FailoverFacts
-    all_64_seats_occupied_pre_fault: bool
-    oversized_ends: tuple[L49OversizedEnd, ...]
-    workers: tuple[L49WorkerEnd, ...]
-    span_events_read: bool
-    wire_tap: WireTapSummary
-    reaper_alive_zero_restarts: bool
-    setup_failed: bool
-    post_fault_error: str | None
-
-
 @dataclass(frozen=True, slots=True)
 class L49HeldBoundExceededObservation:
     """Observables for the 0.9.0 ``L49-above-budget`` row around ``HELD_ENDS_BYTE_BOUND``."""
@@ -5252,307 +4895,6 @@ def decide_l49_held_bound_exceeded_verdict(
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
 
-def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-above-budget``. Pure.
-
-    INCONCLUSIVE when any oversized end's single send is not proven to have ended inside the
-    outage: an end sent after the repoint is outside the fault and may succeed.
-    """
-    if obs.setup_failed:
-        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
-    if obs.post_fault_error is not None:
-        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
-    if not obs.failover.pre_sync_primary_ready:
-        return _inconclusive(Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET)
-    if (
-        not obs.all_64_seats_occupied_pre_fault
-        or len(obs.oversized_ends) != L49_WORKER_COUNT
-        or len(obs.workers) != L49_WORKER_COUNT
-    ):
-        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
-    failover_gate = _failover_gate(obs.failover)
-    if failover_gate is not None:
-        return failover_gate
-    if any(end.send_proof is OversizedSendProof.NOT_PROVEN for end in obs.oversized_ends):
-        return _inconclusive(Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE)
-
-    finals = [w.final for w in obs.workers]
-    sampled = [f for f in finals if isinstance(f, L49FinalSample)]
-    proof = (
-        f'payload={obs.bounds.above_budget_payload_bytes}>M({obs.bounds.held_budget_bytes}), '
-        f'send_proofs={[e.send_proof.value for e in obs.oversized_ends]}, '
-        f'unheld_delta={sum(f.unheld_ends_delta for f in sampled)}/{len(obs.oversized_ends)}, '
-        f'sends_on_wire={[e.sends_on_wire for e in obs.oversized_ends]}, '
-        f'span_ended_events={sum(1 for e in obs.oversized_ends if e.span_ended_event)}, '
-        f'recovered_crashed={sum(1 for e in obs.oversized_ends if e.recovered_worker_crashed)}, '
-        f'queue_full={sum(f.queue_full_delta for f in sampled)}, bad_batches={obs.wire_tap.violating_batches}'
-    )
-    not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
-    if not_up:
-        return Tier2VerdictDecision(
-            Verdict.RED,
-            Tier2VerdictReason.PRODUCT_DEFECT.value,
-            fault_proof=f'workers not up: {not_up}; {proof}',
-        )
-    if _any_final_missing(finals):
-        return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
-    if not obs.span_events_read:
-        return _inconclusive(Tier2VerdictReason.SPAN_EVENTS_NOT_READ)
-    if not _wire_tap_complete(obs.wire_tap):
-        return _inconclusive(Tier2VerdictReason.WIRE_TAP_NOT_PROVEN)
-
-    product_ok = (
-        sum(f.unheld_ends_delta for f in sampled) == len(obs.oversized_ends)
-        and all(
-            e.span_ended_event and e.recovered_worker_crashed and e.single_attempt and e.sends_on_wire <= 1
-            for e in obs.oversized_ends
-        )
-        and all(f.queue_full_delta == 0 and f.held_ends == 0 and f.held_bytes == 0 for f in sampled)
-        and obs.wire_tap.violating_batches == 0
-        and obs.reaper_alive_zero_restarts
-    )
-    if product_ok:
-        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
-    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
-
-
-@dataclass(frozen=True, slots=True)
-class L49CutWindow:
-    """The wall times (``time.time()``; the containers share the clock of the host) of the main-pool cut.
-
-    ``cut_start_wall``: just before the primary is killed. ``repoint_start_wall``: just before
-    ``worker-pg`` is repointed to the standby. ``repoint_end_wall``: when that repoint returned.
-    """
-
-    cut_start_wall: float
-    repoint_start_wall: float
-    repoint_end_wall: float
-
-    @property
-    def outage_s(self) -> float:
-        """The cut of the main pool: from the cut start to the return of the repoint."""
-        return self.repoint_end_wall - self.cut_start_wall
-
-    @property
-    def repoint_duration_s(self) -> float:
-        """The time the repoint of ``worker-pg`` took."""
-        return self.repoint_end_wall - self.repoint_start_wall
-
-    @property
-    def repoint_within_bound(self) -> bool:
-        """Whether the repoint took at most ``L49_REPOINT_BOUND_S``, the D that places wave two."""
-        return self.repoint_duration_s <= L49_REPOINT_BOUND_S
-
-
-@dataclass(frozen=True, slots=True)
-class L49CutNotRepointed:
-    """The sub-case stopped before the repoint of ``worker-pg`` returned."""
-
-
-class L49SpanEndedEvent(str, Enum):
-    """The span-ended event of one cut end: none, or its ``last_send``."""
-
-    NOT_EMITTED = 'not_emitted'
-    ROW_UNCHANGED = 'row_unchanged'
-    COMMIT_UNKNOWN = 'commit_unknown'
-
-
-class L49CutEndRow(str, Enum):
-    """The final task row of one cut end."""
-
-    # COMPLETED with one attempt and the exact result, recorded by the worker.
-    STORED_ONCE_BY_WORKER = 'stored_once_by_worker'
-    # FAILED with WORKER_CRASHED and one attempt, recorded by recovery.
-    RECOVERED_WORKER_CRASHED = 'recovered_worker_crashed'
-    OTHER = 'other'
-
-
-@dataclass(frozen=True, slots=True)
-class L49CutEnd:
-    """One cut end: its worker, the wall time its span started (``AttemptEnded.at``: the worker
-    holds the end and starts its span when the end reaches it), its span-ended event and its row."""
-
-    task_id: str
-    service: str
-    span_start_wall: float
-    span_event: L49SpanEndedEvent
-    row: L49CutEndRow
-
-
-@dataclass(frozen=True, slots=True)
-class L49CutEnds:
-    """Every cut end, each with its span start."""
-
-    ends: tuple[L49CutEnd, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class L49SpanEventsNotRead:
-    """The span-ended events could not be read completely."""
-
-    cause: str
-
-
-@dataclass(frozen=True, slots=True)
-class L49SpanStartsNotRead:
-    """The ``AttemptEnded`` events could not be read completely, or a cut end has none."""
-
-    cause: str
-
-
-L49CutEndsRead = L49CutEnds | L49SpanEventsNotRead | L49SpanStartsNotRead
-
-
-class L49CutEndPlace(str, Enum):
-    """Where the span end of one cut end falls against the cut (``l49_cut_end_place``)."""
-
-    # At or before the repoint start: no send could reach the database in the span.
-    ENDED_IN_CUT = 'ended_in_cut'
-    # After the repoint start and before the return allowance: a send may be cut by the span end.
-    ENDS_AT_RETURN = 'ends_at_return'
-    # At or after the repoint return plus the return allowance: a send had the full statement bound.
-    OPEN_AFTER_RETURN = 'open_after_return'
-
-
-class L49CutEndOutcome(str, Enum):
-    """What happened to one cut end (``l49_cut_end_outcome``)."""
-
-    GIVEN_UP_AND_RECOVERED = 'given_up_and_recovered'
-    STORED_ONCE = 'stored_once'
-    # The worker gave the end up with its last send's commit unknown, and that send committed.
-    GIVEN_UP_COMMIT_LANDED = 'given_up_commit_landed'
-    NEITHER = 'neither'
-
-
-def l49_cut_end_place(end: L49CutEnd, window: L49CutWindow, bounds: L49Bounds) -> L49CutEndPlace:
-    """Place the span end of one cut end against the cut. Pure.
-
-    The span ends ``held_span_s`` after its start. ``AttemptEnded.at`` is read just after the span
-    starts, so the span end computed from it is never earlier than the real one.
-    """
-    span_end_wall = end.span_start_wall + bounds.held_span_s
-    if span_end_wall <= window.repoint_start_wall:
-        return L49CutEndPlace.ENDED_IN_CUT
-    if span_end_wall >= window.repoint_end_wall + bounds.past_span.return_allowance_s:
-        return L49CutEndPlace.OPEN_AFTER_RETURN
-    return L49CutEndPlace.ENDS_AT_RETURN
-
-
-def l49_cut_end_outcome(end: L49CutEnd) -> L49CutEndOutcome:
-    """The outcome of one cut end from its span-ended event and its final row. Pure.
-
-    A span-ended event with ``ROW_UNCHANGED`` says that no send reached the database: a stored row
-    then is ``NEITHER``. With ``COMMIT_UNKNOWN`` the last send may have committed: a stored row is
-    that commit.
-    """
-    match end.span_event:
-        case L49SpanEndedEvent.NOT_EMITTED:
-            match end.row:
-                case L49CutEndRow.STORED_ONCE_BY_WORKER:
-                    return L49CutEndOutcome.STORED_ONCE
-                case L49CutEndRow.RECOVERED_WORKER_CRASHED | L49CutEndRow.OTHER:
-                    return L49CutEndOutcome.NEITHER
-        case L49SpanEndedEvent.ROW_UNCHANGED:
-            match end.row:
-                case L49CutEndRow.RECOVERED_WORKER_CRASHED:
-                    return L49CutEndOutcome.GIVEN_UP_AND_RECOVERED
-                case L49CutEndRow.STORED_ONCE_BY_WORKER | L49CutEndRow.OTHER:
-                    return L49CutEndOutcome.NEITHER
-        case L49SpanEndedEvent.COMMIT_UNKNOWN:
-            match end.row:
-                case L49CutEndRow.RECOVERED_WORKER_CRASHED:
-                    return L49CutEndOutcome.GIVEN_UP_AND_RECOVERED
-                case L49CutEndRow.STORED_ONCE_BY_WORKER:
-                    return L49CutEndOutcome.GIVEN_UP_COMMIT_LANDED
-                case L49CutEndRow.OTHER:
-                    return L49CutEndOutcome.NEITHER
-
-
-def l49_cut_end_outcome_allowed(place: L49CutEndPlace, outcome: L49CutEndOutcome) -> bool:
-    """Whether the outcome of a cut end is the one its place requires. Pure.
-
-    Ended in the cut: given up and recovered. Open after the return: stored once. Ends at the
-    return: either, or a commit that landed after the give-up. ``NEITHER`` never.
-    """
-    match place:
-        case L49CutEndPlace.ENDED_IN_CUT:
-            return outcome is L49CutEndOutcome.GIVEN_UP_AND_RECOVERED
-        case L49CutEndPlace.OPEN_AFTER_RETURN:
-            return outcome is L49CutEndOutcome.STORED_ONCE
-        case L49CutEndPlace.ENDS_AT_RETURN:
-            return outcome is not L49CutEndOutcome.NEITHER
-
-
-@dataclass(frozen=True, slots=True)
-class L49PastSpanObservation:
-    """Observables for ``L49-past-span``: a span cut of the main pool with the liveness lock held."""
-
-    bounds: L49Bounds
-    failover: L49FailoverFacts
-    cut: L49CutWindow | L49CutNotRepointed
-    expected_cut_tasks: int
-    peak_held_ends_total: int
-    cut_ends: L49CutEndsRead
-    workers: tuple[L49WorkerEnd, ...]
-    reaper_alive_zero_restarts: bool
-    setup_failed: bool
-    post_fault_error: str | None
-
-
-class L49PastSpanWorkerClaim(str, Enum):
-    """One per-worker claim of ``L49-past-span``; the proof names each failed one with its worker."""
-
-    # The span_ended counter rose by the cut ends of the worker that have a span-ended event.
-    SPAN_ENDED_METRIC = 'span_ended_metric'
-    FINAL_HELD_ENDS = 'final_held_ends'
-    FINAL_HELD_BYTES = 'final_held_bytes'
-    QUEUE_FULL = 'queue_full'
-
-
-def _span_ended(event: L49SpanEndedEvent) -> bool:
-    match event:
-        case L49SpanEndedEvent.ROW_UNCHANGED | L49SpanEndedEvent.COMMIT_UNKNOWN:
-            return True
-        case L49SpanEndedEvent.NOT_EMITTED:
-            return False
-
-
-def _past_span_failed_claims(
-    obs: L49PastSpanObservation,
-    judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49CutEndOutcome]],
-) -> list[str]:
-    """Every failed claim: per cut end in harness order, per worker in worker order, then the reaper. Pure."""
-    failed = [
-        f'{end.task_id}:{end.service}:{place.value}:{outcome.value}'
-        for end, place, outcome in judged
-        if not l49_cut_end_outcome_allowed(place, outcome)
-    ]
-    for worker in obs.workers:
-        final = worker.final
-        assert isinstance(final, L49FinalSample), f'{worker.service}: the final gate passed a gap'
-        span_ended = sum(1 for end, _, _ in judged if end.service == worker.service and _span_ended(end.span_event))
-        checks = (
-            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, final.span_ended_delta == span_ended),
-            (L49PastSpanWorkerClaim.FINAL_HELD_ENDS, final.held_ends == 0),
-            (L49PastSpanWorkerClaim.FINAL_HELD_BYTES, final.held_bytes == 0),
-            (L49PastSpanWorkerClaim.QUEUE_FULL, final.queue_full_delta == 0),
-        )
-        failed += [f'{worker.service}:{claim.value}' for claim, holds in checks if not holds]
-    if not obs.reaper_alive_zero_restarts:
-        failed.append('row:reaper_alive')
-    return failed
-
-
-def _place_outcome_counts(judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49CutEndOutcome]]) -> str:
-    """Per place: the count of its ends and the count of each outcome among them. Pure."""
-    parts: list[str] = []
-    for place in L49CutEndPlace:
-        outcomes = [outcome for _, p, outcome in judged if p is place]
-        per_outcome = ','.join(f'{o.value}={outcomes.count(o)}' for o in L49CutEndOutcome if o in outcomes)
-        parts.append(f'{place.value}={len(outcomes)}({per_outcome})')
-    return ', '.join(parts)
-
-
 @dataclass(frozen=True, slots=True)
 class L49PastSpanSelfStopWindow:
     """0.9.0 ``L49-past-span`` outage window and per-worker self-stop bounds.
@@ -5575,7 +4917,7 @@ L49_PAST_SPAN_EARLY_EXIT_MARGIN_S: Final = 1.0
 L49_PAST_SPAN_EXIT_POLL_LAG_BOUND_S: Final = 1.0
 L49_PAST_SPAN_EXIT_UPPER_MARGIN_S: Final = 1.5
 L49_PAST_SPAN_EXIT_WATCH_MARGIN_S: Final = (
-    LIVENESS_WATCH_INTERVAL_MS / 1_000.0
+    core_duration_ms(CoreDuration.LIVENESS_WATCH_INTERVAL) / 1_000.0
     + L49_PAST_SPAN_EXIT_POLL_LAG_BOUND_S
     + L49_PAST_SPAN_EXIT_UPPER_MARGIN_S
 )
@@ -5687,94 +5029,6 @@ def decide_l49_past_span_self_stop_verdict(
         and obs.reaper_alive_zero_restarts
     )
     if ok:
-        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
-    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
-
-
-def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-past-span``. Pure.
-
-    Each cut end is judged by its own span (``l49_cut_end_place``, ``l49_cut_end_outcome_allowed``).
-    Order: setup, harness error, the worker count, the failover facts, the cut window, the held
-    ends (INCONCLUSIVE); a worker that did not stay up (RED); a missing final scrape, span-ended
-    events or span starts, no span that ended in the cut, and no span open after the return
-    (INCONCLUSIVE); then the claims.
-    """
-    if obs.setup_failed:
-        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
-    if obs.post_fault_error is not None:
-        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
-    if len(obs.workers) != L49_WORKER_COUNT:
-        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
-    failover_gate = _failover_gate(obs.failover)
-    if failover_gate is not None:
-        return failover_gate
-    match obs.cut:
-        case L49CutNotRepointed():
-            return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
-        case L49CutWindow() as window:
-            pass
-    if (
-        window.outage_s <= obs.bounds.held_span_s
-        or window.outage_s > obs.bounds.past_span.outage_s + L49_PAST_SPAN_UPPER_SLACK_S
-    ):
-        return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
-    if obs.peak_held_ends_total < obs.expected_cut_tasks:
-        return _inconclusive(Tier2VerdictReason.HELD_ENDS_NOT_PROVEN)
-
-    finals = [w.final for w in obs.workers]
-    sampled = [f for f in finals if isinstance(f, L49FinalSample)]
-    proof = (
-        f'pgb_outage={window.outage_s:.2f}s>span({obs.bounds.held_span_s:g}s), '
-        f'repoint=[{window.repoint_start_wall - window.cut_start_wall:.2f}s,'
-        f'{window.outage_s:.2f}s], return_allowance={obs.bounds.past_span.return_allowance_s:g}s, '
-        f'peak_held={obs.peak_held_ends_total}/{obs.expected_cut_tasks}, '
-        f'span_ended_metric={sum(f.span_ended_delta for f in sampled)}, '
-        f'queue_full={sum(f.queue_full_delta for f in sampled)}'
-    )
-    not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
-    if not_up:
-        return Tier2VerdictDecision(
-            Verdict.RED,
-            Tier2VerdictReason.PRODUCT_DEFECT.value,
-            fault_proof=f'workers not up: {not_up}; {proof}',
-        )
-    if _any_final_missing(finals):
-        return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
-    match obs.cut_ends:
-        case L49SpanEventsNotRead(cause=cause):
-            return Tier2VerdictDecision(
-                Verdict.INCONCLUSIVE,
-                Tier2VerdictReason.SPAN_EVENTS_NOT_READ.value,
-                fault_proof=cause,
-            )
-        case L49SpanStartsNotRead(cause=cause):
-            return Tier2VerdictDecision(
-                Verdict.INCONCLUSIVE,
-                Tier2VerdictReason.SPAN_STARTS_NOT_READ.value,
-                fault_proof=cause,
-            )
-        case L49CutEnds(ends=ends):
-            pass
-    assert len(ends) == obs.expected_cut_tasks, f'{len(ends)} cut ends read, {obs.expected_cut_tasks} cut'
-    judged = [(end, l49_cut_end_place(end, window, obs.bounds), l49_cut_end_outcome(end)) for end in ends]
-    proof = f'{proof}, {_place_outcome_counts(judged)}'
-    if not any(place is L49CutEndPlace.ENDED_IN_CUT for _, place, _ in judged):
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.NO_SPAN_ENDED_IN_CUT.value,
-            fault_proof=proof,
-        )
-    if not any(place is L49CutEndPlace.OPEN_AFTER_RETURN for _, place, _ in judged):
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.NO_SPAN_OPEN_AFTER_RETURN.value,
-            fault_proof=proof,
-        )
-
-    failed = _past_span_failed_claims(obs, judged)
-    proof = f'{proof}, failed=[{", ".join(failed)}]'
-    if not failed:
         return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 

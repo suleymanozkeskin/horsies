@@ -56,10 +56,10 @@ use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{proxied_url, server_address, TestDatabase};
 use perennial_core_db::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, LoopWork, ParameterType, PoolPlan,
-    PoolRole, PoolSizing, PooledConnection, Reserve, StatementProtocol, TypedStatement,
-    WorkDeadline,
+    connect_query_of_a_pooler_entry, parse_connection_url, CheckoutClass, ConnectPlan,
+    ConnectPurpose, ConnectionAge, ConnectionEnvironment, CorePool, CoreSettings, IdlePing,
+    IsolationLevel, LoopWork, ParameterType, PoolPlan, PoolRole, PoolSizing, PooledConnection,
+    Reserve, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
@@ -131,6 +131,26 @@ const DIRECT_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
 const TRANSACTION_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_TRANSACTION";
 const SESSION_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_SESSION";
 const STATEMENT_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_STATEMENT";
+/// The transaction pooler whose entry has the `connect_query` of the core.
+const CONNECT_QUERY_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_CONNECT_QUERY";
+
+/// The URLs of one database through two transaction poolers of the fixture.
+pub(crate) struct TransactionEntries {
+    /// The entry with no `connect_query`: its sessions have the settings of the server.
+    pub(crate) without_query: String,
+    /// The entry with [`connect_query_of_a_pooler_entry`].
+    pub(crate) with_query: String,
+}
+
+impl TransactionEntries {
+    /// The entries of the database `name`.
+    pub(crate) fn of_database(name: &str) -> Self {
+        Self {
+            without_query: with_database(&required_url(TRANSACTION_URL_VARIABLE), name),
+            with_query: with_database(&required_url(CONNECT_QUERY_URL_VARIABLE), name),
+        }
+    }
+}
 
 /// Resolves a required PgBouncer endpoint URL from `lookup`. Never falls back
 /// to `PERENNIAL_TEST_DATABASE_URL_DIRECT`, `DATABASE_URL`, `DB_PASSWORD`, or
@@ -577,6 +597,76 @@ async fn a_begin_with_the_idle_bound_is_one_message_to_the_transaction_pool() {
     urls.drop().await;
 }
 
+/// How many settings of the core a `SET` of the session gave.
+static SETTINGS_OF_THE_SESSION: TypedStatement = TypedStatement::new(
+    "test_settings_of_the_session",
+    "SELECT count(*) AS settings FROM pg_settings WHERE source = 'session' AND name IN \
+     ('jit', 'plan_cache_mode', 'enable_seqscan', 'enable_bitmapscan', 'search_path')",
+    &[],
+);
+
+/// What a new pooled connection to `url` found of the settings of the core, and how many of
+/// them a `SET` of the session gave.
+async fn core_settings_through(url: &str) -> (CoreSettings, i64) {
+    let pool = transaction_pool(url);
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a checkout through the pooler");
+    let found = connection.session_setup().core_settings();
+    let rows = connection
+        .query(
+            &SETTINGS_OF_THE_SESSION.bind().finish(),
+            perennial_core_db::db_test_support::errors::test_deadline(),
+        )
+        .await
+        .expect("read the sources of the settings");
+    (found, rows.first().expect("one row").get("settings"))
+}
+
+/// A pooler whose entry has the `connect_query` of the core gives its sessions each setting
+/// of a kept session, as a `SET` of the session. Without the query they have the values of
+/// the server, and the open of the connection finds each planner setting that is missing.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn the_connect_query_of_an_entry_gives_its_sessions_the_settings_of_the_core() {
+    let urls = PgbouncerUrls::create().await;
+    let entries = TransactionEntries::of_database(urls.database.name());
+    let (without_query, set_without) = core_settings_through(&entries.without_query).await;
+    let (with_query, set_with) = core_settings_through(&entries.with_query).await;
+    urls.drop().await;
+
+    assert_eq!((with_query, set_with), (CoreSettings::Present, 5));
+    assert_eq!(set_without, 0, "{without_query:?}");
+    let missing: Vec<&str> = without_query
+        .lacking_for_the_planner()
+        .iter()
+        .map(|setting| setting.name)
+        .collect();
+    for name in ["plan_cache_mode", "enable_seqscan", "enable_bitmapscan"] {
+        assert!(missing.contains(&name), "{name}: {without_query:?}");
+    }
+}
+
+/// The line that the check prints stands in the docs page of PgBouncer and in the entry of
+/// the fixture, so a change of a setting changes all three.
+#[test]
+fn the_docs_and_the_fixture_have_the_connect_query_of_the_core() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let line = connect_query_of_a_pooler_entry();
+    for file in [
+        "website/src/content/docs/troubleshooting/pgbouncer.md",
+        "clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini",
+    ] {
+        let text = std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|error| panic!("read {file}: {error}"));
+        assert!(text.contains(&line), "{file} must hold this text: {line}");
+    }
+}
+
 /// Python `test_pgbouncer_contract.py::test_statement_pool_fails_loudly_for_runtime_transactions`,
 /// with the decided flag: a statement-pooled runtime URL cannot keep a
 /// transaction. The first statement of the worker connect on the main URL is
@@ -631,6 +721,7 @@ fn pgbouncer_urls_require_explicit_variables_and_ignore_legacy_direct_name() {
         TRANSACTION_URL_VARIABLE,
         SESSION_URL_VARIABLE,
         STATEMENT_URL_VARIABLE,
+        CONNECT_QUERY_URL_VARIABLE,
     ] {
         let Err(missing) = resolve_required_url(variable, only_legacy) else {
             panic!("legacy variables must not satisfy {variable}");

@@ -76,6 +76,10 @@ fn every_schema_cause_of_the_connect_answers_409_with_its_own_code() {
             "DATABASE_SCHEMA_NOT_OWN_CHAIN",
         ),
         (
+            DeployCode::DatabaseSchemaHasNoUpgradePath,
+            "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
+        ),
+        (
             DeployCode::DatabaseSchemaNewerThanClient,
             "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
         ),
@@ -356,12 +360,11 @@ const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO perennial.perennial_migra
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
     VALUES (3, 'later', now(), '\\x01'::bytea, 0, 1)";
 
-/// The baseline row alone, moved below the baseline version (the range CHECK
-/// that keeps real rows at 1 or above is dropped first).
+/// The baseline row, moved to a version that no release has (the range CHECK that
+/// keeps real rows at 1 or above is dropped first).
 const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE perennial.perennial_migrations \
     DROP CONSTRAINT perennial_migrations_min_compatible_range; \
-    DELETE FROM perennial.perennial_migrations WHERE version > 1; \
-    UPDATE perennial.perennial_migrations SET version = version - 1";
+    UPDATE perennial.perennial_migrations SET version = 0";
 
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
     let database = perennial_core_store::test_support::installed_database().await;

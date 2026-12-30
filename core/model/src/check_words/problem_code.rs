@@ -456,7 +456,7 @@ pub enum CheckProblemCode {
     SentRunNotInDefinitions,
     /// The check problem `END_HOOK_CYCLE`.
     #[code_catalog(
-        remedy = "Break the cycle: a run end hook must not lead back to its own workflow."
+        remedy = "Break the cycle: an end hook of a run or of a graph node must not lead back to its own workflow."
     )]
     EndHookCycle,
     /// The check problem `END_HOOK_TARGET_MAXIMUM_REACHED`.
@@ -618,6 +618,11 @@ pub enum CheckProblemCode {
         remedy = "Set `statement_timeout` for the role that Perennial connects with: through a transaction pooler Perennial sets no limit of its own."
     )]
     StatementTimeoutOff,
+    /// The check problem `POOLED_SESSION_LACKS_PLANNER_SETTINGS`.
+    #[code_catalog(
+        remedy = "Give the entry of Perennial in `pgbouncer.ini` the `connect_query` that the detail names, or set the four planner settings for a role that only Perennial uses."
+    )]
+    PooledSessionLacksPlannerSettings,
     /// The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`.
     #[code_catalog(
         remedy = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."

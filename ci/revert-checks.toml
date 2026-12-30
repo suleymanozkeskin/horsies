@@ -3222,7 +3222,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-cancelled-lost-end-is-an-end-of-the-recovery"
-file = "core/store/migrations/0002_not_held_by_worker.sql"
+file = "core/store/baseline/0004_task_functions.sql"
 find = "(v_end.ended_how IN (10, 31)) IS NOT TRUE)"
 replace = "(v_end.ended_how IN (10)) IS NOT TRUE)"
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::a_lost_end_with_a_requested_stop_ends_cancelled_by_the_recovery --exact'
@@ -3231,10 +3231,19 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-superseded-attempt-can-be-not-held-by-its-worker"
-file = "core/store/migrations/0002_not_held_by_worker.sql"
-find = "('perennial_task_run_superseded_attempts_row_rules', '24, 25, 27))', '24, 25, 27, 31))', 2)"
-replace = "('perennial_task_run_superseded_attempts_row_rules', '24, 25, 27))', '24, 25, 27))', 2)"
+file = "core/store/baseline/0002_row_rules.sql"
+find = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)) IS NOT FALSE"
+replace = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27)) IS NOT FALSE"
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::only_a_policy_that_names_the_code_retries_a_lost_end --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-of-an-older-release-has-its-own-refusal"
+file = "core/store/src/broker/migrations/chain.rs"
+find = "        if (1..shipped.first.version).contains(&oldest.version) {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-store --lib -- broker::migrations::tests::a_database_of_0_9_0_is_refused_with_no_upgrade_path_and_nothing_is_written --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3253,5 +3262,29 @@ file = "core/worker/src/worker/worker.rs"
 find = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)"
 replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::WorkerDied)"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-step-whose-end-was-removed-gives-no-cause"
+file = "core/store/src/broker/workflow_reads.rs"
+find = '''        Some(CancelledStepWork::TaskRunEndRemoved(end)) => {
+            Ok(WorkflowStepOutcomeRead::CauseRemoved(*end))
+        }
+'''
+replace = '''        Some(CancelledStepWork::TaskRunEndRemoved(_)) => Ok(WorkflowStepOutcomeRead::Cancelled {
+            cause: CancelCause::CancelledByWorkflowEnding,
+        }),
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::purge_tests::cancelled_steps::a_cancelled_step_whose_task_run_the_purge_removed_names_the_retention --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-child-step-reads-the-cause-of-its-own-row"
+file = "core/store/src/broker/workflow_reads.rs"
+find = "            (None, Some(_)) => resolved[idx] = Some(CancelledStepWork::ChildRun),"
+replace = "            (None, Some(_)) => {}"
+command = 'cargo test -p perennial-core-durable --lib -- durable::purge_tests::cancelled_steps::a_cancelled_child_step_keeps_its_cause_when_the_purge_removed_the_child --exact'
 expect = "fail"
 timeout_minutes = 45

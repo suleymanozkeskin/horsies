@@ -11,8 +11,8 @@
   3. While ``db.refuse`` is active, starts 8 diamond workflows via direct DB so
      all 8 workflows remain ``ACTIVE`` throughout an outage spanning strictly
      more than ``workflow_recovery_failure_limit`` (25) reaper check intervals
-     (``30s`` in ``fast``, ``900s`` in ``default-bounds``; both profiles exceed
-     ``liveness_regain_bound_s`` of ``25s`` / ``95s`` respectively).
+     (``30s`` in ``fast``, ``900s`` in ``default-bounds``; both are longer than
+     ``self_stop_after`` of ``25s`` / ``150s``, so the worker may stop itself in the outage).
      Observability note: with ``pool_size >= 2``, the reaper's advisory gate
      (``run_under_gate``) skips intervals as ``GatedPass::Unavailable`` during
      full ``db.refuse`` without incrementing ``perennial_recovery_pass_failures_total``.
@@ -27,10 +27,12 @@
      zero ``RUN_RECOVERY_LIMIT_REACHED`` errors, zero recovery failure rows
      (INV-4), and all 8 workflows completing with exact outputs.
 
-- ``L39B`` (``L18/no-claim-before-regain``): No claim before
-  liveness lock regain after an outage longer than ``liveness_regain_bound_s``:
-  1. Holds ``db.refuse`` on both worker proxies strictly past
-     ``liveness_regain_bound_s`` on an idle worker.
+- ``L39B`` (``L18/no-claim-before-regain``): no claim until a beat is answered on both database paths. A beat
+  commits only when the main URL and the session URL answer, and a beat that fails closes the claim gate
+  (``core/worker/src/worker/liveness.rs``):
+  1. Holds ``db.refuse`` on both worker proxies longer than one beat interval on an idle worker, so that a beat
+     fails and the gate closes. The outage and the probe together stay below ``self_stop_after - beat_interval``:
+     no beat commits in the probe either, and the worker stops itself after ``self_stop_after``.
   2. Enqueues 4 tasks via direct DB, then re-enables ``worker-pg`` while keeping
      ``worker-session-pg`` disabled (0 ``fault_worker_session`` backends). Note:
      a real outage restore typically restores both endpoints together so the
@@ -89,12 +91,14 @@ from faults.tier1.harness.public_api import (
 )
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
+    L39B_PROBE_MARGIN_S,
+    L39B_PROBE_POLL_INTERVALS,
     L39BObservation,
     L39BProbeStart,
     L39Observation,
     decide_l39_verdict,
     decide_l39b_verdict,
-    l39b_main_pool_wait_s,
+    derive_l39b_window,
     l39b_probe_start_summary,
 )
 from faults.tier1.tests.conftest import FaultEnv
@@ -115,15 +119,9 @@ REAPER_SETTLE_MARGIN_S: Final = 0.5
 METRICS_READY_TIMEOUT_S: Final = 5.0
 METRICS_READY_POLL_S: Final = 0.1
 
-# L39B constants (pre-regain claim-gate probe past liveness_regain_bound_s).
+# L39B constants (probe of the claim gate with only the main path of the worker back).
 L39B_TASK_COUNT: Final = 4
 L39B_TASK_SLEEP_MS: Final = 500
-L39B_OUTAGE_PAST_RB_MARGIN_S: Final = 3.0
-L39B_OUTAGE_MIN_PAST_RB_S: Final = 1.0
-L39B_PROBE_POLL_INTERVALS: Final = 4
-L39B_PROBE_MARGIN_S: Final = 2.0
-L39B_MIN_PROBE_POLL_INTERVALS: Final = 2
-L39B_MIN_PROBE_MARGIN_S: Final = 1.0
 L39B_PROBE_POLL_S: Final = 0.1
 L39B_REGAIN_WAIT_S: Final = 20.0
 L39B_REGAIN_POLL_S: Final = 0.1
@@ -555,34 +553,29 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L39B')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None:
-    """No task is claimed between DB restore and liveness-lock regain after outage > RB."""
+    """No task is claimed while only the main path of the worker is back after an outage."""
     started = time.monotonic()
-    regain_bound_s = fault_env.timing.liveness_regain_bound_s
-    main_pool_wait_s = l39b_main_pool_wait_s(fault_env.timing)
-    notify_poll_interval_s = fault_env.timing.notify_poll_interval_ms / 1000.0
-    required_min_outage_s = regain_bound_s + L39B_OUTAGE_MIN_PAST_RB_S
-    target_outage_s = regain_bound_s + L39B_OUTAGE_PAST_RB_MARGIN_S
-    target_probe_s = L39B_PROBE_POLL_INTERVALS * notify_poll_interval_s + L39B_PROBE_MARGIN_S
-    required_min_probe_s = (
-        L39B_MIN_PROBE_POLL_INTERVALS * notify_poll_interval_s + L39B_MIN_PROBE_MARGIN_S
-    )
+    timing = fault_env.timing
+    beat_interval_s = timing.runner_heartbeat_s
+    notify_poll_interval_s = timing.notify_poll_interval_ms / 1000.0
+    window = derive_l39b_window(timing)
+
     metrics_client = WorkerMetricsClient(fault_env.worker_metrics_url)
 
     fault_label = (
-        f'db.refuse for {target_outage_s:g}s (> regain_bound={regain_bound_s:g}s) on idle worker, '
-        f'then worker-pg restored for {target_probe_s:g}s '
+        f'db.refuse for {window.outage_s:g}s (> beat_interval={beat_interval_s:g}s) on idle worker, '
+        f'then worker-pg restored for {window.probe_s:g}s '
         f'({L39B_PROBE_POLL_INTERVALS}x notify_poll={notify_poll_interval_s:g}s + '
         f'{L39B_PROBE_MARGIN_S:g}s) while worker-session-pg stays down'
     )
     invariant_label = (
-        'No task is claimed before the liveness lock is regained after an outage longer than '
-        'regain_bound; zero fail-closed kills of newly claimed tasks; worker completes all tasks '
-        'once the liveness session reconnects'
+        'No task is claimed while the session path of the worker is down after an outage; the worker stays '
+        'up and completes all tasks once a beat is answered on both paths'
     )
     precondition_label = (
-        f'liveness_regain_bound_s={regain_bound_s:g}s, '
-        f'notify_poll_interval_s={notify_poll_interval_s:g}s; claim gate stays closed while the '
-        'liveness lock is unconfirmed'
+        f'beat_interval={beat_interval_s:g}s, survivable_outage={timing.survivable_outage_s:g}s, '
+        f'notify_poll_interval_s={notify_poll_interval_s:g}s; the claim gate stays closed until a beat '
+        'is answered on both paths'
     )
 
     await fault_env.start_worker_ready()
@@ -631,7 +624,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         fault_env.toxiproxy.set_enabled('worker-session-pg', False)
         proxies_disabled_initial = _proxies_disabled(fault_env)
         fault_env.mark_fault_injected(
-            f'L39B db.refuse past regain_bound ({target_outage_s:g}s) + pre-regain claim probe',
+            f'L39B db.refuse past a beat interval ({window.outage_s:g}s) + pre-regain claim probe',
         )
 
         drop_deadline = time.monotonic() + BACKEND_DROP_TIMEOUT_S
@@ -642,7 +635,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
             await asyncio.sleep(BACKEND_DROP_POLL_S)
 
         t_outage_start = time.monotonic()
-        outage_deadline = t_outage_start + target_outage_s
+        outage_deadline = t_outage_start + window.outage_s
         while time.monotonic() < outage_deadline:
             remaining = outage_deadline - time.monotonic()
             if remaining > 0.0:
@@ -672,7 +665,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         worker_pg_enabled_during_probe = _proxy_enabled(fault_env, 'worker-pg')
         session_proxy_disabled_during_probe = not _proxy_enabled(fault_env, 'worker-session-pg')
 
-        reconnect_deadline = time.monotonic() + main_pool_wait_s
+        reconnect_deadline = time.monotonic() + window.main_pool_wait_s
         while time.monotonic() < reconnect_deadline:
             main_pids = list_app_backend_pids(
                 fault_env.direct_db_url,
@@ -727,7 +720,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
                 probe_start_claim_passes_total = sum(parse_claim_passes(start_metrics_text).values())
 
             t_probe_start = time.monotonic()
-            probe_deadline = t_probe_start + target_probe_s
+            probe_deadline = t_probe_start + window.probe_s
             while time.monotonic() < probe_deadline:
                 sess_pids = list_app_backend_pids(
                     fault_env.direct_db_url,
@@ -876,21 +869,21 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
 
     obs = L39BObservation(
         task_count=L39B_TASK_COUNT,
-        regain_bound_s=regain_bound_s,
+        beat_interval_s=beat_interval_s,
         notify_poll_interval_s=notify_poll_interval_s,
         proxies_disabled_initial=proxies_disabled_initial,
         proxies_disabled_before_probe=proxies_disabled_before_probe,
         zero_backends_initial=zero_backends_initial,
         zero_backends_before_probe=zero_backends_before_probe,
         elapsed_outage_s=elapsed_outage_s,
-        required_min_outage_s=required_min_outage_s,
+        required_min_outage_s=window.min_outage_s,
         worker_running_at_outage_end=worker_running_at_outage_end,
         worker_pg_enabled_during_probe=worker_pg_enabled_during_probe,
         session_proxy_disabled_during_probe=session_proxy_disabled_during_probe,
         zero_session_backends_during_probe=zero_session_backends_during_probe,
         worker_pg_reconnected_during_probe=worker_pg_reconnected_during_probe,
         probe_elapsed_s=probe_elapsed_s,
-        required_min_probe_s=required_min_probe_s,
+        required_min_probe_s=window.min_probe_s,
         pre_outage_claim_pass_observed=pre_outage_claim_pass_observed,
         claim_loop_live_during_probe=claim_loop_live_during_probe,
         readyz_lock_not_held_during_probe=readyz_lock_not_held_during_probe,
@@ -918,7 +911,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         verdict=decision.verdict,
         calibrated=False,
         summary=(
-            f'{l39b_probe_start_summary(probe_start, main_pool_wait_s=main_pool_wait_s, worker_exit_code=worker_probe_exit_code)}, '
+            f'{l39b_probe_start_summary(probe_start, main_pool_wait_s=window.main_pool_wait_s, worker_exit_code=worker_probe_exit_code)}, '
             f'claimed_before_regain={len(claimed_before_regain_ids)}/{L39B_TASK_COUNT}, '
             f'probe_claim_delta={probe_claim_passes_delta}, '
             f'livez={claim_loop_live_during_probe}, '
@@ -930,7 +923,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
             f'post_claim_observed={post_restore_claim_pass_observed}, '
             f'completed={completed_tasks}/{L39B_TASK_COUNT}, '
             f'crashed_attempts={worker_crashed_attempts}, max_attempts={max_attempts}, '
-            f'outage_s={elapsed_outage_s} (rb={regain_bound_s:g}s), '
+            f'outage_s={elapsed_outage_s} (beat_interval={beat_interval_s:g}s), '
             f'probe_s={probe_elapsed_s} (poll={notify_poll_interval_s:g}s)'
         ),
         duration_s=round(time.monotonic() - started, 2),
@@ -940,14 +933,14 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         metrics={
             'profile': fault_env.timing.name,
             'verdict_reason': decision.reason,
-            'regain_bound_s': regain_bound_s,
+            'beat_interval_s': beat_interval_s,
             'notify_poll_interval_s': notify_poll_interval_s,
             'probe_start': probe_start.value,
-            'main_pool_wait_s': main_pool_wait_s,
+            'main_pool_wait_s': window.main_pool_wait_s,
             'elapsed_outage_s': elapsed_outage_s,
-            'required_min_outage_s': required_min_outage_s,
-            'target_probe_s': target_probe_s,
-            'required_min_probe_s': required_min_probe_s,
+            'required_min_outage_s': window.min_outage_s,
+            'target_probe_s': window.probe_s,
+            'required_min_probe_s': window.min_probe_s,
             'proxies_disabled_initial': proxies_disabled_initial,
             'proxies_disabled_before_probe': proxies_disabled_before_probe,
             'zero_backends_initial': zero_backends_initial,

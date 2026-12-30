@@ -197,7 +197,7 @@ impl std::fmt::Debug for RelayWake {
 /// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit_bytes` 8 MiB;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
 /// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
-/// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
+/// 255 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
 #[derive(Debug, Clone)]
 pub struct Cluster {
     pub(crate) stored_value_limit_bytes: u64,
@@ -893,6 +893,7 @@ pub enum CheckProblemCode {
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     StatementTimeoutOff,
+    PooledSessionLacksPlannerSettings,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,

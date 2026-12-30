@@ -230,7 +230,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `storedValueLimitBytes` | 8,388,608 | The largest encoded size of one stored input, output, payload or published value (1 KiB to 256 MiB). |
+| `storedValueLimitBytes` | 8,388,608 | The largest encoded size of one stored input, output, payload or published value (1 KiB to 255 MiB). |
 | `repeatRecords` | 1 day | How long the records of lost-reply repairs are kept (whole days, 1 to 1,825). |
 | `workerSnapshots` | 7 days | How long worker health snapshots are kept (whole days, 1 to 1,825). |
 | `incidentRecords` | 30 days | How long records of child process crashes are kept (whole days, 1 to 1,825). |

@@ -64,6 +64,7 @@ mod schema;
 pub mod send_defaults_cache;
 mod server_writes;
 mod session_lock;
+mod session_settings;
 mod sized_value;
 mod statement;
 #[cfg(any(test, feature = "test-support"))]
@@ -140,6 +141,7 @@ pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
+pub use session_settings::{connect_query_of_a_pooler_entry, CoreSettings, OtherSetting};
 pub use sized_value::SizedValue;
 pub use statement::{
     starts_with_words, CommitOfRun, CountedFirstRows, FirstRows, SchemaChangeText,

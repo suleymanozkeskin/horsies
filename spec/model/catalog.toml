@@ -158,7 +158,7 @@ members = [
 members = [
   "DATABASE_SERVER_DISK_FULL", "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_PERMISSION_DENIED",
   "DATABASE_SCHEMA_OBJECT_MISSING", "DATABASE_SCHEMA_NEWER_THAN_CLIENT", "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
-  "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+  "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
   "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_READ_ONLY", "DATABASE_CONFIGURATION_LIMIT_REACHED",
   "DATABASE_DROPPED", "TASK_NOT_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED",
   "NAME_NEVER_REGISTERED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE",
@@ -340,6 +340,7 @@ members = [
   "WORKERS_DISAGREE_ON_SCHEDULES",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF", "STATEMENT_TIMEOUT_OFF",
+  "POOLED_SESSION_LACKS_PLANNER_SETTINGS",
   "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "VALUE_COMPRESSION_WITHOUT_LZ4", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
   "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
@@ -509,7 +510,7 @@ codes = [
   "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
   "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
-  "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+  "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
   "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_INSTALLATION_NOT_RECORDED",
   "DATABASE_INSTALLATION_TABLE_MISSING", "SESSION_URL_KEEPS_NO_SESSION_STATE",
 ]
@@ -1595,7 +1596,7 @@ STEP_CALL_NOT_IN_DEFINITIONS = "List the called task or workflow in `Definitions
 INLINE_STEP_ISOLATION_REFUSED = "Run the task as a queued step: a wake-up of this mode cannot run it inline."
 OBSERVED_RUN_NOT_IN_DEFINITIONS = "List the observed task or workflow in `Definitions`."
 SENT_RUN_NOT_IN_DEFINITIONS = "List the sent task or the started workflow in `Definitions`."
-END_HOOK_CYCLE = "Break the cycle: a run end hook must not lead back to its own workflow."
+END_HOOK_CYCLE = "Break the cycle: an end hook of a run or of a graph node must not lead back to its own workflow."
 END_HOOK_TARGET_MAXIMUM_REACHED = "Name fewer end hook targets in this build; the detail states how many rows they make."
 RUN_LIMIT_KEY_ON_END_HOOK_TARGET = "Use a hook target whose run limit is not keyed by an input field, or remove the hook."
 RECORD_FUNCTION_CALLS_ENGINE = "Do not call Perennial or the context inside a `record` function: record only a computation."
@@ -1631,6 +1632,7 @@ SCHEDULE_NAME_OWNED_BY_OTHER_SET = "Rename the schedule, or deploy its old sched
 CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."
 SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
 STATEMENT_TIMEOUT_OFF = "Set `statement_timeout` for the role that Perennial connects with: through a transaction pooler Perennial sets no limit of its own."
+POOLED_SESSION_LACKS_PLANNER_SETTINGS = "Give the entry of Perennial in `pgbouncer.ini` the `connect_query` that the detail names, or set the four planner settings for a role that only Perennial uses."
 SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
 VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it."
 IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."

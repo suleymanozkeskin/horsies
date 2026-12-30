@@ -97,6 +97,7 @@ pub enum RefusalCode {
     SchemaMigrationBlockedByOlderWorkers,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaVersionDiffersFromClient,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -554,6 +555,7 @@ macro_rules! deploy_code_arms {
                 Self::SchemaMigrationBlockedByOlderWorkers
             }
             DeployCode::DatabaseSchemaNotOwnChain => Self::DatabaseSchemaNotOwnChain,
+            DeployCode::DatabaseSchemaHasNoUpgradePath => Self::DatabaseSchemaHasNoUpgradePath,
             DeployCode::DatabaseSchemaVersionDiffersFromClient => {
                 Self::DatabaseSchemaVersionDiffersFromClient
             }
