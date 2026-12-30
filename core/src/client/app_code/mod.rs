@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::broker::wire_forms::feed_ops_kit::NoArguments;
 use crate::check::CheckedApp;
 use crate::client::{CallForm, CallGiveUp, ClientCore, ConnectWait, Connected};
-use crate::client_calls::calls::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::client_calls::calls::app_call::{BuildOfCall, CallTerms, OperationSource};
 use crate::client_calls::calls::ClientCalls;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::live_check::call::CheckLive;
@@ -229,14 +229,16 @@ impl<O: AppCodeOperation> OperationSource for AppCodeSource<'_, O> {
 
     /// The operation takes no option from the registry, so `_defaults` names
     /// nothing that this source reads.
-    fn operation_on<'a>(
+    fn build_into<'a>(
         &'a mut self,
         core: &'a ClientCalls,
         _connected: &'a Connected,
         _defaults: DefaultsFrom,
-    ) -> OperationOfCall<'a, O> {
-        let operation =
-            O::of_request(&self.request, core.settings(), self.app).map_err(|failure| {
+        operation: &'a mut Option<O>,
+    ) -> BuildOfCall<'a> {
+        let built = O::of_request(&self.request, core.settings(), self.app)
+            .map(|built| *operation = Some(built))
+            .map_err(|failure| {
                 refusal_of_build(
                     O::CALL,
                     SubjectTarget::NoTarget,
@@ -244,7 +246,7 @@ impl<O: AppCodeOperation> OperationSource for AppCodeSource<'_, O> {
                     O::REFUSALS,
                 )
             });
-        Box::pin(std::future::ready(operation))
+        Box::pin(std::future::ready(built))
     }
 }
 

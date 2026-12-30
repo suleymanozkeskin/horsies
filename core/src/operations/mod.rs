@@ -17,6 +17,7 @@
 )]
 
 pub mod attempts;
+pub(crate) mod call_in_place;
 pub(crate) mod call_list;
 pub use perennial_core_model::core::call_name;
 pub mod caller;

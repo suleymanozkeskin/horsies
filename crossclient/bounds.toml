@@ -1290,17 +1290,6 @@ uses = [
   { language = "core", file = "core/src/broker/migrations.rs", name = "INSTALL_MAX_ATTEMPTS", expr = "5" },
 ]
 
-[[bound]]
-name = "CATALOG_ROW_LIMIT"
-value = 64
-unit = "count"
-kind = "RESOURCE"
-status = "open"
-question = "Limits the migration rows that one read of the schema state takes, newest first. No reason for 64 is written. It is not free tuning: a database with more than 64 applied migrations gives a list without its oldest rows, and `classify_chain` then answers `NotOwnChain`, so a correct database is refused. 0.9.0 ships 1 migration, so the limit is not reachable. The constraint is the number of migrations that a build knows: derive the limit from it, or read one row more and refuse the list that is cut."
-uses = [
-  { language = "core", file = "core/src/broker/migrations.rs", name = "CATALOG_ROW_LIMIT", expr = "64" },
-]
-
 # ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------

@@ -19,9 +19,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::engine::Worker;
-use crate::client::{
-    AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
-};
+use crate::client::{CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks};
 use crate::operations::{CallName, OperationFuture};
 use perennial_core_db::db::ConnectPlan;
 use perennial_core_model::core::client_family::ClientFamily;
@@ -241,11 +239,11 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for RuntimeShare
 impl TestFaultHooks for RuntimeShared {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             match run_with_plan(self.crash.clone(), apply).await {
-                Ok(Ok(answer)) => Ok(CrashOr::Completed(answer)),
+                Ok(Ok(())) => Ok(CrashOr::Completed(())),
                 Ok(Err(failure)) => Err(failure),
                 Err(crash) => Ok(CrashOr::Crashed(crash.point)),
             }
@@ -289,8 +287,8 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for AttemptFault
 impl TestFaultHooks for AttemptFaults {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move { apply.await.map(CrashOr::Completed) })
     }
 
