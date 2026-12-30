@@ -3266,7 +3266,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "both-branches-of-the-end-function-store-the-same-value-of-a-step"
+id = "both-branches-of-the-end-function-store-one-value-of-a-step"
 file = "core/store/baseline/0004_task_functions.sql"
 find = "(c.origin = 4 AND c.final_outcome NOT IN (2, 4)) THEN NULL"
 replace = "(c.origin = 4 AND c.final_outcome = 3) THEN NULL"
