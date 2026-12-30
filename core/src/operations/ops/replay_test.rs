@@ -52,11 +52,7 @@ use crate::workflow_engine::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
 };
 
-/// The fewest runs that one `replay_test` call takes.
-pub const REPLAY_RUNS_MINIMUM: u32 = 1;
-
-/// The most runs that one `replay_test` call takes.
-pub const REPLAY_RUNS_MAXIMUM: u32 = 1_000_000;
+pub use super::{REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM};
 
 /// The most run ids that a group lists.
 pub const REPLAY_GROUP_SAMPLE: usize = 100;
