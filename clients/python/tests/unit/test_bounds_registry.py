@@ -389,7 +389,7 @@ GATES: Final[dict[str, str]] = {
 
 @pytest.mark.parametrize('gate', GATES.values(), ids=GATES.keys())
 def test_the_list_of_constants_leaves_out_a_gated_item_and_nothing_after_it(tmp_path: Path, gate: str) -> None:
-    source = tmp_path / 'core' / 'src'
+    source = tmp_path / 'core/src'
     (source / 'helpers').mkdir(parents=True)
     (tmp_path / 'crossclient').mkdir()
     (tmp_path / 'scripts').mkdir()
