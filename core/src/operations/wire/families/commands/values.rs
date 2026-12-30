@@ -39,9 +39,6 @@ use crate::refusal::{
     SubjectTarget,
 };
 
-/// The largest page of a list: the bound of `page_size`.
-pub const PAGE_SIZE_MAXIMUM: i64 = PAGE_MAXIMUM as i64;
-
 /// The largest run limit bound, as the wire integer holds it.
 const MAX_OPEN_MAXIMUM: i64 = RUN_LIMIT_MAXIMUM as i64;
 

@@ -182,31 +182,6 @@ pub enum SegmentTransitionOutcome {
     RunAbsent,
 }
 
-/// Checks whether persisting a step at `next_seq` would breach the active
-/// segment's step limit, returning [`QuarantineReason::SegmentFull`] (`6`).
-pub fn check_segment_capacity(
-    segment: i32,
-    segment_first_seq: i32,
-    next_seq: i32,
-    max_steps_per_segment: Option<i32>,
-) -> Result<(), ReplayMismatch> {
-    let cap = max_steps_per_segment
-        .unwrap_or(DEFAULT_MAX_STEPS_PER_SEGMENT as i32)
-        .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
-    let used = next_seq.saturating_sub(segment_first_seq);
-    if used > cap {
-        return Err(ReplayMismatch::of(
-            next_seq,
-            QuarantineDetail::SegmentFull {
-                step_seq: next_seq,
-                segment,
-                step_limit: cap,
-            },
-        ));
-    }
-    Ok(())
-}
-
 /// Atomically advances a durable workflow run to its next segment (`segment + 1`),
 /// advancing `segment_first_seq` to `last_step_seq`, storing the codec-framed
 /// carried state in `input`, and releasing the wake-up with `ended_how = 6`

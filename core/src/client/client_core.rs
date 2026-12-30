@@ -240,11 +240,6 @@ impl ClientCore {
         self.ids
     }
 
-    /// The fault seam of this client.
-    pub(crate) fn faults(&self) -> &FaultSeam {
-        &self.faults
-    }
-
     /// The checked inputs of this client.
     pub(crate) fn checked(&self) -> &CheckedClient {
         &self.shared.checked

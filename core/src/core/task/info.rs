@@ -191,55 +191,6 @@ impl AttemptStopCause {
     }
 }
 
-/// Terminal task-run facts matching `perennial_task_run_ends` in the 0.9.0 schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskEndFacts {
-    pub task_run_id: Uuid,
-    pub xact_id: i64,
-    pub ended_at: DateTime<Utc>,
-    pub claimed_at: Option<DateTime<Utc>>,
-    pub began_at: Option<DateTime<Utc>>,
-    pub claim_generation: Option<i64>,
-    pub worker_id: Option<i32>,
-    pub error_code_id: Option<i32>,
-    pub exit_value: Option<i32>,
-    pub task_name_id: i32,
-    pub final_attempt: Option<i16>,
-    pub claims: Option<i16>,
-    pub ended_how: Option<SeatEndCode>,
-    pub exit_kind: Option<ChildProcessExitKind>,
-    pub outcome: RunEndKind,
-    pub ended_by: AttemptEndedBy,
-    pub retention_class_id: i16,
-    pub origin: TaskRunOrigin,
-    pub error_message: Option<String>,
-    pub result: Option<Vec<u8>>,
-    pub error_data: Option<Vec<u8>>,
-}
-
-/// Superseded retry-attempt facts matching `perennial_task_run_superseded_attempts`
-/// in the 0.9.0 schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SupersededAttemptFacts {
-    pub task_run_id: Uuid,
-    pub claimed_at: DateTime<Utc>,
-    pub began_at: DateTime<Utc>,
-    pub ended_at: DateTime<Utc>,
-    pub retry_due_at: DateTime<Utc>,
-    pub claim_generation: i64,
-    pub worker_id: i32,
-    pub error_code_id: i32,
-    pub exit_value: Option<i32>,
-    pub attempt: i16,
-    pub claims: i16,
-    pub ended_how: SeatEndCode,
-    pub exit_kind: Option<ChildProcessExitKind>,
-    pub ended_by: AttemptEndedBy,
-    pub retention_class_id: i16,
-    pub error_message: Option<String>,
-    pub error_data: Option<Vec<u8>>,
-}
-
 /// The stored result of a task record, in one of three states.
 ///
 /// - `NotRequested`: the read did not ask for the result.

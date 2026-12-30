@@ -189,11 +189,6 @@ impl PassBatchSize {
         Self(BoundedU32::from_constant(value))
     }
 
-    /// The batch size as `u32`.
-    pub const fn get(self) -> u32 {
-        self.0.get()
-    }
-
     /// The batch size as PostgreSQL `int4` (`i32`), guaranteed `>= 1`.
     pub const fn as_i32(self) -> i32 {
         self.0.get() as i32

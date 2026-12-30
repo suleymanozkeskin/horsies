@@ -397,17 +397,6 @@ pub enum OutboxApplyOutcome {
     RelayLockHeldByAnotherRelay,
 }
 
-impl OutboxApplyOutcome {
-    /// Whether the Perennial database durably holds the `state = 2` command
-    /// record, making deletion from `perennial_app_outbox` crash-safe.
-    pub const fn safe_to_delete_app_outbox_row(self) -> bool {
-        matches!(
-            self,
-            Self::Applied | Self::KeyReplayed | Self::Refused(_) | Self::AlreadyApplied
-        )
-    }
-}
-
 /// Whether a relay pass over the outbox of a separate app database met the
 /// relay lock of that app database held by another relay.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

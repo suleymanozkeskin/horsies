@@ -566,17 +566,6 @@ impl EndTaskRunItemOutcome {
     pub const fn is_applied_or_already(&self) -> bool {
         matches!(self, Self::Applied { .. } | Self::AlreadyApplied { .. })
     }
-
-    /// Timestamp of the ended/superseded attempt when reported by PostgreSQL.
-    pub const fn ended_at(&self) -> Option<DateTime<Utc>> {
-        match self {
-            Self::Applied { ended_at, .. } | Self::AlreadyApplied { ended_at, .. } => {
-                Some(*ended_at)
-            }
-            Self::LostClaim { ended_at } | Self::SourceStateConflict { ended_at } => *ended_at,
-            Self::TaskAbsent | Self::LeafNotMade { .. } | Self::LeafGone { .. } => None,
-        }
-    }
 }
 
 /// Batch outcome returned by [`end_task_run_batch`].
