@@ -3238,6 +3238,85 @@ mod tests {
     /// the pass reports the failure.
     #[tokio::test]
     async fn a_waiter_whose_end_is_refused_does_not_hold_back_the_waiters_after_it() {
+        a_refused_waiter_and_a_healthy_one_behind_it(16).await;
+    }
+
+    /// The refused waiter fills the batch: the pass reads on behind it.
+    #[tokio::test]
+    async fn a_full_batch_of_refused_waiters_does_not_hold_back_the_waiters_behind_it() {
+        a_refused_waiter_and_a_healthy_one_behind_it(1).await;
+    }
+
+    /// Two waiters whose partition is missing, in batches of one: the pass reads both and
+    /// ends none, and it ends both after the partition is there.
+    #[tokio::test]
+    async fn waiters_with_a_missing_partition_wait_for_it_and_then_expire() {
+        let fx = setup_wake_up_fixture().await;
+        let limit = DeclaredRunLimitBinding {
+            limit_name: "wu.wait_one".to_owned(),
+            keying: RunLimitKeying::WholeLimit,
+            limit_key_digest: Uuid::nil(),
+        };
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            let form = WorkflowForm::DurableFunction;
+            let limited = Some(limit.clone());
+            runs.push(start_run(&fx, "wu.limited", form, None, None, limited).await);
+        }
+        let client = fx.db.client();
+        let expired = client
+            .execute(
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET deadline = perennial.perennial_now() - interval '1 s' WHERE state = 6",
+                &[],
+            )
+            .await
+            .expect("move both deadlines to the past");
+        assert_eq!(expired, 2);
+        let partition: String = client
+            .query_one(
+                "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
+                 JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+                &[&runs[1]],
+            )
+            .await
+            .expect("the partition of the waiters")
+            .get(0);
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE perennial.{partition} RENAME TO partition_set_aside"
+            ))
+            .await
+            .expect("take the partition away");
+
+        let without = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 1)
+            .await
+            .expect("a missing partition is no failure of the pass");
+        assert_eq!(
+            (without.total_ended(), without.not_ended_partition_missing),
+            (0, 2)
+        );
+
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE perennial.partition_set_aside RENAME TO {partition}"
+            ))
+            .await
+            .expect("give the partition back");
+        let with = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 16)
+            .await
+            .expect("the pass after the partition is there");
+        assert_eq!(
+            (with.total_ended(), with.not_ended_partition_missing),
+            (2, 0)
+        );
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// Runs the pass with batches of `batch_size` over a waiter whose end is refused and a
+    /// healthy one with a later deadline: the healthy one expires.
+    async fn a_refused_waiter_and_a_healthy_one_behind_it(batch_size: i32) {
         let fx = setup_wake_up_fixture().await;
         let limit = DeclaredRunLimitBinding {
             limit_name: "wu.wait_one".to_owned(),
@@ -3275,7 +3354,7 @@ mod tests {
             .expect("move both deadlines to the past");
         assert_eq!((ending, expired), (1, 2));
 
-        let pass = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 16).await;
+        let pass = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, batch_size).await;
         assert!(pass.is_err(), "the pass reports the refused end: {pass:?}");
         let states = client
             .query_one(
