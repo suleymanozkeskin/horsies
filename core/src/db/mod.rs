@@ -58,6 +58,7 @@ mod notice;
 mod payload;
 mod pool;
 mod pooling_check;
+pub(crate) mod read_ahead;
 pub(crate) mod retention_class_cache;
 pub(crate) mod row_decode;
 mod schema;
