@@ -29,42 +29,8 @@ python_tests() {
   uv run -q --no-project --python 3.13 --with pytest pytest -q --tb=short -p no:cacheprovider -W ignore \
     -c clients/python/pyproject.toml --rootdir . --noconftest "$@"
 }
-# The program of the page loads the client, which needs its native module. It reads only enums of the client, so it gets
-# the folder of the package and a stand-in for that module.
 errors_page() {
-  uv run -q --no-project --python 3.13 --with pydantic python - <<'PY'
-import runpy
-import sys
-import types
-
-
-class AnyMember(type):
-    def __getattr__(cls, name: str) -> type:
-        if name.startswith('__'):
-            raise AttributeError(name)
-        return stand_in(name)
-
-
-def stand_in(name: str) -> type:
-    return AnyMember(name, (), {'__init__': lambda self, *values, **named: None})
-
-
-class NativeModule(types.ModuleType):
-    def __getattr__(self, name: str) -> type:
-        if name.startswith('__'):
-            raise AttributeError(name)
-        setattr(self, name, stand_in(name))
-        return self.__dict__[name]
-
-
-package = types.ModuleType('perennial')
-package.__path__ = ['clients/python/perennial']
-package.__file__ = 'clients/python/perennial/__init__.py'
-sys.modules['perennial'] = package
-package._core = sys.modules['perennial._core'] = NativeModule('perennial._core')
-sys.argv = ['website/scripts/errors_reference.py', '--check', '--reasons', 'spec/model/reasons.toml']
-runpy.run_path(sys.argv[0], run_name='__main__')
-PY
+  uv run -q --no-project --python 3.13 --with pydantic python website/scripts/errors_reference_alone.py --check --reasons spec/model/reasons.toml
 }
 
 compare "the code sets of the specification" python3 -I spec/tools/gen_code_sets.py --check

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,7 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
 @pytest.mark.parametrize(
     ('paths', 'checks'),
     [
-        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['core/src/lib.rs'], {'outside_crates', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['clients/python/perennial/_app.py'], {'python', 'generated'}),
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
@@ -50,8 +51,13 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
         (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['a_new_folder/x'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['.github/workflows/tests.yml'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['core/store/src/broker/pools.rs'], {'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['core/model/src/lib.rs'], {'outside_crates', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['spec/rust/perennial/src/lib.rs'], {'outside_crates', 'generated'}),
+        (['clients/rust/perennial/src/lib.rs'], {'outside_crates', 'rust', 'generated'}),
+        (['website/src/content/docs/rust/tasks/errors.md'], {'outside_crates', 'generated'}),
         (['clients/typescript/codegen/src/main.rs'], {'rust', 'generated', 'typescript', 'typescript_codegen'}),
     ],
 )
@@ -126,6 +132,27 @@ def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
     outputs = outputs_of({}, tests)
     assert outputs['rust_client_modules'] == 'caller_transaction_e2e::'
     assert outputs['rust_client_programs'] == '--test statement_log'
+
+
+def test_a_change_of_each_crate_outside_the_workspace_and_of_what_it_is_built_from_starts_their_check() -> None:
+    listed = subprocess.run(
+        ['bash', '.github/scripts/check-outside-crates.sh', '--list'], cwd=REPOSITORY, capture_output=True, text=True, check=True
+    )
+    folders = listed.stdout.split()
+    assert folders
+    for folder in folders:
+        manifest = tomllib.loads((REPOSITORY / folder / 'Cargo.toml').read_text(encoding='utf-8'))
+        tables = [manifest.get('workspace', {}), manifest]
+        needed = [
+            given['path']
+            for table in tables
+            for kind in ('dependencies', 'dev-dependencies', 'build-dependencies')
+            for given in table.get(kind, {}).values()
+            if isinstance(given, dict) and 'path' in given
+        ]
+        for path in ('.', *needed):
+            changed = os.path.relpath((REPOSITORY / folder / path / 'src/lib.rs').resolve(), REPOSITORY)
+            assert 'outside_crates' in landing_plan.checks_of([changed]), f'{folder} is built from {changed}'
 
 
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
