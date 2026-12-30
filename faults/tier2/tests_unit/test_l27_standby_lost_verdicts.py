@@ -238,7 +238,7 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     assert default.task_end_observe_s <= default.held_span_s - default.min_span_headroom_s
     assert default.failover_end_observe_s <= default.held_span_s - default.min_span_headroom_s
 
-    too_tight = replace(fast_t, finalizing_stale_threshold_ms=10_000)
+    too_tight = replace(fast_t, running_stale_threshold_ms=20_000)
     with pytest.raises(ValueError, match='task_end_observe_s'):
         derive_l27_standby_lost_bounds(too_tight)
 

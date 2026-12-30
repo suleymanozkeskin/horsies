@@ -1439,7 +1439,7 @@ def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L36: Downstream reset_peer on finalize (all modes + batch) and phase-2 replies
+# L36: Downstream reset_peer on the answers to task ends (all modes + batch) and workflow wake-ups
 # --------------------------------------------------------------------------- #
 
 L36_MIN_TASK_OVERLAP_FRACTION: Final = 0.5

@@ -5810,7 +5810,7 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert by_id['L22']['client'] == 'python'
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
-    assert by_id['L22']['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
+    assert by_id['L22']['requires'] == ['docker-toxiproxy']
     assert 'L23' not in by_id, 'L23 is retired in 0.9.0'
 
 
@@ -6692,7 +6692,7 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     l7_frozen = by_cell_id[('L5/frozen-server', 'L7')]
     assert l7_frozen['runner'] == 'harness-row'
     assert l7_frozen['client'] == 'python'
-    assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
+    assert l7_frozen['requires'] == ['docker-toxiproxy']
     assert 'One verdict for two cases' in l7_frozen['note']
     assert 'exit code 5' in l7_frozen['note']
 

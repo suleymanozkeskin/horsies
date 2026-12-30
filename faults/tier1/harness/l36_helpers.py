@@ -1,6 +1,6 @@
 """Helpers, specs, warmup, and public-timestamp overlap checks for Fault Row L36.
 
-Keeps ``test_l36_finalize_and_phase2_reply_reset.py`` focused on row orchestration
+Keeps ``test_l36_end_and_wake_up_reply_reset.py`` focused on row orchestration
 and verdict recording while exposing pure public-timestamp overlap evaluators for
 direct unit testing.
 """
@@ -240,11 +240,11 @@ def count_promote_workflows_overlapped(
     start_wall: float,
     end_wall: float,
 ) -> int:
-    """Count Wave 1 workflows whose phase-2 finish AND dependent enqueue fell in the reset window.
+    """Count Wave 1 workflows whose step end AND dependent enqueue fell in the reset window.
 
     Uses strictly public monitoring fields:
-    - ``WorkflowNodeSummary.completed_at`` for ``step_a`` (set by phase-2 finish), and
-    - ``TaskDetail.task_row.enqueued_at`` for ``step_b`` and ``step_c`` (set when phase-2
+    - ``WorkflowNodeSummary.completed_at`` for ``step_a`` (set by the end of the step), and
+    - ``TaskDetail.task_row.enqueued_at`` for ``step_b`` and ``step_c`` (set when the wake-up
       ``perennial_run_promote`` enqueued the dependent task rows; never overwritten by
       ``start_attempt``). Pure.
     """
@@ -933,7 +933,7 @@ async def _warmup_workflow_statements(
     *,
     run_id: str,
 ) -> tuple[list[str], set[str]]:
-    """Warm up workflow phase-1 and phase-2 prepared statements across all three modes."""
+    """Warm up workflow step end and wake-up prepared statements across all three modes."""
     warmup_items = (
         L36PromoteWorkflowItem('wf_warmup_async', TaskExecutionKind.SHARED_ASYNC),
         L36PromoteWorkflowItem('wf_warmup_thread', TaskExecutionKind.SHARED_THREAD),
@@ -989,13 +989,13 @@ async def _warmup_workflow_statements(
     return warmup_wf_ids, warmup_task_ids
 
 
-async def run_workflow_phase2_burst(
+async def run_workflow_wake_up_burst(
     env: FaultEnv,
 ) -> tuple[dict[str, Any], L36WorkflowBurstObservation, list[str], list[str]]:
     reset_window_s = l36_workflow_reset_bound_s(env.timing)
     env.clear_fault_injected()
     run_id = env.new_run_id('l36_wf_phase2')
-    # Keep reaper stopped so all phase-1 and phase-2 writes traverse worker -> worker-pg.
+    # Keep reaper stopped so all writes of ends and wake-ups traverse worker -> worker-pg.
     await env.start_worker_ready()
 
     warmup_wf_ids, warmup_task_ids = await _warmup_workflow_statements(run_id=run_id)

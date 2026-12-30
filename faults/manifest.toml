@@ -119,7 +119,7 @@ runner = "harness-row"
 id = "L1-refuse"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and a long refusal prove survival inside the declared tolerance: 30s of 60s on default-bounds, 6s of 8s on fast); calibrated under default-bounds"
+note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and a long refusal prove survival below the outage that a worker lives through (self_stop_after less one beat interval): 30s of 120s on default-bounds, 18s of 24s on fast); calibrated under default-bounds"
 
 [[entry]]
 cell = "L4/modes"
@@ -139,7 +139,7 @@ runner = "harness-row"
 id = "L1-blackhole"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Silent network blackhole (30s = 20s child finalizing marker bound + 10s parent held-end window) at ISOLATED finalize; calibrated under default-bounds"
+note = "Silent network blackhole at ISOLATED finalize, 30s on default-bounds and 18s on fast; calibrated under default-bounds"
 
 [[entry]]
 cell = "L4/pause"
@@ -149,7 +149,7 @@ runner = "harness-row"
 id = "L1-pause"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Frozen PostgreSQL server via docker pause (30s = 20s child finalizing marker bound + 10s parent held-end window; worker connects through Toxiproxy in this stack) at ISOLATED finalize; proves finalize survival only (statement-deadline check is separate); calibrated under default-bounds"
+note = "Frozen PostgreSQL server via docker pause (worker connects through Toxiproxy in this stack) at ISOLATED finalize, 30s on default-bounds and 18s on fast; proves finalize survival only (statement-deadline check is separate); calibrated under default-bounds"
 
 [[entry]]
 cell = "E3/reply-reset"
@@ -159,7 +159,7 @@ runner = "harness-row"
 id = "L36"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Downstream reset_peer on finalize bursts across ISOLATED, SHARED_ASYNC, SHARED_THREAD, and 64-row batch"
+note = "The answers to the writes of task ends are reset, with bursts across ISOLATED, SHARED_ASYNC, SHARED_THREAD, and 64-row batch"
 
 [[entry]]
 cell = "L4/lock"
@@ -858,7 +858,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s) and a margin, and the second attempt starts with no overlap. Only default-bounds can be GREEN: on fast, self_stop_after is 25 s and the row cannot separate this stop from the one of the beat watchdog, so it reports INCONCLUSIVE"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
 
 [[entry]]
 cell = "L17/beats-blocked"
@@ -1128,7 +1128,7 @@ runner = "harness-row"
 id = "L44-silent-peer"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Direct worker docker network disconnect; server keepalive off (4.5-5.5 min stale fallback) vs on (earlier lock release and recovery)"
+note = "Direct worker docker network disconnect, with the server keepalive off and on: PostgreSQL keeps the dead session past the recovery, or releases it within its bound. The recovery time is the same in both, the death span and the settle span after the last beat, because a peer judges a worker by its beats only"
 
 [[entry]]
 cell = "L2/power-off"
@@ -1159,7 +1159,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy"]
 kind = "ROW (CALIBRATION)"
-note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s) and a margin, and the second attempt starts with no overlap. Only default-bounds can be GREEN: on fast, self_stop_after is 25 s and the row cannot separate this stop from the one of the beat watchdog, so it reports INCONCLUSIVE"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
 
 [[entry]]
 cell = "L5/lock"
@@ -1189,7 +1189,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the frozen server (docker pause postgres); the idle reaper stays up. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s) and a margin, and the second attempt starts with no overlap. Only default-bounds can be GREEN: on fast, self_stop_after is 25 s and the row cannot separate this stop from the one of the beat watchdog, so it reports INCONCLUSIVE"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the frozen server (docker pause postgres); the idle reaper stays up. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
 
 [[entry]]
 cell = "L5/conn-exhaust"
@@ -1229,7 +1229,7 @@ runner = "harness-row"
 id = "L22"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each shorter than the outage tolerance (45 s of 60 s on default-bounds). The worker does not stop itself, its blocked beats are cancelled within their bound and go on after the fault, with 0 restarts and one attempt for each task. On fast the tolerance is 8 s and below the time to reconnect, so the row reports INCONCLUSIVE when it passes"
+note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each longer than one beat interval and shorter than the outage that a worker lives through (45 s of 120 s on default-bounds, 6 s of 24 s on fast). The worker does not stop itself, its blocked beats are cancelled within their bound and go on after the fault, with 0 restarts and one attempt for each task."
 
 [[entry]]
 cell = "L5/exit-codes"
@@ -1385,7 +1385,7 @@ runner = "harness-row"
 id = "L24-owner-gone"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. The reaper reaches the new primary first, while the worker is still cut. The reaper reads the worker rows there and recovers nothing: each held task completes in one attempt that the worker recorded, and both processes stay up. Only default-bounds can prove it (an outage between 35 s and 60 s); fast reports INCONCLUSIVE when healthy, because its tolerance of 8 s is below the 17 s to reconnect"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. The reaper reaches the new primary first, while the worker is still cut. The reaper reads the worker rows there and recovers nothing: each held task completes in one attempt that the worker recorded, and both processes stay up. The outage is 17 s on fast and 47.5 s on default-bounds"
 
 [[entry]]
 cell = "X1/isolated"
@@ -3146,7 +3146,7 @@ runner = "harness-row"
 id = "L36"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Downstream reset_peer on workflow phase-2 replies across ISOLATED, SHARED_ASYNC, and SHARED_THREAD diamonds"
+note = "The answers to the writes of step ends and of the wake-ups that enqueue the next steps are reset, across ISOLATED, SHARED_ASYNC, and SHARED_THREAD diamonds"
 
 [[entry]]
 cell = "D03p/wire-faults"
@@ -3649,7 +3649,7 @@ runner = "harness-row"
 id = "L26"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A send on the paused primary ends at its time limit with an unknown outcome and no cancel; its connection keeps its place in the pool and is not used again, so the next send opens no connection. A read ends within its time limit and a margin, and its connection leaves the pool. The move of the endpoint closes the old connections, and then the same client reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
+note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A send on the paused primary ends at its time limit with an unknown outcome and no cancel; its connection keeps its place in the pool and is not used again, so the next send opens no connection. A read ends within its time limit and a margin, and its connection leaves the pool. The move of the endpoint closes the old connections, and then the same client reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. Every read of the held ends from 2 s after the end of the bodies to the move shows all of them; the 2 s are slack of the harness, no bound of the product"
 
 [[entry]]
 cell = "P13/frozen-old-primary"
@@ -3733,7 +3733,7 @@ runner = "harness-row"
 id = "L24-regain"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. The outage is shorter than the tolerance. Worker and reaper stay up with 0 restarts and are live again on the new primary within their bound, and a new task completes. Only default-bounds can prove it (an outage between 35 s and 60 s); fast reports INCONCLUSIVE when healthy, because its tolerance of 8 s is below the 17 s to reconnect"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. The outage is longer than one beat interval and shorter than the one that a worker lives through. Worker and reaper stay up with 0 restarts and beat again on the new primary within self_stop_after, and a new task completes. The outage is 17 s on fast and 47.5 s on default-bounds"
 
 [[entry]]
 cell = "L5/past-bound"
@@ -3753,7 +3753,7 @@ runner = "harness-row"
 id = "L39B"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "After an outage longer than the time to regain, only the main pool of the worker comes back and its session connection stays down. The claim loop runs and claims nothing; when the session is back, all 4 tasks complete in one attempt. The fast profile cannot reach this: self_stop_after is 25 s, and the outage of 28 s stops the worker first"
+note = "After an outage longer than one beat interval, only the main pool of the worker comes back and its session connection stays down. A beat needs both, so the claim gate stays closed: the claim loop runs and claims nothing. When the session is back, before self_stop_after has passed, all 4 tasks complete in one attempt"
 
 [[entry]]
 cell = "P12/smoke"
