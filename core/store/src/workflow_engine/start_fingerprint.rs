@@ -150,7 +150,7 @@ pub fn compute_workflow_start_digest(item: &WorkflowStartItem) -> Uuid {
 mod tests {
     use std::time::Duration;
 
-    use chrono::Utc;
+    use chrono::{DateTime, Utc};
 
     use super::*;
     use crate::history::enqueue::{DeclaredRunLimitBinding, OptionSource};
@@ -232,6 +232,48 @@ mod tests {
         assert_eq!(
             compute_workflow_start_digest(&delayed),
             Uuid::parse_str("8efd8020-b347-945b-d674-7c9333fbe861").unwrap()
+        );
+    }
+
+    /// The variants that [`a_fixed_start_keeps_its_options_encoding_and_digest`] leaves out,
+    /// written here from the framing: the mark of each option, then its value, big-endian.
+    #[test]
+    fn each_option_of_a_start_keeps_its_bytes() {
+        /// 1_800_000_000_123_456 microseconds.
+        const AT: [u8; 8] = [0x00, 0x06, 0x65, 0x17, 0x28, 0x9a, 0x62, 0x40];
+        /// 60_000_000 microseconds.
+        const A_MINUTE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x93, 0x87, 0x00];
+        let at = DateTime::<Utc>::from_timestamp_micros(1_800_000_000_123_456).expect("a time");
+        let bytes_of = |change: &dyn Fn(&mut WorkflowStartItem)| {
+            let mut item = WorkflowStartItem::new("orders.flow", Some(1), 1, b"{}".to_vec());
+            change(&mut item);
+            encode_workflow_start_options_fingerprint(&item).to_vec()
+        };
+
+        assert_eq!(
+            bytes_of(&|item| {
+                item.retention_class_id = 7;
+                item.retention_source = OptionSource::Caller;
+            }),
+            [1, 0, 7, 0, 0, 0]
+        );
+        assert_eq!(
+            bytes_of(&|item| item.due = WorkflowStartDue::At(at)),
+            [&[0, 0, 1][..], &AT, &[0]].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| item.deadline = WorkflowStartDeadline::At(at)),
+            [&[0, 0, 0, 1][..], &AT].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| {
+                item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(60));
+            }),
+            [&[0, 0, 0, 2][..], &A_MINUTE].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| item.deadline = WorkflowStartDeadline::NoDeadline),
+            [0, 0, 0, 3]
         );
     }
 

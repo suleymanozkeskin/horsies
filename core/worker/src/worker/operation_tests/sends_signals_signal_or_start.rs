@@ -201,6 +201,36 @@ async fn a_repeat_of_a_call_that_never_committed_applies_it_now() {
     h.teardown().await;
 }
 
+/// The id of the new run is 10 minutes old, twice the bound of 300 s on the clock skew of a
+/// client. A first copy with such an id is refused. A repeat is not: the call made its id
+/// when it began, and its first copy can have waited this long.
+#[tokio::test]
+async fn a_repeat_starts_its_run_with_an_id_that_a_first_copy_is_refused_for() {
+    let h = fixture().await;
+    h.install_test_clock().await;
+    let on = Connected::for_test_url(h.db.url()).await;
+    let op = operation(&keyed_item(&h, "dur.sig", "sos-old-id"), b"1");
+    h.advance_clock(600).await;
+
+    let refused = run(&on, op.clone(), CallCopy::First)
+        .await
+        .expect_err("a first copy with an old id");
+    assert_eq!(
+        refused.kind,
+        RefusalKind::Deploy(DeployCode::ClientClockSkewTooLarge)
+    );
+
+    let repeated = run(&on, op.clone(), CallCopy::Repeat).await;
+    let Ok(SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id, ..
+    }) = repeated
+    else {
+        panic!("the repeat starts the run: {repeated:?}");
+    };
+    assert_eq!(workflow_run_id, op.prepared().new_run_id());
+    h.teardown().await;
+}
+
 // ---- A repeat after the run of its first copy changed ----
 
 /// What the first copy of a call did before its reply was lost.
