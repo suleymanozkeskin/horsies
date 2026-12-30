@@ -250,14 +250,14 @@ where
         faults: host.faults,
         ..HostedCode::of_test(app_with(tasks, BTreeMap::new()))
     };
-    let run = Box::pin(run_hosted_wake_up(
+    let run = run_hosted_wake_up(
         host.pool,
         StatementLog::Off,
         begun,
         &host.options,
         hosted,
         durable,
-    ));
+    );
     tokio::time::timeout(WAKE_UP_WAIT, run)
         .await
         .expect("the wake-up ends within the wait of the test")

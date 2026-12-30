@@ -19,7 +19,7 @@
 use crate::durable::context_database::{ContextDatabase, LeafRead, PoolUse, RunWrite};
 use crate::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 pub(super) use pending_end::PendingStepEnd;
-use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_model::own_frame::{in_own_frame, EntryFuture};
 use perennial_core_store::workflow_engine::leaf_answer::{
     end_of_failed_unit, FailedUnit, LeafAnswer,
 };
@@ -6210,16 +6210,23 @@ async fn after_the_left_work(
 /// the engine: the error comes when the left work ended too.
 ///
 /// Errors: as [`run_durable_wake_up`].
-pub async fn run_hosted_wake_up(
+///
+/// The future is an [`EntryFuture`], which hides its type. A crate that awaits a wake-up by
+/// its type compiles the engine of the durable functions again, with all that it awaits. It
+/// is one allocation for each wake-up, so a caller does not box the future again. The test
+/// runtime calls it; a worker calls [`drive_hosted_wake_up`].
+pub fn run_hosted_wake_up<'a>(
     pool: Arc<CorePool>,
     log: StatementLog,
-    begun: &BegunWakeUp,
-    options: &DurableRunOptions,
+    begun: &'a BegunWakeUp,
+    options: &'a DurableRunOptions,
     hosted: HostedCode,
-    body: &dyn DurableBody,
-) -> Result<DurableWakeUpReport, BrokerError> {
-    let driven = drive_hosted_wake_up(pool, log, begun, options, hosted, body).await;
-    after_the_left_work(driven, options).await
+    body: &'a dyn DurableBody,
+) -> EntryFuture<'a, Result<DurableWakeUpReport, BrokerError>> {
+    Box::pin(async move {
+        let driven = drive_hosted_wake_up(pool, log, begun, options, hosted, body).await;
+        after_the_left_work(driven, options).await
+    })
 }
 
 /// Runs the wake-up of `begun` over the body of the host code `body`: the body

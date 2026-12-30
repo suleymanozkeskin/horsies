@@ -462,14 +462,14 @@ impl Stepper<'_> {
             app_facts: self.app_facts.clone(),
             faults: self.attempt_faults(),
         };
-        let run = Box::pin(run_hosted_wake_up(
+        let run = run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
             perennial_core_store::broker::core_rows::StatementLog::Off,
             begun,
             &options,
             hosted,
             durable.body.as_ref(),
-        ));
+        );
         let run = run_until_stuck(wake_up.workflow_run_id, &options.run_end, run);
         let report = match run.await? {
             Ok(report) => report,
