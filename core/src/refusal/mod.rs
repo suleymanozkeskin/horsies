@@ -29,7 +29,7 @@ pub mod subject;
 pub mod text;
 mod text_has_nul;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod expected_lists;
 #[cfg(test)]
 pub(crate) mod tests;

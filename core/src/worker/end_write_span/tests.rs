@@ -23,7 +23,7 @@ use crate::db::{
     CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
     WorkDeadline,
 };
-use crate::test_support::raised_server_error;
+use crate::db_test_support::errors::raised_server_error;
 use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};

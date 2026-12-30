@@ -316,7 +316,8 @@ fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
             .expect("module file under src/")
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with("sql_tests/") || rel.starts_with("test_support/") {
+        let folder = rel.split('/').next().unwrap_or_default();
+        if folder == "sql_tests" || folder.ends_with("test_support") {
             continue;
         }
         let source = fs::read_to_string(&file)
@@ -647,7 +648,7 @@ fn no_statement_updates_or_deletes_a_wake_up_record() {
 
 #[tokio::test]
 async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check() {
-    let database = test_database::TestDatabase::create().await;
+    let database = crate::installed_database::installed_database().await;
     let client = database.client();
 
     let rows = client

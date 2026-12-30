@@ -16,6 +16,7 @@ use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BOD
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::operation_form::sealed;
+use crate::db_test_support::own_process::OwnProcess;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
@@ -25,7 +26,6 @@ use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     RefusalCode, RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
 };
-use crate::test_support::own_process::OwnProcess;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 
@@ -494,7 +494,7 @@ async fn a_refusal_of_a_call_is_its_status_and_code() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let state = state_on(database.url());
 
     let error = state
@@ -511,7 +511,7 @@ async fn a_stored_row_that_does_not_decode_in_a_call_answers_500() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let state = state_on(database.url());
     let corrupt = DefectCause::StoredValueCorrupt {
         what: StoredWhat::RowShape,
@@ -531,7 +531,7 @@ async fn a_command_id_that_the_database_holds_for_another_command_answers_409() 
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let state = state_on(database.url());
 
     let error = state
@@ -548,7 +548,7 @@ async fn a_defect_that_the_web_does_not_answer_unwinds_to_the_host() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let state = state_on(database.url());
 
     let unwound = std::panic::AssertUnwindSafe(state.run(ScriptedCall(Script::MeetsDefect(
@@ -593,7 +593,7 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
     use crate::db::{RefusalCause, StatementFailure};
     use crate::operations::{CallSite, StatementAccess};
 
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let state = state_with_one_try(database.url());
     for call in [
         CallName::CancelRun,
@@ -657,7 +657,8 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
                 ApiCode::ReadFailed,
             ),
         ] {
-            let server = crate::test_support::raised_server_error(sqlstate, "test refusal").await;
+            let server =
+                crate::db_test_support::errors::raised_server_error(sqlstate, "test refusal").await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {
                     statement: "web_command",
@@ -676,7 +677,8 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
             assert_eq!(error.code(), expected_code, "{call:?} {sqlstate}");
         }
         for sqlstate in ["23514", "22023"] {
-            let server = crate::test_support::raised_server_error(sqlstate, "test defect").await;
+            let server =
+                crate::db_test_support::errors::raised_server_error(sqlstate, "test defect").await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {
                     statement: "web_command",

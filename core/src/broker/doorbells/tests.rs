@@ -218,7 +218,7 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
 /// `u8` bitmasks with 0 heap allocations.
 #[test]
 fn rung_turns_uses_zero_heap_allocs_for_all_modes() {
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     assert!(std::mem::size_of::<RungTurns>() <= 4);
     let before = alloc_count_of_this_thread();
@@ -247,7 +247,7 @@ fn rung_turns_uses_zero_heap_allocs_for_all_modes() {
 /// without allocating a `Vec` or `Box::pin` per channel on each wake.
 #[tokio::test(flavor = "current_thread")]
 async fn claim_wakes_next_allocates_zero_heap_blocks_across_many_wakes() {
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);

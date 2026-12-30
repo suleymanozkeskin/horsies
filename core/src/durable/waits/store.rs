@@ -1011,11 +1011,11 @@ pub(super) mod tests {
     use crate::catalog::QuarantineReason;
     use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
     use crate::db::IsolationLevel;
+    use crate::db_test_support::errors::test_deadline;
     use crate::durable::journal_state::StoredRecordedWaitAnswer as RecordedWaitAnswer;
     use crate::durable::tests::DurableFixture;
     use crate::durable::waits::StoredWaitKind;
     use crate::history::identity::uuid7::mint_workflow_id;
-    use crate::test_support::test_deadline;
     use crate::workflow_engine::change_waiters::TaskEndOutcome;
     use crate::workflow_engine::quarantine::render_quarantine_detail;
     use crate::workflow_engine::signals::{

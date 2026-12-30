@@ -21,9 +21,10 @@ use super::tests::{definitions, until, worker_document_on, BOOT_WAIT};
 use super::*;
 use crate::core::child_command::ChildCommand;
 use crate::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker_manifest::tests::parsed;
+use crate::worker::executor::slots::scripted::child_answering_every_run;
 
 /// The manifest of a worker that beats at the shortest interval: only a beat
 /// reads the schema chain of a serving worker.

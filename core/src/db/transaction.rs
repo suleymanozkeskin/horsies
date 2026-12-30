@@ -296,7 +296,7 @@ const fn begin_owing_sql(isolation: IsolationLevel) -> &'static str {
 /// The functions of the baseline that return a permit, or that call one that
 /// does. `core/tests/permit_return_order.rs` compares the list with the text of
 /// the baseline.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const PERMIT_RETURNING_FUNCTIONS: [&str; 24] = [
     "perennial_begin_wake_up",
     "perennial_count_failed_begin",
@@ -326,7 +326,7 @@ const PERMIT_RETURNING_FUNCTIONS: [&str; 24] = [
 
 /// The function of [`PERMIT_RETURNING_FUNCTIONS`] that the text `sql` calls.
 /// Pure.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn permit_returning_call(sql: &str) -> Option<&'static str> {
     PERMIT_RETURNING_FUNCTIONS.into_iter().find(|name| {
         sql.match_indices(name)
@@ -471,7 +471,7 @@ impl PooledConnection {
         (sql, parameter_types, values): (&str, &[ParameterType], &[&dyn crate::db::SizedValue]),
         deadline: WorkDeadline,
     ) -> Result<(Transaction<'_>, Result<CountedRows, StatementFailure>), StatementFailure> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(function) = permit_returning_call(sql) {
             panic!(
                 "the statement `{name}` calls {function}, which can return a permit: \
@@ -590,7 +590,7 @@ impl Transaction<'_> {
             | TransactionState::Broken
             | TransactionState::Ended => return,
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         for read in &reads {
             self.assert_permit_returns_are_owed(read.name, &read.sql);
         }
@@ -629,7 +629,7 @@ impl Transaction<'_> {
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_state_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
         let text = (
             statement.statement().sql(),
@@ -655,7 +655,7 @@ impl Transaction<'_> {
     ) -> Result<u64, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
         let result = self
             .connection
@@ -677,7 +677,7 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
@@ -706,7 +706,7 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<CountedFirstRows, StatementFailure> {
         self.ensure_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
@@ -728,7 +728,7 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         self.ensure_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
@@ -760,7 +760,7 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_state_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, sql);
         if let Some(answer) = self.answer_read_ahead(name, (sql, parameter_types), values) {
             return answer;
@@ -847,7 +847,7 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
         self.ensure_open(name)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.assert_permit_returns_are_owed(name, sql);
         let result = self.connection.run_script_text(name, sql, deadline).await;
         self.observe(name, &result);
@@ -901,7 +901,7 @@ impl Transaction<'_> {
         let name = script.name();
         match self.state {
             TransactionState::Open | TransactionState::Aborted { .. } => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 self.assert_permit_returns_are_owed(name, script.sql());
                 // The savepoint is older than every answer that is left, so its rollback
                 // undoes a refusal among them too.
@@ -1218,7 +1218,7 @@ impl Transaction<'_> {
     ///
     /// When the text `sql` of `statement` calls such a function and the
     /// transaction was begun with [`PooledConnection::begin`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn assert_permit_returns_are_owed(&self, statement: &'static str, sql: &str) {
         match self.permit_returns {
             PermitReturns::OwedUntilCommit => {}
@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn db_transaction_begin_text_under_pgbouncer_makes_one_alloc() {
         use crate::db::idle_transaction::ServerIdleLimit;
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let cmd = TransactionCommand::Begin(
             IsolationLevel::ReadCommitted,

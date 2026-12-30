@@ -1459,7 +1459,7 @@ impl Serializer for TextProbe<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod oracle;
 #[cfg(test)]
 mod tests;

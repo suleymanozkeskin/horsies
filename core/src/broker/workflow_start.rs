@@ -87,7 +87,7 @@ mod tests {
     }
 
     async fn setup_workflow_fixture() -> WorkflowFixture {
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
 
         let period_rc = RetentionClassDeclaration {
@@ -1668,7 +1668,7 @@ mod tests {
 
     #[tokio::test]
     async fn limit_wait_cycle_with_registered_workflow_versions_rejects_cycle_and_accepts_tree() {
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let mut client = crate::test_support::connect(db.url()).await;
 
         let wf_rc = RetentionClassDeclaration {

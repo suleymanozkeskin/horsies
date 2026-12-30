@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::outbox::{
@@ -48,6 +47,7 @@ use crate::durable::{
     DurableTurnOutcome,
 };
 use crate::history::identity::uuid7::mint_workflow_id;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};

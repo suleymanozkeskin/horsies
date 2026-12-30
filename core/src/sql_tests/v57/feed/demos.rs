@@ -230,7 +230,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     ));
 
     // The fixture database holds a leaf of the design width; the missing leaf needs its own database.
-    let own = TestDatabase::create().await;
+    let own = crate::test_support::installed_database().await;
     let core = session_core_pool_for_test_url(own.url(), 4);
     let _leaf = covered_feed_leaf(&core, 1, 5).await;
     let writer = own.connect().await;

@@ -1625,7 +1625,7 @@ mod decode_allocation_tests {
             data,
         };
         let facts = DecodeFacts::default();
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         for _ in 0..100 {
             let decoded = decode_workflow_event(&event, &facts).expect("decodes");
             assert!(matches!(
@@ -1633,7 +1633,7 @@ mod decode_allocation_tests {
                 FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged { .. })
             ));
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

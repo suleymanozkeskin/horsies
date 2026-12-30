@@ -355,7 +355,8 @@ mod tests {
         for code in [
             "23514", "23505", "42501", "42P01", "22001", "P0001", "XX001",
         ] {
-            let server = crate::test_support::raised_server_error(code, "no such luck").await;
+            let server =
+                crate::db_test_support::errors::raised_server_error(code, "no such luck").await;
             assert_eq!(
                 EngineFailure::of(&refused_with(server)),
                 EngineFailure::StatementRefused(QuarantineDetail::statement_refused(
@@ -369,7 +370,7 @@ mod tests {
         for code in [
             "40001", "40P01", "55P03", "57014", "57P01", "53300", "25006", "XX000",
         ] {
-            let server = crate::test_support::raised_server_error(code, "busy").await;
+            let server = crate::db_test_support::errors::raised_server_error(code, "busy").await;
             assert_eq!(
                 EngineFailure::of(&refused_with(server)),
                 EngineFailure::DatabaseFailed,

@@ -366,7 +366,7 @@ fn normalization_caps_lists_at_64_preserving_true_uncapped_totals() {
 
 #[tokio::test]
 async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps_lists() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
 

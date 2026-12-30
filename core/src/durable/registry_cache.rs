@@ -417,7 +417,7 @@ impl DurableRegistryCache {
 #[cfg(test)]
 mod cache_alloc_tests {
     use super::*;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn registry_cache_known_value_name_id_makes_zero_heap_allocs() {

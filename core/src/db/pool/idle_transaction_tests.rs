@@ -9,7 +9,8 @@ use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, PermitReturns,
     SessionLocks, TypedStatement,
 };
-use crate::test_support::{test_deadline, TestDatabase};
+use crate::db_test_support::databases::TestDatabase;
+use crate::db_test_support::errors::test_deadline;
 
 /// The bound of each unit of work of the test pools.
 const UNIT: Duration = Duration::from_secs(1);
@@ -107,7 +108,7 @@ async fn bound_of_a_session(database: &TestDatabase, protocol: StatementProtocol
 
 /// Gives each new session of `database` the value `value`.
 async fn set_on_the_database(database: &TestDatabase, value: &str) {
-    crate::test_support::connect(database.url())
+    crate::db_test_support::databases::connect(database.url())
         .await
         .batch_execute(&format!(
             "DO $do$ BEGIN EXECUTE format( \
@@ -283,7 +284,7 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
 #[tokio::test]
 async fn the_bound_of_a_pooled_transaction_takes_no_snapshot() {
     let database = TestDatabase::create_empty().await;
-    let other = crate::test_support::connect(database.url()).await;
+    let other = crate::db_test_support::databases::connect(database.url()).await;
     other
         .batch_execute("CREATE TABLE seen (id int)")
         .await
@@ -333,7 +334,7 @@ async fn a_standing_client_loses_its_locks(protocol: StatementProtocol) {
         .await
         .expect("take the lock");
 
-    let other = crate::test_support::connect(database.url()).await;
+    let other = crate::db_test_support::databases::connect(database.url()).await;
     let waited = tokio::time::timeout(
         LOCK_WAIT,
         other.batch_execute("SELECT pg_advisory_xact_lock(2915)"),

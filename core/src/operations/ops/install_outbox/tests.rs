@@ -20,8 +20,8 @@ use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManife
 use crate::operations::commands::test_kit::defect_of;
 use crate::operations::wire::families::sends::test_support::{call, client_with};
 use crate::operations::wire::test_support::answered;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 
 /// The app databases of a client that declares `orders` at `url`.
 fn orders_at(url: &str) -> AppDatabasesManifest {
@@ -40,7 +40,7 @@ fn orders_at(url: &str) -> AppDatabasesManifest {
 /// was created: the reply of a statement of the install is lost.
 #[tokio::test]
 async fn an_install_whose_connection_is_lost_tries_again_and_installs_the_outbox() {
-    let perennial = TestDatabase::create().await;
+    let perennial = crate::test_support::installed_database().await;
     let app = TestDatabase::create_empty().await;
     let proxy = TaskFaultProxy::start_for_url(app.url()).await;
     let client = client_with(

@@ -39,8 +39,8 @@ use crate::host::running_body::wake_up_host::{
     WakeUpSeatKind,
 };
 use crate::host::running_body::wake_up_report::WakeUpCancelCause;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::pass_time;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 

@@ -23,9 +23,9 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::db_test_support::errors::test_deadline;
 use crate::durable::journal_state::StoredChangeAnswer;
 use crate::test_support::partitions::covered_workflow_range;
-use crate::test_support::test_deadline;
 use crate::workflow_engine::port_tests::support::{plain_stored, GraphTestHarness};
 
 static TEST_CHECKOUT: TypedStatement =

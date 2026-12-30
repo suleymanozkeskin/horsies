@@ -108,7 +108,7 @@ async fn backend_pid(session: &mut PooledConnection) -> i32 {
     let rows = session
         .query(
             &BACKEND_PID.bind().finish(),
-            crate::test_support::test_deadline(),
+            crate::db_test_support::errors::test_deadline(),
         )
         .await
         .expect("read the backend");
@@ -373,7 +373,7 @@ async fn session_lock_holds_one_backend(connection: &ProcessConnection) {
     let _locked = session
         .query(
             &SESSION_LOCK.bind().value(&SESSION_LOCK_KEY).finish(),
-            crate::test_support::test_deadline(),
+            crate::db_test_support::errors::test_deadline(),
         )
         .await
         .expect("take the session lock");
@@ -384,7 +384,7 @@ async fn session_lock_holds_one_backend(connection: &ProcessConnection) {
     let unlocked = session
         .query(
             &SESSION_UNLOCK.bind().value(&SESSION_LOCK_KEY).finish(),
-            crate::test_support::test_deadline(),
+            crate::db_test_support::errors::test_deadline(),
         )
         .await
         .expect("release the session lock");

@@ -8,8 +8,6 @@
 
 pub mod attempt;
 pub(crate) mod placement;
-#[cfg(test)]
-mod sql_tests;
 
 pub use attempt::{
     decide_solo_probation, AttemptEndDecodeError, AttemptEndOutcome, AttemptFence,

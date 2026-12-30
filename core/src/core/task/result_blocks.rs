@@ -404,7 +404,7 @@ impl ResultBlocks {
     }
 
     /// The capacity of block `index`; `None` from `block_count` on.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn block_capacity(&self, index: usize) -> Option<usize> {
         self.blocks.get(index).map(Vec::capacity)
     }

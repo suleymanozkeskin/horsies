@@ -36,11 +36,12 @@ use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::child_command::ChildCommand;
 use crate::db::CorePool;
 use crate::history::reads::detail::{TaskReadOutcome, TaskRunLifecycleState};
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
-    child_answering_every_run_after, child_holding_its_first_run, process_ended, TestDir,
+    child_answering_every_run_after, child_holding_its_first_run, process_ended,
 };
-use crate::worker_manifest::tests::parsed;
 
 /// How long the child of the timing test holds each run, in seconds.
 const HOLD_SECONDS: u32 = 2;

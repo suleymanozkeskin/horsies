@@ -37,9 +37,9 @@ use crate::core::declarations::TaskOptionsSpec;
 use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::reads::detail::TaskRunEndRecord;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker_manifest::tests::parsed;
 
 /// The stored options of the task that gets stuck: a thread seat cannot
 /// stop a body, so a body past its one-second timeout is stuck, and its

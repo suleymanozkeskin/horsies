@@ -1839,7 +1839,7 @@ async fn only_a_deadlock_runs_the_install_again() {
         StatementFailure::StatementRefused {
             statement: "install_statement",
             cause: RefusalCause::Server(Box::new(
-                crate::test_support::raised_server_error(code, "test refusal").await,
+                crate::db_test_support::errors::raised_server_error(code, "test refusal").await,
             )),
         }
     };
@@ -2228,7 +2228,7 @@ async fn the_admitted_families_of_the_chain_are_the_family_check() {
         }
         all
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
 
     let definition: String = database
         .client()

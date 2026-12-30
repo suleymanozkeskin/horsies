@@ -11,7 +11,8 @@ use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, ParameterType,
     TypedStatement,
 };
-use crate::test_support::TestDatabase;
+use crate::db_test_support::databases::TestDatabase;
+use crate::db_test_support::large_rows::{read_row, send_text, COLUMN_LENGTH_BYTES};
 
 /// The checkout wait of the test pools, and the bound of each unit of work.
 const CHECKOUT_WAIT: Duration = Duration::from_secs(30);
@@ -29,9 +30,6 @@ const LOCK_WAIT_BOUND: Duration = Duration::from_secs(10);
 /// The advisory lock that the test holds while a statement waits on it.
 const HELD_LOCK_KEY: i64 = 731_866;
 
-/// The 4-byte length that a row holds before the bytes of each column.
-const COLUMN_LENGTH_BYTES: u64 = 4;
-
 /// One megabyte of a row of many.
 const SMALL_ROW_TEXT_BYTES: i32 = 1_048_576;
 
@@ -40,15 +38,6 @@ const SMALL_ROWS: i32 = 9;
 
 static BACKEND_PID: TypedStatement =
     TypedStatement::new("backend_pid", "SELECT pg_backend_pid()", &[]);
-
-static SEND_TEXT: TypedStatement = TypedStatement::new(
-    "send_text",
-    "SELECT octet_length($1)",
-    &[ParameterType::Text],
-);
-
-static READ_ROW: TypedStatement =
-    TypedStatement::new("read_row", "SELECT repeat('x', $1)", &[ParameterType::Int4]);
 
 static READ_ROWS: TypedStatement = TypedStatement::new(
     "read_rows",
@@ -130,39 +119,6 @@ async fn backend_pid(connection: &mut PooledConnection, pool: &CorePool) -> i32 
         .await
         .expect("read the backend pid");
     rows.first().expect("one row").get(0)
-}
-
-/// Sends a text parameter of `bytes` bytes: the driver encodes exactly
-/// `bytes` bytes for it.
-async fn send_text(connection: &mut PooledConnection, pool: &CorePool, bytes: u64) {
-    let text = "x".repeat(usize::try_from(bytes).expect("a test size fits usize"));
-    let rows = connection
-        .query(
-            &SEND_TEXT.bind().value(&text).finish(),
-            pool.caller_work_deadline(),
-        )
-        .await
-        .expect("the server reads the text");
-    let length: i32 = rows.first().expect("one row").get(0);
-    assert_eq!(u64::try_from(length).expect("a length"), bytes);
-}
-
-/// Reads one row of one text column of `row_bytes` bytes, its length
-/// included.
-async fn read_row(connection: &mut PooledConnection, pool: &CorePool, row_bytes: u64) {
-    let repeat = i32::try_from(row_bytes - COLUMN_LENGTH_BYTES).expect("a test size fits int4");
-    let rows = connection
-        .query(
-            &READ_ROW.bind().value(&repeat).finish(),
-            pool.caller_work_deadline(),
-        )
-        .await
-        .expect("the server sends the row");
-    let row = rows.first().expect("one row");
-    assert_eq!(
-        u64::try_from(row.raw_size_bytes()).expect("a size"),
-        row_bytes
-    );
 }
 
 /// Waits until the server has no backend `pid`.
@@ -589,55 +545,6 @@ async fn an_oversized_row_before_a_refusal_closes_its_connection_on_return() {
     database.drop().await;
 }
 
-/// Each connection that leaves for its payload counts once in the tally of
-/// its core handle: two oversized statements on one checkout count once, a
-/// connection within the limit counts nothing, and the pool of the database
-/// steps of the handle counts in the same tally. A closed handle opens no
-/// connection again and keeps its tally.
-#[tokio::test]
-async fn each_eviction_counts_once_in_the_tally_of_its_handle() {
-    let database = TestDatabase::create_empty().await;
-    let handle = crate::broker::pools::handle_for_test_url(database.url());
-    let above = limit_bytes() + 1;
-
-    let open = handle.pools().expect("the pools of a test handle");
-    let pool = open.main();
-    let mut twice = checkout(pool).await;
-    send_text(&mut twice, pool, above).await;
-    send_text(&mut twice, pool, above).await;
-    drop(twice);
-    assert_eq!(handle.oversized_evictions(), 1);
-
-    let mut read = checkout(pool).await;
-    read_row(&mut read, pool, above).await;
-    drop(read);
-    assert_eq!(handle.oversized_evictions(), 2);
-
-    let mut small = checkout(pool).await;
-    send_text(&mut small, pool, 1_024).await;
-    drop(small);
-    assert_eq!(handle.oversized_evictions(), 2);
-    drop(open);
-
-    let steps = handle
-        .database_step_pool(NonZeroU32::MIN, false)
-        .expect("the pool of the database steps");
-    let mut step = checkout(&steps).await;
-    send_text(&mut step, &steps, above).await;
-    drop(step);
-    assert_eq!(handle.oversized_evictions(), 3);
-    steps.close();
-
-    let _closed = handle.close().await;
-    let closed = handle.pools().expect("the closed pools");
-    assert!(matches!(
-        closed.main().checkout(CheckoutClass::Batch).await,
-        Err(CheckoutFailure::PoolClosed { .. })
-    ));
-    assert_eq!(handle.oversized_evictions(), 3);
-    database.drop().await;
-}
-
 /// Named statements need a connection that keeps its session: a pool that can be behind
 /// PgBouncer in transaction mode gives its driver client to nobody.
 #[tokio::test]
@@ -680,7 +587,7 @@ async fn send_bytes_and_numbers(connection: &mut PooledConnection, pool: &CorePo
 /// The heap of this thread has the driver's task too (one thread).
 #[tokio::test]
 async fn a_kept_connection_holds_the_size_of_its_largest_statement_once() {
-    use crate::test_support::allocator::held_bytes_of_this_thread;
+    use crate::model_test_support::allocator::held_bytes_of_this_thread;
 
     let database = TestDatabase::create_empty().await;
     let value = vec![b'x'; 4 * 1_048_576];

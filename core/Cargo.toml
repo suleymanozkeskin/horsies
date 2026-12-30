@@ -37,6 +37,9 @@ pgbouncer-fixture-tests = []
 # that is not connected (PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY) run with it
 # on and are ignored with it off.
 sync-standby-fixture-tests = []
+# Test code only: the counters and the fixtures of this crate that the tests of
+# another crate use. No released build turns it on.
+test-support = []
 # The HTTP server of a metrics endpoint: `perennial metrics` serves the fleet
 # collector's `GET /metrics` with it (`telemetry::endpoint`,
 # the fleet collector of a later step). The server runs each connection

@@ -646,7 +646,7 @@ mod tests {
 
     #[test]
     fn sse_frame_allocates_one_buffer() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let payload = PositionView {
             position: "fp_1234567890",

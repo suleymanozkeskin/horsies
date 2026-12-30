@@ -66,7 +66,7 @@ fn a_runtime_that_holds_a_login_ends_soon_and_its_database_goes() {
         .build()
         .expect("a runtime");
     let name = runtime.block_on(async {
-        let database = TestDatabase::create().await;
+        let database = crate::test_support::installed_database().await;
         let (socket, _asked) = login_that_stops(database.name()).await;
         drop(tokio::spawn(async move {
             let _held = socket;

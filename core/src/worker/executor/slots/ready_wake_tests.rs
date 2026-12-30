@@ -17,9 +17,10 @@ use super::scripted::{
     act_on_runs, answer_of, answer_runs, async_work, boot, ended, isolated_config, isolated_init,
     layout, reported, result_frame, run_ref, send, serving, shared_async_init, shared_config,
     shared_result, shell, start_isolated, start_shared, submit_isolated, submit_shared, task,
-    ticket, tickets, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    ticket, tickets, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::SharedWork;
 use crate::worker::executor::supervisor::Spawner;
 

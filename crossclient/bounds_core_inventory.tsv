@@ -229,6 +229,7 @@ core/src/check/rules/parse.rs	DEADLINE_LENGTH_BOUND	(i64, i64)	(1, DEADLINE_LENG
 core/src/check/rules/parse.rs	PRIORITY_BOUND	(i64, i64)	(MIN_PRIORITY as i64, MAX_PRIORITY as i64)	no
 core/src/check/rules/parse.rs	VERSION_BOUND	(i64, i64)	(MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64)	no
 core/src/check/rules/parse_task.rs	DATABASE_STEP_TIMEOUT_BOUND	(i64, i64)	(MIN_TASK_TIMEOUT_MICROS as i64, i64::MAX)	no
+core/src/check_words/declared.rs	WIDENED_TIMEOUT_MICROS	i64	30_000_000	no
 core/src/check_words/generated_defaults.rs	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	yes
 core/src/check_words/inputs.rs	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
 core/src/check_words/inputs.rs	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
@@ -573,14 +574,17 @@ core/src/core/task/output_limit.rs	OUTPUT_CHUNK_ROW_BYTES	u64	112	no
 core/src/core/task/output_limit.rs	OUTPUT_LIMIT_MAXIMUM_BYTES	u64	i64::MAX.unsigned_abs()	no
 core/src/core/task/result_blocks.rs	MIN_STORED_SIZE	u64	2 * 1024 * 1024	no
 core/src/core/task/result_blocks.rs	RESULT_BLOCK_BYTES	usize	1 << 20	no
+core/src/core/task/retry.rs	CAPACITY	usize	4096	no
 core/src/core/task/retry.rs	MAX_TASK_TIMEOUT_MICROS	u64	4_294_967_295_000	yes
 core/src/core/task/retry.rs	MIN_TASK_TIMEOUT_MICROS	u64	1_000_000	no
 core/src/core/task/retry.rs	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
+core/src/core/task/retry.rs	UNBOUNDED_RETRY_DELAY_CEILING	Duration	Duration::from_secs(365 * 86_400)	no
 core/src/core/task/retry/stored_policy.rs	DEFAULT_POLICY_INTERVALS_MICROS	[u64; 3]	[60_000_000, 300_000_000, 900_000_000]	no
 core/src/core/task/retry/stored_policy.rs	DEFAULT_POLICY_JITTER_PERCENT	u8	0	no
 core/src/core/task/retry/stored_policy.rs	DEFAULT_POLICY_MAX_RETRIES	u32	3	no
 core/src/core/task/retry/stored_policy.rs	MAX_VALIDATION_ERRORS_IN_TEXT	usize	10	no
 core/src/core/task/retry/stored_policy.rs	MIN_POLICY_LIST_ITEMS	usize	1	no
+core/src/core/task/retry/stored_policy.rs	RAW_MEMBERS_PARSE_COUNT	std::cell::Cell<usize>	const { std::cell::Cell::new(0) }	no
 core/src/core/trace_carrier.rs	MAX_TRACE_CARRIER_KEYS	usize	8	no
 core/src/core/trace_carrier.rs	MAX_TRACE_CARRIER_KEY_BYTES	usize	128	no
 core/src/core/trace_carrier.rs	MAX_TRACE_CARRIER_VALUE_BYTES	usize	1_024	no
@@ -605,6 +609,7 @@ core/src/core/workflow/definition.rs	MIN_WAKE_UP_PRIORITY	i16	1	no
 core/src/core/workflow/definition.rs	MIN_WORKFLOW_VERSION	i16	1	no
 core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
 core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOST_SQLSTATE	&str	"22H03"	no
+core/src/db/connect.rs	CONNECTIONS_OPENED	std::sync::atomic::AtomicU64	std::sync::atomic::AtomicU64::new(0)	no
 core/src/db/ddl.rs	MAX_IDENTIFIER_BYTES	usize	63	no
 core/src/db/deadline.rs	CHILD_STATEMENT_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/deadline.rs	CHILD_WRITE_CHECKOUT_WAIT	Duration	Duration::from_secs(30)	no
@@ -633,6 +638,12 @@ core/src/db/listener.rs	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	no
 core/src/db/listener.rs	RECONNECT_BACKOFF_FIRST	Duration	Duration::from_millis(200)	no
 core/src/db/listener.rs	RECONNECT_BACKOFF_LIMIT	Duration	Duration::from_secs(5)	no
 core/src/db/payload.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
+core/src/db/pool.rs	DEFAULT_IDLE_PING_AFTER	Duration	Duration::from_secs(1)	no
+core/src/db/pool.rs	IDLE_PING_BOUND	Duration	Duration::from_secs(5)	no
+core/src/db/pool.rs	KEPT_OPEN_CHECK_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/db/pool.rs	PING_SQL	&str	"SELECT 1"	no
+core/src/db/pool.rs	POSTGRES_MAX_BACKENDS	u32	262_143	yes
+core/src/db/pool.rs	SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL	&str	"SET LOCAL statement_timeout = 0;"	no
 core/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
@@ -656,6 +667,21 @@ core/src/db/url.rs	MAX_CONNECT_TIMEOUT_SECONDS	u64	3600	no
 core/src/db/url.rs	MAX_HOSTS	usize	16	no
 core/src/db/url.rs	MAX_QUERY_PARAMETERS	usize	32	no
 core/src/db/url.rs	MAX_URL_BYTES	usize	8192	no
+core/src/db_test_support/databases.rs	DROP_AT_SHUTDOWN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
+core/src/db_test_support/databases.rs	MAX_PREFIX_BYTES	usize	24	no
+core/src/db_test_support/databases.rs	TERMINATE_WAIT_MS	i64	10_000	no
+core/src/db_test_support/errors.rs	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
+core/src/db_test_support/large_rows.rs	COLUMN_LENGTH_BYTES	u64	4	no
+core/src/db_test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
+core/src/db_test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
+core/src/db_test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
+core/src/db_test_support/lock_waits.rs	SEEN_WITHIN	Duration	Duration::from_secs(10)	no
+core/src/db_test_support/overtaken.rs	READER	SessionIndex	SessionIndex(0)	no
+core/src/db_test_support/own_process.rs	OWN_PROCESS_TEST_THREADS	&str	"--test-threads=4"	no
+core/src/db_test_support/reply_relay.rs	FRAME_HEAD	usize	5	no
+core/src/db_test_support/reply_relay.rs	READ_BYTES	usize	8 * 1024	no
+core/src/db_test_support/silent_server.rs	DROPPED_AFTER	Duration	Duration::from_millis(500)	no
+core/src/db_test_support/silent_server.rs	WAITING_CONNECTIONS	u32	1	no
 core/src/durable/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
 core/src/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/durable/graph_steps.rs	DEFAULT_WAKE_UP_STARTS	usize	64	no
@@ -797,6 +823,11 @@ core/src/live_check/replay_test.rs	LIVE_RUN_STATES	[i16; 2]	[1, 2]	no
 core/src/live_check/replay_test.rs	REPLAY_GROUP_SAMPLE	usize	100	no
 core/src/manifest.rs	MAX_POOL_CONNECTIONS	u32	10_000	yes
 core/src/manifest.rs	PRODUCER_MANIFEST_VERSION	u32	1	no
+core/src/model_test_support/allocator.rs	ALLOC_COUNT	Cell<usize>	const { Cell::new(0) }	no
+core/src/model_test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
+core/src/model_test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
+core/src/model_test_support/largest_event.rs	MOST_JSON_BYTES_PER_CHAR	usize	6	no
+core/src/model_test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/operations/commands/types.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/reads/paging.rs	CURSOR_VERSION	u8	1	no
 core/src/operations/reads/paging.rs	HISTORY_CURSOR_TAG	u8	7	no
@@ -848,33 +879,19 @@ core/src/test_runtime/engine.rs	OWNER_SETTLE_SPAN	Duration	Duration::from_secs(2
 core/src/test_runtime/engine.rs	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
 core/src/test_runtime/engine.rs	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/stepping.rs	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
-core/src/test_support/allocator.rs	ALLOC_COUNT	Cell<usize>	const { Cell::new(0) }	no
-core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
-core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/commit_waits.rs	MEASURED_RUNS	usize	5	no
-core/src/test_support/database.rs	DROP_AT_SHUTDOWN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
-core/src/test_support/database.rs	MAX_PREFIX_BYTES	usize	24	no
-core/src/test_support/database.rs	TERMINATE_WAIT_MS	i64	10_000	no
+core/src/test_support/fault_proxy.rs	PG_CANCEL_REQUEST_BYTES	usize	16	no
+core/src/test_support/fault_proxy.rs	PG_CANCEL_REQUEST_HEAD	[u8; 8]	[0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e]	no
+core/src/test_support/fault_proxy.rs	PG_CLIENT_COMMIT_BYTES	&[u8]	b"COMMIT\0"	no
+core/src/test_support/fault_proxy.rs	PG_COMMIT_COMPLETE_FRAME	&[u8]	b"C\x00\x00\x00\x0bCOMMIT\0"	no
 core/src/test_support/isolation.rs	LOCK_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
-core/src/test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
-core/src/test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
-core/src/test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
-core/src/test_support/lock_waits.rs	SEEN_WITHIN	Duration	Duration::from_secs(10)	no
-core/src/test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	MIGRATED_POOL_CONNECTIONS	u32	5	no
-core/src/test_support/mod.rs	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
-core/src/test_support/overtaken.rs	READER	SessionIndex	SessionIndex(0)	no
 core/src/test_support/owed_notices.rs	OUTBOX_EMPTY_DRAINS	u32	500	no
 core/src/test_support/owed_notices.rs	OUTBOX_EMPTY_INTERVAL	Duration	Duration::from_millis(10)	no
 core/src/test_support/owed_notices.rs	PUMP_IDLE_INTERVAL	Duration	Duration::from_millis(10)	no
 core/src/test_support/owed_notices.rs	PUMP_IDLE_POLLS	u32	1_000	no
-core/src/test_support/own_process.rs	OWN_PROCESS_TEST_THREADS	&str	"--test-threads=4"	no
 core/src/test_support/queue_plans.rs	WAITING_ENTRIES	i32	5_000	no
-core/src/test_support/reply_relay.rs	FRAME_HEAD	usize	5	no
-core/src/test_support/reply_relay.rs	READ_BYTES	usize	8 * 1024	no
 core/src/test_support/route_doorbells.rs	NOTICE_BOUND	Duration	Duration::from_secs(30)	no
-core/src/test_support/silent_server.rs	DROPPED_AFTER	Duration	Duration::from_millis(500)	no
-core/src/test_support/silent_server.rs	WAITING_CONNECTIONS	u32	1	no
 core/src/test_support/sql.rs	DEFAULT_ACQUIRE_TIMEOUT	Duration	Duration::from_secs(30)	no
 core/src/test_support/sql.rs	DEFAULT_MAX_CONNECTIONS	u32	10	no
 core/src/test_support/sql.rs	LISTENER_QUEUE_CAPACITY	usize	1024	no

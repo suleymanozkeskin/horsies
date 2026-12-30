@@ -29,8 +29,9 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::RunEndKind;
 use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::history::enqueue::TaskSendItem;
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run_after, TestDir};
+use crate::worker::executor::slots::scripted::child_answering_every_run_after;
 
 /// The task of the test: a name of its own, so its hold never holds the settle
 /// task of another test's worker.

@@ -32,7 +32,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::db::CorePool;
 use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
-use crate::worker::task_path_fault_tests::{CancelRequestRule, TaskFaultProxy};
+use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The longest that a body may go on after its stop: the default cancel grace

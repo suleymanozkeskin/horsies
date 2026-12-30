@@ -698,8 +698,8 @@ async fn a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack(
     let item = keyed_item(&h, "dur.peer", "peer-stack");
     let call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let held = hold_signal_or_start(&h, None, &call).await;
-    let report = crate::test_support::stack::block_on_with_stack(
-        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+    let report = crate::db_test_support::stack::block_on_with_stack(
+        crate::db_test_support::stack::HALF_RUNTIME_STACK_BYTES,
         relay(&h, None),
     );
     assert_eq!(report.applied, 1, "{report:?}");

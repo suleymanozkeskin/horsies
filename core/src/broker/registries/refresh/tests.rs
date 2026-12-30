@@ -254,7 +254,7 @@ async fn refresh(client: &mut Client, worker_id: i32, request: &RegistrationRequ
 
 #[tokio::test]
 async fn a_late_start_of_an_old_build_counts_only_while_its_worker_lives() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let new = register(&mut client, &new_build()).await;
     let old = register(&mut client, &old_build()).await;
@@ -277,7 +277,7 @@ async fn a_late_start_of_an_old_build_counts_only_while_its_worker_lives() {
 
 #[tokio::test]
 async fn a_worker_of_the_old_build_leaves_the_registry_to_a_live_worker_of_the_new_build() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let old = register(&mut client, &old_build()).await;
     let first_new = register(&mut client, &new_build()).await;
@@ -302,7 +302,7 @@ async fn a_worker_of_the_old_build_leaves_the_registry_to_a_live_worker_of_the_n
 
 #[tokio::test]
 async fn a_scale_in_of_the_last_registrant_is_one_write_and_then_no_worker_writes() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let first = register(&mut client, &new_build()).await;
     let second = register(&mut client, &new_build()).await;
@@ -326,7 +326,7 @@ async fn a_scale_in_of_the_last_registrant_is_one_write_and_then_no_worker_write
 
 #[tokio::test]
 async fn an_older_worker_writes_after_the_handover_time_and_a_newer_one_takes_the_registry_back() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let old = register(&mut client, &old_build()).await;
     let new = register(&mut client, &new_build()).await;
@@ -403,7 +403,7 @@ async fn pause_nightly_with_missed_fire_times(db: &TestDatabase, client: &Client
 
 #[tokio::test]
 async fn a_schedule_that_a_late_old_build_removed_comes_back_with_its_pause_and_its_missed_fires() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let new = register(&mut client, &new_build()).await;
     let paused = pause_nightly_with_missed_fire_times(&db, &client).await;
@@ -428,7 +428,7 @@ async fn a_schedule_that_a_late_old_build_removed_comes_back_with_its_pause_and_
 
 #[tokio::test]
 async fn a_schedule_that_a_later_start_lists_again_keeps_its_pause_and_fires_from_that_start_on() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let _new = register(&mut client, &new_build()).await;
     let paused = pause_nightly_with_missed_fire_times(&db, &client).await;
@@ -462,7 +462,7 @@ fn other_service() -> RegistrationRequest {
 
 #[tokio::test]
 async fn a_task_that_the_last_writer_does_not_declare_goes_to_the_newest_live_worker_that_does() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let older = register(&mut client, &old_build()).await;
     let new = register(&mut client, &new_build()).await;
@@ -492,7 +492,7 @@ async fn a_task_that_the_last_writer_does_not_declare_goes_to_the_newest_live_wo
 
 #[tokio::test]
 async fn two_workers_that_write_at_the_same_time_leave_the_registry_to_the_newer_one() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let older = register(&mut client, &old_build()).await;
     let newer = register(&mut client, &new_build()).await;
@@ -550,7 +550,7 @@ async fn repeatable_read_session(db: &TestDatabase) -> Client {
 /// snapshot for a transaction.
 #[tokio::test]
 async fn two_registrations_at_once_pass_with_repeatable_read_as_the_default_of_the_server() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let observer = db.connect().await;
     let mut holder = db.connect().await;
     let held = holder.transaction().await.expect("begin");
@@ -628,7 +628,7 @@ fn new_build_with_a_limited_task() -> RegistrationRequest {
 
 #[tokio::test]
 async fn a_refused_refresh_writes_nothing() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let live = register(&mut client, &new_build()).await;
     let gone = register(&mut client, &old_build()).await;
@@ -657,7 +657,7 @@ async fn a_refused_refresh_writes_nothing() {
 
 #[tokio::test]
 async fn a_refresh_by_a_worker_that_is_not_live_is_refused_with_its_own_cause() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let gone = register(&mut client, &new_build()).await;
     stopped(&client, gone, Duration::ZERO).await;
@@ -756,7 +756,7 @@ fn service(name: &str, schedules: &[&str]) -> RegistrationRequest {
 /// the set of `billing`.
 #[tokio::test]
 async fn the_set_that_a_late_old_build_wrote_comes_back_beside_a_newer_worker_of_another_service() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let new_billing = service("billing", &["invoices", "dunning"]);
     let old_billing = service("billing", &["invoices", "letters"]);
@@ -798,7 +798,7 @@ async fn the_set_that_a_late_old_build_wrote_comes_back_beside_a_newer_worker_of
 /// the empty set is a fact that comes back too.
 #[tokio::test]
 async fn an_empty_set_comes_back_after_a_late_old_build_filled_it() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut empty = service("billing", &[]);
     // With no task of its own, the set is all that the worker has to write.
@@ -850,7 +850,7 @@ struct TakenName {
 }
 
 async fn a_name_that_another_set_took() -> TakenName {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut billing = service("billing", &["invoices"]);
     billing.cluster_settings.batches_at_once = BATCHES_OF_BILLING;
@@ -1011,7 +1011,7 @@ async fn a_start_with_a_refused_set_writes_no_row() {
 /// set repairs it.
 #[tokio::test]
 async fn a_failed_write_of_the_set_leaves_the_rows_and_another_live_worker_writes_the_set() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let billing = service("billing", &["invoices"]);
     let other = register(&mut client, &billing).await;
@@ -1073,7 +1073,7 @@ const CUT: Duration = Duration::from_secs(5);
 /// answer of the first transaction away.
 #[tokio::test]
 async fn a_write_of_the_set_that_passes_its_bound_leaves_the_rows() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let billing = service("billing", &["invoices"]);
     let live = register(&mut client, &billing).await;

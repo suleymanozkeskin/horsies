@@ -16,12 +16,13 @@ use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, idle_child, isolated_config, isolated_init,
     printf_bytes, process_ended, read_frame, reported, result_frame, send, serving, serving_pid,
     shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, task, ticket,
-    tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    tickets, timeout_micros, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
 use crate::core::reported_work::{RssMb, RssReading};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     encode_child_frame, ChildFrame, NoLeftWork, ResultFrame, RunEnd,
 };

@@ -39,11 +39,12 @@ use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::enqueue::TaskSendItem;
 use crate::history::identity::uuid7::mint_task_id;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::executor::slots::scripted::child_answering_every_run;
 use crate::worker::own_stop::OwnStopWrite;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::worker_manifest::tests::parsed;
 
 /// The longest a run takes that met a fault between its claim and its begin:
 /// half the claim lease of the manifest (60 s), so a run that ends within it did

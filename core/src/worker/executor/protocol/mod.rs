@@ -315,6 +315,8 @@ mod run_workflow;
 mod timing;
 
 #[cfg(test)]
+mod logged_step_tests;
+#[cfg(test)]
 mod tests;
 
 pub use crate::core::boot_failure::ShortageErrno;

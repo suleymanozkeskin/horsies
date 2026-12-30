@@ -132,17 +132,17 @@ pub(super) struct RawMembers<'a> {
     members: Vec<(String, &'a str)>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static RAW_MEMBERS_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn raw_members_parse_count() -> usize {
     RAW_MEMBERS_PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn reset_raw_members_parse_count() {
     RAW_MEMBERS_PARSE_COUNT.with(|count| count.set(0));
 }
@@ -153,7 +153,7 @@ impl<'a> RawMembers<'a> {
     }
 
     pub(super) fn parse(text: &'a str) -> Result<Self, crate::core::codec::StrictJsonError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         RAW_MEMBERS_PARSE_COUNT.with(|count| count.set(count.get() + 1));
         Ok(RawMembers {
             members: object_members(text)?,

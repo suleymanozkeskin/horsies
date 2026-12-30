@@ -200,7 +200,7 @@ fn liveness_state_counter_is_strictly_monotonic_and_gate_closes_on_drain_or_deat
 
 #[tokio::test]
 async fn register_worker_allocates_fresh_worker_id_per_start() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
 
     let first = register_worker(&mut client, &registration_request("worker-a"))
@@ -227,7 +227,7 @@ async fn register_worker_allocates_fresh_worker_id_per_start() {
 
 #[tokio::test]
 async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_dead() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("beat-direct"))
         .await
@@ -310,7 +310,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
 
 #[tokio::test]
 async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-healthy"))
         .await
@@ -420,7 +420,7 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
 
 #[tokio::test]
 async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-blocked"))
         .await
@@ -566,7 +566,7 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
 
 #[tokio::test]
 async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-declared-dead"))
         .await
@@ -739,7 +739,7 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
 
 #[tokio::test]
 async fn watchdog_self_stops_on_host_suspend_jump() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("runtime-suspend"))
         .await
@@ -843,7 +843,7 @@ async fn watchdog_self_stops_on_host_suspend_jump() {
 /// schema version of its build at registration.
 #[tokio::test]
 async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_version() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("beat-schema-read"))
         .await
@@ -912,7 +912,7 @@ fn a_schema_read_asks_a_stop_only_when_the_minimum_is_above_the_build() {
 /// self-stop hook (serve ends with the schema refusal instead).
 #[tokio::test]
 async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_the_exit_hook() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("beat-schema-stop"))
         .await
@@ -1007,7 +1007,7 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
 /// and not at its next beat, which is a minute away.
 #[tokio::test]
 async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &registration_request("told-to-stop"))
         .await

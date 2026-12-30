@@ -21,9 +21,9 @@ use super::link::read_frame;
 use crate::client_calls::config::OtlpEndpointText;
 use crate::core::child_start::ChildStartHook;
 use crate::core::registry::task::TaskRegistry;
+use crate::db_test_support::own_process::OwnProcess;
 use crate::host::AppCode;
 use crate::process_exit::ProcessExit;
-use crate::test_support::own_process::OwnProcess;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,

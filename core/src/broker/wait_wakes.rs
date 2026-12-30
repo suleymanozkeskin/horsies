@@ -202,7 +202,7 @@ mod tests {
     use crate::broker::process_listener::{RUN_CHANGE_CHANNEL, RUN_DONE_CHANNEL};
     use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
     use crate::db::ConnectPurpose;
-    use crate::test_support::silent_server::SilentServer;
+    use crate::db_test_support::silent_server::SilentServer;
     use crate::test_support::TestDatabase;
 
     /// A slice that never ends within a test.

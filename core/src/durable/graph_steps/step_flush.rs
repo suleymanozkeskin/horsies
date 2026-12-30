@@ -771,7 +771,7 @@ async fn update_run_counters_in(
 mod column_allocation_tests {
     use super::*;
     use crate::durable::graph_steps::StaticInput;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     fn sample_steps(total: i32, dirty_count: i32) -> BTreeMap<i32, StepRow> {
         let mut steps = BTreeMap::new();

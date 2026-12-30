@@ -157,8 +157,14 @@ mod wake_up_span_tests;
 mod wake_up_work_tests;
 
 pub(crate) mod child_cascade;
+#[cfg(test)]
+mod default_priority_tests;
 pub(crate) mod engine_failure;
+#[cfg(test)]
+mod error_code_text_tests;
 pub(crate) mod graph_steps;
+#[cfg(test)]
+mod span_sink_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) mod wake_up;

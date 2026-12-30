@@ -2019,7 +2019,7 @@ mod pure_tests {
 
     #[test]
     fn journal_state_framed_encode_and_decode_skip_intermediate_value_dom() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let answer = StoredRecordedWaitAnswer::StepEnded { member: 3 };
         let before_encode = alloc_count_of_this_thread();

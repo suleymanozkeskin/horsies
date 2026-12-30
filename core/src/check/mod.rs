@@ -80,3 +80,5 @@ pub use types::{
 pub(crate) mod static_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod word_defaults_tests;

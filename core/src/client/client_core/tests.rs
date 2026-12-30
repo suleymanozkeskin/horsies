@@ -174,7 +174,7 @@ fn checked_with_telemetry(
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use crate::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("client::client_core::tests::span_sink_tests", "sc_");
@@ -499,7 +499,7 @@ async fn until(what: &str, mut reached: impl FnMut() -> bool) {
 
 #[tokio::test]
 async fn a_first_call_connects_and_a_later_call_runs_on_the_same_connection() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
     assert!(is_not_connected(&client));
 
@@ -517,7 +517,7 @@ async fn a_first_call_connects_and_a_later_call_runs_on_the_same_connection() {
 
 #[tokio::test]
 async fn fifty_concurrent_first_calls_run_one_connect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = Arc::new(client_on(database.url()));
 
     let answers = join_all((0..50).map(|_| {
@@ -541,7 +541,7 @@ async fn fifty_concurrent_first_calls_run_one_connect() {
 
 #[tokio::test]
 async fn a_first_caller_that_drops_its_future_does_not_stop_the_connect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let client = Arc::new(client_on(database.url()));
 
@@ -563,7 +563,7 @@ async fn a_first_caller_that_drops_its_future_does_not_stop_the_connect() {
 
 #[tokio::test]
 async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_connects_again() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let mut config = small_config(database.url());
     config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(1);
@@ -597,7 +597,7 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
 /// when the row is right again.
 #[tokio::test]
 async fn a_connect_that_panicked_is_not_kept() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(
@@ -640,7 +640,7 @@ async fn a_connect_that_panicked_is_not_kept() {
 #[tokio::test]
 async fn a_call_with_its_own_bound_shorter_than_the_connect_answers_pool_wait_timed_out_at_its_bound(
 ) {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let client = client_on(database.url());
 
@@ -692,7 +692,7 @@ async fn an_app_on_an_empty_database_is_refused_as_a_missing_schema_and_writes_n
 
 #[tokio::test]
 async fn an_app_on_a_database_of_another_family_is_refused() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -715,7 +715,7 @@ async fn an_app_on_a_database_of_another_family_is_refused() {
 
 #[tokio::test]
 async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -750,7 +750,7 @@ fn connected_of(client: &ClientCore) -> Arc<Connected> {
 /// numbers, and it stays.
 #[tokio::test]
 async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interval() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
     client
         .run(ProbeWait, CallForm::Async)
@@ -839,7 +839,7 @@ async fn only_connection_of(client: &ClientCore) -> crate::db::PooledConnection 
 /// free connection the next call goes on.
 #[tokio::test]
 async fn a_call_with_a_due_schema_read_waits_one_time_for_a_connection() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_of_one_connection_with_a_due_check(database.url()).await;
     let held = only_connection_of(&client).await;
 
@@ -867,7 +867,7 @@ async fn a_call_with_a_due_schema_read_waits_one_time_for_a_connection() {
 /// call waits one time too.
 #[tokio::test]
 async fn a_replay_test_with_a_due_schema_read_waits_one_time_for_a_connection() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_of_one_connection_with_a_due_check(database.url()).await;
     let held = only_connection_of(&client).await;
     let operation = crate::live_check::replay_test::ReplayTest::new(
@@ -896,7 +896,7 @@ async fn a_replay_test_with_a_due_schema_read_waits_one_time_for_a_connection() 
 /// A migration that every build serves does not stop the app.
 #[tokio::test]
 async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
     client
         .run(ProbeWait, CallForm::Async)
@@ -927,7 +927,7 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
 /// compatible minimum is admitted at the connect.
 #[tokio::test]
 async fn an_app_connects_to_a_compatible_newer_chain() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -954,7 +954,7 @@ async fn an_app_connects_to_a_compatible_newer_chain() {
 #[tokio::test]
 async fn a_close_of_a_client_that_never_connected_opens_nothing_and_a_second_close_answers_already_closed(
 ) {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
 
     assert_eq!(client.close().await, CloseOutcome::NeverConnected);
@@ -965,7 +965,7 @@ async fn a_close_of_a_client_that_never_connected_opens_nothing_and_a_second_clo
 
 #[tokio::test]
 async fn a_call_after_close_is_the_client_used_after_close_defect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
     let _closed = client.close().await;
 
@@ -980,7 +980,7 @@ async fn a_call_after_close_is_the_client_used_after_close_defect() {
 
 #[tokio::test]
 async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
     client
         .run(ProbeWait, CallForm::Async)
@@ -1008,7 +1008,7 @@ async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
 
 #[tokio::test]
 async fn a_write_in_flight_ends_before_the_pools_close() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = Arc::new(client_on(database.url()));
     client
         .run(ProbeWait, CallForm::Async)
@@ -1044,7 +1044,7 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
 
 #[tokio::test]
 async fn a_wait_in_flight_at_close_ends_with_the_client_closed_during_call_defect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = Arc::new(client_on(database.url()));
     client
         .run(ProbeWait, CallForm::Async)
@@ -1072,7 +1072,7 @@ async fn a_wait_in_flight_at_close_ends_with_the_client_closed_during_call_defec
 #[tokio::test]
 async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_waiting_call_with_the_defect(
 ) {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let before = other_backends(&database).await;
     let client = Arc::new(client_on(database.url()));
@@ -1117,7 +1117,7 @@ async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_wai
 
 #[tokio::test]
 async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let defect = defect_of(client.run(ProbeWait, CallForm::Blocking(HostLoopOnThread::LoopRuns)))
@@ -1135,7 +1135,7 @@ async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect
 
 #[tokio::test]
 async fn a_blocking_call_on_the_own_runtime_of_a_client_runs_where_a_runtime_is_current() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let answer = client
@@ -1149,7 +1149,7 @@ async fn a_blocking_call_on_the_own_runtime_of_a_client_runs_where_a_runtime_is_
 
 #[tokio::test]
 async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1196,7 +1196,7 @@ macro_rules! turned_off_through_run_caller {
 
 #[tokio::test]
 async fn each_creating_call_is_refused_through_run_when_sends_and_starts_are_turned_off() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
@@ -1249,7 +1249,7 @@ fn an_attempt_of_a_client_that_turned_off_sends_and_starts_is_refused_a_creating
 
 #[tokio::test]
 async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
@@ -1299,7 +1299,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
             Box::pin(async move { Ok((mode.origin, mode.copy)) })
         }
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let (origin, copy) = client.run(ReadsMode, CallForm::Async).await.expect("runs");
@@ -1313,7 +1313,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
 // ---- The notice handlers ----
 
 fn worker_choice() -> CheckedWorker {
-    use crate::worker_manifest::tests::{manifest, named, parsed};
+    use crate::model_test_support::worker_manifests::{manifest, named, parsed};
     let profile = serde_json::json!({
         "shared_async": {"kind": "NO_CHILDREN"},
         "isolated": {"kind": "NO_CHILDREN"},
@@ -1345,7 +1345,7 @@ fn names_of(handlers: &EventHandlers) -> Vec<String> {
 
 #[tokio::test]
 async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
@@ -1358,7 +1358,7 @@ async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
 
 #[tokio::test]
 async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_started_defect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::Allowed,
@@ -1402,7 +1402,7 @@ async fn each_serve_of_a_client_gives_its_worker_the_same_notice_handlers() {
 
 #[tokio::test]
 async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::Allowed,
@@ -1429,7 +1429,7 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
 
 #[tokio::test]
 async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refused() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::Allowed,
@@ -1515,7 +1515,7 @@ async fn a_refused_call_whose_abort_statement_gets_no_server_answer_raises_the_n
 
 #[tokio::test]
 async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alone() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let client = client_on(database.url());
     let mut caller = RecordsStatements::default();
     client
@@ -1563,9 +1563,9 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
     let detached = client.calls().detached_connected();
     let expected = Arc::as_ptr(&detached) as usize;
 
-    let held_before = crate::test_support::allocator::held_bytes_of_this_thread();
+    let held_before = crate::model_test_support::allocator::held_bytes_of_this_thread();
     let again = client.calls().detached_connected();
-    let held_after = crate::test_support::allocator::held_bytes_of_this_thread();
+    let held_after = crate::model_test_support::allocator::held_bytes_of_this_thread();
     assert!(Arc::ptr_eq(&detached, &again));
     assert_eq!(held_after - held_before, 0, "a later call builds no value");
 
@@ -1584,7 +1584,7 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
 #[tokio::test]
 async fn a_call_of_the_app_retries_a_transient_fault_inside_give_up_after() {
     use crate::operations::repair::tests::{FaultScript, Step};
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let script = FaultScript::new(
         vec![Step::TransientBeforeWrite],
         crate::operations::repair::tests::record(),

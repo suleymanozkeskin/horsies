@@ -6,7 +6,7 @@
 use super::leaf_statement_tests::{checkout, command, pool_on};
 use super::*;
 use crate::db::{IsolationLevel, Transaction, TypedStatement};
-use crate::test_support::TestDatabase;
+use crate::db_test_support::databases::TestDatabase;
 
 static COUNT_ROWS: TypedStatement = TypedStatement::new(
     "test_count_rows",

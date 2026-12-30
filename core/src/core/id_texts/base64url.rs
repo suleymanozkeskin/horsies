@@ -70,7 +70,7 @@ pub(super) fn append_base64url_nopad_parts(out: &mut Vec<u8>, parts: &[&[u8]]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn encode_base64url_nopad(input: &[u8]) -> String {
     let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
     append_base64url_nopad_parts(&mut out, &[input]);

@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::attempt::{AttemptEndOutcome, AttemptQueueState};
 use crate::broker::pools::core_pool_for_test_url;
+use crate::core::lifecycle::attempt::{AttemptEndOutcome, AttemptQueueState};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::partitions::{covered_task_range, CoveredTaskRange};
 use crate::test_support::TestDatabase;
@@ -182,7 +182,7 @@ async fn insert_begun_attempt(
 
 #[tokio::test]
 async fn end_task_run_success_returns_permits_writes_feed_updates_key_and_notifies_waiter() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let covered = seed_task_fixtures(&database).await;
     let client = database.client();
 
@@ -393,7 +393,7 @@ async fn end_task_run_success_returns_permits_writes_feed_updates_key_and_notifi
 
 #[tokio::test]
 async fn end_task_run_state_5_overrides_outcome_error_code_and_blocks_retry() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let covered = seed_task_fixtures(&database).await;
     let client = database.client();
 
@@ -463,7 +463,7 @@ async fn end_task_run_state_5_overrides_outcome_error_code_and_blocks_retry() {
 
 #[tokio::test]
 async fn end_task_run_retry_writes_superseded_attempt_and_requeues_waiting_entry() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let covered = seed_task_fixtures(&database).await;
     let client = database.client();
 
@@ -590,7 +590,7 @@ async fn a_limit_place_that_was_never_used_is_free_from_its_old_time() {
     const ARRIVE: &str = "SELECT due_at FROM perennial.perennial_run_limit_arrive_locked( \
                               4, $1, $2, 1::smallint, 1::smallint)";
     const END: &str = "SELECT perennial.perennial_run_limit_move_place_locked(4, $1, $2)";
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let _covered = seed_task_fixtures(&database).await;
     let client = database.client();
     client
@@ -624,7 +624,7 @@ async fn a_limit_place_that_was_never_used_is_free_from_its_old_time() {
 
 #[tokio::test]
 async fn run_limit_wait_move_grow_and_state_7_refuse_work_end_to_end() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let _covered = seed_task_fixtures(&database).await;
     let client = database.client();
 
@@ -788,7 +788,7 @@ async fn run_limit_wait_move_grow_and_state_7_refuse_work_end_to_end() {
 
 #[tokio::test]
 async fn release_renew_and_lease_expiry_pass_manage_claimed_attempts_without_ending_tasks() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let _covered = seed_task_fixtures(&database).await;
     let client = database.client();
 

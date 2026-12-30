@@ -710,7 +710,7 @@ impl TaskError {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TaskError {
     /// The `data` decoded as a JSON value, for a test that compares it with `serde_json::json!`.
     pub(crate) fn data_value(&self) -> Option<serde_json::Value> {

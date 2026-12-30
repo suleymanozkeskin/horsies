@@ -43,6 +43,7 @@ use crate::client::operation_list::OPERATION_SCHEMAS;
 use crate::core::declarations::RetentionFamily;
 use crate::core::id_texts::ChangeToken;
 use crate::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
+use crate::db_test_support::own_process::OwnProcess;
 use crate::history::commands::CoverageOptions;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::wire::families::sends::test_support::{
@@ -51,7 +52,6 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::own_process::OwnProcess;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,

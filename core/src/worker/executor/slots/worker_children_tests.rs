@@ -7,14 +7,15 @@
 use super::on_demand::WaitingWork;
 use super::scripted::{
     act_on_runs, boot_any_kind, ended, idle_child_of_any_kind, process_ended, read_frame, reported,
-    result_frame, run_ref, send, serving, shared_result, shell, task, until, Shown, TestDir,
-    ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
+    result_frame, run_ref, send, serving, shared_result, shell, task, until, Shown, ANSWER_WAIT,
+    SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
 };
 use super::*;
 use crate::core::child_command::ChildCommand;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::reported_work::{RssMb, RssReading};
 use crate::core::task::retry::read_stored_options;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::children::{
     attempt_end, ChildLaunch, ChildrenStopped, PoolFacts, PreloadProgram, WorkerChildren,

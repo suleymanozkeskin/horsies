@@ -115,4 +115,6 @@ pub enum CloseOutcome {
 mod close_tests;
 pub mod operation_list;
 #[cfg(test)]
+mod panic_hook_tests;
+#[cfg(test)]
 mod tests;

@@ -1998,22 +1998,22 @@ mod tests {
         }
 
         // Dispatch checks only the 5 subscribers of ch_42 (not all 500) with 0 heap allocs.
-        let before_dispatch = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before_dispatch = crate::model_test_support::allocator::alloc_count_of_this_thread();
         let inspected = shared.dispatch_counted("ch_42", "ping");
-        let after_dispatch = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after_dispatch = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(inspected, 5);
         assert_eq!(after_dispatch - before_dispatch, 0);
 
         // Snapshot once to learn current generation, then verify 10 unchanged checks allocate 0 blocks.
         let snap = shared.snapshot();
         assert_eq!(snap.desired.len(), 100);
-        let before_idle = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before_idle = crate::model_test_support::allocator::alloc_count_of_this_thread();
         for _ in 0..10 {
             let (lifecycle, changed) = shared.snapshot_if_changed(snap.generation);
             assert_eq!(lifecycle, Lifecycle::Running);
             assert!(changed.is_none());
         }
-        let after_idle = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after_idle = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(after_idle - before_idle, 0);
 
         // Idle probe delay sleeps the full PROBE_AFTER_SILENCE instead of waking every 1s.

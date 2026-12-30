@@ -356,7 +356,7 @@ mod tests {
     fn runs_of_text_decodes_text_form_once_for_text_forms_subtags() {
         use super::{runs_of_text, task_rerun::OutcomeUnknownTaskRerun, LostCallRuns};
         use crate::history::rerun::TaskRerunRequest;
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
         use uuid::Uuid;
 
         let command_id = Uuid::from_u128(0x10);

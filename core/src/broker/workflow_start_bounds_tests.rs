@@ -298,7 +298,7 @@ fn version_one() -> WorkflowVersionDeclaration {
 
 #[tokio::test]
 async fn a_registration_that_repeats_a_name_and_version_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = crate::test_support::connect(db.url()).await;
     let request = minimal_request(vec![version_one(), version_one()], Vec::new());
     let refused = register_worker(&mut client, &request).await;
@@ -319,7 +319,7 @@ async fn a_registration_that_repeats_a_name_and_version_is_refused() {
 
 #[tokio::test]
 async fn a_run_limit_of_less_than_one_place_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = crate::test_support::connect(db.url()).await;
     for places in [0_i32, -1] {
         let limit = RunLimitDeclaration {

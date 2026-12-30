@@ -232,7 +232,7 @@ impl ConnectPlan {
     }
 
     /// The driver configuration of the first attempt.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn first_attempt(&self) -> &Config {
         match &self.attempts {
             ConnectAttempts::Single(config)
@@ -279,11 +279,11 @@ pub async fn open_connection(
 
 /// The connections that this process opened, for the tests that count the
 /// connections of a child process.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static CONNECTIONS_OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How many database connections this process has opened since it started.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn connections_opened_in_this_process() -> u64 {
     CONNECTIONS_OPENED.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -302,7 +302,7 @@ async fn connect_once(
 ) -> Result<(Client, DriverConnection), ConnectError> {
     match tokio::time::timeout(plan.attempt_bound, config.connect(plan.tls.clone())).await {
         Ok(Ok(pair)) => {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(pair)
         }

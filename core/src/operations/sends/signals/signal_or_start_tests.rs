@@ -28,8 +28,8 @@ use crate::refusal::{
     BoundedRunIds, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
 };
 use crate::refusal::{ContractDefect, DefectCause, Failure};
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,

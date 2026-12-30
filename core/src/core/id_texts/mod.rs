@@ -10,12 +10,12 @@ mod quarantine;
 mod reader;
 
 pub(crate) use base64url::decode_base64url_nopad;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use base64url::encode_base64url_nopad;
 pub use change_token::{
     ChangeSeen, ChangeToken, ChangeTokenRefused, ChangeTokenText, CHANGE_TOKEN_BYTES,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use envelope::compute_text_form_checksum;
 pub use envelope::{
     decode_text_form, encode_text_form, TextFormError, TextFormKind,

@@ -41,7 +41,7 @@ struct World {
 impl World {
     async fn new() -> Self {
         let owner = TaskSendFixture::new().await;
-        let other_db = TestDatabase::create().await;
+        let other_db = crate::test_support::installed_database().await;
         let other = session_core_pool_for_test_url(other_db.url(), 2);
         // The databases of the tests are copies of one template, so both have
         // its installation id until the reset of one of them.

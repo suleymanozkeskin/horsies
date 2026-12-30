@@ -26,10 +26,10 @@ use crate::operations::wire::families::sends::test_support::{
 };
 use crate::operations::wire::test_support::{answered, connect, refused, unreachable_client};
 use crate::refusal::{RefusalCode, RegisteredName};
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 /// The longest wait for the first fault of a call: less than the
 /// `give_up_after` of the test clients, so the call has time left after it.

@@ -90,7 +90,7 @@ async fn claimed_modes(
     old_mode: ExecutionMode,
     mode: ExecutionMode,
 ) -> BTreeSet<ExecutionMode> {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let old_build = app_definitions(&[(BLOCKING_TASK, old_mode)], Vec::new());
     let _old_ids = register_a_build(&database, old_build).await;
     let tasks = [(BLOCKING_TASK, mode)];

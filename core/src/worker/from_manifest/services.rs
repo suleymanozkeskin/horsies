@@ -398,7 +398,7 @@ mod tests {
     use crate::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
     };
-    use crate::test_support::silent_server::SilentServer;
+    use crate::db_test_support::silent_server::SilentServer;
     use crate::test_support::TestDatabase;
 
     /// Two app databases accept a connection and never answer. The check of all

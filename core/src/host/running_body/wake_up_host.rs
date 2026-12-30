@@ -2085,7 +2085,7 @@ mod tests {
 
     #[tokio::test]
     async fn wake_up_host_end_to_end_postgres_commit_suspends_begun_run() {
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let (wf, pool) = registered_host_wf(&db).await;
         let run_id = start_host_wf(&pool, &wf).await;
         let claim_generation = claim_and_begin(&pool, &wf).await;

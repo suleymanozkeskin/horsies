@@ -394,9 +394,9 @@ mod tests {
             })
             .collect();
         let mut out = Vec::with_capacity(256 * 1024);
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         serde_json::to_writer(&mut out, &rows).expect("serialize");
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

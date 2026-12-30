@@ -27,9 +27,9 @@ use crate::catalog::WorkflowRunState;
 use crate::core::declarations::{WaitTarget, WorkflowForm};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::task::execution::ExecutionMode;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker_manifest::tests::parsed;
 
 /// The self-stop time of the worker of these tests.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(3);

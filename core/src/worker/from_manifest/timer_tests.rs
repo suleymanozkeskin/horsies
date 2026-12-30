@@ -30,8 +30,8 @@ use crate::core::declarations::WorkflowForm;
 use crate::core::task::execution::ExecutionMode;
 use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
 
 /// The time that passes after the sleep's due time while no worker runs.
 const ABSENCE_MARGIN: Duration = Duration::from_secs(1);

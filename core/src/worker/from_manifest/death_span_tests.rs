@@ -41,9 +41,10 @@ use crate::core::config::bounded::ClaimLimit;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::db::CorePool;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker_manifest::tests::parsed;
+use crate::worker::executor::slots::scripted::child_answering_every_run;
 
 /// The recovery config of the live test that found the long wait: a claim
 /// lease of 3 s, a beat every second, a self-stop after 3 s and a margin of

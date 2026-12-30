@@ -1818,7 +1818,7 @@ mod dead_worker_releaser_tests {
         };
         use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
         let rc = RetentionClassDeclaration {
             family: RetentionFamily::Workflow,

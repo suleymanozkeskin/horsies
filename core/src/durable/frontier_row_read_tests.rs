@@ -25,7 +25,7 @@ use super::waits::{WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::own_process::OwnProcess;
+use crate::db_test_support::own_process::OwnProcess;
 use crate::test_support::LogCapture;
 
 const OWN_PROCESS: OwnProcess =

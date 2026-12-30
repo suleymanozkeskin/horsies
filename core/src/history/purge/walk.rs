@@ -375,7 +375,7 @@ mod tests {
             let failure = StatementFailure::StatementRefused {
                 statement: "purge_delete_rows",
                 cause: crate::db::RefusalCause::Server(Box::new(
-                    crate::test_support::raised_server_error(code, "a refusal").await,
+                    crate::db_test_support::errors::raised_server_error(code, "a refusal").await,
                 )),
             };
             assert_eq!(

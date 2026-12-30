@@ -38,6 +38,8 @@ mod batch_statement_tests;
 #[cfg(test)]
 mod encode_count_tests;
 #[cfg(test)]
+mod end_row_tests;
+#[cfg(test)]
 mod large_value_tests;
 #[cfg(test)]
 mod step_end_read_tests;

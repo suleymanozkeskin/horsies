@@ -39,7 +39,7 @@ use super::sites::Order;
 use super::{END_BOUND, RUNS_AT_ONCE};
 use crate::catalog::QuarantineReason;
 use crate::db::statement_sites::{SiteEffect, WatchWork};
-use crate::worker::executor::slots::scripted::TestDir;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::from_manifest::test_child::PAUSE_TASK;
 
 /// The longest pause of the task beside a refused run: shorter than the time

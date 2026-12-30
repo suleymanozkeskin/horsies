@@ -25,8 +25,8 @@ use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::core::declarations::WorkflowForm;
 use crate::core::task::execution::ExecutionMode;
 use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
 
 /// The state codes of the two claim queues that these tests read.
 const WAITING: i16 = 1;

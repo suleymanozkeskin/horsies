@@ -426,7 +426,7 @@ async fn a_malformed_test_runtime_call_is_a_defect_of_the_client_library() {
 /// crash limit outside its bound as `InvalidCall`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_answers_its_expected_refusals() {
-    let production = TestDatabase::create().await;
+    let production = crate::test_support::installed_database().await;
     let Err(error) = TestRuntime::create(definitions(), production.url()).await else {
         panic!("a production schema is refused");
     };

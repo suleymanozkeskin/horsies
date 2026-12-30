@@ -93,7 +93,7 @@ async fn the_create_of_a_runtime_goes_to_the_server_an_exact_number_of_times() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_boot_of_a_worker_goes_to_the_server_an_exact_number_of_times() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let (recorder, url) = recorded(&database).await;
     let request = registration_at(&url);
     let pool = session_core_pool_for_test_url(&url, 4);

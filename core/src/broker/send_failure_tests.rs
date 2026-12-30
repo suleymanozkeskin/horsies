@@ -28,9 +28,9 @@ use crate::db::CorePool;
 use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, SendValidationError, TaskSendItem, TaskSendTrace,
 };
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 /// A marker that is part of an input value and of no error text.
 const INPUT_MARKER: &str = "input-marker-8c1f3a";

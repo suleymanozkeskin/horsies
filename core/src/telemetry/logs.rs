@@ -895,9 +895,9 @@ mod allocation_tests {
             },
         };
 
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         let line = render_json(&record, 12345);
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert!(
             after - before <= 2,
             "render_json allocated {} blocks (expected <= 2)",
@@ -911,9 +911,9 @@ mod allocation_tests {
         assert_eq!(parsed["step_seq"], 7);
         assert!(parsed["exc"].is_null());
 
-        let before_txt = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before_txt = crate::model_test_support::allocator::alloc_count_of_this_thread();
         let text_line = render_text(&record);
-        let after_txt = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after_txt = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert!(
             after_txt - before_txt <= 2,
             "render_text allocated {} blocks (expected <= 2)",
@@ -935,9 +935,9 @@ mod allocation_tests {
         fn record_follows_from(&self, _s: &Id, _f: &Id) {}
         fn event(&self, event: &Event<'_>) {
             let mut fields = EventFields::default();
-            let before = crate::test_support::allocator::alloc_count_of_this_thread();
+            let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
             event.record(&mut fields);
-            let after = crate::test_support::allocator::alloc_count_of_this_thread();
+            let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
             self.0.store(after - before, Ordering::Relaxed);
         }
         fn enter(&self, _s: &Id) {}

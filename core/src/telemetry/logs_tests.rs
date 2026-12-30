@@ -1,7 +1,8 @@
 //! The log lines: both formats, the correlation fields, the subscriber.
 
+use crate::telemetry::log_buffer_in_tests::SharedBuffer;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use tracing::Level;
@@ -13,31 +14,6 @@ use super::logs::{
     JSON_KEYS,
 };
 use crate::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
-
-/// A writer that keeps its bytes where the test can read them.
-#[derive(Clone, Default)]
-pub(super) struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl SharedBuffer {
-    pub(super) fn text(&self) -> String {
-        let bytes = self.0.lock().expect("the buffer lock").clone();
-        String::from_utf8(bytes).expect("the lines are UTF-8")
-    }
-}
-
-impl Write for SharedBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .expect("the buffer lock")
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 /// A writer that refuses every write.
 struct RefusingWriter;

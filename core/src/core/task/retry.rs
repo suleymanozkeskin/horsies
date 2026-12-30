@@ -217,7 +217,7 @@ pub struct RetryRule {
 #[derive(Debug, Default)]
 pub(crate) struct StoredOptionsCache {
     entries: Mutex<HashMap<i32, Arc<StoredOptions>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     parse_count: std::sync::atomic::AtomicUsize,
 }
 
@@ -234,7 +234,7 @@ impl StoredOptionsCache {
                 return Arc::clone(cached);
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.parse_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let parsed = Arc::new(read_stored_options_bytes(encoded));
@@ -248,7 +248,7 @@ impl StoredOptionsCache {
         parsed
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn parse_count(&self) -> usize {
         self.parse_count.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -266,7 +266,7 @@ pub(crate) fn read_stored_options_bytes(encoded: &[u8]) -> StoredOptions {
 }
 
 /// Whether the dispatch may run user code, from the stored options.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunPermit {
     /// Run with no time limit.
@@ -318,7 +318,7 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
 /// the text does not read by Python's `loads_json` rule (an empty text
 /// included), or it holds another JSON value than an object.
 fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     TOP_LEVEL_PARSE_COUNT.with(|count| count.set(count.get() + 1));
     match read_python_object_members(text) {
         Err(refusal) => Err(format!(
@@ -542,7 +542,7 @@ impl StoredOptions {
     /// and the child's refusal path). Unreadable options, a timeout that does
     /// not fit its rule, and a retry policy that does not fit its rule each
     /// refuse the run.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run_permit(&self) -> RunPermit {
         match self {
             Self::Unreadable { reason } => RunPermit::Refuse(reason.clone()),
@@ -1159,17 +1159,17 @@ mod retry_rule_eval_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static TOP_LEVEL_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn top_level_parse_count() -> usize {
     TOP_LEVEL_PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn reset_top_level_parse_count() {
     TOP_LEVEL_PARSE_COUNT.with(|count| count.set(0));
 }

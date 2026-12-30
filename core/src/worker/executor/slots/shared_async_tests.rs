@@ -21,8 +21,7 @@ use super::scripted::{
     leftover_cancel, leftover_stuck, loop_blocked, ok_envelope, process_ended, read_frame,
     reported, run_ref, run_stuck, send, send_later, serving, serving_pid, shared_async_init,
     shared_config, shared_result, shared_result_with_rss, shared_timed_out, shell, start_shared,
-    started_at, submit_shared, task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT,
-    STATE_WAIT,
+    started_at, submit_shared, task, ticket, tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     backstop_step, place_on_shared_child, shared_recycle, Backstop, BackstopStep, CloseCulprit,
@@ -31,6 +30,7 @@ use super::seat_runs::{
 use super::*;
 use crate::core::reported_work::{RssMb, RssReading};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RunEnd, SeatEnd,
     SharedResultFrame, SharedWork, StoredOptionsRefusal, CORE_STOPPED_EXIT_CODE,

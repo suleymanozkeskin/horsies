@@ -32,10 +32,10 @@ use crate::catalog::{SeatEndCode, WorkflowRunState};
 use crate::core::declarations::{WaitTarget, WorkflowForm};
 use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::worker_manifest::tests::parsed;
 
 /// The pause of the task step of the database failure test: its wake-up
 /// suspends at once, long before the step ends.

@@ -17,7 +17,7 @@ use super::scripted::{
     process_ended, read_frame, reported, result_frame, run_ref, run_stuck, send, serving,
     shared_async_init, shared_config, shared_result, shell, short_of_descriptors, start_shared,
     started_at, submit_isolated, submit_shared, take_init, task, ticket, tickets, timeout_micros,
-    until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     due_step_reported, stuck_step_reported, BodyClock, CloseCulprit, LossSight, OutOfTurn,
@@ -25,6 +25,7 @@ use super::seat_runs::{
 };
 use super::RetryPlacement;
 use super::*;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelGraceMicros, ChildFrame, ProcessId, ReportedBootCause, RunRef, SharedWork,
 };

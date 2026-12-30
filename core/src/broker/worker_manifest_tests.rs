@@ -1,19 +1,43 @@
-//! The worker manifest that the core builds of v9 worker settings: each
-//! value goes to its field, and a setting with no form in the manifest is
-//! refused with its v9 path.
+//! The worker manifest that the settings of a client give.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
-
-use super::*;
-use crate::broker::PoolProfile;
-use crate::client::ConnectInputs;
-use crate::client_settings::app_settings::{LogFormat, OtlpEndpointText};
-use crate::client_settings::worker_settings::SharedProcessSettings;
-use crate::core::declarations::{ClusterCapDeclaration, QueueDeclaration};
+use crate::broker::connect_inputs::ConnectInputs;
+use crate::broker::pools::PoolProfile;
+use crate::client_settings::app_settings::{
+    DatabaseSettings, LogFormat, OtlpEndpoint, OtlpEndpointText, TelemetrySettings,
+};
+use crate::client_settings::worker_settings::{
+    ChildLaunchSettings, ChildProcessStartSettings, DatabaseStepConnectionsSetting,
+    IsolatedProcessesSettings, PreloadSettings, RecycleAboveMemory, RecycleAfterCount,
+    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
+    WorkerSettings, WorkflowPolicySettings,
+};
+use crate::core::child_command::ChildCommand;
+use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
+use crate::core::config::child_sizing::shared_async_pool_connections;
+use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES};
+use crate::core::declarations::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, QueueDeclaration,
+};
 use crate::core::listen_address::ListenAddress;
 use crate::manifest::core_database_url;
-use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
+use crate::worker_manifest::sections::WakeUpCrashLimit;
+use crate::worker_manifest::settings::{
+    micros, step_connections_of, wake_up_pool_of, DatabaseStepModes, DatabaseStepUse,
+    ProcessSettingField, WorkerManifestParts, WorkerSettingCause, WorkerSettingField,
+    WorkerSettingRefused,
+};
+use crate::worker_manifest::{
+    ChildPoolConnections, ChildPoolMinSize, ChildProgram, ChildStartHookManifest,
+    ChildStartHookMicros, ClaimLease, ClusterWideCap, Isolated, IsolatedPoolManifest,
+    IsolatedRecycleManifest, LimitBytes, LimitTasks, MemoryLimit, MetricsEndpoint, Microseconds,
+    Queues, SchedulerChoice, SharedAsync, SharedRecycleManifest, SharedThread, TaskLimit,
+    WakeUpCrashLimitChoice, WorkerEndedSpans, WorkerLogLevel, WorkerManifest,
+};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::time::Duration;
 
 /// The settings of a worker of two isolated child processes, one shared
 /// async child process of 20 seats and a workflow policy, that starts its

@@ -187,7 +187,7 @@ async fn the_pass_opens_the_leaves_of_the_declared_periods() {
 /// A registration that declares nothing registers no class.
 #[tokio::test]
 async fn declaring_nothing_registers_nothing_extra() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let mut client = database.connect().await;
     let _ids = register_worker(&mut client, &declaring_nothing())
         .await

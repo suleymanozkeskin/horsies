@@ -42,12 +42,16 @@ pub(crate) mod check_words;
 pub(crate) mod client_calls;
 pub(crate) mod client_settings;
 pub(crate) mod cluster_gauges;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod db_test_support;
 pub(crate) mod durable;
 pub(crate) mod history;
 pub(crate) mod live_check;
 pub(crate) mod log_targets;
 pub mod manifest;
 pub mod manifest_schema;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod model_test_support;
 pub mod operations;
 pub mod ops_cli;
 pub(crate) mod own_frame;
@@ -368,3 +372,9 @@ pub(crate) use crate::workflow_engine::stored_run::{
 pub(crate) use crate::worker::from_manifest::run_worker;
 // The baseline SQL texts, for the schema guard suites of `tests/`.
 pub use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
+
+/// The allocator of the test program of this crate.
+#[cfg(test)]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: model_test_support::allocator::CountingAllocator =
+    model_test_support::allocator::CountingAllocator;
