@@ -110,6 +110,7 @@ use perennial_core_durable::durable::inline_step::{
     END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT,
 };
 use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::events::SpanEndState;
 use perennial_core_store::broker::error::BrokerError;
@@ -1036,6 +1037,7 @@ enum ResendWait {
 /// wait. A new confirmation cuts the wait; the end then waits its reconnect
 /// jitter. A wake of the confirmation that the count already started from
 /// cuts nothing.
+#[compiled_once]
 async fn wait_before_resend(held: &HeldEnd, since: FailedSinceRegain) -> ResendWait {
     let regains = held.regains();
     let woken = regains.regained();
