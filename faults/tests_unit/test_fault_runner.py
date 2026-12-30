@@ -180,8 +180,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
         'clients/python/tests/integration/test_task_attempt_history.py::test_stale_cleanup_with_retry_policy_schedules_retry',
         'perennial-core --exact worker::stop_bounds::tests::stop_bounds_from_default_recovery_config_sum_every_phase',
         'perennial-core --exact worker::connection_fit::tests::invalid_profile_is_refused_before_querying_server',
-        'perennial-core --exact sql_tests::release_line_sql::a_transition_waits_until_every_fence_caller_ended',
-        'perennial-core --exact sql_tests::release_line_sql::single_session_cases',
+        'perennial-core-sql-tests --exact sql_tests::release_line_sql::a_transition_waits_until_every_fence_caller_ended',
+        'perennial-core-sql-tests --exact sql_tests::release_line_sql::single_session_cases',
     )
     assert all(not any(e.id == r for r in retired_entry_ids) for e in manifest.entries)
     lock_entries = [e for e in manifest.entries if e.cell == 'L4/lock']
@@ -848,7 +848,7 @@ def test_resolve_only_checks_cargo_entries_without_cargo(
     assert exit_code == EXIT_FAILED
     output = ''.join(capsys.readouterr())
     assert f'{entry.id}_gone' in output
-    assert 'function missing: core/src/' in output
+    assert 'function missing: core/sql-tests/src/' in output
 
 
 def test_cli_refuses_execution_without_opt_in_and_allows_resolve_only_with_empty_env(
