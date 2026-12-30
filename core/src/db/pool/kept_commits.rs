@@ -12,7 +12,11 @@
 //! standby is away. Kept, there are at most as many as the pool has places.
 //!
 //! The wait has no bound of its own: it ends with the answer, with the loss of
-//! the connection, or with the close or the drop of the pool.
+//! the connection, or with the close or the drop of the pool. It also ends when
+//! the URL of the pool leads to another server: a failover moved it, and the old
+//! server is frozen with its connections open. The connection closes then and gives
+//! its place back, so the pool reaches the new server. Its session is one of the old
+//! server, so the sessions of each server stay within the places of the pool.
 
 #![deny(
     clippy::too_many_lines,
@@ -24,15 +28,19 @@
 )]
 
 use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
 use deadpool::managed::Object;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::server_look::{Reached, ServerLook, ServerSeen, LOOK_INTERVAL};
 use super::{
-    close_out_of_pool, ConnectionHome, ConnectionState, CoreManager, GatePermit, PoolRole,
-    LOG_TARGET,
+    close_out_of_pool, ConnectionHome, ConnectionState, CoreConnection, CoreManager, GatePermit,
+    PoolRole, LOG_TARGET,
 };
+use crate::db::connect::ConnectPlan;
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// The statement that a kept connection sends behind its commit. PostgreSQL
@@ -41,21 +49,61 @@ use crate::process_runtime::spawn_on_process_runtime;
 /// when no transaction is open.
 const AFTER_THE_COMMIT_SQL: &str = "ROLLBACK";
 
-/// The end of the waits of one pool: its close or its drop.
-#[derive(Default)]
-pub(super) struct KeptCommits {
+/// What ends the waits of one pool besides their answers.
+pub(super) struct WaitEnds {
+    /// The close or the drop of the pool.
     closing: CancellationToken,
+    server: ServerLook,
+    look_interval: Duration,
+}
+
+impl WaitEnds {
+    /// Ends when the URL of the pool leads to another primary than the one of `object`.
+    /// It never ends for a connection that did not learn its primary.
+    async fn moved_from(&self, object: &CoreConnection) {
+        let ServerSeen::Primary(own) = object.server else {
+            return std::future::pending().await;
+        };
+        loop {
+            let began = Instant::now();
+            tokio::time::sleep(self.look_interval).await;
+            match self.server.reached_since(began).await {
+                Reached::Primary(server) if server != own => return,
+                Reached::Primary(_) | Reached::NoPrimary => {}
+            }
+        }
+    }
+}
+
+/// The waits of one pool. They end with this value.
+pub(super) struct KeptCommits {
+    ends: Arc<WaitEnds>,
 }
 
 impl KeptCommits {
-    /// What a wait of this pool watches to end with the pool.
-    pub(super) fn closing(&self) -> CancellationToken {
-        self.closing.clone()
+    pub(super) fn new(connect: Arc<ConnectPlan>) -> Self {
+        Self::with_look_interval(connect, LOOK_INTERVAL)
+    }
+
+    /// As [`Self::new`], with another time between two looks at the server.
+    pub(super) fn with_look_interval(connect: Arc<ConnectPlan>, look_interval: Duration) -> Self {
+        Self {
+            ends: Arc::new(WaitEnds {
+                closing: CancellationToken::new(),
+                server: ServerLook::new(connect),
+                look_interval,
+            }),
+        }
+    }
+
+    /// What a wait of this pool watches.
+    pub(super) fn ends(&self) -> Arc<WaitEnds> {
+        Arc::clone(&self.ends)
     }
 
     /// Ends each wait: its connection closes.
     pub(super) fn end(&self) {
-        self.closing.cancel();
+        self.ends.closing.cancel();
     }
 }
 
@@ -89,10 +137,17 @@ impl WaitingCommit {
     ///
     /// Errors: the connection was lost, or the server refused the statement.
     async fn answered(&self) -> Result<(), tokio_postgres::Error> {
+        self.connection()
+            .client
+            .batch_execute(AFTER_THE_COMMIT_SQL)
+            .await
+    }
+
+    fn connection(&self) -> &CoreConnection {
         let Some(object) = &self.object else {
             unreachable!("a waiting connection leaves only at the end of its wait");
         };
-        object.client.batch_execute(AFTER_THE_COMMIT_SQL).await
+        object
     }
 
     /// Gives the connection back to its pool.
@@ -118,7 +173,7 @@ pub(super) fn keep_until_answered(
     object: Object<CoreManager>,
     permit: GatePermit,
     after: AfterTheAnswer,
-    closing: CancellationToken,
+    ends: Arc<WaitEnds>,
     home: ConnectionHome,
     role: PoolRole,
 ) {
@@ -132,7 +187,7 @@ pub(super) fn keep_until_answered(
         "a commit on the {role} pool has no answer yet and is not cancelled; its connection \
          waits for the answer and keeps its place in the pool",
     );
-    start_wait(wait_for_answer(waiting, after, closing, role), home);
+    start_wait(wait_for_answer(waiting, after, ends, role), home);
 }
 
 /// Starts `wait` on the runtime of the connections of `home`. A `wait` that no
@@ -163,13 +218,22 @@ fn start_wait(wait: impl Future<Output = ()> + Send + 'static, home: ConnectionH
 async fn wait_for_answer(
     waiting: WaitingCommit,
     after: AfterTheAnswer,
-    closing: CancellationToken,
+    ends: Arc<WaitEnds>,
     role: PoolRole,
 ) {
     let answered = tokio::select! {
         biased;
-        () = closing.cancelled() => return,
+        () = ends.closing.cancelled() => return,
         answered = waiting.answered() => answered,
+        () = ends.moved_from(waiting.connection()) => {
+            tracing::warn!(
+                target: LOG_TARGET,
+                role = %role,
+                "the URL of the {role} pool leads to another server now; a connection whose \
+                 commit has no answer from the old server closes and gives its place back",
+            );
+            return;
+        }
     };
     match (answered, after) {
         (Ok(()), AfterTheAnswer::BackToPool) => {

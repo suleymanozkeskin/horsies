@@ -28,7 +28,8 @@ and there is no migration contract between pre-1.0 versions.
   `app.wait` had given `Completed`. A single statement that writes follows the
   same rule. The server ends one that still waits for a lock at the
   `statement_timeout` that the core now sets for each session (40 s with the
-  default settings).
+  default settings). After a failover that leaves the connections to the old
+  server open, such a connection closes when the URL leads to the new server.
 
 ### Changed
 - **A connection pool closes its idle connections.** A connection that waited

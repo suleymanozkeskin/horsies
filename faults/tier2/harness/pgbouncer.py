@@ -154,13 +154,17 @@ async def _pipe_bytes(reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 
 @dataclass
 class PgBouncerCancelRouter:
-    """In-process loopback TCP router splitting query connections (peer 1) and CancelRequest (peer 2)."""
+    """In-process loopback TCP router splitting query connections (peer 1) and CancelRequest (peer 2).
+
+    A change of ``query_host`` and ``query_port`` moves the endpoint for new connections and closes no old one.
+    """
 
     query_host: str
     query_port: int
     cancel_host: str
     cancel_port: int
     query_connections_opened: int = 0
+    query_connections_open: int = 0
     cancel_packets_routed_to_peer2: int = 0
     _server: asyncio.Server | None = field(default=None, init=False, repr=False)
     _tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False, repr=False)
@@ -201,6 +205,7 @@ class PgBouncerCancelRouter:
         if task is not None:
             self._tasks.add(task)
         upstream_writer: asyncio.StreamWriter | None = None
+        is_query = False
         try:
             try:
                 header = await asyncio.wait_for(
@@ -223,6 +228,8 @@ class PgBouncerCancelRouter:
             else:
                 target_host, target_port = self.query_host, self.query_port
                 self.query_connections_opened += 1
+                self.query_connections_open += 1
+                is_query = True
 
             upstream_reader, upstream_writer = await asyncio.wait_for(
                 asyncio.open_connection(target_host, target_port),
@@ -237,6 +244,8 @@ class PgBouncerCancelRouter:
         except (OSError, TimeoutError, asyncio.CancelledError):
             pass
         finally:
+            if is_query:
+                self.query_connections_open -= 1
             if upstream_writer is not None:
                 upstream_writer.close()
                 try:

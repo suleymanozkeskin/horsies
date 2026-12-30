@@ -635,6 +635,18 @@ uses = [
 ]
 
 [[bound]]
+name = "SERVER_LOOK_INTERVAL"
+value = 10
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How long a commit with no answer waits before each look at the server that the URL of its pool leads to. It is the time that a cancelled statement has to end (the cancel request and its grace), so after a failover a place is free about as soon as when the core cancelled commits. A shorter one opens more connections while a standby is away, one for each pool and interval; a longer one keeps a client longer from the new server. No answer depends on it."
+reason_source = "core/src/db/pool/server_look.rs `LOOK_INTERVAL`; core/src/db/deadline.rs `WORST_END_AFTER_DEADLINE`"
+uses = [
+  { language = "core", file = "core/src/db/pool/server_look.rs", name = "LOOK_INTERVAL", expr = "crate::db::deadline::WORST_END_AFTER_DEADLINE" },
+]
+
+[[bound]]
 name = "SHORTEST_STATEMENT_LIMIT"
 value = 1
 unit = "milliseconds"

@@ -6108,6 +6108,113 @@ def decide_b21_control_verdict(obs: B21Observation) -> Tier2VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
+# L53: the endpoint moves to the new primary, and the connections to the old one stay open
+# --------------------------------------------------------------------------- #
+
+# The time that a client has to reach the new primary, from the end of its first send: the wait before a look at the
+# server (``LOOK_INTERVAL``, 10 s), one connection attempt of a look that began before the move (10 s), and slack.
+L53_REACH_BOUND_S: Final = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class L53Observation:
+    """What one client with one connection saw after a send with no answer on a paused primary."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    primary_paused_proven: bool
+    primary_remained_paused: bool
+    standby_promoted_new_timeline: bool
+    endpoint_moved: bool
+    first_send_unknown: bool
+    first_send_elapsed_s: float | None
+    send_deadline_s: float
+    old_connections_open_after_first_send: int
+    connections_opened_after_first_send: int
+    other_answers: tuple[str, ...]
+    reached_after_s: float | None
+    watched_s: float
+    tasks_completed: bool
+
+
+def _l53_proof(obs: L53Observation) -> str:
+    return (
+        f'endpoint_moved={obs.endpoint_moved}, first_send={obs.first_send_elapsed_s}s(unknown={obs.first_send_unknown}), '
+        f'old_connections_open={obs.old_connections_open_after_first_send}, '
+        f'then_opened={obs.connections_opened_after_first_send}, reached_after={obs.reached_after_s}s of '
+        f'{obs.watched_s:g}s, other_answers={sorted(set(obs.other_answers))}, tasks_completed={obs.tasks_completed}'
+    )
+
+
+def _l53_gate(obs: L53Observation) -> Tier2VerdictDecision | None:
+    """The end of a run whose fault did not hold; ``None`` when it held. Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    reason: Tier2VerdictReason | None = None
+    if obs.post_fault_error is not None:
+        reason = Tier2VerdictReason.POST_FAULT_HARNESS_ERROR
+    elif not obs.primary_paused_proven or not obs.primary_remained_paused:
+        reason = Tier2VerdictReason.PRIMARY_FENCE_BROKEN
+    elif not obs.standby_promoted_new_timeline:
+        reason = Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN
+    elif (
+        not obs.first_send_unknown
+        or obs.first_send_elapsed_s is None
+        or obs.first_send_elapsed_s < obs.send_deadline_s - L26_STMT_LOWER_SLACK_S
+        or obs.old_connections_open_after_first_send < 1
+    ):
+        reason = Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN
+    if reason is None:
+        return None
+    return Tier2VerdictDecision(Verdict.INCONCLUSIVE, reason.value, fault_proof=_l53_proof(obs))
+
+
+def decide_l53_verdict(obs: L53Observation) -> Tier2VerdictDecision:
+    """Decide ``L53``: the client reaches the new primary although nothing closed its old connection. Pure."""
+    gate = _l53_gate(obs)
+    if gate is not None:
+        return gate
+    if not obs.endpoint_moved:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+            fault_proof=_l53_proof(obs),
+        )
+    reached = obs.reached_after_s is not None and obs.reached_after_s <= L53_REACH_BOUND_S
+    if not (reached and obs.tasks_completed):
+        return Tier2VerdictDecision(
+            Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=_l53_proof(obs)
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=_l53_proof(obs)
+    )
+
+
+def decide_l53_control_verdict(obs: L53Observation) -> Tier2VerdictDecision:
+    """Decide ``L53-control``: with no move of the endpoint, the place stays taken for the same time. Pure.
+
+    GREEN when no send got through and the pool opened connections of its looks. RED when a place came back: the client
+    then closes connections whose server is still the one of its URL, and ``L53`` proves nothing.
+    """
+    gate = _l53_gate(obs)
+    if gate is not None:
+        return gate
+    if obs.endpoint_moved or obs.watched_s < L53_REACH_BOUND_S or obs.connections_opened_after_first_send < 1:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+            fault_proof=_l53_proof(obs),
+        )
+    if obs.reached_after_s is not None or set(obs.other_answers) != {'DATABASE_POOL_WAIT_TIMED_OUT'}:
+        return Tier2VerdictDecision(
+            Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=_l53_proof(obs)
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=_l53_proof(obs)
+    )
+
+
+# --------------------------------------------------------------------------- #
 # Synchronous replication under load across standby loss and proxy cut
 # --------------------------------------------------------------------------- #
 
