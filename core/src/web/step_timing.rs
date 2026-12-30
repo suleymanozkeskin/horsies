@@ -26,7 +26,7 @@ use crate::broker::ops::step_times::{
     RETRIED_ATTEMPTS_MAXIMUM,
 };
 use crate::broker::workflow_reads::{absence_without_leaf, read_workflow_run};
-use crate::catalog::RunEndKind;
+use perennial_core_model::catalog::RunEndKind;
 
 const LOG: StatementLog = StatementLog::Off;
 

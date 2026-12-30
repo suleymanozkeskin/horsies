@@ -28,13 +28,13 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::catalog::AttemptEndedBy;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::defaults::END_BATCH_MAXIMUM;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::IsolationLevel;
 use crate::history::enqueue::TaskSendItem;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::AttemptEndedBy;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The queue of the fixture with a permit limit.
 const CAPPED_QUEUE: &str = "capped";

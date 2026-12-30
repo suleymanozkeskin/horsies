@@ -19,11 +19,11 @@
 use std::time::Duration;
 
 use crate::broker::core_rows::{read_on, StatementLog};
-use crate::core::length::postgres_millis_setting;
 use crate::db::{
     ParameterType, PartitionDdlBound, PooledConnection, SessionSetup, SqlScript, StatementFailure,
     TypedStatement, WorkDeadline,
 };
+use perennial_core_model::core::length::postgres_millis_setting;
 
 static SET_SESSION_TIMEOUTS: TypedStatement = TypedStatement::new(
     "partition_set_session_timeouts",

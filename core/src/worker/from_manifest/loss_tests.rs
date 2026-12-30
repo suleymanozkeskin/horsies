@@ -65,17 +65,10 @@ use crate::broker::registries::{
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
-use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, TaskOptionsSpec, WaitTarget, WorkflowForm,
-};
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::partitions::{covered_task_range, covered_workflow_range};
 use crate::test_support::TestDatabase;
@@ -86,6 +79,15 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, TaskOptionsSpec, WaitTarget, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of a shared async task that times out after one
 /// second and retries a timeout once, one second later.
@@ -1000,7 +1002,8 @@ async fn entry_of(database: &TestDatabase, run: Uuid) -> Option<(i16, i16, bool)
 
 /// The definitions of the scripted task whose retry policy retries the
 /// loss in a reused child.
-fn definitions_retrying_a_reused_child_loss() -> crate::core::declarations::AppDefinitions {
+fn definitions_retrying_a_reused_child_loss(
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let mut definitions = definitions();
     for task in &mut definitions.tasks {
         assert_eq!(task.name, TASK_NAME);
@@ -1157,7 +1160,7 @@ fn step_definitions(
     flow_mode: ExecutionMode,
     task: &'static str,
     options: &str,
-) -> crate::core::declarations::AppDefinitions {
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let tasks = [(task, ExecutionMode::Isolated)];
     let workflows = vec![Workflow {
         name: flow,
@@ -1712,7 +1715,7 @@ fn kill_at_max_drain_time_floor() -> Duration {
 fn stuck_wake_up_definitions(
     tasks: &[(&str, ExecutionMode)],
     options: &str,
-) -> crate::core::declarations::AppDefinitions {
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let workflows = vec![Workflow {
         name: STUCK_ONCE_FLOW,
         form: WorkflowForm::DurableFunction,
@@ -1734,7 +1737,7 @@ fn stuck_wake_up_worker(
     database: &TestDatabase,
     pid_directory: &TestDir,
     tasks: &[(&str, ExecutionMode)],
-    definitions: crate::core::declarations::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
 ) -> RunningWorker {
     let command = core_test_child_command(pid_directory.path());
     let children = Children {
@@ -1932,7 +1935,9 @@ const WALK_TEST_ATTEMPTS: i16 = FRESH_RULE_PROBE_DEPTH + 4;
 pub(super) const LOST_WORKER_CLAIM_LEASE: Duration = Duration::from_secs(60);
 
 /// The definitions of the scripted task with the stored options `options`.
-fn definitions_with_options(options: &str) -> crate::core::declarations::AppDefinitions {
+fn definitions_with_options(
+    options: &str,
+) -> perennial_core_model::core::declarations::AppDefinitions {
     let mut definitions = definitions();
     for task in &mut definitions.tasks {
         task.options = TaskOptionsSpec::from_encoded(options.as_bytes().to_vec());
@@ -1963,7 +1968,7 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -1971,7 +1976,8 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     register_worker(&mut client, &request)
@@ -2056,7 +2062,7 @@ async fn begin_the_retry_on_a_worker_that_is_lost(
     let request = ClaimAttemptsRequest {
         worker_id,
         routes: vec![attempt_route_of(database, run).await],
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -2399,7 +2405,7 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
     let request = ClaimWakeUpsRequest {
         worker_id,
         routes: vec![wake_up_route_of(database, run).await],
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let claimed = claim_wake_ups(pool, StatementLog::Off, &request)

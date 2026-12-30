@@ -20,18 +20,18 @@ use crate::broker::connected::Connected;
 use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::core::client_family::ClientFamily;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::{dispatch, CallMode, CoreOperation};
-use crate::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
+use perennial_core_model::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
 
 /// A client scope on the migrated database at `url` with the codec `codec`.
 pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connected {
-    let mut config = crate::core::PostgresConfig::from_database_url(url);
+    let mut config = perennial_core_model::core::PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
     let inputs = crate::broker::connect_inputs::ConnectInputs::parse_config(

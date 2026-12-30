@@ -3,9 +3,9 @@
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::client_core::ClientCore;
 use crate::client_calls::config::CheckedWorker;
-use crate::client_settings::app_settings::SendsAndStarts;
-use crate::core::call_name::CallName;
-use crate::refusal::defect::{DefectCause, DefectSubject, PerennialDefect};
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::call_name::CallName;
+use perennial_core_model::refusal::defect::{DefectCause, DefectSubject, PerennialDefect};
 use std::io::Write;
 use std::panic::PanicHookInfo;
 

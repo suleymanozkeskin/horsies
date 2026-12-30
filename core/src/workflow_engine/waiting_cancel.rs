@@ -19,12 +19,12 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{FromSql, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::run_ending::{lock_run_state_in, EnterEndingAnswer, LockedRunState};
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 
 /// The widest policy of the cancels (command 3) that wait in the inbox of a
 /// run; NULL when none waits.

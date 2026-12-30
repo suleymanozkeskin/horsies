@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use crate::broker::connected::Connected;
 use crate::broker::connected::SchemaCheckRefused;
-use crate::catalog::TransientCode;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::connect_stage::{connected_for, ClientShared, ConnectWait, NotConnected};
@@ -25,14 +24,15 @@ use crate::client_calls::give_up::RepairCounts;
 use crate::client_calls::guarded_call::{admitted_subject, check_open, raise_defect};
 use crate::client_calls::guards::{check_call_guards, GuardFacts};
 use crate::client_calls::refusal_of::connect::schema_stop_failure;
-use crate::core::fault_seam::{FaultSeam, IdClock};
-use crate::core::frame_bounds::StoredValueLimitBytes;
 use crate::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
 use crate::operations::{dispatch_caller, CallName, CallerOperation};
-use crate::refusal::{
+use perennial_core_model::catalog::TransientCode;
+use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
+use perennial_core_model::core::frame_bounds::StoredValueLimitBytes;
+use perennial_core_model::refusal::{
     BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, Refusal,
     RefusalKind, RefusalSubject,
 };
@@ -107,8 +107,8 @@ impl ClientCalls {
     pub(crate) async fn connected_for_wire(
         &self,
         call: CallName,
-        target: crate::refusal::SubjectTarget,
-        allowed: &[crate::refusal::RefusalCode],
+        target: perennial_core_model::refusal::SubjectTarget,
+        allowed: &[perennial_core_model::refusal::RefusalCode],
         form: CallForm,
         wait: ConnectWait,
     ) -> Result<Arc<crate::broker::connected::Connected>, Refusal> {
@@ -154,7 +154,7 @@ impl ClientCalls {
     pub(crate) fn guarded_subject(
         &self,
         call: CallName,
-        target: crate::refusal::SubjectTarget,
+        target: perennial_core_model::refusal::SubjectTarget,
         form: CallForm,
     ) -> Result<RefusalSubject, Refusal> {
         if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
@@ -179,7 +179,7 @@ impl ClientCalls {
         &self,
         call: CallName,
         subject: &RefusalSubject,
-        allowed: &[crate::refusal::RefusalCode],
+        allowed: &[perennial_core_model::refusal::RefusalCode],
         wait: ConnectWait,
     ) -> Result<Arc<crate::broker::connected::Connected>, Refusal> {
         match connected_for(&self.shared, call, wait).await {

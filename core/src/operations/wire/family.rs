@@ -65,10 +65,10 @@ macro_rules! wire_family {
             call: $crate::operations::wire::run::WireRequest<'_>,
         ) -> Result<
             $crate::operations::wire::operation::WireAnswer,
-            $crate::refusal::Refusal,
+            perennial_core_model::refusal::Refusal,
         > {
             match name {
-                $( Name::$op => $crate::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one::<$op>(call)).await ),*
+                $( Name::$op => perennial_core_model::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one::<$op>(call)).await ),*
             }
         }
 
@@ -79,7 +79,7 @@ macro_rules! wire_family {
             name: Name,
             args: &serde_json::Value,
             values: &[u8],
-        ) -> $crate::refusal::Refusal {
+        ) -> perennial_core_model::refusal::Refusal {
             match name {
                 $( Name::$op => {
                     $crate::operations::wire::run::refuse_large_values::<$op>(args, values)
@@ -151,10 +151,10 @@ macro_rules! wire_caller_family {
             caller: &mut T,
         ) -> Result<
             $crate::operations::wire::operation::WireAnswer,
-            $crate::refusal::Refusal,
+            perennial_core_model::refusal::Refusal,
         > {
             match name {
-                $( Name::$op => $crate::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one_caller::<$op, T>(call, caller)).await ),*
+                $( Name::$op => perennial_core_model::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one_caller::<$op, T>(call, caller)).await ),*
             }
         }
 
@@ -162,14 +162,14 @@ macro_rules! wire_caller_family {
         pub(crate) async fn run_in_database_step(
             name: Name,
             args: &serde_json::Value,
-            area: $crate::wire::read::ValueArea<'_>,
+            area: perennial_core_model::wire::read::ValueArea<'_>,
             step: $crate::operations::caller::step_call::StepCall<'_, '_>,
         ) -> Result<
             $crate::operations::wire::operation::WireAnswer,
-            $crate::refusal::Refusal,
+            perennial_core_model::refusal::Refusal,
         > {
             match name {
-                $( Name::$op => $crate::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one_in_database_step::<$op>(args, area, step)).await ),*
+                $( Name::$op => perennial_core_model::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one_in_database_step::<$op>(args, area, step)).await ),*
             }
         }
     };

@@ -8,8 +8,6 @@ use uuid::Uuid;
 
 use super::{OtherMembers, SignalArrival, WaitFirstAnswer, WaitMemberRequest, WaitUntil};
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{CancelCause, QuarantineReason, WorkflowRunState};
-use crate::core::declarations::WorkflowForm;
 use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
     DurableHandle, DurableRunOptions, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
@@ -21,6 +19,8 @@ use crate::workflow_engine::port_tests::support::{
     WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{CancelCause, QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const RACE: &str = "dur.race";
 const CHILD: &str = "dur.race_child";

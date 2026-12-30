@@ -19,13 +19,13 @@ use super::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::RELAY_BATCH;
 use crate::db::{CorePool, IsolationLevel};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, RelayError};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::RELAY_BATCH;
 
 /// Two installations and the app database that both name, with the outbox table
 /// that the first one installed.

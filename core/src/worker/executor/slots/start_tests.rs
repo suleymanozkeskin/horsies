@@ -14,12 +14,12 @@ use super::scripted::{
     Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::core::boot_failure::ShortageErrno;
-use crate::core::reported_work::{RssMb, RssReading};
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The longest wait of a test for the start.
 const START_WAIT: Duration = Duration::from_secs(30);

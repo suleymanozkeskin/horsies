@@ -32,19 +32,19 @@ use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::{
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowForm,
-};
-use crate::core::task::execution::ExecutionMode;
 use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
 use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::process_ended;
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
+    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The advisory lock that a test holds while the steps wait for it.
 pub(super) const STEP_LOCK: i64 = 88_143;

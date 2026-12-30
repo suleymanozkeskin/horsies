@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::events::{decode_event, AttemptStart, RunTrace, TraceCarrierText};
+use perennial_core_model::events::{decode_event, AttemptStart, RunTrace, TraceCarrierText};
 
 /// A stored carrier, as the core's encoder writes it.
 const CARRIER: &str =
@@ -62,19 +62,19 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 task_name: "app.tasks.add".to_owned(),
                 queue_name: default_queue(),
                 attempt: AttemptNumber::SMALLEST,
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run {
                     cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                     )
                     .expect("default grace"),
                 },
@@ -104,14 +104,14 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 task_name: "app.tasks.fetch".to_owned(),
                 queue_name: default_queue(),
                 attempt: AttemptNumber::SMALLEST,
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: SharedWork::ThreadTask {
@@ -166,7 +166,7 @@ fn run_meta_without_trace() -> Value {
 fn each_malformed_trace_is_refused_with_its_field() {
     let over_bound = format!(
         r#"{{"k":"{}"}}"#,
-        "v".repeat(crate::events::MAX_EVENT_TRACE_CARRIER_CHARS)
+        "v".repeat(perennial_core_model::events::MAX_EVENT_TRACE_CARRIER_CHARS)
     );
     let cases: Vec<(Option<Value>, MalformedFrame)> = vec![
         (
@@ -291,19 +291,19 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 task_name: "app.tasks.add".to_owned(),
                 queue_name: QueueName::new("emails".to_owned()).unwrap(),
                 attempt: AttemptNumber::try_from(3).unwrap(),
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run {
                     cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                     )
                     .expect("default grace"),
                 },
@@ -331,14 +331,14 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 task_name: "app.tasks.fetch".to_owned(),
                 queue_name: QueueName::new("emails".to_owned()).unwrap(),
                 attempt: AttemptNumber::try_from(2).unwrap(),
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: SharedWork::ThreadTask {
@@ -368,26 +368,28 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
 /// run frames.
 #[test]
 fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
-    let queue_name = QueueName::new("q".repeat(crate::events::MAX_EVENT_QUEUE_NAME_CHARS)).unwrap();
+    let queue_name =
+        QueueName::new("q".repeat(perennial_core_model::events::MAX_EVENT_QUEUE_NAME_CHARS))
+            .unwrap();
     let run = ParentFrame::Run {
         run: RunFrame {
             task_id: task_id(T5),
             task_name: "t".to_owned(),
             queue_name: queue_name.clone(),
             attempt: AttemptNumber::LARGEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
@@ -403,14 +405,14 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             task_name: "t".to_owned(),
             queue_name,
             attempt: AttemptNumber::LARGEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: SharedWork::ThreadTask {
@@ -484,7 +486,9 @@ fn each_malformed_max_retries_is_refused_with_its_field() {
         &[
             (None, MalformedFrame::MissingField { field: field() }),
             (
-                Some(json!(u64::from(crate::events::MAX_TASK_RETRIES) + 1)),
+                Some(json!(
+                    u64::from(perennial_core_model::events::MAX_TASK_RETRIES) + 1
+                )),
                 MalformedFrame::OutOfBounds { field: field() },
             ),
             (
@@ -498,7 +502,7 @@ fn each_malformed_max_retries_is_refused_with_its_field() {
 #[test]
 fn each_malformed_attempt_is_refused_with_its_field() {
     let field = || "attempt".to_owned();
-    let past_the_largest = u64::from(crate::events::MAX_ATTEMPT) + 1;
+    let past_the_largest = u64::from(perennial_core_model::events::MAX_ATTEMPT) + 1;
     assert_run_field_refusals(
         "attempt",
         &[
@@ -536,7 +540,7 @@ fn each_malformed_attempt_is_refused_with_its_field() {
 #[test]
 fn each_malformed_queue_name_is_refused_with_its_field() {
     let field = || "queue_name".to_owned();
-    let over_bound = "q".repeat(crate::events::MAX_EVENT_QUEUE_NAME_CHARS + 1);
+    let over_bound = "q".repeat(perennial_core_model::events::MAX_EVENT_QUEUE_NAME_CHARS + 1);
     assert_run_field_refusals(
         "queue_name",
         &[
@@ -757,11 +761,12 @@ pub(super) fn handler_init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::core::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -922,7 +927,7 @@ fn a_batch_holds_one_to_the_most_events() {
 /// The wire form of the largest feed event: the end request of a workflow
 /// run with a reason of the most characters, each of which JSON writes as 6
 /// bytes.
-fn largest_feed_notice() -> crate::events::AnyEvent {
+fn largest_feed_notice() -> perennial_core_model::events::AnyEvent {
     let wire = json!([
         "FeedNotice",
         [
@@ -933,7 +938,7 @@ fn largest_feed_notice() -> crate::events::AnyEvent {
                 i64::MAX,
                 [
                     "Given",
-                    "\u{1}".repeat(crate::events::MAX_EVENT_REASON_CHARS)
+                    "\u{1}".repeat(perennial_core_model::events::MAX_EVENT_REASON_CHARS)
                 ]
             ]
         ]

@@ -1,12 +1,12 @@
 //! The stop policy of a task against its stored cancel grace.
 
-use crate::core::task::execution::{ExecutionMode, OnStopRequest};
+use perennial_core_model::core::task::execution::{ExecutionMode, OnStopRequest};
 
 #[test]
 fn isolated_on_stop_request_maps_between_policy_and_stored_grace() {
-    use crate::core::frame_bounds::CancelGraceMicros;
-    use crate::core::task::TaskOptions;
     use crate::worker::executor::slots::IsolatedCancelStop;
+    use perennial_core_model::core::frame_bounds::CancelGraceMicros;
+    use perennial_core_model::core::task::TaskOptions;
 
     assert_eq!(
         OnStopRequest::KillAfterGrace.isolated_cancel_grace_micros(500),
@@ -26,7 +26,7 @@ fn isolated_on_stop_request_maps_between_policy_and_stored_grace() {
         timeout_micros: None,
         execution,
         cancel_grace_micros,
-        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
+        output_limit: perennial_core_model::core::task::TaskOutputLimit::NotDeclared,
     };
     assert_eq!(
         base(ExecutionMode::Isolated, None).isolated_on_stop_request(),

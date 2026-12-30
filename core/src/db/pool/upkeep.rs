@@ -20,10 +20,10 @@ use super::{
     checkout_timeouts, ConnectionHome, ConnectionState, CoreConnection, CoreManager, KeptOpen,
     PoolPlan, PoolRole, KEPT_OPEN_CHECK_INTERVAL, LOG_TARGET,
 };
-use crate::core::config::idle_close::IdleClose;
-use crate::core::width::usize_of_u32;
 use crate::db::failure::ConnectError;
 use crate::process_runtime::spawn_on_process_runtime;
+use perennial_core_model::core::config::idle_close::IdleClose;
+use perennial_core_model::core::width::usize_of_u32;
 
 /// The shortest time between two close passes. Engine tuning: a shorter one closes a connection
 /// nearer to its bound and wakes the process more often. A connection stays open at most this

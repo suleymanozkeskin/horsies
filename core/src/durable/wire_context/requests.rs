@@ -20,10 +20,6 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM,
-    WAIT_MEMBER_MAXIMUM, WORKFLOW_DEFINITION_LIST_MAXIMUM,
-};
 use crate::durable::database_step::DatabaseStepConfig;
 use crate::durable::recorded_calls::DurableSignalOrStartRequest;
 use crate::durable::wire_context::members::{
@@ -47,10 +43,14 @@ use crate::host::hosted_steps::{DatabaseStepCall, InlineStepCall, StepTxToken};
 use crate::host::step_statements::StepStatement;
 use crate::operations::commands::OperatorReason;
 use crate::operations::wire::families::sends::values::{RetentionWire, RunLimitWire};
-use crate::wire::scalars::{Decimal, Items, KeyTextWire, Text, UserJson};
 use crate::workflow_engine::call_candidates::CallCandidates;
 use crate::workflow_engine::signals::SignalSendRequest;
 use crate::workflow_engine::start::{ChildRunDeadline, WorkflowStartItem};
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM,
+    WAIT_MEMBER_MAXIMUM, WORKFLOW_DEFINITION_LIST_MAXIMUM,
+};
+use perennial_core_model::wire::scalars::{Decimal, Items, KeyTextWire, Text, UserJson};
 
 /// The name of a queue.
 pub type QueueText = Text<QUEUE_NAME_MAX_BYTES>;
@@ -61,7 +61,7 @@ pub type Candidates = Items<NameText, WORKFLOW_DEFINITION_LIST_MAXIMUM>;
 pub type EndHooks = EngineList<HookTargetWire, HOOKS_PER_SUBJECT_MAXIMUM>;
 
 /// The plain inputs of the end hooks of a step.
-fn hook_specs(hooks: EndHooks) -> Vec<crate::core::declarations::HookTargetSpec> {
+fn hook_specs(hooks: EndHooks) -> Vec<perennial_core_model::core::declarations::HookTargetSpec> {
     hooks.0.into_iter().map(Into::into).collect()
 }
 

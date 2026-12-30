@@ -20,10 +20,10 @@ use super::{
     DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableChildRequest,
     DurableRunOptions, DurableTaskRequest, DurableTurnOutcome, StepRetry,
 };
-use crate::catalog::WorkflowOrigin;
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 /// The breach that stops the next wake-up of the parent run.
 async fn refused_turn(fx: &DurableFixture) -> String {
@@ -232,7 +232,7 @@ async fn a_retried_database_step_with_no_step_row_stops_its_wake_up_with_the_ste
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("a database name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let options = DurableRunOptions::for_test_url(fx.db.url());

@@ -20,9 +20,9 @@ use super::scripted::{
     ticket, tickets, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::SharedWork;
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The seats of the shared child of the shared test.
 const SEATS: u64 = 2;

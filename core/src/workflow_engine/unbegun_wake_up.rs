@@ -15,15 +15,15 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::declarations::WorkflowForm;
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::waiting_cancel::enter_ending_by_waiting_cancel_in;
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",

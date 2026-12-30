@@ -13,11 +13,13 @@
 )]
 
 use super::found::{repeated, Found};
-use crate::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
 use crate::check::{
     CheckProblemCode, DefinitionSite, RetryCodeDeclaration, CHECK_INPUT_LIST_MAXIMUM,
 };
-use crate::check_words::declared::{DeclaredDefinitions, DeclaredTask, DeclaredTaskRetry};
+use perennial_core_model::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
+use perennial_core_model::check_words::declared::{
+    DeclaredDefinitions, DeclaredTask, DeclaredTaskRetry,
+};
 
 /// The text of a retry code, for a message. Pure.
 fn retry_code_text(code: &RetryCodeDeclaration) -> &str {

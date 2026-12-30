@@ -23,9 +23,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::HeldCallOrigin;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::operation_form::sealed;
-use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 use crate::history::rerun::caller::{OwedAtCommit, OwnTransaction};
 use crate::history::rerun::workflow::prepare_workflow_rerun_in_tx;
@@ -41,8 +38,11 @@ use crate::operations::caller::workflow_start::answer::{
 };
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, CallerOperation, OperationFuture};
-use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 
 /// A rerun of an ended workflow run that did not complete, in the caller's
 /// transaction (v9: `transaction.rerun` and `transaction.rerun_keyed` of a
@@ -113,9 +113,10 @@ impl RerunWorkflowRunInCaller {
         self,
         pool: &crate::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
-        codec: &dyn crate::core::value_codec::ValueCodec,
+        codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,
-    ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, perennial_core_model::refusal::Failure>
+    {
         let site = transaction_site(Self::CALL);
         let (request, database, main_database) = match self.source {
             RerunWorkflowSource::Prepared {
@@ -210,7 +211,7 @@ fn write_failure(error: CallerRerunWriteError, site: &CallSite) -> Failure {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for RerunWorkflowRunInCaller {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RerunWorkflowRunInCaller {}
 
 impl CallerOperation for RerunWorkflowRunInCaller {
     const CALL: CallName = CallName::Rerun;

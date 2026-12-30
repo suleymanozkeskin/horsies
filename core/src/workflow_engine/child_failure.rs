@@ -10,7 +10,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::db::{Transaction, WorkDeadline};
 use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_step_error_envelope, is_step_error_envelope,
@@ -20,6 +19,7 @@ use crate::workflow_engine::hooks::end_cause::{
 };
 use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 
 /// The error code and the stored error envelope that the parent's step
 /// records for its ended child.

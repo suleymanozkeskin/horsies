@@ -1,7 +1,7 @@
 //! Live PostgreSQL tests of the codec root and the codec role of stored values
 //! on real runs.
 //!
-//! The rule is [`crate::core::value_codec::value_tree_root`]: every value of a
+//! The rule is [`perennial_core_model::core::value_codec::value_tree_root`]: every value of a
 //! run tree is encoded under the root of the tree, so erasing the key of that
 //! root erases every value of the tree. The writers here are the production
 //! claim read and the production end write; the readers are the production
@@ -25,8 +25,6 @@ use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
 use crate::broker::workflow_reads::{
     SucceededEnvelope, WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepsReadOutcome,
 };
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
 };
@@ -40,6 +38,8 @@ use crate::workflow_engine::port_tests::run_end_support::{durable_spec, try_begi
 use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 
 const WRONG_ROOT_MARKER: &[u8] = b"decoded-with-another-root";
 const WRONG_ROLE_MARKER: &[u8] = b"decoded-with-another-role";

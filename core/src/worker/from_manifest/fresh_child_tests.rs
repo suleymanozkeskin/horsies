@@ -29,16 +29,16 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::declarations::TaskOptionsSpec;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_slow_to_ready,
     process_ended, runs_by_child_log,
 };
+use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while a

@@ -20,12 +20,12 @@ use crate::durable::DurableContext;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::wire::families::sends::test_support::client_on;
 use crate::operations::CallName;
-use crate::refusal::SubjectTarget;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use perennial_core_model::refusal::SubjectTarget;
 
 /// A handler, and the pools that its reads use.
 pub(super) struct CountedWeb {

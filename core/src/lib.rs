@@ -24,23 +24,19 @@ extern crate self as perennial_core;
 
 // Internal modules (merged from formerly separate crates).
 pub(crate) mod broker;
-pub mod catalog;
-pub(crate) mod caught_future;
+pub use perennial_core_model::catalog;
 pub mod check;
 pub mod client;
-pub(crate) mod core;
 pub mod db;
 pub mod definitions;
 // The public lifecycle events of the core worker and their wire codec.
-pub mod events;
+pub use perennial_core_model::events;
 pub(crate) mod failure_cause;
 pub(crate) mod feed;
 pub mod host;
 // Deferred to task-path phase
 // pub mod handle;
-pub(crate) mod check_words;
 pub(crate) mod client_calls;
-pub(crate) mod client_settings;
 pub(crate) mod cluster_gauges;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod db_test_support;
@@ -48,17 +44,18 @@ pub(crate) mod durable;
 pub(crate) mod history;
 pub(crate) mod live_check;
 pub(crate) mod log_targets;
-pub mod manifest;
-pub mod manifest_schema;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod model_test_support;
+pub use perennial_core_model::manifest;
+pub use perennial_core_model::manifest_schema;
 pub mod operations;
 pub mod ops_cli;
-pub(crate) mod own_frame;
-pub mod process_exit;
+pub use perennial_core_model::process_exit;
 pub mod process_runtime;
-pub mod refusal;
-pub mod scheduler_manifest;
+/// The module of `perennial_core_model`, with the public paths whose code stands higher.
+pub mod refusal {
+    pub use crate::client_calls::refusal_of as convert;
+    pub use perennial_core_model::refusal::*;
+}
+pub use perennial_core_model::scheduler_manifest;
 #[cfg(test)]
 mod sql_tests;
 #[cfg(test)]
@@ -72,9 +69,8 @@ pub mod text_forms;
 pub mod values;
 #[cfg(feature = "web")]
 pub mod web;
-pub(crate) mod wire;
 pub(crate) mod worker;
-pub mod worker_manifest;
+pub use perennial_core_model::worker_manifest;
 pub(crate) mod workflow_engine;
 
 // ---------------------------------------------------------------------------
@@ -82,13 +78,13 @@ pub(crate) mod workflow_engine;
 // ---------------------------------------------------------------------------
 
 // core re-exports
-pub(crate) use crate::core::lifecycle::{
+pub(crate) use perennial_core_model::core::lifecycle::{
     decide_solo_probation, AttemptEndDecodeError, AttemptEndOutcome, AttemptFence,
     AttemptFenceError, AttemptQueueState, ExitFacts, ExitFactsError, SoloProbationDecision,
     MAX_SUSPECT_COUNT, MAX_TASK_ATTEMPTS,
 };
-pub(crate) use crate::core::RegisteredTask;
-pub(crate) use crate::core::{
+pub(crate) use perennial_core_model::core::RegisteredTask;
+pub(crate) use perennial_core_model::core::{
     check_cancel_grace_micros, check_max_attempts, error_code_label, mask_database_url,
     AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize, CancelGraceOutOfRange, Cap,
     CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomCode,
@@ -108,12 +104,12 @@ pub(crate) use crate::core::{
     TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
     WORKFLOW_TERMINAL_STATES,
 };
-pub(crate) use crate::core::{AppConfig, PerennialError};
+pub(crate) use perennial_core_model::core::{AppConfig, PerennialError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
-pub(crate) use crate::core::codec::{JsonText, JsonTextRefused};
+pub(crate) use perennial_core_model::core::codec::{JsonText, JsonTextRefused};
 // Stored value codec boundary, framing constants, and pre-codec digests.
-pub(crate) use crate::core::defaults::STORED_VALUE_MAXIMUM;
-pub(crate) use crate::core::value_codec::{
+pub(crate) use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+pub(crate) use perennial_core_model::core::value_codec::{
     decode_stored_bytes, decode_stored_bytes_borrowed, digest_plain_bytes, encode_stored_bytes,
     CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, ValueCodecError,
     ValueErased, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, KEY_TEXT_PLAIN_MAXIMUM,
@@ -168,15 +164,15 @@ pub(crate) use crate::broker::{
     BrokerError, CheckInterruption, HeartbeatRow, ListenError, ListenerPlanError, PoolProfile,
     PoolSettingsError, SessionCheckFailure, StoredEnvelopeRefused, StoredEnvelopeText, TaskInfoRow,
 };
-pub(crate) use crate::catalog::database_error_code::DatabaseErrorCode;
-pub(crate) use crate::core::cut_text::truncate_utf8_to_bytes;
 pub(crate) use crate::db::row_decode::RowDecodeError;
-pub(crate) use crate::events::feed_codes::ScheduleRefusalCause;
+pub(crate) use perennial_core_model::catalog::database_error_code::DatabaseErrorCode;
+pub(crate) use perennial_core_model::core::cut_text::truncate_utf8_to_bytes;
+pub(crate) use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 // The wait limit of a result wait; a client checks it before the read.
 pub(crate) use crate::broker::wait_limit::WaitLimit;
 
-pub(crate) use crate::core::periods::RetentionDays;
 pub(crate) use crate::history::errors::HistoryError;
+pub(crate) use perennial_core_model::core::periods::RetentionDays;
 
 // The payload of the gap notice of a channel, for the contract check, which
 // ties it to its protocol item.
@@ -185,7 +181,7 @@ pub(crate) use crate::db::listener::GAP_NOTICE_PAYLOAD;
 pub(crate) use crate::history::enqueue::SendPart;
 
 // The fencing token of a run and the attempt facts.
-pub(crate) use crate::core::task::{
+pub(crate) use perennial_core_model::core::task::{
     FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
 
@@ -194,23 +190,27 @@ pub(crate) use crate::core::task::{
 pub use crate::worker::executor::protocol as frame_protocol;
 
 // How the core ends the process from its own threads.
-pub(crate) use crate::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
+pub(crate) use perennial_core_model::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
 // The bounds of a task's `timeout_micros`: the check of a declared task
 // (`core::task::declared_options`) and a client's text of its refusal.
-pub(crate) use crate::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+pub(crate) use perennial_core_model::core::task::retry::{
+    MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS,
+};
 // The default route of a task, the idempotency key bound, the longest
 // reservation window of a rerun's key and the schedule defaults.
-pub(crate) use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
-pub(crate) use crate::core::config::schedule::{
+pub(crate) use crate::history::identity::keys::{IdempotencyKeyError, IDEMPOTENCY_WINDOW_MAX_DAYS};
+pub(crate) use perennial_core_model::core::config::queue::{
+    DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
+};
+pub(crate) use perennial_core_model::core::config::schedule::{
     DEFAULT_MAX_CATCH_UP_RUNS, DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED,
     DEFAULT_SCHEDULE_TIMEZONE,
 };
-pub(crate) use crate::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
-pub(crate) use crate::history::identity::keys::{IdempotencyKeyError, IDEMPOTENCY_WINDOW_MAX_DAYS};
+pub(crate) use perennial_core_model::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 // The key horizon of a keyed send: its bounds, its levels and the check
 // against the retention of the send's class.
-pub(crate) use crate::core::keys::key_horizon::{
+pub(crate) use perennial_core_model::core::keys::key_horizon::{
     check_key_horizon, retention_cap, EffectiveKeyHorizon, KeyHorizon, KeyHorizonAboveRetention,
     KeyHorizonInvalid, KeyHorizonSource, KeyKeepWindow, KeyKeepWindowError, KEY_HORIZON_MAX_DAYS,
     KEY_HORIZON_MAX_MICROS, KEY_HORIZON_MIN_MICROS,
@@ -235,23 +235,6 @@ pub(crate) use crate::broker::workflow_reads::{
     WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunInputRead,
     WorkflowRunRecord,
 };
-pub(crate) use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
-    EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
-    RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
-    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
-    WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
-    TIMEOUT_CODES,
-};
-pub(crate) use crate::core::client_family::ClientFamily;
-pub(crate) use crate::core::config::app_databases::{
-    AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
-    AppDatabases, AppDatabasesRefused, DeclaredAppDatabase, OutboxSchema, OutboxSchemaRefused,
-    RelayPollEvery, RelayPollEveryRefused, RelayWake, SeparateAppDatabase, DEFAULT_OUTBOX_SCHEMA,
-    OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MIN,
-};
-pub(crate) use crate::core::rerun_error_code::RerunErrorCode;
-pub(crate) use crate::core::sql_state::{SqlStateCode, SqlStateCodeRefused, SqlStateOf};
 pub(crate) use crate::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
 };
@@ -285,6 +268,25 @@ pub(crate) use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer,
     StartWorkflowError, StartWorkflowItemOutcome,
 };
+pub(crate) use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
+    EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
+    RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
+    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
+    WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    TIMEOUT_CODES,
+};
+pub(crate) use perennial_core_model::core::client_family::ClientFamily;
+pub(crate) use perennial_core_model::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
+    AppDatabases, AppDatabasesRefused, DeclaredAppDatabase, OutboxSchema, OutboxSchemaRefused,
+    RelayPollEvery, RelayPollEveryRefused, RelayWake, SeparateAppDatabase, DEFAULT_OUTBOX_SCHEMA,
+    OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MIN,
+};
+pub(crate) use perennial_core_model::core::rerun_error_code::RerunErrorCode;
+pub(crate) use perennial_core_model::core::sql_state::{
+    SqlStateCode, SqlStateCodeRefused, SqlStateOf,
+};
 // The calls of a caller's transaction, the separate app database outbox and
 // the answers of held calls.
 pub(crate) use crate::broker::outbox::{
@@ -295,16 +297,15 @@ pub(crate) use crate::broker::outbox::{
     SignalRefusedAtApply, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_NOTICE_CHANNEL, APP_OUTBOX_TABLE,
     CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
 };
-pub(crate) use crate::core::workflow::{
+pub(crate) use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
+pub(crate) use perennial_core_model::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
     WorkflowHookDeadline, WorkflowKind, WorkflowTimerDuration, WorkflowVersionNumber,
     WorkflowWakeUpPolicy, MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY,
     MIN_WORKFLOW_VERSION,
 };
-pub(crate) use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
 // The worker entry: one worker process from its manifest and the app's
 // definitions. `ClientCore::serve` builds it.
-pub(crate) use crate::core::declarations::{AppCodec, AppDefinitions};
 pub(crate) use crate::worker::from_manifest::{
     BootStep, RegistrationRefused, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd, WorkerStart, WorkerStartRefused,
@@ -313,21 +314,9 @@ pub(crate) use crate::worker::from_manifest::{
 pub(crate) use crate::worker::runner_beats::{
     ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger,
 };
+pub(crate) use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
 // The registration input of the worker entry (`AppDefinitions`).
 pub(crate) use crate::broker::incident_suspects::{IncidentSuspectGroup, IncidentSuspectsPayload};
-pub(crate) use crate::catalog::{
-    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
-};
-pub(crate) use crate::core::declarations::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
-    EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SegmentStepLimit,
-    SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionBody, WorkflowVersionDeclaration,
-};
-pub(crate) use crate::core::worker_bounds::MAX_INCIDENT_SUSPECTS;
 pub(crate) use crate::durable::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
@@ -340,9 +329,6 @@ pub(crate) use crate::durable::{
     RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
     SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-};
-pub(crate) use crate::scheduler_manifest::{
-    MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS,
 };
 pub(crate) use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
@@ -366,6 +352,22 @@ pub(crate) use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTi
 pub(crate) use crate::workflow_engine::stored_run::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
 };
+pub(crate) use perennial_core_model::catalog::{
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+};
+pub(crate) use perennial_core_model::core::declarations::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
+    EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SegmentStepLimit,
+    SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+pub(crate) use perennial_core_model::core::worker_bounds::MAX_INCIDENT_SUSPECTS;
+pub(crate) use perennial_core_model::scheduler_manifest::{
+    MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS,
+};
 
 // The worker entry of a process. A client starts its worker with
 // `ClientCore::serve`, which builds the `WorkerStart`.
@@ -376,5 +378,5 @@ pub use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
 /// The allocator of the test program of this crate.
 #[cfg(test)]
 #[global_allocator]
-static GLOBAL_ALLOCATOR: model_test_support::allocator::CountingAllocator =
-    model_test_support::allocator::CountingAllocator;
+static GLOBAL_ALLOCATOR: perennial_core_model::model_test_support::allocator::CountingAllocator =
+    perennial_core_model::model_test_support::allocator::CountingAllocator;

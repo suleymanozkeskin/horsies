@@ -30,12 +30,12 @@ use crate::broker::registries::{
     register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::catalog::RunEndKind;
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::QueueDeclaration;
-use crate::core::task::execution::ExecutionMode;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::idle_child_recording_pid;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::QueueDeclaration;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The pause of the async run beside the run of the old build.
 const NEIGHBOUR_PAUSE_MICROS: u64 = 2_000_000;
@@ -71,7 +71,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
         tasks: definitions.tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: definitions.cluster_settings,
     };
     let ids = register_worker(&mut client, &request)
@@ -100,7 +100,7 @@ async fn claimed_modes(
     let plan = plan_of(
         &manifest,
         &definitions,
-        &crate::core::served_app::ServedApp::NoClient,
+        &perennial_core_model::core::served_app::ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     let ids = register_a_build(&database, definitions.clone()).await;

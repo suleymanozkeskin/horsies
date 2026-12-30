@@ -22,12 +22,6 @@ use uuid::Uuid;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
-};
-use crate::core::id_texts::QuarantineId;
 use crate::db::CorePool;
 use crate::durable::recorded_calls::RecordedWorkflowCommand;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -50,12 +44,20 @@ use crate::workflow_engine::signals::{
     SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState,
+};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 type BodyFuture<'a> = DurableBodyFuture<'a>;
 
 fn durable(name: &str, version: i16) -> WorkflowSpecConfig {
     WorkflowSpecConfig {
-        form: crate::core::declarations::WorkflowForm::DurableFunction,
+        form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
         version,
         ..WorkflowSpecConfig::graph(name)
     }
@@ -507,7 +509,8 @@ async fn a_move_refuses_a_graph_run_an_unregistered_version_other_limit_facts_an
     assert_eq!(
         refused(move_to(&h, graph, 2).await),
         CommandRefusal::RunOfAnotherDefinition {
-            found: crate::refusal::RegisteredName::new("wf.main".to_owned()).expect("a name"),
+            found: perennial_core_model::refusal::RegisteredName::new("wf.main".to_owned())
+                .expect("a name"),
         }
     );
     h.teardown().await;
@@ -864,7 +867,7 @@ async fn write_event(
 #[tokio::test]
 async fn the_history_of_one_run_reads_every_one_of_the_eleven_event_kinds_in_order() {
     use crate::broker::workflow_reads::{read_workflow_run_events, WorkflowReadOutcome};
-    use crate::catalog::WorkflowEventKind;
+    use perennial_core_model::catalog::WorkflowEventKind;
 
     let h = fixture().await;
     let run = h.start_graph("dur.mv", 1, b"{}").await;

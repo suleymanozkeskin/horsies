@@ -11,11 +11,6 @@ use super::scripted::{
     SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
 };
 use super::*;
-use crate::core::child_command::ChildCommand;
-use crate::core::config::worker_profile::WorkerProfile;
-use crate::core::reported_work::{RssMb, RssReading};
-use crate::core::task::retry::read_stored_options;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::children::{
     attempt_end, ChildLaunch, ChildrenStopped, PoolFacts, PreloadProgram, WorkerChildren,
@@ -27,6 +22,11 @@ use crate::worker::executor::protocol::{
     ReadyFrame, TaskInputText,
 };
 use crate::worker::executor::supervisor::{Spawner, SpawnerStopReport};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::config::worker_profile::WorkerProfile;
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::core::task::retry::read_stored_options;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The drain timeout of a stop whose children run no task, or whose tasks
 /// the test lets the drain deadline kill.
@@ -42,8 +42,8 @@ const CHILDREN_STOP_BOUND: std::time::Duration = STATE_WAIT
 fn launch(command: ChildCommand) -> ChildLaunch {
     ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::core::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         command,
         preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,
@@ -67,14 +67,15 @@ fn facts() -> PoolFacts {
             1_048_576,
         )
         .unwrap(),
-        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(
-            &crate::core::worker_liveness::WorkerLivenessTiming::default(),
+            &perennial_core_model::core::worker_liveness::WorkerLivenessTiming::default(),
         ),
         wait_without_child: WaitWithoutChild::of(
-            &crate::core::worker_liveness::WorkerLivenessTiming::default(),
+            &perennial_core_model::core::worker_liveness::WorkerLivenessTiming::default(),
         ),
     }
 }

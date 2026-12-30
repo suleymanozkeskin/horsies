@@ -24,10 +24,6 @@ use crate::broker::terminalization::{
     end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeadlineCause, WorkflowRunState};
-use crate::core::config::bounded::PassBatchSize;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::width::usize_of_u32;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
@@ -39,6 +35,10 @@ use crate::workflow_engine::hooks::run_end::{
 };
 use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
+use perennial_core_model::catalog::{DeadlineCause, WorkflowRunState};
+use perennial_core_model::core::config::bounded::PassBatchSize;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::width::usize_of_u32;
 
 static EXPIRE_ATTEMPT_CLAIMS: TypedStatement = TypedStatement::new(
     "expiry_expire_attempt_claims",
@@ -857,7 +857,6 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::task::DeadlineScope;
     use crate::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline,
         TaskSendItem,
@@ -865,6 +864,7 @@ mod tests {
     use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::task::DeadlineScope;
 
     #[tokio::test]
     async fn deadline_pass_distinguishes_before_attempt_queue_paused_and_waiting_for_limit_place() {
@@ -964,7 +964,7 @@ mod tests {
         let early = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -975,7 +975,7 @@ mod tests {
         let report = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1089,7 +1089,7 @@ mod tests {
             run_lease_expiry_pass(
                 &fx.core,
                 StatementLog::Off,
-                crate::core::config::bounded::PassBatchSize::from_constant(64)
+                perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64)
             )
             .await
             .unwrap(),
@@ -1102,7 +1102,7 @@ mod tests {
             run_lease_expiry_pass(
                 &fx.core,
                 StatementLog::Off,
-                crate::core::config::bounded::PassBatchSize::from_constant(64)
+                perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64)
             )
             .await
             .unwrap(),
@@ -1209,7 +1209,7 @@ mod tests {
         let report = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1238,7 +1238,7 @@ mod tests {
         let report = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1291,7 +1291,7 @@ mod tests {
         let first = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(2),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(2),
         )
         .await
         .unwrap();
@@ -1301,7 +1301,7 @@ mod tests {
         let second = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1323,7 +1323,7 @@ mod tests {
         let first = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(2),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(2),
         )
         .await
         .unwrap();
@@ -1334,7 +1334,7 @@ mod tests {
         let second = run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1354,7 +1354,7 @@ mod tests {
         use crate::broker::claims::{
             claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
         };
-        use crate::core::task::execution::ExecutionMode;
+        use perennial_core_model::core::task::execution::ExecutionMode;
         let queue_id = fx.ids.queues["default"];
         let route_id: i32 = sql::query_scalar(
             "SELECT route_id FROM perennial.perennial_claim_routes \
@@ -1375,7 +1375,7 @@ mod tests {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::core::config::bounded::ClaimLimit::try_from(count)
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::try_from(count)
                     .expect("positive claim count"),
                 lease: Duration::from_secs(30),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
@@ -1411,7 +1411,7 @@ mod tests {
         let first = run_lease_expiry_pass(
             &fx.core,
             StatementLog::Info,
-            crate::core::config::bounded::PassBatchSize::from_constant(2),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(2),
         )
         .await
         .unwrap();
@@ -1419,7 +1419,7 @@ mod tests {
         let rest = run_lease_expiry_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await
         .unwrap();
@@ -1454,7 +1454,7 @@ mod tests {
         let failed = run_lease_expiry_pass(
             &fx.core,
             StatementLog::Info,
-            crate::core::config::bounded::PassBatchSize::from_constant(64),
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
         )
         .await;
 

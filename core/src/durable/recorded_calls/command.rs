@@ -46,14 +46,12 @@ use crate::broker::task_run_cancel::{
     CancelTaskRunOutcome, TaskRunCancel,
 };
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::{DeployCode, RunEndKind};
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::durable::frontier::DurableContext;
 use crate::durable::observed_definitions::{watched_task_in, WatchedTask, WatchedWorkflow};
 use crate::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::durable::{DeferredCallCause, DurableBodyError};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::expected_run::{DefinitionFit, ExpectedWorkflowRun, RefDefinition};
@@ -64,6 +62,8 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind};
 use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_model::catalog::{DeployCode, RunEndKind};
+use perennial_core_model::refusal::RegisteredName;
 
 /// The recorded answer of a command from this run to another workflow run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -699,8 +699,8 @@ impl DurableContext {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::catalog::EndingTaskPolicy;
-    use crate::core::id_texts::QuarantineId;
+    use perennial_core_model::catalog::EndingTaskPolicy;
+    use perennial_core_model::core::id_texts::QuarantineId;
 
     #[test]
     fn each_command_and_each_reason_gives_its_own_digest_input() {
@@ -759,7 +759,7 @@ mod pure_tests {
     #[test]
     fn an_answer_completes_the_step_and_a_refusal_or_an_absence_fails_it_with_its_own_code() {
         let answered = RecordedWorkflowCommand::Answered(CommandAnswer::AlreadyInTargetState {
-            state: crate::catalog::WorkflowRunState::Paused,
+            state: perennial_core_model::catalog::WorkflowRunState::Paused,
         });
         assert!(matches!(
             command_step_outcome(&answered),

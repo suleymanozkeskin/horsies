@@ -15,11 +15,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::InvalidCallCode;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::id_texts::TextFormError;
 use crate::operations::{CallName, CallSite};
-use crate::refusal::{CallField, Failure, RefusalKind};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::id_texts::TextFormError;
+use perennial_core_model::refusal::{CallField, Failure, RefusalKind};
 
 /// The code of the refusal of a text form error.
 const fn code_of(error: &TextFormError) -> InvalidCallCode {
@@ -115,8 +115,8 @@ impl RefusalOf for TextFormError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::id_texts::TextFormKind;
     use crate::operations::{LostReplyRepair, StatementAccess};
+    use perennial_core_model::core::id_texts::TextFormKind;
 
     fn site(call: CallName) -> CallSite {
         CallSite {

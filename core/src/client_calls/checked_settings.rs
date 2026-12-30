@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use crate::client_calls::config::ClientConfig;
-use crate::core::client_family::ClientFamily;
-use crate::core::declarations::AppDefinitions;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::AppDefinitions;
 
 /// The family, the configuration and the definitions of a client that passed every
 /// static check.

@@ -22,12 +22,12 @@ use serde_json::json;
 use super::tests::{app_call, idle, runtime_on, workflow_state, SEGMENT_FLOW, TASK_FLOW};
 use super::*;
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::catalog::WorkflowRunState;
 use crate::history::commands::{CloseOptions, DropOptions};
 use crate::history::outcomes::RangeDropOutcome;
 use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
 use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::WorkflowRunState;
 
 const DAY: Duration = Duration::from_secs(86_400);
 

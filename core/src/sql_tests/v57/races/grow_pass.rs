@@ -30,7 +30,6 @@ use crate::broker::pools::{
 use crate::broker::run_limits::{
     run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest, DEFAULT_GROW_BATCH,
 };
-use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
     TaskSendItem,
@@ -41,6 +40,7 @@ use crate::worker::recovery::{
     run_reaper_pass, PassEnd, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
     ReaperPassReport, ReaperRelayInputs, StepOutcome, TaskEndDeadWorkerReleaser,
 };
+use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 
 /// The run limit of the tests: one place for each tenant at the start, and a
 /// run of a tenant with no free place waits.

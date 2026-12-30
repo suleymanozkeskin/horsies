@@ -98,7 +98,7 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 | `max_open` of a run limit | 10,000 |
 | Items of one batch | 1,000 |
 
-Source: the header of `0001_schema.sql` and `core/src/core/defaults.rs`.
+Source: the header of `0001_schema.sql` and `core/model/src/core/defaults.rs`.
 
 ## Live Tables and Fact Tables
 

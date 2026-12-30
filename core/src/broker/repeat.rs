@@ -21,20 +21,6 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::first_copy::{first_copy_of_call, FirstCopy};
 use crate::broker::run_limits::RunLimitError;
-use crate::core::declarations::{RunLimitScope, WorkflowForm};
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
-};
-use crate::core::id_texts::{decode_base64url_nopad, BinaryReader, CheckedTextForm};
-use crate::core::id_texts::{
-    decode_text_form, encode_text_form, ChangeTokenText, ChildProcessIncidentIdText,
-    DeferredCallText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
-    TextFormError, TextFormKind, WorkerIdText, WorkflowRunIdText, OUTCOME_UNKNOWN_FORMAT_VERSION,
-    TEXT_FORM_FORMAT_VERSION,
-};
-use crate::core::keys::PreparedOnceKey;
-use crate::core::task::DeadlineScope;
-use crate::core::width::item_index_i32;
 use crate::db::claim_of_call::is_claim_of_call_lost;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
@@ -64,6 +50,20 @@ use crate::workflow_engine::start_statement::{
     StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
     StartWorkflowItemOutcome,
 };
+use perennial_core_model::core::declarations::{RunLimitScope, WorkflowForm};
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
+};
+use perennial_core_model::core::id_texts::{decode_base64url_nopad, BinaryReader, CheckedTextForm};
+use perennial_core_model::core::id_texts::{
+    decode_text_form, encode_text_form, ChangeTokenText, ChildProcessIncidentIdText,
+    DeferredCallText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
+    TextFormError, TextFormKind, WorkerIdText, WorkflowRunIdText, OUTCOME_UNKNOWN_FORMAT_VERSION,
+    TEXT_FORM_FORMAT_VERSION,
+};
+use perennial_core_model::core::keys::PreparedOnceKey;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::core::width::item_index_i32;
 
 const OUTCOME_SUBTAG_TASK_SEND: u8 = LostCallSubtag::TaskSend.byte();
 const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = LostCallSubtag::TaskSendBatch.byte();
@@ -3243,9 +3243,6 @@ mod tests {
     use crate::broker::enqueue_task::send_task;
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::run_limits::{set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest};
-    use crate::catalog::InvalidCallCode;
-    use crate::core::id_texts::{compute_text_form_checksum, encode_base64url_nopad, ChangeToken};
-    use crate::core::task::SendOnce;
     use crate::history::commands::{CloseOptions, DropOptions};
     use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
@@ -3256,6 +3253,11 @@ mod tests {
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
     };
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::core::id_texts::{
+        compute_text_form_checksum, encode_base64url_nopad, ChangeToken,
+    };
+    use perennial_core_model::core::task::SendOnce;
 
     #[test]
     fn an_input_field_limit_keeps_its_key_field_through_the_outcome_unknown_text_form() {

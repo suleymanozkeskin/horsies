@@ -13,7 +13,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 
-use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
+use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
 /// The two times of the database that a call reads in one statement.
 ///

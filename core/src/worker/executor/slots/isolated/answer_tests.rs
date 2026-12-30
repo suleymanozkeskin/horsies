@@ -9,13 +9,13 @@ use super::{
     Answer, AttemptEnd, BodyReturn, CancelledEnd, ChildExit, ChildLost, IsolatedOccupant,
     LossCause, LossTrigger, PoolBoard, ProcessId, TaskAnswer, TaskTimeoutMicros, TimeoutSeen,
 };
-use crate::catalog::ChildProcessExitKind;
-use crate::core::lifecycle::ExitFacts;
-use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::BodyEnd;
 use crate::worker::executor::slots::scripted::{layout, ok_envelope, started_at};
 use crate::worker::executor::supervisor::{PartialFrame, ReapedExit};
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::events::LostClaimEnd;
 
 fn lost(cause: LossCause, exit: ChildExit) -> ChildLost {
     ChildLost {
@@ -69,7 +69,7 @@ fn a_loss_before_the_return_ends_the_task_with_the_exit_of_its_child() {
     assert_eq!(share.task_run_id(), uuid::Uuid::from_u128(7));
     assert_eq!(
         exit.execution_mode,
-        crate::core::task::execution::ExecutionMode::Isolated
+        perennial_core_model::core::task::execution::ExecutionMode::Isolated
     );
     assert_eq!(exit.occupants_done, 2);
     assert_eq!(
@@ -204,7 +204,7 @@ fn a_stopped_run_whose_child_died_ends_with_the_code_of_the_death() {
     let verdict = &classified.verdicts[0];
     assert_eq!(
         verdict.seat_end,
-        crate::catalog::SeatEndCode::LostInReusedChildProcess
+        perennial_core_model::catalog::SeatEndCode::LostInReusedChildProcess
     );
     assert!(
         !verdict.retry_eligible_by_state,

@@ -63,7 +63,7 @@ _APPLY_POLL_PAUSE = timedelta(milliseconds=20)
 """The answer poll of the apply-time test: short against its bound."""
 _RECOVERY_CHECK_INTERVAL = timedelta(seconds=30)
 """The check interval of the recovery turn of a worker (the core's default `check_interval_micros`,
-`core/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
+`core/model/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
 interval after it serves."""
 
 type _HeldVerbAnswer = (

@@ -28,9 +28,6 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunRetry,
 };
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{CodecRoot, CODEC_HEADER_PLAIN};
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::{
@@ -49,6 +46,9 @@ use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::port_tests::support::{RunningTestAttempt, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 use crate::workflow_engine::stored_run::StoredObservedFact;
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::{CodecRoot, CODEC_HEADER_PLAIN};
 
 /// The body of a wait's registration in the waiter's frontier: lock S of a
 /// watched workflow run (the fact read holds the entry of a watched task run),
@@ -365,7 +365,7 @@ async fn a_workflow_run_that_an_operator_failed_answers_its_end_with_its_failure
         &h,
         target,
         WorkflowRunCommandAction::Fail {
-            running_steps: crate::catalog::EndingTaskPolicy::IncludeRunning,
+            running_steps: perennial_core_model::catalog::EndingTaskPolicy::IncludeRunning,
         },
     );
     let failed = run_workflow_run_command(&h.pool, StatementLog::Off, None, &fail).await;

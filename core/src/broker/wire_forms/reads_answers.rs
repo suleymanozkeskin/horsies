@@ -22,14 +22,14 @@ impl PlainValue {
     }
 }
 
-use crate::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::wire::shape::{ValueSlot, WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::shape::{ValueSlot, WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 impl WireShape for PlainValue {
     const SHAPE: WireType = WireType::Slot {
         kind: ValueSlot::UserJson,
-        max_bytes: crate::core::defaults::STORED_VALUE_MAXIMUM,
+        max_bytes: perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM,
     };
 }
 
@@ -42,7 +42,7 @@ impl WriteWire for PlainValue {
 impl ReadWire for PlainValue {
     /// The bytes of the slot, at most the stored value maximum.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.slot(crate::core::defaults::STORED_VALUE_MAXIMUM)
+        from.slot(perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM)
             .map(|bytes| PlainValue::new(bytes.to_vec()))
     }
 }

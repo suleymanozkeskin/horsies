@@ -19,9 +19,9 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::*;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{ConnectPurpose, MAX_CHANNEL_NAME_BYTES};
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The longest wait for a notice.
 const NOTICE_WAIT: Duration = Duration::from_secs(10);
@@ -218,7 +218,7 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
 /// `u8` bitmasks with 0 heap allocations.
 #[test]
 fn rung_turns_uses_zero_heap_allocs_for_all_modes() {
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     assert!(std::mem::size_of::<RungTurns>() <= 4);
     let before = alloc_count_of_this_thread();
@@ -247,7 +247,7 @@ fn rung_turns_uses_zero_heap_allocs_for_all_modes() {
 /// without allocating a `Vec` or `Box::pin` per channel on each wake.
 #[tokio::test(flavor = "current_thread")]
 async fn claim_wakes_next_allocates_zero_heap_blocks_across_many_wakes() {
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);

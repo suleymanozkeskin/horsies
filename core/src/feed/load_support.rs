@@ -29,7 +29,7 @@ use super::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use super::support::{event_of, send_plain_on, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::db::CorePool;
-use crate::events::feed_codes::FeedEventKind;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// The writers of a load run and what each does.
 #[derive(Debug, Clone, Copy)]

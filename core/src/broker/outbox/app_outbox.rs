@@ -25,10 +25,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::core::config::app_databases::{
+use crate::db::{ParameterType, TypedStatement};
+use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
 };
-use crate::db::{ParameterType, TypedStatement};
 
 /// The channel of the NOTIFY that a call on an app database's outbox sends
 /// when its relay listens. The payload is the app database name, so the

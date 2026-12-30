@@ -14,12 +14,12 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::lifecycle::AttemptFence;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 struct MockWriter {
     batch_sizes: Arc<Mutex<Vec<usize>>>,

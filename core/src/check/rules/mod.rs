@@ -40,13 +40,13 @@ use crate::check::{
     BuiltBlueprint, CheckProblem, CheckSeverity, DurableBodyScan, RecordUnionDeclaration,
     WakeUpTimeLimit,
 };
-use crate::check_words::declared::DeclaredDefinitions;
 use crate::client::{ClientConfigData, ConnectInputs};
 use crate::client_calls::config::CheckedWorker;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::declarations::AppDefinitions;
 use crate::host::AppCode;
+use perennial_core_model::check_words::declared::DeclaredDefinitions;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::declarations::AppDefinitions;
 
 /// What the definition rules read.
 pub(crate) struct DefinitionsUnderCheck<'a> {

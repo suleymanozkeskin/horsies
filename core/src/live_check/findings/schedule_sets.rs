@@ -23,11 +23,11 @@ use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::code_schedules::declared_target;
 use crate::broker::schedules::prepare_schedule_definition;
-use crate::core::declarations::{
-    CodeScheduleDeclaration, CodeSchedules, ScheduleSetDeclaration, ScheduleTargetSpec,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
+use perennial_core_model::core::declarations::{
+    CodeScheduleDeclaration, CodeSchedules, ScheduleSetDeclaration, ScheduleTargetSpec,
+};
 
 /// The stored schedules of the set `$1` when its registrant is live. No row
 /// when no live worker is the registrant; one row with a null `schedule` for a

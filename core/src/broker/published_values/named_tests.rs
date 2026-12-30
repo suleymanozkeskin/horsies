@@ -10,9 +10,11 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CodecRoot};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot,
+};
 
 const CODEC: XorCodec = XorCodec {
     key: 0x3C,

@@ -35,17 +35,11 @@ use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
 use crate::check::{
     CheckPassed, CheckedApp, DeclaredDefinitions, LiveCheckProblems, CHECK_PROBLEM_LIST_MAXIMUM,
 };
-use crate::check_words::inputs::WakeUpTimeLimit;
 use crate::client::{ConfigSites, Connected};
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
-use crate::core::declarations::AppDefinitions;
-use crate::core::keys::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
-use crate::core::operation_form::sealed;
-use crate::core::{AppConfig, PostgresConfig};
 use crate::db::{ConnectionEnvironment, LoopWork};
 use crate::host::AppCode;
 pub use crate::live_check::findings::ShortSample;
@@ -58,11 +52,19 @@ use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::{
     CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
 };
-use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, Failure, RefusalCode, StoredWhat, SubjectTarget,
-};
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
+};
+use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseName, AppDatabases, SeparateAppDatabase,
+};
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::keys::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::{AppConfig, PostgresConfig};
+use perennial_core_model::refusal::{
+    ContractDefect, CoreComponent, DefectCause, Failure, RefusalCode, StoredWhat, SubjectTarget,
 };
 
 /// The graph builders that a live check runs on the check inputs of the
@@ -138,7 +140,7 @@ impl CheckLive {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for CheckLive {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for CheckLive {}
 
 impl CoreOperation for CheckLive {
     const CALL: CallName = CallName::CheckLive;
@@ -480,16 +482,17 @@ mod tests {
             tasks: Vec::new(),
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
-            cluster_settings: crate::core::declarations::ClusterSettingsDeclaration {
-                stored_value_limit: 8_388_608,
-                cluster_cap: None,
-                worker_snapshot_days: 7,
-                incident_record_days: 30,
-                request_record_days: 1,
-                batches_at_once: 6,
-                lock_entries_for_other_apps,
-            },
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
+            cluster_settings:
+                perennial_core_model::core::declarations::ClusterSettingsDeclaration {
+                    stored_value_limit: 8_388_608,
+                    cluster_cap: None,
+                    worker_snapshot_days: 7,
+                    incident_record_days: 30,
+                    request_record_days: 1,
+                    batches_at_once: 6,
+                    lock_entries_for_other_apps,
+                },
         }
     }
 

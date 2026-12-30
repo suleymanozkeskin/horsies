@@ -40,8 +40,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::config::bounded::ClaimLimit;
 use crate::db::step_gate::SessionIndex;
 use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal, RecordedWorkflowCommand};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -59,6 +57,8 @@ use crate::workflow_engine::signals::{
     request_end, EndRequestAnswer, EndRequestCommand, EndRequestError, SignalDedup, SignalMatchKey,
     SignalSendRequest,
 };
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::config::bounded::ClaimLimit;
 
 /// The sessions of the pair.
 const SESSIONS: &[&str] = &["boss", "operator"];

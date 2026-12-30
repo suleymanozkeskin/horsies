@@ -16,9 +16,9 @@ use crate::broker::workflow_reads::{
     StepFailureCode, WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepRecord,
     WorkflowStepState,
 };
-use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
-use crate::core::value_codec::ValueErased;
 use crate::history::reads::detail::DecodedValue;
+use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind};
+use perennial_core_model::core::value_codec::ValueErased;
 
 /// How a step ended. The stored outcome of a failed step also holds the
 /// registry id of its error code: it is not a fact of the public outcome.

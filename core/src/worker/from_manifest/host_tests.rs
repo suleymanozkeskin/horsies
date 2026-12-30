@@ -28,15 +28,15 @@ use super::wake_up_tests::{assert_nothing_left, start_when_open, wake_up_records
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::declarations::WorkflowForm;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The wake-up time limit of the blocked-loop test: well past the blocked
 /// loop limit of the child, so the child's own watch reports first and the

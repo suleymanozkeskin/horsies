@@ -37,13 +37,13 @@ use crate::broker::outbox::{
     DeferredRunEntry, DeferredVerb, HeldCallOrigin, Keying, OutboxError, RunDefinition,
     TaskRerunCommandPayload,
 };
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::history::enqueue::resolve::{check_sizes_and_skew, period_requests, stored_limit_of};
 use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
 use crate::history::identity::uuid7::is_client_uuid7;
 use crate::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
 use crate::history::rerun::{CallerCommit, CallerTransaction};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
 
 /// The rows of a held command: one entry for each run that the call creates.
 fn run_entries(items: &[PreparedTaskSend]) -> Vec<DeferredRunEntry> {

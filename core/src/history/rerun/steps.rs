@@ -7,19 +7,6 @@ use uuid::Uuid;
 use crate::broker::enqueue_task::{ReplayedRunEnd, RerunLineage};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{retention_family_of_task_run_id, TaskReadError};
-use crate::catalog::{RunEndKind, TaskRunStateCode};
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::{
-    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
-    OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
-};
-use crate::core::keys::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
-use crate::core::keys::PreparedOnceKey;
-use crate::core::task::SendOnce;
-use crate::core::value_codec::{
-    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, ValueErased,
-};
 use crate::db::StatementFailure;
 use crate::history::enqueue::{
     encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedTaskSend,
@@ -30,6 +17,19 @@ use crate::history::identity::keys::task_key_digest;
 use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at};
 use crate::history::reads::{
     DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+};
+use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::{
+    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
+    OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
+};
+use perennial_core_model::core::keys::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
+use perennial_core_model::core::keys::PreparedOnceKey;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 
 use super::definition::{rerun_run_limit, RerunDefinition, RerunInput};

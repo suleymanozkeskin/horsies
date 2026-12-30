@@ -31,10 +31,6 @@ use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
-use crate::core::value_codec::ValueCodec;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
@@ -55,6 +51,10 @@ use crate::workflow_engine::signals::{
     PreparedSignal, SignalNameKind, SignalRefusal, SignalSendError, SignalSender,
     SignalTargetKnowledge,
 };
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// `perennial_operator_commands.kind` of an end request.
 const END_REQUEST_COMMAND_KIND: i16 = 11;
@@ -136,7 +136,7 @@ pub enum EndRequestRefusal {
     /// The run is a run of the graph `found`. An end request names a run of a
     /// durable function (a graph's graceful stop is a cancel).
     RunOfAnotherDefinition {
-        found: crate::refusal::RegisteredName,
+        found: perennial_core_model::refusal::RegisteredName,
     },
     /// The run is paused, quarantined or ending.
     NotAllowedInState { state: WorkflowRunState },
@@ -849,8 +849,8 @@ async fn insert_command_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::value_codec::ValueCodecError;
     use crate::db::NotSentCause;
+    use perennial_core_model::core::value_codec::ValueCodecError;
 
     fn lost_connection() -> StatementFailure {
         StatementFailure::NotSent {

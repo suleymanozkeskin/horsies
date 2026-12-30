@@ -33,7 +33,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::task::ExecutionMode;
+use perennial_core_model::core::task::ExecutionMode;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -50,8 +50,6 @@ use crate::broker::ops::worker_facts::{
 };
 use crate::broker::worker_state::{ChildState, TelemetryState};
 use crate::broker::workflow_reads::WorkflowStepKind;
-use crate::catalog::{TaskRunStateCode, WorkflowRunState};
-use crate::core::lifecycle::AttemptQueueState;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::telemetry::catalog::{MetricId, Recorder};
@@ -66,10 +64,12 @@ use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, LabelSet, ProcessFacts, Registry, RegistryLabels,
     RegistryRefused, SeriesKey,
 };
+use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 const LOG: StatementLog = StatementLog::Off;
 
-pub use crate::core::defaults::FLEET_COUNT_LIMIT;
+pub use perennial_core_model::core::defaults::FLEET_COUNT_LIMIT;
 
 /// The time between two reads of the database. A scrape between two reads
 /// renders the last read, so scrapes add no load on the database.

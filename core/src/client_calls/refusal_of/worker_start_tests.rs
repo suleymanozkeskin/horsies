@@ -6,12 +6,8 @@ use std::time::Duration;
 
 use crate::broker::connect::ProcessConnectError;
 use crate::broker::registries::RegistrationError;
-use crate::catalog::{DeployCode, TransientCode};
-use crate::check_words::problem_code::CheckProblemCode;
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
-use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::{ContractDefect, DefectCause, DefectCauseCode, RefusalKind, StoredWhat};
 use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
@@ -22,6 +18,12 @@ use crate::worker::executor::slots::start::{
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::from_manifest::{RegistrationRefused, WorkerStartRefused};
 use crate::worker::scheduler::service::SchedulerConfigError;
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::check_words::problem_code::CheckProblemCode;
+use perennial_core_model::core::config::worker_profile::ProfileSelectionRefused;
+use perennial_core_model::refusal::{
+    ContractDefect, DefectCause, DefectCauseCode, RefusalKind, StoredWhat,
+};
 
 fn serve_site() -> CallSite {
     CallSite {
@@ -87,8 +89,10 @@ fn a_database_start_that_met_an_empty_database_is_a_deploy_error_by_the_cause_of
 #[test]
 fn a_separate_app_database_that_is_the_perennial_database_is_a_deploy_error_with_its_own_code() {
     let refused = WorkerStartRefused::SeparateAppDatabaseIsEngineDatabase {
-        database: crate::core::config::app_databases::AppDatabaseName::parse("orders")
-            .expect("a name"),
+        database: perennial_core_model::core::config::app_databases::AppDatabaseName::parse(
+            "orders",
+        )
+        .expect("a name"),
         installation_id: crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil()),
     };
     assert_eq!(
@@ -100,8 +104,10 @@ fn a_separate_app_database_that_is_the_perennial_database_is_a_deploy_error_with
 #[test]
 fn an_outbox_of_another_installation_is_a_deploy_error_with_its_own_code() {
     let refused = WorkerStartRefused::AppOutboxOfAnotherInstallation {
-        database: crate::core::config::app_databases::AppDatabaseName::parse("orders")
-            .expect("a name"),
+        database: perennial_core_model::core::config::app_databases::AppDatabaseName::parse(
+            "orders",
+        )
+        .expect("a name"),
         detail: "the outbox belongs to another installation".to_owned(),
     };
     assert_eq!(
@@ -238,8 +244,8 @@ fn each_registry_conflict_with_the_stored_definitions_has_its_own_deploy_code() 
         (
             RegistrationError::WorkflowFormConflict {
                 workflow_name: "w".to_owned(),
-                stored: crate::core::declarations::WorkflowForm::Graph,
-                declared: crate::core::declarations::WorkflowForm::DurableFunction,
+                stored: perennial_core_model::core::declarations::WorkflowForm::Graph,
+                declared: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
             },
             DeployCode::WorkflowFormConflict,
         ),
@@ -329,8 +335,8 @@ fn a_registry_refusal_that_the_check_prevents_is_the_defect_of_a_setting_after_t
         RegistrationError::RunLimitBindingScopeConflict {
             owner: "task `t`".to_owned(),
             limit_name: "l".to_owned(),
-            limit_scope: crate::core::declarations::RunLimitScope::WholeLimit,
-            binding_scope: crate::core::declarations::RunLimitScope::CreatingRun,
+            limit_scope: perennial_core_model::core::declarations::RunLimitScope::WholeLimit,
+            binding_scope: perennial_core_model::core::declarations::RunLimitScope::CreatingRun,
         },
     ];
     for error in refused {
@@ -560,7 +566,7 @@ fn a_child_slot_that_used_its_boot_attempts_or_met_defects_again_has_its_own_dep
 fn a_child_baseline_over_its_memory_limit_has_its_own_deploy_code() {
     let over = ChildrenStartFailed::BaselineOverLimit(
         crate::worker::executor::slots::start::BaselineOverLimit {
-            class: crate::core::task::execution::ExecutionMode::Isolated,
+            class: perennial_core_model::core::task::execution::ExecutionMode::Isolated,
             baseline_bytes: 900 * 1_048_576,
             limit_bytes: NonZeroU64::new(512 * 1_048_576).expect("a limit"),
         },
@@ -595,7 +601,7 @@ fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_
         ),
         (
             ChildrenServeFailed::BaselineOverLimit(BaselineOverLimit {
-                class: crate::core::task::execution::ExecutionMode::SharedAsync,
+                class: perennial_core_model::core::task::execution::ExecutionMode::SharedAsync,
                 baseline_bytes: 900 * 1_048_576,
                 limit_bytes: NonZeroU64::new(512 * 1_048_576).expect("a limit"),
             }),

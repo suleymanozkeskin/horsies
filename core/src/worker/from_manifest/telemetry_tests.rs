@@ -32,10 +32,10 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::worker_state::{
     read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
 };
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The longest that the probes may take to show the stop of a worker.
 const ANSWER_BOUND: Duration = Duration::from_secs(5);

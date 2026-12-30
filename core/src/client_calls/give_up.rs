@@ -54,7 +54,7 @@ pub struct GiveUpAfter {
 impl Default for GiveUpAfter {
     fn default() -> Self {
         match Self::new(
-            crate::client_settings::defaults::CLIENT_DEFAULTS
+            perennial_core_model::client_settings::defaults::CLIENT_DEFAULTS
                 .call
                 .give_up_after,
         ) {

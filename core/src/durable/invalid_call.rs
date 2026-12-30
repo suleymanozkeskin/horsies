@@ -15,17 +15,17 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::catalog::InvalidCallCode;
-use crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
-use crate::core::defaults::{
-    START_STEPS_ITEM_MAXIMUM, STOP_STEPS_MAXIMUM, STORED_VALUE_MAXIMUM, WAIT_MEMBER_MAXIMUM,
-};
-use crate::core::task::error::ErrorCodeTextRefusal;
-use crate::core::value_codec::ValueCodecError;
 use crate::durable::{DeferredCallCause, DurableBodyError};
-use crate::refusal::CallField;
 use crate::workflow_engine::lifecycle::CommandValidationError;
 use crate::workflow_engine::signals::{EndRequestValidationError, SignalValidationError};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
+use perennial_core_model::core::defaults::{
+    START_STEPS_ITEM_MAXIMUM, STOP_STEPS_MAXIMUM, STORED_VALUE_MAXIMUM, WAIT_MEMBER_MAXIMUM,
+};
+use perennial_core_model::core::task::error::ErrorCodeTextRefusal;
+use perennial_core_model::core::value_codec::ValueCodecError;
+use perennial_core_model::refusal::CallField;
 
 use crate::broker::task_run_cancel::TaskRunCancelValidationError;
 
@@ -410,8 +410,10 @@ fn cancel_code(refusal: &TaskRunCancelValidationError) -> CodedArgument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::error::ErrorCodeTextRefusal;
-    use crate::core::value_codec::{CodecCrash, CodecOperation, CodecRole, CodecRoot};
+    use perennial_core_model::core::task::error::ErrorCodeTextRefusal;
+    use perennial_core_model::core::value_codec::{
+        CodecCrash, CodecOperation, CodecRole, CodecRoot,
+    };
 
     fn coded(code: InvalidCallCode, field: CallField) -> CodedArgument {
         CodedArgument { code, field }

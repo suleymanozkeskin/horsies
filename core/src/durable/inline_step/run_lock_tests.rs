@@ -31,10 +31,10 @@ use super::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::{CorePool, IsolationLevel};
 use crate::durable::tests::DurableFixture;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 /// The longest wait for a lock statement: to reach the lock of the holder, or
 /// to end when it must not wait.

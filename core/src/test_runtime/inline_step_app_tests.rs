@@ -21,11 +21,11 @@ use super::tests::{
     INLINE_FLOW,
 };
 use super::*;
-use crate::catalog::WorkflowRunState;
 use crate::client::AttemptHandle;
 use crate::operations::wire::families::sends::test_support::run_of;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// The answer of a wire call, or its refusal record.
 type Reply = Result<Value, Value>;

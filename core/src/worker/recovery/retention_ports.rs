@@ -30,8 +30,6 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::core::declarations::ClusterSettingsDeclaration;
-use crate::core::task::SendOnce;
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
@@ -41,6 +39,8 @@ use crate::worker::recovery::{
     run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperRelayInputs,
     TaskEndDeadWorkerReleaser,
 };
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::task::SendOnce;
 
 /// One day on the test clock.
 const DAY: Duration = Duration::from_secs(86_400);
@@ -66,7 +66,7 @@ fn declaring_nothing() -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -74,7 +74,8 @@ fn declaring_nothing() -> RegistrationRequest {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

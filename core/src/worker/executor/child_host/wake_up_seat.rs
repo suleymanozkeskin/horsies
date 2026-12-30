@@ -69,14 +69,7 @@ use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::catalog::SeatEndCode;
-use crate::caught_future::{caught, Panicked};
 use crate::client_calls::attempt::AttemptAppFacts;
-use crate::core::declarations::SegmentStepLimit;
-use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::reported_work::DispatchNumber;
-use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
 use crate::durable::database_step_app_database;
 use crate::durable::engine_failure::{
@@ -110,6 +103,13 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::declarations::SegmentStepLimit;
+use perennial_core_model::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::PostgresConfig;
 
 /// The most control signals of the parent that wait for the host of one
 /// wake-up: a cancel and the linger frames of one wake-up. A signal past
@@ -814,7 +814,7 @@ struct WakeUpTurn {
     /// The step limit of one segment of a durable function, from the
     /// wake-up frame's checked declaration.
     max_steps_per_segment: Option<SegmentStepLimit>,
-    codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    codec: Arc<dyn perennial_core_model::core::value_codec::ValueCodec>,
     /// The crash limit of the worker, from the wake-up frame.
     crash_limit: i16,
     /// The cancel grace of the wake-up policy: the time that the work which the
@@ -1194,13 +1194,13 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::catalog::WorkflowRunState;
-    use crate::core::declarations::WorkflowForm;
-    use crate::core::reported_work::RssReading;
     use crate::host::running_body::run_work::{current_run, HostWork};
     use crate::host::running_body::wake_up_report::{ChildAfterFrame, WakeUpCancelCause};
     use crate::workflow_engine::graph_runtime::GraphEndRule;
     use crate::workflow_engine::run_origin::WorkflowRunOrigin;
+    use perennial_core_model::catalog::WorkflowRunState;
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_model::core::reported_work::RssReading;
 
     /// A graph builder that leaves host code, and builds a graph or fails.
     struct LeavesCode {
@@ -1290,7 +1290,9 @@ mod tests {
             workflow_name: "app.flows.order".to_owned(),
             workflow_version: 1,
             form: WorkflowForm::DurableFunction,
-            max_steps_per_segment: Some(crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS),
+            max_steps_per_segment: Some(
+                perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+            ),
             run_state: WorkflowRunState::Active,
             wake_up_placement: 1,
             wake_up_crash_count: 0,
@@ -1306,7 +1308,7 @@ mod tests {
             wake_up_linger_micros: 2_000_000,
             cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             run_trace_id: Uuid::from_u128(0x33),
             run_span_id: 11,
             wake_up_span_id: 12,

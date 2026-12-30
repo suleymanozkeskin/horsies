@@ -1,9 +1,9 @@
 //! How types of this layer stand on the wire.
 
 use crate::broker::ops::limits::{LimitRole, LimitStanding};
-use crate::wire::forms::shared::INT8_MAXIMUM;
-use crate::wire::scalars::Decimal;
-use crate::{wire_choice, wire_union_rw};
+use perennial_core_model::wire::forms::shared::INT8_MAXIMUM;
+use perennial_core_model::wire::scalars::Decimal;
+use perennial_core_model::{wire_choice, wire_union_rw};
 
 wire_choice!(LimitRole {
     LimitRole::HoldsPlace => "HOLDS_PLACE",

@@ -18,20 +18,20 @@
 
 use serde_json::{Map, Value};
 
-use crate::catalog::InvalidCallCode;
-use crate::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
-use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
     ReadPublishedFromAttempt, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
     PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
 };
-use crate::refusal::{CallField, TaskRunId};
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::RawBytes;
-use crate::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::{wire_request, wire_union};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
+use perennial_core_model::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use perennial_core_model::refusal::{CallField, TaskRunId};
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::RawBytes;
+use perennial_core_model::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_request, wire_union};
 
 /// The largest retention class id: the stored column is a signed 16-bit
 /// number.

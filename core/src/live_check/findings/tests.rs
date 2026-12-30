@@ -27,29 +27,9 @@ use crate::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::check_words::inputs::WakeUpTimeLimit;
-use crate::core::child_start::ChildStartHook;
-use crate::core::config::app_databases::{
-    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
-};
-use crate::core::config::bounded::BoundedU32;
-use crate::core::config::worker_profile::{
-    input, IsolatedChildren, IsolatedSetting, ParentPool, PoolSizeSetting, WorkerProfile,
-};
-use crate::core::config::AppConfig;
-use crate::core::declarations::AppCodec;
-use crate::core::declarations::{
-    test_durable_body, ClusterSettingsDeclaration, EndHookDeadline, HookTargetSpec,
-    QueueDeclaration, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CorePool, SessionSetup};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
-use crate::model_test_support::key_horizon::TEST_KEY_HORIZON;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::connection_fit::{
@@ -62,6 +42,26 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
+};
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::config::worker_profile::{
+    input, IsolatedChildren, IsolatedSetting, ParentPool, PoolSizeSetting, WorkerProfile,
+};
+use perennial_core_model::core::config::AppConfig;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::{
+    test_durable_body, ClusterSettingsDeclaration, EndHookDeadline, HookTargetSpec,
+    QueueDeclaration, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use perennial_core_model::model_test_support::key_horizon::TEST_KEY_HORIZON;
 
 mod samples;
 mod schedule_sets;
@@ -140,7 +140,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                     .map(|signal| SignalDeclaration {
                         name: (*signal).to_owned(),
                         buffer_limit: 2,
-                        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     })
                     .collect(),
                 published_value_names: Vec::new(),
@@ -163,7 +163,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 retention: Some(RetentionKind::Period { days: 14 }),
             })
             .collect(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: declared_cluster_settings(),
     }
 }
@@ -176,7 +176,8 @@ fn declared_cluster_settings() -> ClusterSettingsDeclaration {
         incident_record_days: 30,
         request_record_days: 1,
         batches_at_once: 4,
-        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        lock_entries_for_other_apps:
+            perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 
@@ -237,7 +238,7 @@ fn assert_only_the_run_waits_for_a_worker(findings: &[LiveFinding]) {
 /// The code of an app with no task, no workflow and no value type check.
 fn empty_host() -> AppCode {
     AppCode::new(AppCodeParts {
-        tasks: crate::core::TaskRegistry::new(),
+        tasks: perennial_core_model::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
         workflows: WorkflowCode::new(),
         value_types: BTreeMap::new(),
@@ -408,7 +409,7 @@ async fn check_live_removed_awaited_signal() {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -473,7 +474,7 @@ async fn check_live_removed_awaited_signal() {
 /// build says so as a finding, and an equal rule is no finding.
 #[tokio::test]
 async fn check_live_names_a_signal_that_the_registry_holds_with_another_match_key_rule() {
-    use crate::core::keys::MatchKeyRule;
+    use perennial_core_model::core::keys::MatchKeyRule;
 
     let cfg = HarnessConfig::default()
         .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 2));
@@ -765,8 +766,10 @@ fn separate_connection(name: &str, url: &str, wake: RelayWake) -> SeparateAppDat
 
 fn polling() -> RelayWake {
     RelayWake::Poll {
-        every: crate::core::config::app_databases::RelayPollEvery::parse(Duration::from_secs(1))
-            .expect("an interval"),
+        every: perennial_core_model::core::config::app_databases::RelayPollEvery::parse(
+            Duration::from_secs(1),
+        )
+        .expect("an interval"),
     }
 }
 
@@ -1239,7 +1242,7 @@ async fn check_live_lock_table_small_for_batches() {
             .any(|finding| matches!(finding, LiveFinding::SharedLockTableSmallForBatches { .. })),
         "{default_run:?}"
     );
-    config.batches_at_once = crate::core::defaults::BATCHES_AT_ONCE_MAXIMUM;
+    config.batches_at_once = perennial_core_model::core::defaults::BATCHES_AT_ONCE_MAXIMUM;
     let findings = run(&harness, &request, &config, None, &[]).await;
     let small = findings.iter().find_map(|finding| {
         let LiveFinding::SharedLockTableSmallForBatches {
@@ -1280,10 +1283,12 @@ use crate::broker::ops::server_settings::{
     DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit,
 };
 use crate::check::CheckText;
-use crate::core::declarations::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::graph_runtime::{GraphBuildContext, GraphBuilder, GraphChildNodeSpec};
+use perennial_core_model::core::declarations::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind,
+};
+use perennial_core_model::refusal::RegisteredName;
 
 fn standard_settings() -> ServerSettings {
     ServerSettings {
@@ -1413,7 +1418,7 @@ fn each_default_isolation_that_is_not_read_committed_has_the_finding_with_its_le
 #[test]
 fn the_refused_held_calls_are_a_finding_with_the_count_of_each_code() {
     use crate::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
-    use crate::events::{HeldCallReasonNotice, HeldCallRefusalNotice};
+    use perennial_core_model::events::{HeldCallReasonNotice, HeldCallRefusalNotice};
     let count = |refusal, calls| RefusedCallCount { refusal, calls };
     let finding = LiveFinding::HeldCallsRefused {
         refused: RefusedHeldCalls {
@@ -1427,7 +1432,7 @@ fn the_refused_held_calls_are_a_finding_with_the_count_of_each_code() {
                 ),
                 count(
                     HeldCallRefusalNotice::Deploy {
-                        code: crate::catalog::DeployCode::TaskNotRegistered,
+                        code: perennial_core_model::catalog::DeployCode::TaskNotRegistered,
                     },
                     1,
                 ),
@@ -1648,10 +1653,12 @@ async fn a_task_that_binds_another_run_limit_is_the_task_run_limit_conflict() {
     let config = config_of(harness.db.url());
     let mut stored = own_registry();
     stored.run_limits = vec![limit(RunLimitWhenFull::Wait)];
-    stored.tasks[0].set_run_limit(Some(crate::core::declarations::RunLimitBinding {
-        limit_name: "lim.live".to_owned(),
-        scope: RunLimitScope::WholeLimit,
-    }));
+    stored.tasks[0].set_run_limit(Some(
+        perennial_core_model::core::declarations::RunLimitBinding {
+            limit_name: "lim.live".to_owned(),
+            scope: RunLimitScope::WholeLimit,
+        },
+    ));
     register(&harness, &stored).await;
     let same = run(&harness, &stored, &config, None, &[]).await;
     assert!(conflicts_of(&same).is_empty(), "{same:?}");
@@ -1879,16 +1886,18 @@ fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeSchedu
             deadline_after: None,
             retention: retention.kind,
         },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: std::time::Duration::from_secs(60),
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Interval(
+            perennial_core_model::core::IntervalSchedule {
+                every: std::time::Duration::from_secs(60),
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
     }
 }
 
-use crate::core::declarations::{CodeScheduleDeclaration, ScheduleTargetSpec};
+use perennial_core_model::core::declarations::{CodeScheduleDeclaration, ScheduleTargetSpec};
 
 fn task_retention() -> RetentionClassDeclaration {
     RetentionClassDeclaration {
@@ -1903,11 +1912,9 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
     let config = config_of(harness.db.url());
     let mut stored = own_registry();
     stored.retention_classes.push(task_retention());
-    stored.code_schedules =
-        crate::core::declarations::CodeSchedules::test_set(vec![code_schedule(
-            "sched.live",
-            task_retention(),
-        )]);
+    stored.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![code_schedule("sched.live", task_retention())],
+    );
     register(&harness, &stored).await;
     let code_owned = run(&harness, &stored, &config, None, &[]).await;
     assert!(conflicts_of(&code_owned).is_empty(), "{code_owned:?}");
@@ -1936,14 +1943,14 @@ async fn a_code_schedule_of_another_set_is_schedule_name_owned_by_other_set() {
     let config = config_of(harness.db.url());
     let mut stored = own_registry();
     stored.retention_classes.push(task_retention());
-    stored.code_schedules =
-        crate::core::declarations::CodeSchedules::test_set(vec![code_schedule(
-            "sched.live",
-            task_retention(),
-        )]);
+    stored.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![code_schedule("sched.live", task_retention())],
+    );
     register(&harness, &stored).await;
     let mut other_set = stored.clone();
-    let crate::core::declarations::CodeSchedules::Set(set) = &mut other_set.code_schedules else {
+    let perennial_core_model::core::declarations::CodeSchedules::Set(set) =
+        &mut other_set.code_schedules
+    else {
         panic!("the request has a set");
     };
     set.name = "other".to_owned();
@@ -2423,7 +2430,7 @@ fn host_with(
             .expect("a graph builder");
     }
     AppCode::new(AppCodeParts {
-        tasks: crate::core::TaskRegistry::new(),
+        tasks: perennial_core_model::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
         workflows,
         value_types,
@@ -2448,7 +2455,7 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
     client
         .execute(
             "UPDATE perennial.perennial_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
-            &[&vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
+            &[&vec![perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
         )
         .await
         .expect("store a plain result");
@@ -2537,7 +2544,7 @@ fn durable_step_registration_request() -> RegistrationRequest {
     let mut request = declared(&["t.a"], &[("dur.step", &[])]);
     request.workflows[0].form = WorkflowForm::DurableFunction;
     request.workflow_versions[0].body = WorkflowVersionBody::DurableFunction {
-        segment_limit: crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+        segment_limit: perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
         observed_definitions: Vec::new(),
         sent_definitions: Vec::new(),
     };
@@ -2585,7 +2592,8 @@ async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outc
     let request = durable_step_registration_request();
     let owner = StoredValueOwner::DurableStepOutcome {
         function: name("dur.step"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("version"),
         step: name("t.a"),
     };
     let accepting = empty_host();
@@ -2635,7 +2643,7 @@ async fn the_type_check_of_stored_task_outcomes_judges_at_most_the_sample() {
         .await
         .execute(
             "UPDATE perennial.perennial_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
-            &[&vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
+            &[&vec![perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
         )
         .await
         .expect("store plain results");
@@ -2661,7 +2669,8 @@ async fn the_type_check_of_stored_durable_outcomes_judges_at_most_the_sample() {
     let h = completed_durable_step_runs(3).await;
     let config = config_of(h.db.url());
     let request = durable_step_registration_request();
-    let version = crate::core::workflow::WorkflowVersionNumber::new(1).expect("version");
+    let version =
+        perennial_core_model::core::workflow::WorkflowVersionNumber::new(1).expect("version");
     let owners = [
         StoredValueOwner::DurableStepOutcome {
             function: name("dur.step"),
@@ -2723,11 +2732,9 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
     let harness = GraphTestHarness::default_harness().await;
     let mut stored = own_registry();
     stored.retention_classes.push(task_retention());
-    stored.code_schedules =
-        crate::core::declarations::CodeSchedules::test_set(vec![code_schedule(
-            "sched.input",
-            task_retention(),
-        )]);
+    stored.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![code_schedule("sched.input", task_retention())],
+    );
     register(&harness, &stored).await;
     let accepting = empty_host();
     let rejecting = host_with(StoredValueOwner::TaskInput(name("t.live")), vec![]);
@@ -2777,7 +2784,8 @@ async fn a_builder_that_gives_another_shape_for_a_pending_child_is_builder_with_
     let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
     let key = WorkflowCodeKey {
         name: name("wf.main"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("a version"),
     };
     let same_builder: Arc<dyn GraphBuilder> =
         Arc::new(|_ctx: &GraphBuildContext| Ok(child_graph("same")));
@@ -2890,8 +2898,10 @@ fn the_server_settings_that_bound_a_frozen_holder_and_an_unreadable_app_database
             wake_up_time_limit: Duration::from_secs(60),
         },
         LiveFinding::AppDatabaseUnreadable {
-            database: crate::core::config::app_databases::AppDatabaseName::parse("app")
-                .expect("a name"),
+            database: perennial_core_model::core::config::app_databases::AppDatabaseName::parse(
+                "app",
+            )
+            .expect("a name"),
             cause: "refused".to_owned(),
         },
     ];
@@ -2914,7 +2924,8 @@ async fn a_stored_outcome_of_another_type_is_a_problem_until_its_run_ends() {
     let request = durable_step_registration_request();
     let owner = StoredValueOwner::DurableStepOutcome {
         function: name("dur.step"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("version"),
         step: name("t.a"),
     };
     let host = host_with(owner, vec![]);
@@ -2955,7 +2966,9 @@ fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     use crate::check::CheckSeverity;
     let finding = LiveFinding::ValueCodecCannotDecode {
         task_run_id: uuid::Uuid::from_u128(1),
-        cause: crate::core::value_codec::ValueCodecError::MalformedHeader { header: None },
+        cause: perennial_core_model::core::value_codec::ValueCodecError::MalformedHeader {
+            header: None,
+        },
     };
     assert_eq!(
         live_problems_of(&finding, &super::LiveSites::empty()).severity,
@@ -3094,8 +3107,8 @@ fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook
 /// time: a client whose pool has one connection gets its findings.
 #[tokio::test]
 async fn the_registration_findings_need_one_connection_of_the_pool() {
-    use crate::core::declarations::ClusterSettingsDeclaration;
     use crate::workflow_engine::port_tests::support::GraphTestHarness as Harness;
+    use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 
     let h = Harness::default_harness().await;
     // A checkout of the pool of one waits 2 s at most.
@@ -3107,7 +3120,8 @@ async fn the_registration_findings_need_one_connection_of_the_pool() {
         incident_record_days: 30,
         request_record_days: 1,
         batches_at_once: 4,
-        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        lock_entries_for_other_apps:
+            perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     };
 
     let findings =

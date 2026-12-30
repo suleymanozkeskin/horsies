@@ -34,14 +34,14 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
 use crate::broker::pass_scan::{reads_on, MissingPartitions, PartitionOutlook, ScanStart};
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
 };
 use crate::workflow_engine::run_ending::EnterEndingAnswer;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 
 /// The name of the statement that locks the run row of its leaf.
 const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";

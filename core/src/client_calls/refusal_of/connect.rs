@@ -17,11 +17,11 @@ use crate::broker::client_family::FamilyCheckFailure;
 use crate::broker::connect::ProcessConnectError;
 use crate::broker::installation::InstallationQueryFailure;
 use crate::broker::schema_admission::SchemaStop;
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::refusal_of::database::{database_failure, defect};
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::CallSite;
-use crate::refusal::{
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, RefusalKind, SchemaVersions, StoredWhat,
     SubjectTarget,
 };

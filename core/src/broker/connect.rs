@@ -65,12 +65,12 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ListenProbeFailure, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
-use crate::core::client_family::ClientFamily;
-use crate::core::{PostgresConfig, SessionDatabase};
 use crate::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
     TypedStatement, UrlError,
 };
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::{PostgresConfig, SessionDatabase};
 
 #[cfg(test)]
 mod tests;

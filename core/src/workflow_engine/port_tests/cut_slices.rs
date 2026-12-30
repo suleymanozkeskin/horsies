@@ -18,8 +18,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::test_support::LogCapture;
 use crate::workflow_engine::graph_runtime::{
@@ -32,6 +30,8 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::slice_work::{PIECES_WITH_STATEMENTS_MAXIMUM, SET_ROWS_MAXIMUM};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 
 const GRAPH: &str = "wf.cut";
 /// The same kind of graph as [`GRAPH`] with more steps.
@@ -61,7 +61,7 @@ async fn harness_of(
 fn wait_for_go(step_seq: i32, after: Vec<GraphEdge>) -> GraphNodeSpec {
     let spec = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
-        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(WAIT_SECONDS)),
         publish_as: None,

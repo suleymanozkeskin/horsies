@@ -50,10 +50,6 @@ use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     TerminalizationError,
 };
-use crate::catalog::{AttemptEndedBy, RunEndKind};
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
-use crate::core::task::info::TaskRunOrigin;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
@@ -66,6 +62,10 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::signals::wait_for_replication;
 use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
+use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind};
+use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
+use perennial_core_model::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
+use perennial_core_model::core::task::info::TaskRunOrigin;
 
 static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",

@@ -14,9 +14,9 @@
 
 use tokio_postgres::Client;
 
-use crate::catalog::SeatEndCode;
 use crate::test_support::schema_rules::rule_expression;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::SeatEndCode;
 
 /// A table of the schema `perennial` whose rows name a seat end.
 struct SeatEndRows {

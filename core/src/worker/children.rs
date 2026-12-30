@@ -43,17 +43,6 @@ use uuid::Uuid;
 
 use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
-use crate::client_settings::app_settings::SendsAndStarts;
-use crate::core::child_command::ChildCommand;
-use crate::core::child_start::MemoryLimit;
-use crate::core::child_start::{AsyncSeats, ThreadSeats};
-use crate::core::config::worker_profile::{
-    ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
-    ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
-    TaskLimitSetting, WorkerProfile,
-};
-use crate::core::served_app::ServedApp;
-use crate::core::task::execution::ExecutionMode;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::ChildCpus;
@@ -92,7 +81,18 @@ use crate::worker::executor::supervisor::{
 };
 use crate::worker::held_ends::HeldEndsCapacity;
 use crate::worker::telemetry::WorkerTelemetry;
-use crate::worker_manifest::WorkerEndedSpans;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
+use perennial_core_model::core::config::worker_profile::{
+    ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
+    ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
+    TaskLimitSetting, WorkerProfile,
+};
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 #[cfg(test)]
 mod tests;
@@ -197,7 +197,7 @@ pub fn child_spawn_path(
     }
 }
 
-use crate::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::bounded::ClaimLimit;
 
 /// The claim budget of the worker (`B`): `max(seats + prefetch_buffer,
 /// claimed_per_worker)`, with no claimed limit as 0. One claim pass claims

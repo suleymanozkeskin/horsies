@@ -14,7 +14,6 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::catalog::{EndingTaskPolicy, WorkflowEventKind, WorkflowRunState};
 use crate::durable::{DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -26,6 +25,7 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowEventKind, WorkflowRunState};
 
 const GRAPH_PARENT: &str = "wf.lets_go";
 const DURABLE_PARENT: &str = "dur.lets_go";

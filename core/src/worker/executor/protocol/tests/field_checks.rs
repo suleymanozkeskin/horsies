@@ -125,7 +125,7 @@ fn every_shared_result_field_is_checked() {
     let frame = child_bytes(&ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(7, T1),
         end: SeatEnd::TimedOut,
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: rss(1.0),
@@ -164,7 +164,7 @@ fn a_timed_out_seat_end_carries_no_body() {
     let frame = child_bytes(&ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(7, T1),
         end: SeatEnd::TimedOut,
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: RssReading::Unreadable,
@@ -191,14 +191,14 @@ fn the_child_decoder_refuses_a_parent_frame() {
             task_name: "t".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: SharedWork::AsyncTask {
@@ -206,7 +206,7 @@ fn the_child_decoder_refuses_a_parent_frame() {
                 cancel_grace_micros: CancelGraceMicros::new(5_000_000).unwrap(),
             },
             input: TaskInputText::new("{}".to_owned()),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })
@@ -500,7 +500,7 @@ fn a_result_body_that_is_not_utf8_is_refused() {
     let frame = child_bytes(&ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
         end: RunEnd::Result(value("1")),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: RssReading::Unreadable,
@@ -612,7 +612,7 @@ fn every_result_field_is_checked() {
     let frame = child_bytes(&ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
         end: RunEnd::Result(value("1")),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: rss(1.0),

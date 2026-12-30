@@ -32,9 +32,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::caught_future::{caught, Panicked};
 use crate::worker::error::WorkerError;
 use crate::worker::held_ends::EndSubject;
+use perennial_core_model::caught_future::{caught, Panicked};
 
 /// One service of a serving worker: a loop, or the tasks that settle the ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

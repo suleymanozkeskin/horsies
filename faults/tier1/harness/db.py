@@ -31,7 +31,7 @@ IDLE_IN_TRANSACTION_SESSION_TIMEOUT: Final = '30s'
 """The `idle_in_transaction_session_timeout` of each fault database.
 
 The source is the default worker `wake_up_time_limit` of 60 s (the fault workers declare no override;
-`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of `core/src/core/defaults.rs`). `check_live` requires the timeout strictly below
+`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of `core/model/src/core/defaults.rs`). `check_live` requires the timeout strictly below
 that limit (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The server setting stays untouched; the harness
 sets this value per database with `ALTER DATABASE ... SET`."""
 

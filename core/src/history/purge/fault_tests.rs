@@ -22,7 +22,7 @@ use super::test_fixture::{
     BlockedPurge, Members, PinnedLeaf,
 };
 use super::PurgeOptions;
-use crate::catalog::WorkflowRunState;
+use perennial_core_model::catalog::WorkflowRunState;
 
 async fn advisory_locks_held(client: &Client) -> i64 {
     client

@@ -24,8 +24,8 @@ RUST_DIR = Path(__file__).resolve().parent.parent
 REPOSITORY = RUST_DIR.parent.parent
 SOURCE = RUST_DIR / "perennial" / "src"
 TARGET = SOURCE / "mirror.rs"
-CORE_REFUSAL_CODE = REPOSITORY / "core/src/refusal/code.rs"
-CORE_CLOSED_CODES = REPOSITORY / "core/src/catalog/closed_codes.rs"
+CORE_REFUSAL_CODE = REPOSITORY / "core/model/src/refusal/code.rs"
+CORE_CLOSED_CODES = REPOSITORY / "core/model/src/catalog/closed_codes.rs"
 
 # (client enum, core path)
 PAIRS = (

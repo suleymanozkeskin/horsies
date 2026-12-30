@@ -93,20 +93,20 @@ use crate::broker::outbox::{
 };
 use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
-#[cfg(test)]
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::row_decode::RowDecodeError;
 #[cfg(test)]
 use crate::db::IsolationLevel;
 use crate::db::{CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline};
-use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 use crate::history::errors::HistoryError;
 use crate::history::partitions::call_ranges::RunOfCall;
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::reads::TaskAbsenceReason;
 use crate::operations::CallName;
+#[cfg(test)]
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
+use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 
 mod app_databases;
 mod call_time;
@@ -1304,13 +1304,13 @@ mod tests {
         CallerSendOutcome, FIXTURE_RETENTION,
     };
     use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::core::config::app_databases::AppDatabaseName;
-    use crate::core::task::SendOnce;
     use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
         TaskSendBatch, TaskSendDue, TaskSendItem,
     };
     use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
+    use perennial_core_model::core::config::app_databases::AppDatabaseName;
+    use perennial_core_model::core::task::SendOnce;
 
     fn make_item(
         task_name: &str,

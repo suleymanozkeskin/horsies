@@ -14,24 +14,24 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::wire::forms::feed_ops_kit::raise_unwritable;
+use perennial_core_model::wire::forms::feed_ops_kit::raise_unwritable;
 
-use crate::core::defaults::{FEED_PAGE_EVENTS_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION};
-use crate::core::frame_bounds::MAX_EVENT_WIRE_BYTES;
-use crate::core::id_texts::FeedPositionText;
-use crate::events::{decode_event, encode_event, AnyEvent, FeedNotice};
 use crate::feed::reader::{FeedMaxLag, FeedReaderName};
 use crate::operations::feed::{
     FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt,
     FeedWindow, ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
 use crate::operations::wire::families::reads::MaxWait;
-use crate::refusal::CallField;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{Items, Text};
-use crate::wire::shape::{WireField, WireShape, WireType, WireVariant};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::{wire_answer_rw, wire_request, wire_union_rw};
+use perennial_core_model::core::defaults::{FEED_PAGE_EVENTS_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION};
+use perennial_core_model::core::frame_bounds::MAX_EVENT_WIRE_BYTES;
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::events::{decode_event, encode_event, AnyEvent, FeedNotice};
+use perennial_core_model::refusal::CallField;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{Items, Text};
+use perennial_core_model::wire::shape::{WireField, WireShape, WireType, WireVariant};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_answer_rw, wire_request, wire_union_rw};
 
 /// The tag of a start after a position.
 const START_AFTER: &str = "after";

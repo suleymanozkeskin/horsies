@@ -176,11 +176,6 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, execute_in, execute_unnamed_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::QuarantineReason;
-use crate::core::task::error::ErrorCodeText;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 #[cfg(test)]
@@ -189,6 +184,11 @@ use crate::workflow_engine::quarantine::{
     render_quarantine_detail, QuarantineDetail, UnreadableRecord,
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::task::error::ErrorCodeText;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+};
 
 use crate::workflow_engine::call_candidates::CallCandidates;
 
@@ -233,7 +233,9 @@ pub use replay::{
 pub(crate) use segments::commit_new_segment;
 pub use segments::{NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome};
 
-use crate::catalog::{ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD};
+use perennial_core_model::catalog::{
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+};
 
 /// Engine error code written when a task run is cancelled via `stop_steps`.
 pub const ERROR_CODE_STOPPED_BY_WORKFLOW_CODE: &str = "STOPPED_BY_WORKFLOW_CODE";
@@ -318,12 +320,12 @@ pub enum DurableStepOutcome {
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
         ended_at: Option<DateTime<Utc>>,
-        deadline_cause: Option<crate::catalog::DeadlineCause>,
+        deadline_cause: Option<perennial_core_model::catalog::DeadlineCause>,
     },
     Cancelled {
         ended_at: Option<DateTime<Utc>>,
-        cancel_cause: Option<crate::catalog::CancelCause>,
-        deadline_cause: Option<crate::catalog::DeadlineCause>,
+        cancel_cause: Option<perennial_core_model::catalog::CancelCause>,
+        deadline_cause: Option<perennial_core_model::catalog::DeadlineCause>,
     },
     /// The parent run ended and left the child run running.
     KeptRunning {
@@ -406,7 +408,9 @@ pub enum DurableBodyError {
     /// context, which ends the wake-up with it. The engine reads this
     /// variant nowhere: a body that returns it ends under the seal.
     #[error("{}", .detail.as_str())]
-    DatabaseFailureOfCall { detail: crate::refusal::BoundedText },
+    DatabaseFailureOfCall {
+        detail: perennial_core_model::refusal::BoundedText,
+    },
 }
 
 impl From<StatementFailure> for DurableBodyError {

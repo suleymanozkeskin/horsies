@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tokio_postgres::types::ToSql;
 
-use crate::core::config::worker_profile::{MemoryLimitSetting, TaskLimitSetting};
+use perennial_core_model::core::config::worker_profile::{MemoryLimitSetting, TaskLimitSetting};
 
 /// The child processes of one execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -55,13 +55,6 @@ use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::codec::JsonText;
-use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
-use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
-use crate::core::task::error::TaskError;
-use crate::core::task::retry::{admit_retry, RetryAdmission};
-use crate::core::value_codec::{PlainStoredValue, ValueCodec};
 use crate::db::CorePool;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_release::{
@@ -74,6 +67,15 @@ use crate::worker::end_write_span::{
 use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
 use crate::worker::held_ends::{EndSubject, HeldEnds};
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::codec::JsonText;
+use perennial_core_model::core::config::payload::{
+    enforce_payload_policy, PayloadKind, PayloadPolicy,
+};
+use perennial_core_model::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
+use perennial_core_model::core::task::error::TaskError;
+use perennial_core_model::core::task::retry::{admit_retry, RetryAdmission};
+use perennial_core_model::core::value_codec::{PlainStoredValue, ValueCodec};
 
 /// Default flusher concurrency for an `OutcomeWriter`-owned batcher.
 const DEFAULT_OUTCOME_FLUSHERS: usize = 4;
@@ -85,7 +87,7 @@ const DEFAULT_OUTCOME_QUEUE_CAP: usize = 1_024;
 /// The end statement of a stop-requested row writes the code of its stopper
 /// in its place (`CANCELLED_BY_RUN` for a cancel by a run), so the code the
 /// worker sends is never stored for another stopper.
-pub const STOPPED_AT_STOP_REQUEST_CODE: &str = crate::catalog::TASK_CANCELLED_CODE;
+pub const STOPPED_AT_STOP_REQUEST_CODE: &str = perennial_core_model::catalog::TASK_CANCELLED_CODE;
 
 /// The claim of one attempt: what a write of the writer fences with, and
 /// what its log lines name.
@@ -817,23 +819,23 @@ mod unit_tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::core::task::execution::ExecutionMode;
-    use crate::core::trace_carrier::StoredTraceId;
-    use crate::events::{AttemptStart, RunTrace};
     use crate::worker::executor::protocol::{
         FailureDetail, ReportedResult, RunEnd, RunWorkflow, TaskTimeoutMicros,
     };
     use crate::worker::executor::slots::dispatch::{
         ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
     };
+    use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_model::core::trace_carrier::StoredTraceId;
+    use perennial_core_model::events::{AttemptStart, RunTrace};
 
     fn sample_task() -> ClaimedTask {
         ClaimedTask {
             task_id: Uuid::new_v4(),
-            tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
             key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: Uuid::new_v4(),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_name: "demo.task".to_owned(),
             queue_name: "default".to_owned(),
             claimed_at: Utc::now(),
@@ -847,7 +849,7 @@ mod unit_tests {
                 retry_count: 0,
                 max_retries: 0,
             },
-            options: crate::core::task::retry::read_stored_options(None),
+            options: perennial_core_model::core::task::retry::read_stored_options(None),
             trace: RunTrace::NoCarrier,
             trace_id: StoredTraceId::NoTraceId,
         }
@@ -871,7 +873,7 @@ mod unit_tests {
         assert_eq!(
             read,
             ReadEnd::Completed {
-                value: crate::core::value_codec::PlainStoredValue::of_plain(b"42"),
+                value: perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"42"),
             }
         );
     }

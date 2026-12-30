@@ -12,21 +12,25 @@
 
 use crate::broker::ops::list_runs::{RunFilter, RunListCursor, RunListRequest, RunSubject};
 use crate::broker::wire_forms::feed_ops_kit::cut_text;
-use crate::wire::forms::feed_ops_kit::bounded_text;
+use perennial_core_model::wire::forms::feed_ops_kit::bounded_text;
 
-use crate::catalog::{InvalidCallCode, TaskRunStateCode, WorkflowRunStateCode};
 use crate::client_calls::refusal_of::database::defect;
-use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM};
 use crate::operations::commands::support::invalid_call;
 use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
+use perennial_core_model::catalog::{InvalidCallCode, TaskRunStateCode, WorkflowRunStateCode};
+use perennial_core_model::core::defaults::{
+    DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM,
+};
 
-use crate::refusal::{CallField, ContractDefect, CoreComponent, DefectCause, Failure, TaskRunId};
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, Failure, TaskRunId,
+};
 
-use crate::wire::scalars::{Decimal, Int, Items};
+use perennial_core_model::wire::scalars::{Decimal, Int, Items};
 
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::render_quarantine_detail;
-use crate::{catalog_choice, wire_answer_rw, wire_request, wire_union};
+use perennial_core_model::{catalog_choice, wire_answer_rw, wire_request, wire_union};
 
 /// The most bytes of the text of a quarantine detail on the wire
 /// (`Quarantine.detail`, the first difference of a replay). The rendered
@@ -85,7 +89,7 @@ impl ListRunsRequest {
 wire_answer_rw!(PublicRunPage {
     items: Items<PublicRunSummary, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next_page: Option<RunListCursor> = |page| page.next_after,
-    position: crate::core::id_texts::FeedPositionText = |page| page.position,
+    position: perennial_core_model::core::id_texts::FeedPositionText = |page| page.position,
 } reads PublicRunPage {
     items: items.0,
     next_after: next_page,

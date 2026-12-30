@@ -6,14 +6,14 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::core::config::child_sizing::{
-    shared_async_executor_threads, shared_async_pool_connections, shared_thread_pool_connections,
-};
-use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{ChildConnection, DatabaseUrl, PythonProgram};
 use crate::worker::executor::slots::board::KilledChild;
 use crate::worker::executor::supervisor::{BootFailureCause, ExitState};
+use perennial_core_model::core::config::child_sizing::{
+    shared_async_executor_threads, shared_async_pool_connections, shared_thread_pool_connections,
+};
+use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 
 /// The worker id of every pool config of these tests.
 const WORKER_ID: i32 = 7;
@@ -32,8 +32,8 @@ fn database() -> ChildDatabaseInit {
 fn launch() -> ChildLaunch {
     ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::core::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         command: ChildCommand {
             program: PathBuf::from("/usr/bin/python3"),
             args: vec!["-m".into(), "perennial.core.worker.child_main".into()],
@@ -63,7 +63,8 @@ fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(&WorkerLivenessTiming::default()),

@@ -32,9 +32,6 @@ use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::connect_stage::{ClientStage, ConnectWait};
 use crate::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
 use crate::client_calls::guarded_call::raise_defect;
-use crate::core::client_family::ClientFamily;
-use crate::core::served_app::{ServedApp, ServedDefinitions};
-use crate::core::worker_liveness::LostWorkerTimes;
 use crate::history::rerun::CallerTransaction;
 use crate::live_check::findings::oldest_transaction::{
     oldest_transaction_line, read_oldest_transaction, OldestTransaction,
@@ -42,13 +39,16 @@ use crate::live_check::findings::oldest_transaction::{
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
-use crate::own_frame::EntryFuture;
-use crate::refusal::{
-    CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
-};
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
-use crate::worker_manifest::EventHandlers;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::served_app::{ServedApp, ServedDefinitions};
+use perennial_core_model::core::worker_liveness::LostWorkerTimes;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{
+    CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
+};
+use perennial_core_model::worker_manifest::EventHandlers;
 
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {
@@ -83,7 +83,7 @@ impl ClientCore {
         faults: FaultSeam,
         ids: IdClock,
     ) -> ClientCore {
-        crate::refusal::install_defect_panic_hook();
+        perennial_core_model::refusal::install_defect_panic_hook();
         if let crate::client_calls::config::OtlpEndpoint::Endpoint(endpoint) =
             &checked.config().telemetry.otlp_trace
         {
@@ -143,7 +143,7 @@ impl ClientCore {
             .calls
             .connected_for_wire(
                 CallName::CheckLive,
-                crate::refusal::SubjectTarget::NoTarget,
+                perennial_core_model::refusal::SubjectTarget::NoTarget,
                 SERVICE_CODES,
                 form,
                 ConnectWait::ForConnectBound,
@@ -332,7 +332,7 @@ impl ClientCore {
     ) {
         let subject = RefusalSubject {
             call,
-            target: crate::refusal::SubjectTarget::NoTarget,
+            target: perennial_core_model::refusal::SubjectTarget::NoTarget,
         };
         let _confirmed = end_failed_call(caller, &subject).await;
     }

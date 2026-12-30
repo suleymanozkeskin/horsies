@@ -23,9 +23,6 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{send_task_batch, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::QuarantineReason;
-use crate::core::declarations::{WaitTarget, WorkflowForm};
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::db_test_support::errors::test_deadline;
 use crate::durable::journal_state::StoredChangeAnswer;
@@ -50,6 +47,9 @@ use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::stored_run::StoredObservedFact;
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::declarations::{WaitTarget, WorkflowForm};
+use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("many_runs_tests_checkout", "SELECT 1", &[]);
@@ -652,7 +652,7 @@ async fn store_an_answer_of_each(h: &GraphTestHarness, run: Uuid, members: usize
         deadline_cause: None,
         failure: None,
         stored_result: Some(plain_stored(b"1")),
-        codec_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
+        codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
     });
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
         .await

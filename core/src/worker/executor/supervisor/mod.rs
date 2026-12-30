@@ -36,7 +36,6 @@ mod reply_line_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::core::child_command::ChildCommand;
 pub use boot::{
     boot_end_of, slot_down_delay, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
     BootReply, CauseKind, LastRecord, PoolAtFailure, CHILD_BOOT_ATTEMPTS, CHILD_READY_TIMEOUT,
@@ -59,6 +58,7 @@ pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
 pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]
 pub use exit_watch::POLLED_EXIT_INTERVAL;
+use perennial_core_model::core::child_command::ChildCommand;
 pub use reception::{Reception, ReceptionState};
 pub use relay::{
     admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,

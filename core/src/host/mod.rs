@@ -86,20 +86,20 @@ pub use unhandled_maybe_outcome::{
 // The task bodies of an app: the registry that `AppCode` holds, the two body
 // traits that a client implements, and what a body answers.
 // The bounds of `start_steps` that a client cuts its list by.
-pub use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
-pub use crate::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
-pub use crate::core::task::fn_trait::{
+pub use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
+pub use perennial_core_model::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
+pub use perennial_core_model::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
     RegisteredTask, TaskMetadata, TaskModule,
 };
-pub use crate::core::task::{
+pub use perennial_core_model::core::task::{
     BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,
     OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, StoredErrorRefused, TaskError,
     TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
 };
 
 // How an app stores its values (`AppCode` and the client config hold it).
-pub use crate::core::declarations::AppCodec;
+pub use perennial_core_model::core::declarations::AppCodec;
 
 // The child entries: the program of a worker child checks child mode first
 // and serves the worker with the app's code.
@@ -115,7 +115,7 @@ pub use crate::worker::executor::child_host::{
 pub use crate::worker::executor::protocol::RunWorkflow;
 pub use crate::worker::otlp::{OtlpBodySpans, OtlpEndedSpanMaker, OtlpTraceError};
 // The scope of a running body, and the start hooks of a child.
-pub use crate::core::child_start::{
+pub use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
 pub use running_body::run_work::{
@@ -126,22 +126,22 @@ pub use running_body::run_work::{
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.
-pub use crate::core::child_command::ChildCommand;
-pub use crate::core::served_app::{ServedApp, ServedDefinitions};
 pub use crate::worker::executor::child_host::LoopSpanDefect;
+pub use perennial_core_model::core::child_command::ChildCommand;
+pub use perennial_core_model::core::served_app::{ServedApp, ServedDefinitions};
 pub use running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use running_body::run_work::{
     end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch,
 };
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
-pub use crate::core::task::{
+pub use perennial_core_model::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
     RerunEpoch, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
 
 // The version of a workflow in the code registry.
-pub use crate::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
+pub use perennial_core_model::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
 
 // What a durable body answers, and the requests and answers of the methods of
 // its context.
@@ -169,27 +169,20 @@ pub use crate::workflow_engine::run_origin::WorkflowRunOrigin;
 pub use crate::workflow_engine::version_move::MoveDifference;
 
 // The nodes of a graph that a builder gives.
-pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 pub use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeKind,
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget,
 };
 pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
+pub use perennial_core_model::core::defaults::{
+    GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES,
+};
 
 // The requests and answers of the calls of a durable context that send,
 // start, signal, command, wait and read, the configs of its hosted steps,
 // and the detail of a quarantine of its run.
 pub use crate::broker::workflow_reads::WorkflowAbsenceReason;
-pub use crate::core::keys::key_text::{
-    canonical_key_text, input_field_key_text, CanonicalKeyText, InputFieldKeyRefusal, KeyTextKind,
-    KeyTextRefusal,
-};
-pub use crate::core::keys::MatchKeyRule;
-pub use crate::core::task::error::{
-    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
-};
-pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
 pub use crate::durable::{DatabaseStepConfig, DeferredCallCause, InlineStepConfig};
 pub use crate::history::enqueue::{TaskSendItem, TaskSendTrace};
 pub use crate::workflow_engine::args_merge::NodeInputBinding;
@@ -218,3 +211,12 @@ pub use crate::workflow_engine::signals::{
 };
 pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};
 pub use crate::workflow_engine::stored_run::DurableStepKind;
+pub use perennial_core_model::core::keys::key_text::{
+    canonical_key_text, input_field_key_text, CanonicalKeyText, InputFieldKeyRefusal, KeyTextKind,
+    KeyTextRefusal,
+};
+pub use perennial_core_model::core::keys::MatchKeyRule;
+pub use perennial_core_model::core::task::error::{
+    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
+};
+pub use perennial_core_model::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};

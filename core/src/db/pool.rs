@@ -107,10 +107,10 @@ use super::statement::{
 use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(any(test, feature = "test-support"))]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
-use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
-use crate::core::config::idle_close::IdleClose;
-use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
+use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+use perennial_core_model::core::config::idle_close::IdleClose;
+use perennial_core_model::core::width::usize_of_u32;
 
 mod upkeep;
 

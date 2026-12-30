@@ -6,13 +6,13 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use serde_json::json;
 
-use crate::catalog::InvalidCallCode;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
-use crate::wire::scalars::{
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
+use perennial_core_model::wire::scalars::{
     every_client_reads, instant_of_micros, micros_of_instant, InstantRefused, LengthRefused, Span,
 };
-use crate::wire::shape::JSON_INTEGER_MAXIMUM;
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::wire::shape::JSON_INTEGER_MAXIMUM;
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 type Length = Span<{ JSON_INTEGER_MAXIMUM }>;
 

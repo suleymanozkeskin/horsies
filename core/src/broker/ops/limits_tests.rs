@@ -377,8 +377,8 @@ fn a_limit_member_role_other_than_holder_or_waiter_is_refused_and_never_a_waiter
 
 #[test]
 fn a_cursor_of_a_newer_version_is_not_a_malformed_cursor() {
-    use crate::catalog::InvalidCallCode;
-    use crate::core::id_texts::PageCursorText;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::core::id_texts::PageCursorText;
 
     let code_of = |version: u8| {
         let text = PageCursorText(vec![version, 1, 0, 0])

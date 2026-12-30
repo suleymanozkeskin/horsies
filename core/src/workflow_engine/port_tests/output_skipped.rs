@@ -4,12 +4,12 @@
 
 use serde_json::json;
 
-use crate::catalog::WorkflowRunState;
 use crate::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, GraphValidationProblem,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_model::catalog::WorkflowRunState;
 
 #[test]
 fn output_node_not_required_to_succeed_by_end_join_is_refused_before_run() {

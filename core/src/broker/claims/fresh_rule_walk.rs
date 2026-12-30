@@ -22,7 +22,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::SeatEndCode;
+use perennial_core_model::catalog::SeatEndCode;
 
 /// The most superseded attempt rows or wake-up records that the probe of the
 /// fresh-process rule reads for one claimed attempt or wake-up. It bounds

@@ -31,7 +31,6 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
@@ -43,6 +42,7 @@ use crate::workflow_engine::signals::{
     EndRequestAnswer, SignalDedup, SignalMatchKey, SignalSendRequest,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 
 /// A body that signals `peer` once (a recorded signal), then waits for
 /// [`APPROVAL`]: its run stays open, so the peer's signal to it never meets

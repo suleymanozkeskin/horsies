@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 
-use crate::core::defaults::{
+use crate::db::SqlIdentifier;
+use perennial_core_model::core::defaults::{
     FEED_KEEP_DAYS, FEED_LEAF_POSITIONS, FEED_LEAVES_AHEAD, LEAF_ANALYZE_PAGES_TRIGGER,
     LEAF_LEAD_TIME_LEAVES, MAX_CLIENT_CLOCK_SKEW_SECS,
 };
-use crate::db::SqlIdentifier;
 
 /// Default session `lock_timeout` in microseconds for `DETACH PARTITION ... CONCURRENTLY`
 /// and `DETACH PARTITION ... FINALIZE`.

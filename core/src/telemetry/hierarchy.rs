@@ -92,7 +92,9 @@ static INSTALLED_ENDPOINT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 /// Installs the span sink of this process. A later install replaces it.
 pub fn set_span_sink(sink: Arc<dyn SpanSink>) {
     #[cfg(any(test, feature = "test-support"))]
-    crate::model_test_support::shared_process::assert_no_test_shares_the_process("a span sink");
+    perennial_core_model::model_test_support::shared_process::assert_no_test_shares_the_process(
+        "a span sink",
+    );
     let guard = SINK.get_or_init(|| RwLock::new(None));
     *guard.write().expect("span sink lock") = Some(sink);
     let endpoint = INSTALLED_ENDPOINT.get_or_init(|| Mutex::new(None));
@@ -360,7 +362,9 @@ fn to_span_data(record: SpanRecord) -> SpanData {
 /// same endpoint in this process does nothing.
 pub fn install_otlp_sink(endpoint: String) {
     #[cfg(any(test, feature = "test-support"))]
-    crate::model_test_support::shared_process::assert_no_test_shares_the_process("a span sink");
+    perennial_core_model::model_test_support::shared_process::assert_no_test_shares_the_process(
+        "a span sink",
+    );
     {
         let installed = INSTALLED_ENDPOINT.get_or_init(|| Mutex::new(None));
         let guard = installed.lock().unwrap_or_else(PoisonError::into_inner);

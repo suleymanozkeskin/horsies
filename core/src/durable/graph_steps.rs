@@ -42,16 +42,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
-use crate::catalog::{
-    BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode, QuarantineReason,
-    WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
-};
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::declarations::{WorkflowForm, WorkflowRunDeadline};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_PLAIN,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
@@ -114,6 +104,16 @@ use crate::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, OwedWork, StepsRecorded, WakeUpReleaseOutcome,
 };
 use crate::workflow_engine::value_refusal::ValueRefusal;
+use perennial_core_model::catalog::{
+    BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode, QuarantineReason,
+    WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
+};
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::declarations::{WorkflowForm, WorkflowRunDeadline};
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_PLAIN,
+};
 use root_dispatch::upstream_value_role;
 
 use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
@@ -1290,7 +1290,8 @@ async fn build_or_run_slice(
             stored_input: build_row.input,
         };
 
-        let build_result = crate::caught_future::caught(builder.build(&build_ctx)).await;
+        let build_result =
+            perennial_core_model::caught_future::caught(builder.build(&build_ctx)).await;
         // The builder is code of the app: it can run up to the time limit of the
         // wake-up. The database work after it is a unit of its own.
         let deadline = pool.worker_parent_work_deadline();
@@ -2204,9 +2205,9 @@ fn build_upstream_outcome_map<'a>(
                     let cancel_cause = decoded
                         .as_ref()
                         .and_then(|e| CancelCause::from_str_code(&e.code));
-                    let deadline_cause = decoded
-                        .as_ref()
-                        .and_then(|e| crate::catalog::DeadlineCause::from_str_code(&e.code));
+                    let deadline_cause = decoded.as_ref().and_then(|e| {
+                        perennial_core_model::catalog::DeadlineCause::from_str_code(&e.code)
+                    });
                     UpstreamOutcomeRef::Failed {
                         error_envelope: env,
                         ended_at: step.ended_at,
@@ -4008,7 +4009,7 @@ async fn load_registry_lookup_in(
         BuiltInCode::SignalWaitTimedOut.as_str().to_owned(),
         CancelCause::CancelledByWorkflowEnding.as_str().to_owned(),
         CancelCause::CancelledByOperator.as_str().to_owned(),
-        crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt
+        perennial_core_model::catalog::DeadlineCause::DeadlinePassedBeforeAttempt
             .as_str()
             .to_owned(),
         "END_JOIN_NOT_MET".to_owned(),

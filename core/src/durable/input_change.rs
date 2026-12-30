@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::core::codec::{
+use perennial_core_model::core::codec::{
     array_items, check_json_text, from_json_str, object_members, ExactNumber, JsonReadError,
 };
 
@@ -400,7 +400,7 @@ fn is_same_level(one: &JsonLevel<'_>, other: &JsonLevel<'_>) -> Result<bool, Jso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::codec::MAX_JSON_DEPTH;
+    use perennial_core_model::core::codec::MAX_JSON_DEPTH;
 
     fn words(recorded: &str, live: &str, named: NamedPlaces) -> String {
         InputChange::between(recorded.as_bytes(), live.as_bytes(), named).words()

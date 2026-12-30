@@ -6,7 +6,6 @@ use uuid::Uuid;
 
 use super::replay::{mismatch_in_replay, replay_end_of, MismatchInReplay, ReplayEnd};
 use super::*;
-use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::durable::replay::{RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch};
 use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableReplayOp, DurableSuspendReason,
@@ -17,6 +16,7 @@ use crate::workflow_engine::stored_run::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
 
 const LIMITED: VersionRunLimit = VersionRunLimit::Limited {
     run_limit_id: 4,
@@ -164,7 +164,7 @@ fn begun(workflow_version_id: i32, pending_version_id: Option<i32>) -> BegunWake
         run_state: WorkflowRunState::Active,
         workflow_version_id,
         pending_version_id,
-        form: crate::core::declarations::WorkflowForm::DurableFunction,
+        form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
         wake_up_placement: 1,
         wake_up_crash_count: 0,
         wake_up_suspect_count: 0,

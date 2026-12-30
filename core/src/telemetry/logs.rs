@@ -51,7 +51,7 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 use uuid::Uuid;
 
-use crate::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+use perennial_core_model::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
 /// The logger names of the records: the names of the Python and TypeScript
 /// clients, `perennial.<component>`. Pure and total: a target that is one of
@@ -895,9 +895,11 @@ mod allocation_tests {
             },
         };
 
-        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         let line = render_json(&record, 12345);
-        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert!(
             after - before <= 2,
             "render_json allocated {} blocks (expected <= 2)",
@@ -911,9 +913,11 @@ mod allocation_tests {
         assert_eq!(parsed["step_seq"], 7);
         assert!(parsed["exc"].is_null());
 
-        let before_txt = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let before_txt =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         let text_line = render_text(&record);
-        let after_txt = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let after_txt =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert!(
             after_txt - before_txt <= 2,
             "render_text allocated {} blocks (expected <= 2)",
@@ -935,9 +939,11 @@ mod allocation_tests {
         fn record_follows_from(&self, _s: &Id, _f: &Id) {}
         fn event(&self, event: &Event<'_>) {
             let mut fields = EventFields::default();
-            let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
+            let before =
+                perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
             event.record(&mut fields);
-            let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
+            let after =
+                perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
             self.0.store(after - before, Ordering::Relaxed);
         }
         fn enter(&self, _s: &Id) {}

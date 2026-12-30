@@ -26,12 +26,9 @@ use uuid::Uuid;
 
 use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::SendItemOutcome;
-use crate::caught_future::{caught, Panicked};
 use crate::client::ClientCore;
 use crate::client_calls::give_up::GiveUpAfter;
 use crate::client_calls::give_up::RepairCounts;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::task::SendOnce;
 use crate::db::send_defaults_cache::TaskSendDefaults;
 use crate::history::enqueue::{OptionSource, PrepareSendConfig, TaskSendBatch, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id_at;
@@ -51,10 +48,13 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::WireReply;
 use crate::operations::{dispatch, CallMode, CallName, CoreOperation, LostReplyRepair};
-use crate::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
+use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 
 /// The task of the fixture that every test sends.
 const PLAIN_TASK: &str = "plain_task";

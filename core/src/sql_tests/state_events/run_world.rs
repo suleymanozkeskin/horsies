@@ -33,10 +33,6 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::open_pools_with_held_pump_for_test_url;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::{RunLimitBinding, RunLimitScope, WorkflowForm};
-use crate::core::id_texts::QuarantineId;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::durable::wake_up::{
@@ -71,6 +67,12 @@ use crate::workflow_engine::start_statement::{
 use crate::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, WorkflowForm};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// The version of each workflow that a run starts with.
 pub(super) const WORKFLOW_VERSION: i16 = 1;

@@ -18,7 +18,6 @@ use tokio::sync::mpsc;
 use tokio_postgres::Client;
 
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::SeatEndCode;
 use crate::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
 use crate::db::COMMIT_STATEMENT_NAME;
 use crate::durable::wake_up::{
@@ -26,6 +25,7 @@ use crate::durable::wake_up::{
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::SeatEndCode;
 
 /// The one gated session of a test: the wake-up.
 const WAKE_UP: SessionIndex = SessionIndex(0);

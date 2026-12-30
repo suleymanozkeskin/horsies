@@ -22,9 +22,9 @@
 
 use super::*;
 use crate::broker::terminalization::EndTaskRunItemOutcome;
-use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
+use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 
 /// Who stops the steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

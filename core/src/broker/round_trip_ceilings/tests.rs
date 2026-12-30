@@ -51,15 +51,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, SeatEndCode};
-use crate::core::call_site::CallMode;
-use crate::core::client_family::ClientFamily;
-use crate::core::declarations::RetentionKind;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::SendOnce;
-use crate::core::value_codec::{CodecRoot, NoValueCodec};
 use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::history::enqueue::{
@@ -71,7 +62,6 @@ use crate::operations::reads::{ExpectedDefinition, ReadRunEndHooks, WaitTaskRun,
 use crate::operations::wire::families::sends::test_support as wire;
 use crate::operations::wire::WireReply;
 use crate::operations::{dispatch, CoreOperation};
-use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::expected_run::ExpectedForm;
 use crate::workflow_engine::port_tests::support::{
@@ -86,6 +76,16 @@ use crate::workflow_engine::start_statement::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
+use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
+use perennial_core_model::core::call_site::CallMode;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::RetentionKind;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::{CodecRoot, NoValueCodec};
+use perennial_core_model::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 
 /// The statement log of the counted calls: it names the statements in the
 /// report of each count.
@@ -173,7 +173,7 @@ fn claim_one(worker_id: i32, route: ClaimRouteInput) -> ClaimAttemptsRequest {
     ClaimAttemptsRequest {
         worker_id,
         routes: vec![route],
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -855,7 +855,9 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
             key: crate::broker::terminalization::RunKey::NoKey,
             codec_root: Some(CodecRoot::task_run(attempt.task_run_id)),
             kind: EndTaskRunKind::Completed {
-                result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"{}")),
+                result: Some(
+                    perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"{}"),
+                ),
             },
         };
         let (count, ended) = counted(
@@ -878,10 +880,12 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
 
 /// A client scope on the test database, as the app opens it.
 async fn connect_plain(url: &str) -> Connected {
-    let settings = crate::client_settings::app_settings::DatabaseSettings {
+    let settings = perennial_core_model::client_settings::app_settings::DatabaseSettings {
         pool_size: 4,
         log_statements: true,
-        ..crate::client::DatabaseSettings::with_defaults(crate::manifest::core_database_url(url))
+        ..crate::client::DatabaseSettings::with_defaults(
+            perennial_core_model::manifest::core_database_url(url),
+        )
     };
     let inputs = crate::broker::connect_inputs::ConnectInputs::parse(
         &settings,
@@ -1285,7 +1289,7 @@ fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
     ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     }
 }
@@ -1490,7 +1494,7 @@ async fn claimed_step_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
         &ClaimAttemptsRequest {
             worker_id: h.ids.worker_id,
             routes: h.all_attempt_routes(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1703,11 +1707,11 @@ async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_i
     let _ = fx.end_task_run_completed(run, fx.period_30d_class).await;
     let reading_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
     let other_class = crate::db::retention_class_cache::CachedClass {
-        family: crate::core::declarations::RetentionFamily::Task,
+        family: perennial_core_model::core::declarations::RetentionFamily::Task,
         meta: crate::db::retention_class_cache::RetentionClassMeta::Period { leaf_days: 1 },
     };
     reading_pool.retention_class_cache().remember_family(
-        crate::core::declarations::RetentionFamily::Task,
+        perennial_core_model::core::declarations::RetentionFamily::Task,
         &[(fx.period_14d_class, other_class)],
     );
     let read =

@@ -16,10 +16,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::value_codec::CodecRoot;
+use perennial_core_model::core::value_codec::CodecRoot;
 
 use crate::operations::{CallName, CallOrigin, QueuedAttempt};
-use crate::refusal::{
+use perennial_core_model::refusal::{
     ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalKind, TaskRunId,
 };
 

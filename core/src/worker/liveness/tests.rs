@@ -12,9 +12,6 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::core::config::recovery::RecoveryConfig;
-use crate::core::declarations::ClusterSettingsDeclaration;
-use crate::core::defaults::{DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS};
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
@@ -26,6 +23,11 @@ use crate::worker::runner_beats::suspend::{
 use crate::worker::runner_beats::{
     test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
     SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
+use perennial_core_model::core::config::recovery::RecoveryConfig;
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::defaults::{
+    DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS,
 };
 
 /// What a beat reads of the baseline schema chain: version 1, minimum 1.
@@ -54,7 +56,7 @@ fn registration_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -62,7 +64,8 @@ fn registration_request(name: &str) -> RegistrationRequest {
             incident_record_days: 7,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -75,7 +78,7 @@ fn main_pool_for(url: &str) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -85,7 +88,7 @@ fn main_pool_for(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(5),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -702,16 +705,19 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     .expect("start beat runtime");
     let ends = crate::worker::held_ends::test_held_ends_bounded(
         std::num::NonZeroUsize::MIN,
-        crate::core::config::ByteSize::from_bytes(8),
+        perennial_core_model::core::config::ByteSize::from_bytes(8),
         runtime.gate(),
     );
     let first = ends.hold(
         EndSubject::TaskRun(uuid::Uuid::new_v4()),
-        crate::core::config::ByteSize::from_bytes(8),
+        perennial_core_model::core::config::ByteSize::from_bytes(8),
     );
     let _kept = first.keep_for_resend().expect("the first end fits");
     let subject = EndSubject::TaskRun(uuid::Uuid::new_v4());
-    let second = ends.hold(subject, crate::core::config::ByteSize::from_bytes(8));
+    let second = ends.hold(
+        subject,
+        perennial_core_model::core::config::ByteSize::from_bytes(8),
+    );
     let refused = second
         .keep_for_resend()
         .expect_err("the second end passes the byte bound");
@@ -1032,14 +1038,14 @@ async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
                 ids.worker_id,
                 timing,
                 StatementLog::Off,
-                crate::process_exit::ProcessExit::Standard,
+                perennial_core_model::process_exit::ProcessExit::Standard,
             )
         },
     )
     .expect("start beat runtime");
     let listener = crate::broker::process_listener::ProcessListener::on_session_url(
         db.url(),
-        crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+        perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     );
     let notice = crate::worker::death_notice::subscribe_death_notice(&listener, ids.worker_id)

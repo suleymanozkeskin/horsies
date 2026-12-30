@@ -42,13 +42,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
 use crate::db::{CorePool, FeedTap, TapFeedOutcome};
-use crate::events::FeedNotice;
 use crate::feed::decode::{decode_event, needs_of, read_facts, DecodeFacts, NameCache};
 use crate::feed::notices::notice_of;
 use crate::feed::packed::{decode_group, PackedEvent};
 use crate::worker::executor::protocol::{NoticeBatch, StoredNoticeCountRefused};
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
 use crate::worker::telemetry::{Emitted, ForwarderDrop, WorkerTelemetry};
+use perennial_core_model::events::FeedNotice;
 
 /// The most batches that wait for the decoder. A batch is the packed events
 /// of one feed group: 58 bytes of head and the data and the reason of each

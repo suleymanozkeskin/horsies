@@ -140,9 +140,6 @@ pub use body_scope::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans,
 };
 
-use crate::core::child_start::{
-    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
-};
 pub use ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, HandlerSpanSource};
 pub use event_loop::{
     EventLoopWatch, HostLoop, HostLoopProgram, LoopSpanDefect, HOST_LOOP_TURN_TICK,
@@ -164,6 +161,9 @@ pub use host_core::{
 pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
+};
+use perennial_core_model::core::child_start::{
+    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
 
 pub use crate::client_calls::process_role::{

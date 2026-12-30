@@ -3,13 +3,13 @@
 use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
 use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::broker::wire_forms::feed_ops_kit::StoredVersion;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, QUEUE_NAME_MAX_BYTES};
-use crate::core::task::execution::ExecutionMode;
-use crate::wire::forms::feed_ops_kit::bounded_text;
-use crate::wire::scalars::{Items, Text};
-use crate::{closed_choice, wire_answer_rw};
 use chrono::{DateTime, Utc};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{DEFINITION_NAME_MAX_BYTES, QUEUE_NAME_MAX_BYTES};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::wire::forms::feed_ops_kit::bounded_text;
+use perennial_core_model::wire::scalars::{Items, Text};
+use perennial_core_model::{closed_choice, wire_answer_rw};
 
 /// The most versions of one registered workflow.
 pub(crate) const VERSIONS_MAXIMUM: usize = VersionNumber::MAXIMUM as usize;

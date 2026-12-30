@@ -13,13 +13,15 @@ use super::requests::{
 };
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
-use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
-use crate::core::defaults::{TRACE_CARRIER_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::durable::DurableTaskBatch;
-use crate::refusal::CallField;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
-use crate::wire::shape::{WireType, WireVariant};
-use crate::wire::write::WireOut;
+use perennial_core_model::catalog::{
+    InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState,
+};
+use perennial_core_model::core::defaults::{TRACE_CARRIER_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use perennial_core_model::refusal::CallField;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+use perennial_core_model::wire::shape::{WireType, WireVariant};
+use perennial_core_model::wire::write::WireOut;
 
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
@@ -28,7 +30,10 @@ const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 92_910_527;
 
 /// The most bytes of the metadata of a call of `schema` alone. Test only: it
 /// leaks one variant to give the shape its static slice.
-fn meta_bytes_of(name: &'static str, members: &'static [crate::wire::shape::WireField]) -> usize {
+fn meta_bytes_of(
+    name: &'static str,
+    members: &'static [perennial_core_model::wire::shape::WireField],
+) -> usize {
     let variants: &'static [WireVariant] = Box::leak(Box::new([WireVariant {
         tag: name,
         fields: members,
@@ -503,9 +508,9 @@ fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
 /// The longest window of a key in a body is the longest one of an app call.
 #[test]
 fn a_key_window_of_a_recorded_call_has_the_bound_of_an_app_call() {
-    use crate::core::task::SendOnce;
     use crate::durable::wire_context::request_members::OnceWire;
-    use crate::wire::shape::JSON_INTEGER_MAXIMUM;
+    use perennial_core_model::core::task::SendOnce;
+    use perennial_core_model::wire::shape::JSON_INTEGER_MAXIMUM;
 
     let read = |micros: i64| {
         let keep = json!({"kind": "after_end", "micros": micros.to_string()});
@@ -591,9 +596,9 @@ fn sample_public_workflow_state(
     use crate::broker::public_state::{
         PublicRunOrigin, PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
     };
-    use crate::catalog::{LimitPlace, WorkflowRunStateCode};
-    use crate::core::declarations::WorkflowForm;
     use crate::history::reads::detail::DecodedValue;
+    use perennial_core_model::catalog::{LimitPlace, WorkflowRunStateCode};
+    use perennial_core_model::core::declarations::WorkflowForm;
     PublicWorkflowRunState {
         run: PublicWorkflowRunFacts {
             workflow_run_id: wf_id,
@@ -649,9 +654,9 @@ fn sample_public_task_state(
         OperationKey, PublicRunOrigin, PublicTaskRunEnd, PublicTaskRunFacts,
         PublicTaskRunLifecycle, PublicTaskRunState,
     };
-    use crate::catalog::LimitPlace;
-    use crate::core::task::info::{InvocationKind, TaskRunOrigin};
     use crate::history::reads::detail::{DecodedValue, RunQueue};
+    use perennial_core_model::catalog::LimitPlace;
+    use perennial_core_model::core::task::info::{InvocationKind, TaskRunOrigin};
     PublicTaskRunState {
         run: PublicTaskRunFacts {
             task_run_id: task_id,
@@ -673,7 +678,7 @@ fn sample_public_task_state(
             task_run_id: task_id,
             origin: TaskRunOrigin::Send,
             outcome: RunEndKind::Completed,
-            ended_by: crate::catalog::EndedBy::Worker,
+            ended_by: perennial_core_model::catalog::EndedBy::Worker,
             ended_at: ts,
             final_attempt: Some(1),
             claims: Some(1),
@@ -700,8 +705,8 @@ fn recorded_read_and_observed_state_wire_emit_full_public_state() {
 
     use super::wait_answers::{ObservedFactWire, RecordedReadWire};
     use crate::durable::recorded_calls::RecordedRead;
-    use crate::wire::write::WriteWire;
     use crate::workflow_engine::change_waiters::ObservedFact;
+    use perennial_core_model::wire::write::WriteWire;
 
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
     let wf_state = sample_public_workflow_state(Uuid::from_u128(11), ts);
@@ -738,12 +743,12 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
     use super::answers::SignalRefusalWire;
     use super::members::ReadRefusalWire;
     use super::wait_answers::ObservedFactWire;
-    use crate::core::value_codec::{CodecRole, CodecRoot};
     use crate::durable::recorded_calls::RecordedReadRefusal;
-    use crate::refusal::RegisteredName;
-    use crate::wire::write::WriteWire;
     use crate::workflow_engine::change_waiters::ObservedFact;
     use crate::workflow_engine::signals::SignalRefusal;
+    use perennial_core_model::core::value_codec::{CodecRole, CodecRoot};
+    use perennial_core_model::refusal::RegisteredName;
+    use perennial_core_model::wire::write::WriteWire;
     use uuid::Uuid;
     let mut out = WireOut::new();
     let workflow = ObservedFactWire::from(ObservedFact::WorkflowPublished {
@@ -785,10 +790,10 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
 #[test]
 fn a_command_and_an_end_request_refused_by_a_graph_run_name_the_graph() {
     use super::wait_answers::{CommandRefusalWire, EndRequestRefusalWire};
-    use crate::refusal::RegisteredName;
-    use crate::wire::write::WriteWire;
     use crate::workflow_engine::lifecycle::CommandRefusal;
     use crate::workflow_engine::signals::EndRequestRefusal;
+    use perennial_core_model::refusal::RegisteredName;
+    use perennial_core_model::wire::write::WriteWire;
 
     let found = || RegisteredName::new("wf.graph".to_owned()).expect("a name");
     let mut out = WireOut::new();
@@ -811,10 +816,10 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
 
     use super::members::StepOutcomeWire;
     use super::wait_answers::ObservedFactWire;
-    use crate::catalog::{CancelCause, DeadlineCause};
     use crate::durable::DurableStepOutcome;
-    use crate::wire::write::WriteWire;
     use crate::workflow_engine::change_waiters::{ObservedFact, TaskEndOutcome};
+    use perennial_core_model::catalog::{CancelCause, DeadlineCause};
+    use perennial_core_model::wire::write::WriteWire;
 
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
     let mut out = WireOut::new();
@@ -840,7 +845,9 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
         deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
         failure: None,
         stored_result: None,
-        codec_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(12)),
+        codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
+            12,
+        )),
     })
     .write(&mut out);
     assert_eq!(obs_task_end["ended_at"], ts.timestamp_micros());
@@ -875,13 +882,13 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
 
 #[test]
 fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
-    use crate::catalog::WorkflowRunState;
     use crate::durable::wire_context::wait_answers::ObservedFactWire;
-    use crate::wire::write::WriteWire;
     use crate::workflow_engine::change_waiters::{
         EndFailure, FailureMessage, ObservedFact, TaskEndFailure, TaskEndOutcome,
     };
     use chrono::DateTime;
+    use perennial_core_model::catalog::WorkflowRunState;
+    use perennial_core_model::wire::write::WriteWire;
     use uuid::Uuid;
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
     let mut out = WireOut::new();
@@ -916,7 +923,9 @@ fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
             stored_error_data: Some(vec![0, 1, 2]),
         }),
         stored_result: None,
-        codec_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(12)),
+        codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
+            12,
+        )),
     })
     .write(&mut out);
     assert_eq!(task["codec_root"]["kind"], "task_run");

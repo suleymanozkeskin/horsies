@@ -8,15 +8,17 @@
 //! `tasks_without_body` <= 64) paired with true uncapped totals
 //! (`child_process_count`, `tasks_without_body_count`).
 
-use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
-use crate::core::task::ExecutionMode;
 use chrono::{DateTime, Utc};
+use perennial_core_model::core::config::worker_profile::{
+    is_valid_profile_name, PROFILE_NAME_MAX_BYTES,
+};
+use perennial_core_model::core::task::ExecutionMode;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::broker::core_rows::{column, one_row, StatementLog};
-use crate::core::defaults::{MONITORING_LIST_CAP, WORKER_SNAPSHOT_QUEUES_MAXIMUM};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
+use perennial_core_model::core::defaults::{MONITORING_LIST_CAP, WORKER_SNAPSHOT_QUEUES_MAXIMUM};
 
 pub mod gauge_facts;
 
@@ -888,7 +890,7 @@ mod worker_state_borrow_tests {
     /// `WorkerStateSnapshot` makes 0 heap allocations (no full snapshot clone).
     #[test]
     fn worker_state_validate_and_normalized_slices_make_zero_heap_allocs() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let snapshot = WorkerStateSnapshot {
             worker_id: 1,

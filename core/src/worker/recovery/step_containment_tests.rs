@@ -358,7 +358,7 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
     let err = run_deadline_pass(
         &closed_pool,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::from_constant(64),
+        perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
     )
     .await;
     assert!(
@@ -689,8 +689,8 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
 async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, String) {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
-    use crate::core::lifecycle::AttemptFence;
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use perennial_core_model::core::lifecycle::AttemptFence;
 
     let item = TaskSendItem::new("plain_task", fx.forever_class, b"{}".to_vec());
     let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");

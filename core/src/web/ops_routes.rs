@@ -34,11 +34,11 @@ use crate::broker::ops::list_runs::{
 use crate::broker::ops::refused_calls::RefusedHeldCalls;
 use crate::broker::ops::worker_facts::read_listed_workers;
 use crate::broker::ops::worker_facts::WorkerFactsError;
-use crate::catalog::RunEndKind;
-use crate::events::held_call_codes::{code_text, HeldCallRefusalKind};
 use crate::operations::commands::ListLimitMembers;
 use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
 use crate::operations::ops::{ListRuns, ReadHealth};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::events::held_call_codes::{code_text, HeldCallRefusalKind};
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -215,7 +215,7 @@ pub(super) enum RunKindView {
 #[derive(Debug, Serialize)]
 pub(crate) struct QuarantineMarkView {
     pub(super) quarantine_id: i64,
-    pub(super) reason: crate::catalog::QuarantineReason,
+    pub(super) reason: perennial_core_model::catalog::QuarantineReason,
     #[serde(serialize_with = "utc")]
     pub(super) since: DateTime<Utc>,
 }
@@ -240,8 +240,8 @@ pub(crate) struct RunSummaryView {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum StateView {
-    Task(crate::catalog::TaskRunStateCode),
-    Workflow(crate::catalog::WorkflowRunStateCode),
+    Task(perennial_core_model::catalog::TaskRunStateCode),
+    Workflow(perennial_core_model::catalog::WorkflowRunStateCode),
 }
 
 impl From<&PublicRunSummary> for RunSummaryView {

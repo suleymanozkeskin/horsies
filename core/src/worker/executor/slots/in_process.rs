@@ -36,10 +36,6 @@ use super::seat_runs::SharedChildKind;
 use super::shared::shared_run_frame_of;
 use super::{isolated, shared_slot};
 use crate::broker::claim_plan::ClaimPlan;
-use crate::core::logged_step::LoggedStep;
-use crate::core::reported_work::DispatchNumber;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::OutputLimit;
 use crate::host::running_body::wake_up_host::SeatThreadRefused;
 use crate::host::AppCode;
 use crate::process_runtime::ProcessRuntimeRefusal;
@@ -59,6 +55,10 @@ use crate::worker::executor::supervisor::{
     admit_run, Admissions, AttemptCalls, AttemptRoute, ChildExit, ChildLost, LossCause,
     RunFenceFacts,
 };
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::OutputLimit;
 
 /// How often a slot reads whether a stop request reached its run. Engine
 /// tuning: a stop reaches a body this long after its commit at most. A shorter

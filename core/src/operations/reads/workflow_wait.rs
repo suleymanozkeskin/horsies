@@ -25,9 +25,6 @@ use crate::broker::workflow_waits::{
     wait_workflow_run_change, wait_workflow_run_end, ChangeAfter, ChangeWaitOutcome,
     ChangeWaitRequest, ChangeWaitedFact, NotedReads, WorkflowWaitOptions, WorkflowWaitOutcome,
 };
-use crate::catalog::InvalidCallCode;
-use crate::core::id_texts::ChangeToken;
-use crate::core::operation_form::sealed;
 use crate::history::reads::DecodedValue;
 use crate::operations::reads::answers::{
     Seen, StateChangeAnswer, WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
@@ -43,7 +40,10 @@ use crate::operations::reads::target::{
 };
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
-use crate::refusal::{
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
     CallField, Failure, NameKind, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget,
     WorkflowRunId,
 };
@@ -470,7 +470,7 @@ async fn wait_workflow_published(
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for WaitWorkflowRun {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitWorkflowRun {}
 
 impl CoreOperation for WaitWorkflowRun {
     const CALL: CallName = CallName::Wait;
@@ -488,7 +488,7 @@ impl CoreOperation for WaitWorkflowRun {
     apply_as_outside_wait!(wait_workflow_run);
 }
 
-impl crate::core::operation_form::sealed::Sealed for WaitChange {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitChange {}
 
 impl CoreOperation for WaitChange {
     const CALL: CallName = CallName::WaitChange;
@@ -506,7 +506,7 @@ impl CoreOperation for WaitChange {
     apply_as_outside_wait!(wait_change);
 }
 
-impl crate::core::operation_form::sealed::Sealed for WaitChangeAfter {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitChangeAfter {}
 
 impl CoreOperation for WaitChangeAfter {
     const CALL: CallName = CallName::WaitChange;
@@ -524,7 +524,7 @@ impl CoreOperation for WaitChangeAfter {
     apply_as_outside_wait!(wait_change_after);
 }
 
-impl crate::core::operation_form::sealed::Sealed for WaitWorkflowPublished {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitWorkflowPublished {}
 
 impl CoreOperation for WaitWorkflowPublished {
     const CALL: CallName = CallName::WaitPublished;
@@ -542,7 +542,7 @@ impl CoreOperation for WaitWorkflowPublished {
     apply_as_outside_wait!(wait_workflow_published);
 }
 
-impl crate::core::operation_form::sealed::Sealed for WaitWorkflowPublishedAfter {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitWorkflowPublishedAfter {}
 
 impl CoreOperation for WaitWorkflowPublishedAfter {
     const CALL: CallName = CallName::WaitPublished;

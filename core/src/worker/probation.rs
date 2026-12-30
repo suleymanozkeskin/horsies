@@ -35,16 +35,18 @@ use crate::broker::error::BrokerError;
 use crate::broker::incident_suspects::{
     IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
 };
-use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
-use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
-use crate::core::lifecycle::{
-    decide_solo_probation, ExitFacts, SoloProbationDecision, MAX_SUSPECT_COUNT,
-};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::worker_bounds::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
+use perennial_core_model::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
+use perennial_core_model::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
+use perennial_core_model::core::lifecycle::{
+    decide_solo_probation, ExitFacts, SoloProbationDecision, MAX_SUSPECT_COUNT,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_bounds::{
+    MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS,
+};
 
 /// Minimum number of suspects required to record a shared child process incident.
 pub const MIN_INCIDENT_SUSPECTS: usize = 2;

@@ -36,7 +36,7 @@ use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
 #[cfg(test)]
 use crate::broker::run_limits::run_workflow_arrival_pass;
 #[cfg(test)]
-use crate::core::defaults::{
+use perennial_core_model::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
     DEFAULT_WAKE_UP_TIME_SLICE_MICROS,
 };
@@ -49,10 +49,10 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::declarations::WorkflowForm;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
 
 use crate::workflow_engine::unbegun_wake_up::{invoke_release_wake_up, CrashCountRule};
 use crate::workflow_engine::unbegun_wake_up::{
@@ -1567,14 +1567,6 @@ mod tests {
         register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
         TEST_SETTLE_SPAN,
     };
-    use crate::catalog::{ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState};
-    use crate::core::declarations::{
-        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-        WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-        TEST_DURABLE_SEGMENT_STEPS,
-    };
-    use crate::core::task::execution::ExecutionMode;
     use crate::db::{RefusalCause, StatementFailure};
     use crate::db_test_support::errors::raised_server_error;
     use crate::history::commands::CoverageOptions;
@@ -1586,6 +1578,16 @@ mod tests {
         WorkflowStartDue, WorkflowStartItem,
     };
     use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+    use perennial_core_model::catalog::{
+        ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState,
+    };
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+        WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+        TEST_DURABLE_SEGMENT_STEPS,
+    };
+    use perennial_core_model::core::task::execution::ExecutionMode;
 
     async fn find_wake_up_route(
         client: &tokio_postgres::Client,
@@ -1716,7 +1718,8 @@ mod tests {
                     wake_up_priority: 25,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -1734,7 +1737,8 @@ mod tests {
                     wake_up_priority: 30,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -1748,7 +1752,8 @@ mod tests {
                     wake_up_priority: 40,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -1769,14 +1774,15 @@ mod tests {
                         limit_name: "wu.wait_one".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
                     retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1785,7 +1791,7 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         };
 
@@ -2015,7 +2021,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: all_routes.clone(),
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(3),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(3),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2062,7 +2068,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![all_routes[1]],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(2),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2087,7 +2093,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: all_routes,
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(2),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2167,13 +2173,13 @@ mod tests {
         let req_a = ClaimWakeUpsRequest {
             worker_id: fx.worker_a,
             routes: vec![route],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             runs_held_by_worker: Vec::new(),
         };
         let req_b = ClaimWakeUpsRequest {
             worker_id: fx.worker_b,
             routes: vec![route],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             runs_held_by_worker: Vec::new(),
         };
 
@@ -2229,7 +2235,7 @@ mod tests {
             let claim = |runs_held_by_worker: Vec<Uuid>| ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
                 runs_held_by_worker,
             };
 
@@ -2290,7 +2296,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2326,7 +2332,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2365,7 +2371,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2443,7 +2449,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2488,7 +2494,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2535,7 +2541,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2718,7 +2724,9 @@ mod tests {
                 &ClaimWakeUpsRequest {
                     worker_id: fx.worker_a,
                     routes: vec![shared_route],
-                    limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                    limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(
+                        1,
+                    ),
                     runs_held_by_worker: Vec::new(),
                 },
             )
@@ -2793,7 +2801,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![shared_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2859,7 +2867,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![isolated_route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2989,7 +2997,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(3),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(3),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -3419,7 +3427,7 @@ mod tests {
             )
             .await
             .expect("age the last beat");
-        let batch = crate::core::config::bounded::PassBatchSize::from_constant(64);
+        let batch = perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64);
         let _returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
             &fx.pool,
             StatementLog::Off,
@@ -3445,7 +3453,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )

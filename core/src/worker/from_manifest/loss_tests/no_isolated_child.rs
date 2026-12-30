@@ -19,9 +19,9 @@ use super::{
     session_core_pool_for_test_url, start_when_open, workflow_class, Children, RunEndKind,
     TestDatabase, TestWorker, WorkflowRunState, ABORT_ONCE_TASK, CRASH_ONCE_FLOW,
 };
-use crate::core::declarations::TaskOptionsSpec;
-use crate::core::task::execution::ExecutionMode;
-use crate::model_test_support::test_dir::TestDir;
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The children of a worker that has no isolated one.
 const ONE_SHARED_CHILD: Children = Children {

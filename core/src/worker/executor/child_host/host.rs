@@ -29,21 +29,10 @@ use super::seats::{
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::client_calls::attempt::AttemptAppFacts;
 use crate::client_calls::process_role::mark_process_runs_task_bodies;
-use crate::core::boot_failure::ShortageErrno;
-use crate::core::child_command::ChildCommand;
-use crate::core::child_start::{AsyncSeats, MemoryLimit, ThreadSeats};
-use crate::core::child_start::{
-    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
-};
-use crate::core::config::{PostgresConfig, SessionDatabase};
-use crate::core::fault_seam::IdClock;
-use crate::core::served_app::{served_app_refusal, ServedApp};
 use crate::db::KeptOpen;
 use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 use crate::host::AppCode;
-use crate::manifest::PoolRecycle;
 use crate::operations::wire::operation::BuildFacts;
-use crate::process_exit::ProcessExit;
 use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
@@ -57,7 +46,18 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
-use crate::worker_manifest::WorkerEndedSpans;
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::{AsyncSeats, MemoryLimit, ThreadSeats};
+use perennial_core_model::core::child_start::{
+    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
+};
+use perennial_core_model::core::config::{PostgresConfig, SessionDatabase};
+use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_model::core::served_app::{served_app_refusal, ServedApp};
+use perennial_core_model::manifest::PoolRecycle;
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -626,7 +626,7 @@ pub(super) fn child_broker_config(
     PostgresConfig {
         session_database,
         pool_pre_ping: pool.check,
-        pool_timeout: crate::manifest::WholeMicroseconds::from_secs(
+        pool_timeout: perennial_core_model::manifest::WholeMicroseconds::from_secs(
             CHILD_POOL_CHECKOUT_WAIT_SECONDS,
         ),
         pool_recycle: CHILD_POOL_MAX_AGE,
@@ -1213,16 +1213,16 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
 mod tests {
     use super::*;
     use crate::broker::core_rows::StatementLog;
-    use crate::core::child_start::{AsyncSeats, ThreadSeats};
-    use crate::core::config::socket::{
-        KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
-        TcpUserTimeoutMicros,
-    };
-    use crate::core::config::socket::{Keepalives, SocketSettings, TcpUserTimeout};
     use crate::durable::StepPool;
     use crate::worker::executor::protocol::{
         DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
     };
+    use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
+    use perennial_core_model::core::config::socket::{
+        KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
+        TcpUserTimeoutMicros,
+    };
+    use perennial_core_model::core::config::socket::{Keepalives, SocketSettings, TcpUserTimeout};
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
     const SESSION_URL: &str = "postgresql://user:secret@direct:5432/db";
@@ -1887,7 +1887,8 @@ mod tests {
             )
             .expect("1 MiB is a stored value limit"),
             child_kind,
-            sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+            sends_and_starts:
+                perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: WorkerEndedSpans::NoSpans,
             served_app: ServedApp::NoClient,
@@ -1983,7 +1984,7 @@ mod tests {
         assert_eq!(pool_sizes_of(shared_thread), (2, 1));
         assert_eq!(pool_sizes_of(isolated), (1, 0));
         let counted = crate::worker::connection_fit::ModePools {
-            mode: crate::core::task::execution::ExecutionMode::SharedAsync,
+            mode: perennial_core_model::core::task::execution::ExecutionMode::SharedAsync,
             children: 1,
             draining_children: 0,
             per_child: 5,
@@ -2023,7 +2024,7 @@ mod tests {
         assert!(!config.pool_pre_ping);
         assert_eq!(
             config.pool_timeout,
-            crate::manifest::WholeMicroseconds::from_secs(30)
+            perennial_core_model::manifest::WholeMicroseconds::from_secs(30)
         );
         assert_eq!(config.pool_recycle, PoolRecycle::after_seconds(300));
         assert!(config.validate().is_ok());
@@ -2049,7 +2050,7 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After {
                 microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
-            pool_idle_close: crate::manifest::PoolIdleClose::Never,
+            pool_idle_close: perennial_core_model::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::Kept,
             statement_log: StatementLog::Off,
         };
@@ -2077,7 +2078,7 @@ mod tests {
         let connection = ChildConnection {
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
-            pool_idle_close: crate::manifest::PoolIdleClose::Never,
+            pool_idle_close: perennial_core_model::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::PgBouncerTransactionMode {
                 session_database_url: DatabaseUrl::new(SESSION_URL.to_owned()),
             },
@@ -2255,7 +2256,7 @@ mod tests {
     fn a_child_that_serves_another_app_than_its_worker_reports_it_and_serves_nothing() {
         let init = init_of_worker("orders");
         let app = ChildApp {
-            code: AppCode::of_tasks(crate::core::TaskRegistry::new()),
+            code: AppCode::of_tasks(perennial_core_model::core::TaskRegistry::new()),
             host: ChildHostFacts {
                 hostname: "another-app".to_owned(),
                 log_setup: ChildLogSetup::NoSetup,

@@ -26,11 +26,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::terminalization::EndBatchOptions;
-use crate::catalog::{ChildProcessExitKind, SeatEndCode};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::WorkflowForm;
-use crate::core::lifecycle::ExitFacts;
-use crate::core::task::execution::ExecutionMode;
 use crate::durable::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, WakeUpPolicy,
 };
@@ -64,6 +59,11 @@ use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The durable function of these tests, with versions 1 and 2 on shared async
 /// wake-ups of priority 50.

@@ -37,14 +37,6 @@ use crate::broker::registries::{
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::EndBatchOptions;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::config::ByteSize;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
-};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
@@ -59,6 +51,14 @@ use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::{
     ClaimedModes, WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 
 /// The task of these tests. The build of the fixture declares it `SHARED_ASYNC`
 /// on the `default` queue; the later build declares it `SHARED_THREAD` there.
@@ -146,7 +146,7 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -154,7 +154,8 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     register_worker(&mut client, &request)

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
-use crate::worker_manifest::QueueConcurrencyLimit;
+use perennial_core_model::worker_manifest::QueueConcurrencyLimit;
 
 fn priority(value: u32) -> QueuePriority {
     QueuePriority(BoundedU32::try_from(value).expect("a test priority from 1 to 100"))

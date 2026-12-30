@@ -27,12 +27,12 @@ use crate::broker::schedules::{
 use crate::broker::task_run_cancel::test_cancels::cancel_of;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause};
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 use crate::history::enqueue::PrepareSendConfig;
 use crate::history::identity::fingerprint::schedule_codec_root;
 use crate::history::reads::{DecodedValue, TaskReadOutcome};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 
 const SCHEDULE: &str = "rerun.schedule";
 const PLAIN_INPUT: &[u8] = br#"{"scheduled":true}"#;
@@ -130,7 +130,7 @@ async fn assert_the_rerun_packs_its_source(
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 run,
                 origin: crate::feed::event::RunOrigin::RerunOf {
-                    source: crate::refusal::RunId::Task(packed_source),
+                    source: perennial_core_model::refusal::RunId::Task(packed_source),
                 },
                 ..
             }) if *run == new_task_run_id && packed_source.uuid() == source

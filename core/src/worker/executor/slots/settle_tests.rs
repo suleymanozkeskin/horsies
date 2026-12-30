@@ -12,12 +12,6 @@ use super::scripted::timeout_micros;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::read_task_run_attempts;
-use crate::catalog::RunEndKind;
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::task::error::TaskError;
-use crate::core::task::result::TaskResult;
-use crate::core::task::retry::read_stored_options;
-use crate::events::AttemptStart;
 use crate::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -25,6 +19,12 @@ use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, ReportedResult, SharedWork, StoredOptionsRefusal,
 };
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::task::error::TaskError;
+use perennial_core_model::core::task::result::TaskResult;
+use perennial_core_model::core::task::retry::read_stored_options;
+use perennial_core_model::events::AttemptStart;
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -231,7 +231,7 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS
                 )
                 .expect("default grace")
             },
@@ -258,7 +258,7 @@ fn a_seat_timeout_out_of_its_bounds_cannot_be_built() {
     assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(999_999).is_none());
     assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000).is_some());
     assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(
-        crate::core::task::retry::MAX_TASK_TIMEOUT_MICROS + 1
+        perennial_core_model::core::task::retry::MAX_TASK_TIMEOUT_MICROS + 1
     )
     .is_none());
 }

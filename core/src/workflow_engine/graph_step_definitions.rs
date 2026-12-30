@@ -187,9 +187,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
-    use crate::core::declarations::WaitTarget;
-    use crate::core::id_texts::QuarantineId;
     use crate::durable::graph_steps::GraphWakeUpOutcome;
     use crate::workflow_engine::call_candidates::CallCandidates;
     use crate::workflow_engine::graph_runtime::{
@@ -201,6 +198,9 @@ mod tests {
         GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
     };
     use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+    use perennial_core_model::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
+    use perennial_core_model::core::declarations::WaitTarget;
+    use perennial_core_model::core::id_texts::QuarantineId;
 
     fn graph_of(tasks: &[&str]) -> GraphBlueprint {
         let nodes: Vec<GraphNodeSpec> = tasks

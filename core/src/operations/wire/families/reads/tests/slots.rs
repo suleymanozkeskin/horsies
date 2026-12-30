@@ -11,9 +11,9 @@
 )]
 
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::core::defaults::OUTPUT_CHUNK_BYTES_MAXIMUM;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::wire::shape::{ValueSlot, WireField, WireType};
+use perennial_core_model::core::defaults::OUTPUT_CHUNK_BYTES_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::wire::shape::{ValueSlot, WireField, WireType};
 
 /// The answer shape of the operation `name`.
 fn answer_of(name: &str) -> &'static WireType {

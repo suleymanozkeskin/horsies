@@ -41,18 +41,17 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::value_codec::ValueCodecError;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
 use crate::durable::frontier::{held_run_state, HeldRunState};
+use perennial_core_model::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::value_codec::ValueCodecError;
 
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::durable::wake_up::CleanReleaseOutcome;
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::quarantine::{
@@ -63,6 +62,7 @@ use crate::workflow_engine::unbegun_wake_up::{decode_release_outcome, StepsRecor
 use crate::workflow_engine::version_move::{
     version_of_new_segment_in, RunAtNewSegment, VersionOfNewSegment,
 };
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",

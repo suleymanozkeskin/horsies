@@ -16,10 +16,10 @@ use serde_json::json;
 use super::test_child::loss_bodies::SHOWS_ITS_STOP_TASK;
 use super::tests::{ended_run, registered_class, send_named_when_open};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
-use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::core::declarations::TaskOptionsSpec;
-use crate::core::task::execution::ExecutionMode;
-use crate::model_test_support::test_dir::TestDir;
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The stored options of an isolated task with a timeout of one second and a
 /// grace that its body does not use up.

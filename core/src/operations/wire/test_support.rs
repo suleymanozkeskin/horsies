@@ -22,14 +22,14 @@ use crate::client_calls::call_form::CallForm;
 use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::connect_stage::ConnectWait;
 use crate::client_calls::give_up::GiveUpAfter;
-use crate::client_settings::app_settings::SendsAndStarts;
-use crate::core::call_name::CallName;
-use crate::core::fault_seam::{FaultSeam, IdClock};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::refusal::SubjectTarget;
-use crate::refusal::TaskRunId;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::call_name::CallName;
+use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
+use perennial_core_model::refusal::SubjectTarget;
+use perennial_core_model::refusal::TaskRunId;
 
 /// Connects `client` to its database, waiting as long as the connect bounds
 /// of its pools allow. A wait call with a short bound of its own gives up

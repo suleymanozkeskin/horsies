@@ -15,13 +15,15 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::support::{raised_defect, started_attempt, LostReplies, StartedAttempt, XorCodec};
-use crate::catalog::{InvalidCallCode, TransientCode};
 use crate::operations::attempts::{
     AttemptRun, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
     ReadPublishedFromAttempt, RetentionClassId,
 };
 use crate::operations::CallName;
-use crate::refusal::{CallField, ContractDefect, DefectCause, RefusalKind, TaskRunId};
+use perennial_core_model::catalog::{InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, DefectCause, RefusalKind, TaskRunId,
+};
 
 fn read(attempt: &StartedAttempt, name: &str) -> ReadPublishedFromAttempt {
     ReadPublishedFromAttempt {
@@ -88,9 +90,11 @@ async fn a_value_whose_codec_key_was_erased_is_refused_as_erased() {
         attempt.fixture.pool.url(),
         Arc::new(XorCodec {
             key: 0x21,
-            erased_root: Some(crate::core::value_codec::CodecRoot::task_run(
-                attempt.fence.task_run_id,
-            )),
+            erased_root: Some(
+                perennial_core_model::core::value_codec::CodecRoot::task_run(
+                    attempt.fence.task_run_id,
+                ),
+            ),
         }),
     );
     let handle = crate::client_calls::attempt::AttemptHandle::direct(
@@ -98,7 +102,7 @@ async fn a_value_whose_codec_key_was_erased_is_refused_as_erased() {
             attempt.fence,
         )),
         erased,
-        crate::core::fault_seam::FaultSeam::Production,
+        perennial_core_model::core::fault_seam::FaultSeam::Production,
     );
     let refusal = handle
         .run(read(&attempt, "progress"))

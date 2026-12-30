@@ -22,11 +22,6 @@ use super::harness::{count, run_lock_key, wait_until_blocked_by, Holder, LockWai
 use super::support::{checkout_statement, durable, pid_in, until_hour};
 use crate::broker::core_rows::{checkout_batch, execute_in, StatementLog};
 use crate::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
-use crate::core::task::send_types::SendOnce;
 use crate::db::{IsolationLevel, ParameterType, TypedStatement};
 use crate::durable::recorded_calls::{DurableSignalOrStartRequest, RecordedSignalOrStart};
 use crate::durable::waits::{SignalArrival, WaitMember};
@@ -45,6 +40,11 @@ use crate::workflow_engine::signals::{
     SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry, SignalSendAnswer, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
+use perennial_core_model::core::task::send_types::SendOnce;
 
 /// The durable function that makes recorded calls.
 const CALLER: &str = "dur.caller";

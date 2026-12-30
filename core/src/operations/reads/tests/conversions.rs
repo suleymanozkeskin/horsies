@@ -18,9 +18,6 @@ use crate::broker::published_values::{PublishedValueData, PublishedValueError};
 use crate::broker::task_waits::TaskWaitError;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::broker::workflow_waits::{ChangeWaitError, WorkflowWaitError};
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::id_texts::{TextFormError, TextFormKind};
-use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodecError, ValueErased};
 use crate::history::reads::{DecodedValue, PageRequestError, TaskAbsenceReason};
 use crate::operations::reads::context::{read_failure, read_site};
 use crate::operations::reads::convert::{
@@ -29,11 +26,14 @@ use crate::operations::reads::convert::{
 };
 use crate::operations::reads::target::{ExpectedDefinition, ExpectedForm, ExpectedWorkflow};
 use crate::operations::CallName;
-use crate::refusal::{
-    CallField, ContractDefect, DefectCause, Failure, NameKind, RefusalKind, RegisteredName,
-};
 use crate::workflow_engine::hooks::read::EndHooksReadError;
 use crate::workflow_engine::signals::ReplyWaitError;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::id_texts::{TextFormError, TextFormKind};
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueCodecError, ValueErased};
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, DefectCause, Failure, NameKind, RefusalKind, RegisteredName,
+};
 
 fn refused_kind(failure: Failure) -> RefusalKind {
     match failure {
@@ -473,7 +473,7 @@ fn the_expected_definition_passes_its_own_name_and_refuses_another() {
 
 #[test]
 fn an_expected_workflow_takes_a_run_of_its_form_and_refuses_the_other_form_with_the_name_found() {
-    use crate::core::declarations::WorkflowForm::{DurableFunction, Graph};
+    use perennial_core_model::core::declarations::WorkflowForm::{DurableFunction, Graph};
     let cases = [
         (ExpectedForm::Any, Graph, true),
         (ExpectedForm::Any, DurableFunction, true),

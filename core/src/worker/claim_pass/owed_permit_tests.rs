@@ -46,11 +46,6 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::fault_seam::IdClock;
 use crate::db::{
     IsolationLevel, ParameterType, PooledConnection, RefusalCause, SqlScript, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
@@ -68,6 +63,11 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::fault_seam::IdClock;
 
 /// A graph with an end hook: the end of its run sends more statements after the
 /// function that returns the permit of the wake-up.

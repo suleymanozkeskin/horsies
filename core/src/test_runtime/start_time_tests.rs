@@ -23,12 +23,8 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::check::{
     DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
-};
-use crate::core::declarations::{
-    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
 };
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::wire::families::sends::test_support::run_of;
@@ -40,6 +36,10 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
 };
 
 /// The time between a start and its first wake-up.

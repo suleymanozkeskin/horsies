@@ -6,13 +6,13 @@ use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::broker::terminalization::{end_task_run, EndTaskRunRetry};
-use crate::core::lifecycle::AttemptFence;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const STOP: CancelScope = CancelScope::StopIfRunning;
 const NOT_RUNNING: CancelScope = CancelScope::OnlyIfNotRunning;
@@ -360,7 +360,7 @@ async fn fail_the_first_attempt_with_a_retry(fx: &TaskSendFixture, task_run_id: 
     let end = EndTaskRunItem::worker_failed(
         fence,
         fx.period_14d_class,
-        crate::catalog::SeatEndCode::BodyEnded,
+        perennial_core_model::catalog::SeatEndCode::BodyEnded,
         None,
         "RETRY_ME",
         Some("transient".to_owned()),
@@ -577,7 +577,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
     use crate::broker::claims::{
         claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
     };
-    use crate::core::task::ExecutionMode;
+    use perennial_core_model::core::task::ExecutionMode;
 
     let fx = fixture().await;
     let default_qid = fx.ids.queues["default"];
@@ -601,7 +601,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: std::time::Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),

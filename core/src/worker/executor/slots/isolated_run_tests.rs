@@ -14,15 +14,15 @@ use super::scripted::{
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::core::reported_work::{LeftoverName, LoopHoldsTasks, RssReading};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, ChildFrame, IsolatedWork, LeftWorkEnd,
     LeftWorkEndedFrame, LeftWorkStuckFrame, NoLeftWork, ParentFrame, ReportedResult, ResultFrame,
     RunEnd, TaskInputText, CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// Answer the runs in this order only: a run of another task ends the
 /// child with exit code 3.
@@ -84,11 +84,11 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
     let first = task(1, ExecutionMode::Isolated);
-    let rss = RssReading::Mb(crate::core::reported_work::RssMb::new(42.5).unwrap());
+    let rss = RssReading::Mb(perennial_core_model::core::reported_work::RssMb::new(42.5).unwrap());
     let result = ChildFrame::Result(ResultFrame {
         task_id: first.task_id,
         end: RunEnd::Result(ok_envelope(1)),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss,
@@ -131,7 +131,7 @@ async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
 /// drain: the release of the attempt, with the start that the frame reports.
 fn released_at_drain() -> AttemptEnd {
     AttemptEnd::ReleasedAtDrain {
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
     }
@@ -146,7 +146,7 @@ async fn a_run_that_stopped_at_a_drain_is_the_release_of_its_attempt() {
     let stopped = ChildFrame::Result(ResultFrame {
         task_id: first.task_id,
         end: RunEnd::StoppedAtDrain,
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -293,7 +293,7 @@ fn write_result_file(path: &std::path::Path, task: &ClaimedTask, envelope: &Repo
     let frame = ChildFrame::Result(ResultFrame {
         task_id: task.task_id,
         end: RunEnd::Result(envelope.clone()),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -329,7 +329,7 @@ async fn a_large_input_and_a_large_result_cross_whole() {
             large_input,
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
@@ -340,7 +340,7 @@ async fn a_large_input_and_a_large_result_cross_whole() {
     let answer = answer_of(receiver).await;
     let expected = AttemptEnd::Result {
         result: envelope,
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
     };
@@ -386,7 +386,7 @@ async fn the_runtime_stays_free_during_a_large_result() {
 
     let expected = AttemptEnd::Result {
         result: envelope,
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
     };
@@ -411,7 +411,7 @@ async fn a_result_with_no_left_work_keeps_the_child() {
     let empty_loop = ChildFrame::Result(ResultFrame {
         task_id: second.task_id,
         end: RunEnd::Result(ok_envelope(2)),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -455,7 +455,7 @@ async fn a_child_that_ends_itself_gets_no_next_task() {
     let ending = ChildFrame::Result(ResultFrame {
         task_id: first.task_id,
         end: RunEnd::Result(ok_envelope(1)),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -591,7 +591,7 @@ async fn a_child_silent_after_the_return_is_killed_at_the_backstop() {
     let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
 
     let default_grace = crate::worker::executor::protocol::CancelGraceMicros::new(
-        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
     )
     .expect("default grace");
     assert!(started.elapsed() >= isolated_leftover_backstop(default_grace));

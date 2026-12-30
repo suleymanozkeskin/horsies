@@ -31,8 +31,8 @@
 use uuid::Uuid;
 
 use super::metadata::{Fields, MalformedFrame};
-use crate::core::codec::check_json_bytes;
-use crate::core::reported_work::DispatchNumber;
+use perennial_core_model::core::codec::check_json_bytes;
+use perennial_core_model::core::reported_work::DispatchNumber;
 
 use crate::operations::wire::frame_bounds::{ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM};
 use crate::operations::wire::{WireCall, WireReply};

@@ -18,11 +18,11 @@
 use std::collections::BTreeSet;
 
 use super::RegistrationError;
-use crate::core::declarations::{
+use crate::workflow_engine::hooks::target_ids::HOOK_TARGET_ROWS_MAXIMUM;
+use perennial_core_model::core::declarations::{
     PlaceReuseStart, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitEdgeKind,
     WaitEdgeSpec, WaitTarget, WorkflowForm,
 };
-use crate::workflow_engine::hooks::target_ids::HOOK_TARGET_ROWS_MAXIMUM;
 
 /// The definition of a run limit that a declaration may not change: the
 /// stored columns and the declared values in the same form.
@@ -455,7 +455,7 @@ pub(crate) fn refuse_hook_target_rows_above_maximum(rows: i64) -> Result<(), Reg
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::declarations::wait_edges_of;
+    use perennial_core_model::core::declarations::wait_edges_of;
 
     fn edge(edge_kind: i16, target_kind: i16, name: &str) -> WaitEdgeSpec {
         stored_wait_edge(edge_kind, target_kind, name.to_owned()).expect("a known kind")

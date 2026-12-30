@@ -36,13 +36,6 @@ use crate::broker::partition_maintenance::{
 };
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::run_limits::run_arrival_pass;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::LOCK_NS_LIMIT_KEY;
-use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::{SendOnce, TaskRunOrigin};
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM,
-};
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::commands::{CloseOptions, CoverageOptions, DropOptions};
 use crate::history::ddl::runtime_names::period_leaf_name;
@@ -63,6 +56,13 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_model::core::task::{SendOnce, TaskRunOrigin};
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM,
+};
 
 struct ErasableXorCodec {
     key_byte: u8,
@@ -331,7 +331,7 @@ async fn setup_workflow_class_and_seed_origin_task(
         plain_input,
         &CodecContext::new(
             CodecRole::Input,
-            crate::core::value_codec::CodecRoot::workflow_run(wf_run_id),
+            perennial_core_model::core::value_codec::CodecRoot::workflow_run(wf_run_id),
         ),
         None,
     )

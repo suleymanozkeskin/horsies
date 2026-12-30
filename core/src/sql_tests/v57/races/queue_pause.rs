@@ -35,10 +35,10 @@ use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
     QueueResumeRequest,
 };
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::DeadlineScope;
 use crate::history::enqueue::TaskSendDeadline;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::DeadlineScope;
 
 /// The queue of the plain task of the fixture.
 const QUEUE: &str = "default";
@@ -87,7 +87,7 @@ async fn claim(
     let request = ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![*route],
-        limit: crate::core::config::bounded::ClaimLimit::try_from(limit)
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::try_from(limit)
             .expect("positive claim limit"),
         lease,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
@@ -215,7 +215,8 @@ async fn a_lease_that_expires_during_a_pause_returns_its_attempt_and_the_resume_
     let returned = run_lease_expiry_pass(
         &fx.core,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::try_from(PASS_BATCH).expect("positive batch"),
+        perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
+            .expect("positive batch"),
     )
     .await
     .expect("the lease expiry pass");
@@ -261,7 +262,7 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
         run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
+            perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
                 .expect("positive batch"),
         ),
         async {
@@ -280,7 +281,8 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
     let report = run_deadline_pass(
         &fx.core,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::try_from(PASS_BATCH).expect("positive batch"),
+        perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
+            .expect("positive batch"),
     )
     .await
     .expect("the second pass");

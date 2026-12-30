@@ -43,7 +43,7 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::CallName;
-use crate::refusal::{NameKind, SubjectTarget};
+use perennial_core_model::refusal::{NameKind, SubjectTarget};
 
 impl WireOperation for RegisterFeedReader {
     const NAME: &'static str = "register_feed_reader";

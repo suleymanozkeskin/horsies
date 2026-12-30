@@ -13,14 +13,14 @@ use super::scripted::{
     tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::catalog::SeatEndCode;
-use crate::core::reported_work::RssReading;
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     ChildFrame, FailureDetail, RunEnd, RunRef, SeatEnd, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A task whose shared run frame cannot be encoded: its metadata is over
 /// the bound.
@@ -108,7 +108,7 @@ fn worker_failure(run: RunRef) -> ChildFrame {
         end: SeatEnd::Finished(RunEnd::WorkerFailure(FailureDetail::cut(
             "the seat threads of the child cannot take the run",
         ))),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,

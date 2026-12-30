@@ -16,16 +16,16 @@ use uuid::Uuid;
 use super::filter::RunSubject;
 use crate::broker::core_rows::column;
 use crate::broker::error::BrokerError;
-use crate::catalog::{
-    PauseReason, RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode,
-};
-use crate::core::declarations::WorkflowForm;
-use crate::core::id_texts::QuarantineId;
-use crate::core::lifecycle::AttemptQueueState;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{Row, TypedStatement};
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::QuarantineDetail;
+use perennial_core_model::catalog::{
+    PauseReason, RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode,
+};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 /// The state of a listed run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

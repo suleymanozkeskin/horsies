@@ -15,10 +15,10 @@ use serde_json::{json, Value};
 use super::tests::{app_call, app_call_within, idle, runtime_on, send_echo, SHORT_GIVE_UP_MICROS};
 use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::core::id_texts::FeedPositionText;
 use crate::history::commands::CoverageOptions;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::id_texts::FeedPositionText;
 
 const READER: &str = "feed.reader";
 const ONE_HOUR_MICROS: i64 = 3_600_000_000;

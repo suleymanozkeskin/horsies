@@ -37,20 +37,20 @@ use crate::broker::core_rows::{
 };
 use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
-use crate::core::defaults::{
-    FEED_DOORBELL_CHANNEL, FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS,
-    FEED_READER_MIN_LAG_SECS, FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
-};
-use crate::core::id_texts::FeedPositionWithin;
 use crate::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, NotSentCause, ParameterType,
     PayloadFilter, StatementFailure, TypedStatement, WakeEvent, WakeSubscription,
 };
 use crate::feed::packed::{decode_group, PackedDecodeError, PackedEvent};
 use crate::feed::position::{FeedPosition, NegativePosition};
-use crate::refusal::TextHasNul;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
+use perennial_core_model::core::defaults::{
+    FEED_DOORBELL_CHANNEL, FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS,
+    FEED_READER_MIN_LAG_SECS, FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
+};
+use perennial_core_model::core::id_texts::FeedPositionWithin;
+use perennial_core_model::refusal::TextHasNul;
 
 /// The most bytes of a reader name (the table CHECK).
 pub(crate) const READER_NAME_MAX_BYTES: usize = 255;

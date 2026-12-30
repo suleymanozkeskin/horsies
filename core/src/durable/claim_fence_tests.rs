@@ -25,9 +25,9 @@ use uuid::Uuid;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{AttemptEndedBy, SeatEndCode, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 /// The longest that one side of the two-session database step test waits
 /// for the other.
@@ -219,7 +219,7 @@ pub(super) fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     }
 }
 
@@ -635,9 +635,10 @@ async fn claim_the_step(fx: &DurableFixture) {
                 route_id: fx.task_route_id,
                 queue_id: fx.queue_id,
                 queue_priority: 50,
-                execution_mode: crate::core::task::execution::ExecutionMode::Isolated,
+                execution_mode:
+                    perennial_core_model::core::task::execution::ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: STEP_CLAIM_LEASE,
             skipped_task_name_ids: crate::broker::claims::SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -680,7 +681,7 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
     let returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
         &fx.pool,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::try_from(LEASE_EXPIRY_BATCH)
+        perennial_core_model::core::config::bounded::PassBatchSize::try_from(LEASE_EXPIRY_BATCH)
             .expect("positive batch"),
     )
     .await

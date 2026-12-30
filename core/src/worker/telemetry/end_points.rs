@@ -28,15 +28,15 @@
 use tokio::time::Instant;
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::catalog::{BuiltInCode, SeatEndCode, PROCESS_LOSS_CODES};
-use crate::core::config::ByteSize;
-use crate::core::types::status::TaskAttemptOutcome;
 use crate::telemetry::declared::{ErrorCodeValue, NoCauseCode};
 use crate::telemetry::labels::{ClaimReleaseReason, ResendCause};
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimedTask, NotRunCause, Placed, Settlement, TerminalState, WrittenEnd,
 };
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, PROCESS_LOSS_CODES};
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::types::status::TaskAttemptOutcome;
 
 /// What the end point noted for the record point of the same attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

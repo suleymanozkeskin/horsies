@@ -5,7 +5,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::core::value_codec::digest_plain_bytes;
+use perennial_core_model::core::value_codec::digest_plain_bytes;
 
 /// Domain tag for task send/fire 128-bit request digests.
 pub const DOMAIN_TASK_REQUEST_DIGEST: &[u8] = b"perennial:0.9:task_request";
@@ -25,10 +25,12 @@ pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"perennial:0.9:schedule_codec_roo
 /// Domain tag for schedule target + constant plain input 128-bit request digests.
 pub const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"perennial:0.9:schedule_request";
 
-/// Derive the deterministic [`crate::core::value_codec::CodecRoot::Schedule`]
+/// Derive the deterministic [`perennial_core_model::core::value_codec::CodecRoot::Schedule`]
 /// for a schedule's stored constant input (`CodecRole::StoredScheduleInput`).
-pub fn schedule_codec_root(schedule_name: &str) -> crate::core::value_codec::CodecRoot {
-    crate::core::value_codec::CodecRoot::Schedule(digest_plain_bytes(
+pub fn schedule_codec_root(
+    schedule_name: &str,
+) -> perennial_core_model::core::value_codec::CodecRoot {
+    perennial_core_model::core::value_codec::CodecRoot::Schedule(digest_plain_bytes(
         DOMAIN_SCHEDULE_CODEC_ROOT,
         &[schedule_name.as_bytes()],
     ))
@@ -649,7 +651,7 @@ mod tests {
 
     #[test]
     fn streaming_enqueue_command_fingerprint_and_schedule_digests_make_zero_heap_allocs() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let large_input = format!(r#"{{"payload":"{}"}}"#, "x".repeat(128 * 1024));
         let good_until = DateTime::parse_from_rfc3339("2026-08-07T12:00:00.123456Z")

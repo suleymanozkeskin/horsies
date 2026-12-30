@@ -21,7 +21,7 @@ use perennial_core::values::MAX_VALUE_JSON_DEPTH;
 use super::blocks::{OutputBlocks, OverBound};
 use super::text;
 
-/// Maximum nesting depth of stored JSON (`core/src/core/codec/strict_read.rs`).
+/// Maximum nesting depth of stored JSON (`core/model/src/core/codec/strict_read.rs`).
 pub(super) const MAX_STORED_JSON_DEPTH: usize = 300;
 
 /// Kind of the next JSON token.

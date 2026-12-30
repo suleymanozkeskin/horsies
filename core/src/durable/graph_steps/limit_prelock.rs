@@ -34,12 +34,12 @@ use super::slice::{SliceContext, SliceState, RUN_ENDING};
 use super::{InboxRow, RegistryLookup};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
-use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use crate::db::Transaction;
 use crate::workflow_engine::graph_runtime::{GraphNodeKind, ShapeNodeMeta};
 use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
 use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::limit_keying::TargetRunLimit;
+use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 
 /// The most limit keys that a slice locks for its nodes and its task runs: the target
 /// runs that one frontier transaction locks. The lock budget of a seat

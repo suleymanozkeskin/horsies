@@ -13,16 +13,16 @@ use crate::broker::registries::{
     register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
-};
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::commands::CoverageOptions;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{PreparedDatabase, WORKERS_START_NOW_SQL};
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The SQL of the test clock lives with the test runtime that owns it.
 use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
@@ -84,7 +84,7 @@ fn task_registration() -> RegistrationRequest {
         },
         prefetch_buffer: 0,
         retention_classes: vec![class_14d, class_30d, class_forever],
-        error_codes: crate::catalog::engine_written_error_codes()
+        error_codes: perennial_core_model::catalog::engine_written_error_codes()
             .into_iter()
             .chain(["DECLARED_FAILURE"])
             .map(str::to_owned)
@@ -129,7 +129,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_reuse".to_owned(),
                 initial_max_open: 1,
-                place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(Duration::from_secs(60))),
+                place_reuse: Some(perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::from_secs(60))),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -137,7 +137,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "refuse_reuse".to_owned(),
                 initial_max_open: 1,
-                place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(Duration::from_secs(60))),
+                place_reuse: Some(perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::from_secs(60))),
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -250,7 +250,7 @@ fn task_registration() -> RegistrationRequest {
         ],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -259,7 +259,7 @@ fn task_registration() -> RegistrationRequest {
             request_record_days: 7,
             batches_at_once: 4,
             lock_entries_for_other_apps:
-                crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

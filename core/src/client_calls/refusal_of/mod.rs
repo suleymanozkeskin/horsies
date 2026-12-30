@@ -32,7 +32,7 @@ pub mod text_form;
 mod worker_start_tests;
 
 use crate::operations::CallSite;
-pub use crate::refusal::failure::Failure;
+pub use perennial_core_model::refusal::failure::Failure;
 
 /// An error that a call can end with, and its one conversion.
 pub trait RefusalOf {

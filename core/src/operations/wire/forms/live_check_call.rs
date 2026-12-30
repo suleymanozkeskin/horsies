@@ -1,13 +1,13 @@
 //! How types of this layer stand on the wire.
 
 use crate::broker::ops::worker_facts::WorkerFactsError;
-use crate::catalog::DeployCode;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::call_site::CallSite;
-use crate::refusal::defect::{CoreComponent, DefectCause, StoredWhat};
-use crate::refusal::failure::Failure;
-use crate::refusal::kind::RefusalKind;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::call_site::CallSite;
+use perennial_core_model::refusal::defect::{CoreComponent, DefectCause, StoredWhat};
+use perennial_core_model::refusal::failure::Failure;
+use perennial_core_model::refusal::kind::RefusalKind;
 
 impl RefusalOf for WorkerFactsError {
     fn failure(self, site: &CallSite) -> Failure {

@@ -39,11 +39,13 @@ use crate::broker::connected::SchemaCheckRefused;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
-use crate::core::declarations::AppCodec;
-use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::spawn_on_process_runtime;
-use crate::refusal::{defect_of_panic, CoreComponent, DefectSubject, PerennialDefect};
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
+use perennial_core_model::refusal::{
+    defect_of_panic, CoreComponent, DefectSubject, PerennialDefect,
+};
 
 /// The stage of one client.
 pub(crate) enum ClientStage {

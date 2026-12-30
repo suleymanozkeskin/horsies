@@ -18,13 +18,13 @@ use serde_json::json;
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowRunFailureCause, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 
 fn root_task(seq: i32, id: &str, task_name: &str) -> GraphNodeSpec {
     GraphNodeSpec::task(seq, id, GraphTaskNodeSpec::new(task_name), vec![])

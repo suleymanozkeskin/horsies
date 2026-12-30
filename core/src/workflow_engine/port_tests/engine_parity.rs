@@ -39,16 +39,6 @@ use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunOutcome, TaskRunCancel,
 };
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::catalog::{
-    EndingTaskPolicy, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
-};
-use crate::core::config::bounded::PassBatchSize;
-use crate::core::declarations::{
-    EndHookDeadline, HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, WorkflowRunDeadline,
-};
-use crate::core::id_texts::QuarantineId;
-use crate::core::task::DeadlineScope;
 use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
@@ -76,6 +66,16 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::signals::SignalMatchKey;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::config::bounded::PassBatchSize;
+use perennial_core_model::core::declarations::{
+    EndHookDeadline, HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, WorkflowRunDeadline,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::task::DeadlineScope;
 
 /// The workflow of a case, as a graph and as a durable function.
 const GRAPH: &str = "wf.case";
@@ -184,7 +184,7 @@ impl Step {
             Self::SignalWait => {
                 let spec = GraphSignalWaitNodeSpec {
                     signal_name: GO.to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(A_MINUTE),
                     publish_as: None,

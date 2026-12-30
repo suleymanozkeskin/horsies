@@ -31,8 +31,6 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
 };
-use crate::catalog::EndingTaskPolicy;
-use crate::catalog::WorkflowRunState;
 use crate::db::CorePool;
 use crate::history::commands::{CloseOptions, DropOptions};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -41,6 +39,8 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// An ended tree of a pinned leaf goes with its rows in every fact table, the
 /// run that pins the leaf stays with all its rows, and a tree that ended

@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{roll_back, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::WorkflowForm;
 use crate::db::{CheckoutClass, IsolationLevel};
 use crate::durable::tests::flaky_retry_options;
 use crate::durable::{
@@ -36,6 +35,7 @@ use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const WORKFLOW: &str = "dur.attempts";
 const SIGNAL: &str = "approve";

@@ -19,7 +19,6 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::{execute_unnamed_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CheckoutClass, IsolationLevel, ParameterType};
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -27,6 +26,7 @@ use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 
 /// One turn of the parent: it starts the child `dur.child` and waits on it.
 async fn start_a_child_and_wait(fx: &DurableFixture) -> DurableWakeUpReport {

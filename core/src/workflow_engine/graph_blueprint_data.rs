@@ -51,12 +51,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 
-use crate::core::config::bounded::BoundedU32;
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::keys::MatchKeyRule;
-use crate::core::task::DeadlineScope;
 use crate::history::enqueue::TaskSendDeadline;
-use crate::wire::scalars::UserJson;
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::call_candidates::CallCandidates;
 use crate::workflow_engine::graph_runtime::{
@@ -68,6 +63,11 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::signals::WaitMatchKey;
 use crate::workflow_engine::start::ChildRunDeadline;
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::wire::scalars::UserJson;
 
 /// The one graph blueprint data version this core reads.
 pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 6;

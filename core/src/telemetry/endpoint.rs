@@ -36,8 +36,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::listen_address::ListenAddress;
 use crate::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
+use perennial_core_model::core::listen_address::ListenAddress;
 
 /// The most connections that a metrics endpoint serves at once. A
 /// connection over it is closed at once, with no answer.

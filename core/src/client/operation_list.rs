@@ -52,8 +52,8 @@ const EMPTY_SCHEMA: OperationSchema = OperationSchema {
     entry: crate::operations::wire::schema::WireEntry::Client,
     reached_from: crate::operations::wire::operation::ReachedFrom::AppOnly,
     kind: crate::operations::wire::operation::WireCallKind::Read,
-    request: crate::wire::shape::WireType::Bool,
-    answer: crate::wire::shape::WireType::Bool,
+    request: perennial_core_model::wire::shape::WireType::Bool,
+    answer: perennial_core_model::wire::shape::WireType::Bool,
     refusals: &[],
 };
 

@@ -21,15 +21,9 @@ use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::ClientCore;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::config::CheckedWorker;
-use crate::client_settings::app_settings::SendsAndStarts;
-use crate::core::declarations::WorkflowForm;
-use crate::core::fault_seam::{FaultSeam, IdClock};
-use crate::core::id_texts::QuarantineId;
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::IsolationLevel;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -40,6 +34,12 @@ use crate::workflow_engine::quarantine::{
     quarantine_run_in, CodePlace, QuarantineDetail, QuarantineRequest, QuarantineWrite,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_model::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject};
 
 /// The reason that the commands of the tests give.
 pub(crate) const REASON: &str = "a wire test";
@@ -137,7 +137,7 @@ async fn begin_wake_up_of(harness: &GraphTestHarness, run: Uuid) -> BegunWakeUp 
     let request = ClaimWakeUpsRequest {
         worker_id: harness.ids.worker_id,
         routes: harness.all_wake_up_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&harness.pool, StatementLog::Off, &request)

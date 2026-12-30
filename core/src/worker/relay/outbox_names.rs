@@ -39,17 +39,8 @@ use crate::broker::outbox::{
     HeldSignalCommand, HeldSignalValues, TaskRerunCommandPayload, WorkflowRerunCommand,
 };
 use crate::broker::workflow_reads::{read_workflow_run_definition_in, WorkflowReadOutcome};
-use crate::catalog::DeployCode;
 use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::keys::PreparedOnceKey;
-use crate::core::task::SendOnce;
-use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    CODEC_HEADER_PLAIN,
-};
 use crate::db::{Transaction, TypedStatement, WorkDeadline};
 use crate::history::enqueue::{
     encode_send_options_parts, OptionSource, PrepareSendConfig, PreparedTaskSend,
@@ -67,6 +58,15 @@ use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
 use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest_parts;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::keys::PreparedOnceKey;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    CODEC_HEADER_PLAIN,
+};
 
 static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_names_read_stored_limit",
@@ -119,7 +119,7 @@ fn refused(refusal: CallRefusedAtApply) -> ResolveError {
     ResolveError::Refused(refusal)
 }
 
-fn deploy(item_index: u32, code: crate::catalog::DeployCode) -> ResolveError {
+fn deploy(item_index: u32, code: perennial_core_model::catalog::DeployCode) -> ResolveError {
     refused(CallRefusedAtApply::DeployRefused { item_index, code })
 }
 
@@ -742,9 +742,9 @@ mod pure_tests {
     use super::*;
     use crate::broker::enqueue_task::SendTaskError;
     use crate::broker::outbox::OutboxError;
-    use crate::catalog::InvalidCallCode;
-    use crate::core::value_codec::{CodecOperation, ValueCodecError};
     use crate::workflow_engine::start_statement::StartWorkflowError;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::core::value_codec::{CodecOperation, ValueCodecError};
 
     /// What a failure does to the call of a row.
     #[derive(Debug, PartialEq, Eq)]
@@ -773,7 +773,7 @@ mod pure_tests {
             role: CodecRole::Input,
             root: CodecRoot::HeldCall(Uuid::from_u128(1)),
             operation: CodecOperation::Decode,
-            crash: crate::core::value_codec::CodecCrash::Panicked,
+            crash: perennial_core_model::core::value_codec::CodecCrash::Panicked,
         }
     }
 
@@ -916,8 +916,8 @@ mod pure_tests {
         use super::super::registered_names::TaskDefaults;
         use crate::broker::outbox::call_names::OutboxRetention;
         use crate::history::enqueue::TaskSendDue;
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
         use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let task_payload = vec![CODEC_HEADER_PLAIN; 64 * 1024 + 1];
         let task_ptr = task_payload.as_ptr();

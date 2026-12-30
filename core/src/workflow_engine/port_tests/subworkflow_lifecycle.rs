@@ -8,11 +8,6 @@ use serde_json::json;
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::catalog::{QuarantineReason, WorkflowRunState};
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::id_texts::QuarantineId;
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
@@ -22,6 +17,11 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     retrying_task_options, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 #[tokio::test]
 async fn skip_propagates_across_task_to_child_and_child_to_task_in_both_directions() {
@@ -184,7 +184,7 @@ async fn child_refuse_run_limit_fails_parent_step_with_run_limit_full() {
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
                 crate::broker::workflow_reads::StepFailureCode::BuiltIn(
-                    crate::catalog::BuiltInCode::RunLimitFull,
+                    perennial_core_model::catalog::BuiltInCode::RunLimitFull,
                 ),
             ..
         }) => {}
@@ -336,8 +336,8 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
 /// seconds and a sleep, so it is active and asleep. Returns the harness, the
 /// parent run and the child run. The test clock is installed.
 async fn parent_of_an_expiring_child() -> (GraphTestHarness, uuid::Uuid, uuid::Uuid) {
-    use crate::core::declarations::WorkflowRunDeadline;
     use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+    use perennial_core_model::core::declarations::WorkflowRunDeadline;
     use std::time::Duration;
 
     let cfg = HarnessConfig::default().with_workflow(

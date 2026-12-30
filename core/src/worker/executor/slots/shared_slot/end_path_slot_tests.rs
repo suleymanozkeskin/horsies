@@ -14,8 +14,8 @@
 //! way. The clock is resumed before a step that kills the child, because the
 //! exit of a real process takes real time.
 
-use crate::catalog::SeatEndCode;
 use crate::worker::executor::slots::scripted::own_seat_end;
+use perennial_core_model::catalog::SeatEndCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +28,6 @@ use super::{
     GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
     RunStopReport, RunWork, SeatRun, SeatRuns,
 };
-use crate::core::child_command::ChildCommand;
-use crate::core::reported_work::DispatchNumber;
 use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{
@@ -56,6 +54,8 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildSource, LossCause, MailboxBound, ReceptionState, Spawner, SpawnerStopReport,
     CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
 };
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::reported_work::DispatchNumber;
 
 const TIMEOUT_MICROS: u64 = 1_000_000;
 const GRACE_MICROS: u64 = 500_000;

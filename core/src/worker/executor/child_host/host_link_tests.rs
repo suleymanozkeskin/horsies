@@ -13,11 +13,11 @@ use super::host_link::{
     HANDLER_LINK_FRAME_BOUND, HOST_LINK_FRAME_BOUND,
 };
 use super::run_lease::LeaseState;
-use crate::core::child_start::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
 use crate::worker::executor::protocol::{
     encode_parent_frame, ParentFrame, ParentFrameRefusal, RunLease, RunLeaseMicros,
     MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES, PROTOCOL_VERSION,
 };
+use perennial_core_model::core::child_start::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
 
 /// The init frame of a Python child of the kind `kind`, as the worker
 /// writes its metadata.

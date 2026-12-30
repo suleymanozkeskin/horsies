@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::found::Found;
 use crate::check::CheckProblemCode;
-use crate::check_words::declared::{DeclaredDefinitions, DeclaredNumber};
-use crate::core::declarations::{RunLimitScope, WaitEdgeKind, WaitTarget};
+use perennial_core_model::check_words::declared::{DeclaredDefinitions, DeclaredNumber};
+use perennial_core_model::core::declarations::{RunLimitScope, WaitEdgeKind, WaitTarget};
 
 /// A definition whose runs can wait or be waited for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

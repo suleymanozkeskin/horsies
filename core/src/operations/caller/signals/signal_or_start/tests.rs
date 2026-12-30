@@ -14,23 +14,23 @@ use crate::broker::outbox::{
     PayloadBound, APP_OUTBOX_TABLE,
 };
 use crate::broker::owed_notices::COMMIT_WATCH_SPAN;
-use crate::catalog::{DeployCode, TransientCode};
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::RELAY_NOTICE_CHANNEL;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::sql_state::{SqlStateCode, SqlStateOf};
-use crate::core::task::send_types::SendOnce;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::rerun::caller::OwnTransaction;
 use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
 use crate::operations::{dispatch_caller, LostReplyRepair, StatementAccess};
-use crate::refusal::{CallerStatementCause, DefectCause, RefusalKind};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey};
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::RELAY_NOTICE_CHANNEL;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::refusal::{CallerStatementCause, DefectCause, RefusalKind};
 use uuid::Uuid;
 
 static CHECKOUT: TypedStatement = TypedStatement::new("held_sos_tests_checkout", "SELECT 1", &[]);

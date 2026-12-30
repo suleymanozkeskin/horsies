@@ -24,10 +24,10 @@ use crate::operations::wire::run::{
     WireHost, WireRequest,
 };
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
-use crate::own_frame::EntryFuture;
-use crate::refusal::{PerennialDefect, Refusal};
-use crate::wire::read::{ShapeCause, ShapeRefused, ValueArea};
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{PerennialDefect, Refusal};
+use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 impl ClientCore {
     /// Runs the operation `O` of a typed request as a call of the app: the

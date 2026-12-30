@@ -49,8 +49,6 @@ use uuid::Uuid;
 use super::wake_up_report::{WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::SeatEndCode;
-use crate::core::reported_work::DispatchNumber;
 use crate::db::{CorePool, StatementFailure};
 use crate::durable::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
@@ -60,6 +58,8 @@ use crate::durable::wake_up::{
 };
 use crate::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::reported_work::DispatchNumber;
 
 mod body_hosting;
 mod body_task;
@@ -923,18 +923,7 @@ mod tests {
         register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
         TEST_SETTLE_SPAN,
     };
-    use crate::catalog::WorkflowRunState;
-    use crate::core::declarations::{
-        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-        RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-    };
-    use crate::core::frame_bounds::RunLeaseMicros;
-    use crate::core::frame_values::FailureDetail;
-    use crate::core::reported_work::{DispatchNumber, LeftoverName, RssReading, StuckWork};
-    use crate::core::task::execution::ExecutionMode;
     use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-    use crate::events::RunTrace;
     use crate::history::commands::CoverageOptions;
     use crate::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
@@ -950,6 +939,19 @@ mod tests {
     };
     use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
     use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+    use perennial_core_model::catalog::WorkflowRunState;
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    };
+    use perennial_core_model::core::frame_bounds::RunLeaseMicros;
+    use perennial_core_model::core::frame_values::FailureDetail;
+    use perennial_core_model::core::reported_work::{
+        DispatchNumber, LeftoverName, RssReading, StuckWork,
+    };
+    use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_model::events::RunTrace;
 
     struct MockCommitter {
         body_dropped_flag: Arc<AtomicBool>,
@@ -1073,9 +1075,11 @@ mod tests {
             pending_version_id: Some(12),
             workflow_name: "app.flows.durable".to_owned(),
             workflow_version: 2,
-            form: crate::core::declarations::WorkflowForm::DurableFunction,
-            max_steps_per_segment: Some(crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS),
-            run_state: crate::catalog::WorkflowRunState::Active,
+            form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
+            max_steps_per_segment: Some(
+                perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+            ),
+            run_state: perennial_core_model::catalog::WorkflowRunState::Active,
             wake_up_placement: 1,
             wake_up_crash_count: 0,
             wake_up_suspect_count: 1,
@@ -1952,13 +1956,14 @@ mod tests {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: vec![],
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             }],
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1967,7 +1972,7 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         }
     }
@@ -2058,7 +2063,7 @@ mod tests {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )

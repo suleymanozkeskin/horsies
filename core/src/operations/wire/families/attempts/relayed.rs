@@ -24,10 +24,10 @@ use crate::operations::wire::refusal_read::read_refusal;
 use crate::operations::wire::run::wire_call_of;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{NoWaitOperation, RelayAnswerReader, RelayedCall};
-use crate::refusal::{
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
 };
-use crate::wire::read::{ReadWire, Reader, ValueArea};
+use perennial_core_model::wire::read::{ReadWire, Reader, ValueArea};
 
 /// The relayed call of the operation `operation`, which is its own request:
 /// its wire call, and `read` for the reply.

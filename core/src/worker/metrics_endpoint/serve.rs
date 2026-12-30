@@ -17,7 +17,6 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::RunningEndpoint;
-use crate::core::listen_address::ListenAddress;
 use crate::telemetry::endpoint::{
     bind_endpoint, metrics_response, serve_endpoint, ENDPOINT_REQUEST_TIMEOUT,
 };
@@ -26,6 +25,7 @@ use crate::telemetry::registry::Registry;
 use crate::worker::executor::supervisor::boot::slot_down_delay;
 use crate::worker::probes::{ProbeStatus, WorkerProbes};
 use crate::worker::thread_dispatch::with_starter_dispatch;
+use perennial_core_model::core::listen_address::ListenAddress;
 
 /// The name of the thread of the endpoint.
 const ENDPOINT_THREAD_NAME: &str = "perennial-metrics-endpoint";

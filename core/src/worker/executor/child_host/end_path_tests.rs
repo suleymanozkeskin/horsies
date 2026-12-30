@@ -24,13 +24,13 @@ use super::run::result_end;
 use super::run_work::test_run::{with_test_run_scope, TestRunFacts};
 use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
-use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
-use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
-use crate::core::task::ResultBlocks;
-use crate::events::{AttemptNumber, MaxRetries};
 use crate::worker::executor::protocol::{
     ChildFrame, LoopCulprit, ParentFrame, RunEnd, RunRef, SeatEnd,
 };
+use perennial_core_model::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
+use perennial_core_model::core::task::ResultBlocks;
+use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
 /// The limit of the poll watch in these tests, and how long a body holds
 /// its thread: a hold of three limits.

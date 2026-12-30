@@ -24,9 +24,9 @@ pub use crate::broker::wire_forms::reads_codes::{
     FAIL_ISSUERS, OUTPUT_ROW_KINDS, REPLY_NOT_COMING_CAUSES, SCHEDULE_FIRE_SOURCES, STEP_KINDS,
     STEP_STATES,
 };
-pub use crate::wire::forms::reads_codes::{workflow_form_text, WORKFLOW_FORMS};
+pub use perennial_core_model::wire::forms::reads_codes::{workflow_form_text, WORKFLOW_FORMS};
 
-use crate::wire::scalars::Int;
+use perennial_core_model::wire::scalars::Int;
 
 /// The number of an attempt of a task run: 1 to the largest stored attempt.
 pub type AttemptNumberWire = Int<1, { i16::MAX as i64 }>;

@@ -153,7 +153,7 @@ async fn one_scan_fills_the_samples_of_a_busy_and_of_a_rare_task() {
 /// The code of an app whose type of each owner of `owners` judges with `check`.
 fn host_that_judges(owners: &[StoredValueOwner], check: Arc<dyn StoredValueTypeCheck>) -> AppCode {
     AppCode::new(AppCodeParts {
-        tasks: crate::core::TaskRegistry::new(),
+        tasks: perennial_core_model::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
         workflows: WorkflowCode::new(),
         value_types: owners
@@ -276,7 +276,7 @@ fn pool_with_unit_time(url: &str, time: Duration) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &environment,
-        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("a connection plan");
@@ -286,7 +286,7 @@ fn pool_with_unit_time(url: &str, time: Duration) -> CorePool {
         checkout_wait: time,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -340,7 +340,8 @@ async fn a_table_that_does_not_answer_ends_its_scan_and_not_the_check() {
     let harness = completed_durable_step_runs(1).await;
     let step = StoredValueOwner::DurableStepOutcome {
         function: name("dur.step"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("a version"),
         step: name("t.a"),
     };
     let host = host_that_judges(&[step], Arc::new(RejectsEvery));

@@ -23,7 +23,7 @@ pub mod workflow_rerun;
 
 // The text forms of the ids, positions, tokens and cursors of v9 (`to_text`,
 // `parse`), and the error of a text form.
-pub use crate::core::id_texts::{
+pub use perennial_core_model::core::id_texts::{
     ChangeTokenText, ChildProcessIncidentIdText, DeferredCallText, FeedPositionText,
     FeedPositionWithin, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError,
     TextFormKind, WorkerIdText, WorkflowRunIdText, TEXT_FORM_FORMAT_VERSION,
@@ -34,12 +34,12 @@ use crate::broker::repeat::{
     OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, OutcomeUnknownWorkflowStart,
     OutcomeUnknownWorkflowStartBatch,
 };
-use crate::core::declarations::WorkflowForm;
-use crate::core::id_texts::decode_text_form;
 use crate::history::rerun::RerunKey;
-use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::workflow_engine::signals::{PreparedSignal, SignalDedupOrigin};
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::decode_text_form;
+use perennial_core_model::refusal::{TaskRunId, WorkflowRunId};
 use signal::OutcomeUnknownSignal;
 use signal_or_start::OutcomeUnknownSignalOrStart;
 use task_rerun::OutcomeUnknownTaskRerun;
@@ -356,7 +356,7 @@ mod tests {
     fn runs_of_text_decodes_text_form_once_for_text_forms_subtags() {
         use super::{runs_of_text, task_rerun::OutcomeUnknownTaskRerun, LostCallRuns};
         use crate::history::rerun::TaskRerunRequest;
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
         use uuid::Uuid;
 
         let command_id = Uuid::from_u128(0x10);

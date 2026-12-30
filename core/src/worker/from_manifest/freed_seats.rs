@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::Notify;
 
-use crate::catalog::SeatEndCode;
 use crate::host::running_body::wake_up_report::WakeUpEndedFrame;
 use crate::worker::executor::slots::{Settlement, WrittenEnd};
+use perennial_core_model::catalog::SeatEndCode;
 
 /// What an end left of its run in the queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

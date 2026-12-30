@@ -36,8 +36,6 @@ use crate::broker::worker_state::{
     ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
     WorkerStateSnapshot,
 };
-use crate::core::config::worker_profile::is_valid_profile_name;
-use crate::core::config::worker_profile::WorkerProfile;
 use crate::db::{CorePool, OversizedEvictions};
 use crate::history::purge::read_pinned_ranges;
 use crate::worker::children::{BoardFacts, ChildrenView};
@@ -47,6 +45,8 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::telemetry::{PinnedReading, WorkerTelemetry};
 use crate::worker::worker::WorkerCoordinator;
+use perennial_core_model::core::config::worker_profile::is_valid_profile_name;
+use perennial_core_model::core::config::worker_profile::WorkerProfile;
 
 /// What the snapshot loop of a worker holds.
 pub(super) struct SnapshotLoop {
@@ -428,7 +428,7 @@ impl SnapshotLoop {
 mod tests {
     use super::*;
     use crate::broker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState};
-    use crate::core::task::ExecutionMode;
+    use perennial_core_model::core::task::ExecutionMode;
 
     fn facts() -> StaticFacts {
         StaticFacts::of_process("default", vec![1, 2], Utc::now())

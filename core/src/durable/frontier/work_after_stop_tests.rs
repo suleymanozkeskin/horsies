@@ -17,11 +17,6 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::catalog::EndingTaskPolicy;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{
-    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
-};
 use crate::durable::claim_fence_tests::database_target;
 use crate::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
@@ -39,6 +34,11 @@ use crate::test_support::isolation::answer_after_a_lock_wait;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
 };
 
 /// The seconds between the failure of an attempt of [`flaky_step`] and the

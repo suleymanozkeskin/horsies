@@ -9,28 +9,28 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::trace_carrier::TraceIdHex;
 use chrono::{DateTime, Utc};
+use perennial_core_model::core::trace_carrier::TraceIdHex;
 use uuid::Uuid;
 
 use crate::broker::public_state::PublicRunOrigin;
 use crate::broker::workflow_reads::{
     LiveWakeUpFacts, StepFailureCode, WorkflowRunDetail, WorkflowRunFailureCause, WorkflowRunRecord,
 };
-use crate::catalog::{
-    CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason,
-    QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowFailureCause,
-    WorkflowRunState, WorkflowRunStateCode,
-};
-use crate::core::cut_text::cut_text_to_bytes;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
-use crate::core::id_texts::QuarantineId;
-use crate::core::value_codec::ValueErased;
 use crate::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::workflow_engine::hooks::end_cause::ResolvedEndCause;
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::render_quarantine_detail;
+use perennial_core_model::catalog::{
+    CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason,
+    QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowFailureCause,
+    WorkflowRunState, WorkflowRunStateCode,
+};
+use perennial_core_model::core::cut_text::cut_text_to_bytes;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::value_codec::ValueErased;
 
 /// The current quarantine of a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,14 +288,14 @@ fn failed_end_of_failure(
             data: failure.data.clone(),
             ended_at,
         },
-        WorkflowRunFailureCause::BuiltIn(crate::catalog::BuiltInCode::FailedOutcomeReturned) => {
-            PublicWorkflowRunEnd::Failed {
-                code: failure.code.clone(),
-                message: failure.message.clone(),
-                data: failure.data.clone(),
-                ended_at,
-            }
-        }
+        WorkflowRunFailureCause::BuiltIn(
+            perennial_core_model::catalog::BuiltInCode::FailedOutcomeReturned,
+        ) => PublicWorkflowRunEnd::Failed {
+            code: failure.code.clone(),
+            message: failure.message.clone(),
+            data: failure.data.clone(),
+            ended_at,
+        },
         WorkflowRunFailureCause::BuiltIn(code) => PublicWorkflowRunEnd::SystemFailure {
             code: StepFailureCode::BuiltIn(*code),
             message: failure.message.clone(),
@@ -370,7 +370,7 @@ mod tests {
             &WorkflowRunFailureRead {
                 code: "FAILED_OUTCOME_RETURNED".to_owned(),
                 cause: WorkflowRunFailureCause::BuiltIn(
-                    crate::catalog::BuiltInCode::FailedOutcomeReturned,
+                    perennial_core_model::catalog::BuiltInCode::FailedOutcomeReturned,
                 ),
                 message: Some("outer".to_owned()),
                 data: None,

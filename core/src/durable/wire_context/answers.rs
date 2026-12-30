@@ -17,7 +17,6 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
 use crate::durable::recorded_calls::{
     KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
@@ -40,8 +39,9 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
-use crate::wire::scalars::{Decimal, Items, Text};
 use crate::workflow_engine::signals::{SignalRefusal, SignalSendAnswer};
+use perennial_core_model::core::defaults::ERROR_MESSAGE_MAXIMUM;
+use perennial_core_model::wire::scalars::{Decimal, Items, Text};
 
 /// A name of PostgreSQL (a type name, a transaction control word).
 pub type PostgresNameText = Text<POSTGRES_NAME_BYTES_MAXIMUM>;

@@ -13,12 +13,12 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::board::{ChildBaseline, PoolBoard, PoolFailure, StartEnd};
-use crate::core::child_start::MemoryLimit;
-use crate::core::reported_work::RssReading;
-use crate::core::task::execution::ExecutionMode;
 use crate::worker::executor::placement::{
     place_worker_threads, CpuPlacement, WorkerNotPlaced, WorkerThreads,
 };
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A baseline at or above this share of its limit leaves little room for
 /// the working set of a task: the start logs a warning.

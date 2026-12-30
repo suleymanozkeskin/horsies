@@ -15,9 +15,6 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
 };
-use crate::catalog::{WorkflowEventKind, WorkflowOrigin};
-use crate::core::task::TaskRunOrigin;
-use crate::events::feed_codes::FeedEventKind;
 use crate::feed::health::{PendingGroups, PendingSnapshot};
 use crate::feed::packed::PackedEvent;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
@@ -29,6 +26,9 @@ use crate::telemetry::labels::{RunFamily, SignalOutcome};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::test_support::LogCapture;
+use perennial_core_model::catalog::{WorkflowEventKind, WorkflowOrigin};
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 fn pending(oldest: Option<i64>) -> PendingSnapshot {
     PendingSnapshot {

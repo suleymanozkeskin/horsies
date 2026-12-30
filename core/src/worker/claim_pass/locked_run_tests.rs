@@ -18,13 +18,13 @@ use uuid::Uuid;
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions, WakeUpClaimPassOutcome};
 use crate::broker::claims::ClaimWakeUpsRequest;
 use crate::broker::core_rows::StatementLog;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::{give_back_unbegun_wake_up, WakeUpReleaseOutcome};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 
 const WORKFLOW: &str = "dur.locked";
 

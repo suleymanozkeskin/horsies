@@ -27,15 +27,17 @@ use crate::broker::repeat::{OptionsOfLostSend, OutcomeUnknownTaskSend};
 use crate::broker::schedules::{FireCursorEntry, ScheduleFiresCursor};
 use crate::client::app_code;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::core::id_texts::ChangeToken;
-use crate::core::id_texts::{ChangeTokenText, FeedPositionText, PageCursorText, WorkerIdText};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
 };
 use crate::operations::wire::match_key::MatchKeyWire;
 use crate::operations::wire::schema::{OperationSchema, Rewrite};
-use crate::wire::shape::{Presence, WireField, WireShape, WireType};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::{
+    ChangeTokenText, FeedPositionText, PageCursorText, WorkerIdText,
+};
+use perennial_core_model::wire::shape::{Presence, WireField, WireShape, WireType};
 
 /// How many choice counters one operation runs: each counter picks one branch
 /// at each choice, so the counters together cover every branch of the
@@ -108,8 +110,8 @@ fn sample(ty: &WireType, place: Place<'_>, choices: &mut Choices, area: &mut Are
         WireType::Micros { min, max } => json!(micros_of(place).clamp(min, max)),
         WireType::Slot { kind, max_bytes } => {
             let content = special_slot(place).unwrap_or_else(|| match kind {
-                crate::wire::shape::ValueSlot::UserJson => b"1".to_vec(),
-                crate::wire::shape::ValueSlot::RawBytes => b"x".to_vec(),
+                perennial_core_model::wire::shape::ValueSlot::UserJson => b"1".to_vec(),
+                perennial_core_model::wire::shape::ValueSlot::RawBytes => b"x".to_vec(),
             });
             assert!(
                 content.len() <= max_bytes,

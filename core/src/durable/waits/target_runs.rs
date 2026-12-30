@@ -27,7 +27,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{load_candidate_classes_in, retention_family_of_task_run_id};
 use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::{RetentionFamily, WorkflowForm};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::observed_definitions::{observed_ids_in, ObservedIds};
@@ -39,6 +38,7 @@ use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::reads::TaskAbsenceReason;
 use crate::workflow_engine::change_waiters::leaves::{groups_by_leaf, hold_leaves_in, LeafGroup};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
+use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
 
 /// The two families of retention classes.
 const FAMILIES: [RetentionFamily; 2] = [RetentionFamily::Task, RetentionFamily::Workflow];

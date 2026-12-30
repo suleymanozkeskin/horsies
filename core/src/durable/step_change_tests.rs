@@ -24,8 +24,8 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepKind;
-use crate::catalog::WorkflowEventKind;
 use crate::feed::event::{FeedEvent, WorkflowRunEvent};
+use perennial_core_model::catalog::WorkflowEventKind;
 
 /// The stored step state of a step that started.
 const STEP_STARTED: i16 = 3;

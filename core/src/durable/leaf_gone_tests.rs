@@ -46,9 +46,6 @@ use super::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::task::DeadlineScope;
 use crate::db::CorePool;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::frontier::dry_replay::{
@@ -67,6 +64,9 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::SignalMatchKey;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::task::DeadlineScope;
 
 const STEPS: &str = "perennial_workflow_run_steps";
 const OUTCOMES: &str = "perennial_workflow_run_step_outcomes";
@@ -1226,7 +1226,7 @@ async fn a_database_step_with_no_outcomes_leaf_answers_that_the_run_is_absent() 
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("a database name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
 
     let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {

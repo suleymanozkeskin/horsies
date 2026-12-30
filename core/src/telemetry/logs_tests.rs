@@ -13,7 +13,7 @@ use super::logs::{
     FieldForm, IdField, LogFormat, LogLevel, LogRecord, LogSubscriber, CORRELATION_FIELDS,
     JSON_KEYS,
 };
-use crate::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+use perennial_core_model::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
 /// A writer that refuses every write.
 struct RefusingWriter;

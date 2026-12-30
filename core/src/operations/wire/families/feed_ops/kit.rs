@@ -14,6 +14,6 @@
 pub use crate::broker::wire_forms::feed_ops_kit::{
     count, cut_text, tagged_request, NoArguments, StoredVersion, UnsignedCount, VERSION_MAXIMUM,
 };
-pub use crate::wire::forms::feed_ops_kit::{
+pub use perennial_core_model::wire::forms::feed_ops_kit::{
     bounded_text, raise_unwritable, SignedNumber, I32_MAXIMUM, I32_MINIMUM,
 };

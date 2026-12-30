@@ -29,11 +29,6 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::catalog::{CancelCause, DeadlineCause, QuarantineReason};
-use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
 use crate::durable::codec_failure::deferred_by_codec;
 use crate::durable::replay_words::{another_call, another_input, code_at_step, returned_at};
 use crate::durable::{DurableBodyError, DurableStepOutcome, DurableSuspendSignal};
@@ -45,6 +40,13 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::stored_run::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
+};
+use perennial_core_model::catalog::{CancelCause, DeadlineCause, QuarantineReason};
+use perennial_core_model::core::defaults::{
+    DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM,
+};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 
 pub(super) const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:durable_input:v1";
@@ -1197,7 +1199,7 @@ fn is_record_of(
 #[cfg(test)]
 mod released_step_tests {
     use super::*;
-    use crate::core::value_codec::NoValueCodec;
+    use perennial_core_model::core::value_codec::NoValueCodec;
 
     fn released_step(
         child_workflow_run_id: Option<Uuid>,

@@ -21,11 +21,6 @@ use super::tests::{approval, at, count, durable, until_hour, BodyFuture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{CodecContext, CodecRole};
 use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
     RecordedStartWithSignalRefusal,
@@ -40,6 +35,11 @@ use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole};
 
 /// The durable function that makes the recorded calls.
 const CALLER: &str = "dur.sig";

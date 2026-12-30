@@ -29,8 +29,8 @@ use std::task::{Context, Poll};
 use crate::durable::{DurableBodyError, DurableBodyResult};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::host::{DurableContextHandle, DurableSuspendToken, HostBodyEnd};
-use crate::refusal::BoundedText;
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use perennial_core_model::refusal::BoundedText;
 
 /// The future of one run of a durable function body.
 pub(super) type BodyFuture<'a> =
@@ -103,7 +103,9 @@ impl<'body> CaughtBody<'body> {
         let Self { body, watched: _ } = self;
         let drop = match std::panic::catch_unwind(AssertUnwindSafe(|| std::mem::drop(body))) {
             Ok(()) => BodyDrop::Done,
-            Err(payload) if crate::core::crash_points::is_crash_payload(payload.as_ref()) => {
+            Err(payload)
+                if perennial_core_model::core::crash_points::is_crash_payload(payload.as_ref()) =>
+            {
                 std::panic::resume_unwind(payload)
             }
             Err(payload) => BodyDrop::Panicked(panic_text(payload.as_ref())),
@@ -191,7 +193,9 @@ impl Future for CaughtBody<'_> {
             },
             // A crash of a test runtime is no panic of the body: it goes on
             // unwinding to the step boundary of the runtime.
-            Err(payload) if crate::core::crash_points::is_crash_payload(payload.as_ref()) => {
+            Err(payload)
+                if perennial_core_model::core::crash_points::is_crash_payload(payload.as_ref()) =>
+            {
                 std::panic::resume_unwind(payload)
             }
             Err(payload) if payload.is::<DurableSuspendToken>() => {
@@ -348,7 +352,7 @@ mod tests {
                 assert!(rendered.contains("the input was 7"), "{rendered}");
                 assert_eq!(
                     detail.reason(),
-                    crate::catalog::QuarantineReason::WorkflowCodeRaised
+                    perennial_core_model::catalog::QuarantineReason::WorkflowCodeRaised
                 );
             }
             other => panic!("the panic quarantines: {other:?}"),

@@ -26,12 +26,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::{
-    EndingTaskPolicy, PauseReason, QuarantineReason, WakeUpQueueState, WorkflowEventKind,
-    WorkflowFailureCause, WorkflowRunState,
-};
-use crate::core::defaults::LOCK_NS_LIMIT_KEY;
-use crate::core::id_texts::QuarantineId;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
@@ -46,6 +40,12 @@ use crate::workflow_engine::version_move::{
     insert_version_move_event_in, MoveDifference, PendingMove, RunVersions, VersionMoveEvent,
     VersionRunLimit,
 };
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, PauseReason, QuarantineReason, WakeUpQueueState, WorkflowEventKind,
+    WorkflowFailureCause, WorkflowRunState,
+};
+use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
+use perennial_core_model::core::id_texts::QuarantineId;
 
 static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
     "workflow_command_delete_current_quarantine",

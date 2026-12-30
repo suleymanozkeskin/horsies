@@ -106,24 +106,6 @@ use crate::broker::terminalization::{
     EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::lifecycle::ExitFacts;
-use crate::core::reported_work::STUCK_REPORT_DELAY;
-use crate::core::task::error::ErrorCodeText;
-use crate::core::task::retry::{
-    admit_retry, read_stored_options, stored_retry_of, RetryAdmission, StoredCancelGrace,
-    StoredOptions,
-};
-use crate::core::task::unstorable_result::StorageRefusedBy;
-use crate::core::task::{
-    AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
-    TaskAttempt, TaskRunOrigin,
-};
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     runs_at_read_committed, CorePool, IsolationLevel, ParameterType, PooledConnection,
@@ -145,13 +127,33 @@ use crate::host::running_body::run_work::{CancelCause, Fire, InlineAttemptScope}
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::refusal::{RunId, WorkflowRunId};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::run_events::lookup_error_code_id_in;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode,
+};
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::reported_work::STUCK_REPORT_DELAY;
+use perennial_core_model::core::task::error::ErrorCodeText;
+use perennial_core_model::core::task::retry::{
+    admit_retry, read_stored_options, stored_retry_of, RetryAdmission, StoredCancelGrace,
+    StoredOptions,
+};
+use perennial_core_model::core::task::unstorable_result::StorageRefusedBy;
+use perennial_core_model::core::task::{
+    AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
+    TaskAttempt, TaskRunOrigin,
+};
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+};
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_model::refusal::{RunId, WorkflowRunId};
 
 #[cfg(test)]
 mod begin_statement_tests;
@@ -495,14 +497,20 @@ pub struct LostInlineRecoveryReport {
 fn step_attempt_facts(
     attempt: i16,
     max_attempts: i16,
-) -> Result<(crate::events::AttemptNumber, crate::events::MaxRetries), StepAttemptFactsRefused> {
+) -> Result<
+    (
+        perennial_core_model::events::AttemptNumber,
+        perennial_core_model::events::MaxRetries,
+    ),
+    StepAttemptFactsRefused,
+> {
     let attempt_number = u32::try_from(attempt)
         .ok()
-        .and_then(|number| crate::events::AttemptNumber::try_from(number).ok())
+        .and_then(|number| perennial_core_model::events::AttemptNumber::try_from(number).ok())
         .ok_or(StepAttemptFactsRefused::AttemptBelowOne { attempt })?;
     let max_retries = u32::try_from(i32::from(max_attempts) - 1)
         .ok()
-        .and_then(|retries| crate::events::MaxRetries::try_from(retries).ok())
+        .and_then(|retries| perennial_core_model::events::MaxRetries::try_from(retries).ok())
         .ok_or(StepAttemptFactsRefused::MaxAttemptsBelowOne { max_attempts })?;
     Ok((attempt_number, max_retries))
 }
@@ -520,7 +528,13 @@ fn checked_step_attempt_facts(
     task_run_id: Uuid,
     attempt: i16,
     max_attempts: i16,
-) -> Result<(crate::events::AttemptNumber, crate::events::MaxRetries), DurableBodyError> {
+) -> Result<
+    (
+        perennial_core_model::events::AttemptNumber,
+        perennial_core_model::events::MaxRetries,
+    ),
+    DurableBodyError,
+> {
     step_attempt_facts(attempt, max_attempts).map_err(|refused| {
         ContractBreach::impossible(format!("the inline step task run {task_run_id}"), refused)
             .into()
@@ -4590,14 +4604,14 @@ mod attempt_timeout_tests {
         run_body_in, BodyRunOutcome, EndedInlineBody, InlineAttemptBounds, InlineStepBodyError,
         WakeUpTimeLeft,
     };
-    use crate::core::reported_work::STUCK_REPORT_DELAY;
-    use crate::core::task::TaskAttempt;
-    use crate::events::{AttemptNumber, MaxRetries};
     use crate::host::running_body::end_path::EndPathEntry;
     use crate::host::running_body::host_seat::HostSeatReport;
     use crate::host::running_body::run_work::{
         enter_end_path, run_cancel_signal, CancelCause, InlineAttemptScope, RunStopRequest,
     };
+    use perennial_core_model::core::reported_work::STUCK_REPORT_DELAY;
+    use perennial_core_model::core::task::TaskAttempt;
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
     const TIMEOUT: Duration = Duration::from_secs(2);
     const GRACE: Duration = Duration::from_secs(5);
@@ -4923,8 +4937,8 @@ mod attempt_facts_tests {
 #[cfg(test)]
 mod zero_copy_end_tests {
     use super::*;
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
     use chrono::TimeZone;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     fn sample_request() -> InlineStepRequest {
         InlineStepRequest {

@@ -21,10 +21,6 @@ use serde_json::json;
 use crate::broker::claims::BeginAttemptOutcome;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::catalog::{EndingTaskPolicy, LimitPlace, WorkflowRunState};
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable::wake_up::{rearm_wake_up, RearmWakeUpRequest};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
@@ -44,6 +40,10 @@ use crate::workflow_engine::port_tests::support::{
     WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
+use perennial_core_model::catalog::{EndingTaskPolicy, LimitPlace, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
 
 const INCLUDE_RUNNING: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
     running_steps: EndingTaskPolicy::IncludeRunning,
@@ -635,7 +635,7 @@ async fn a_signal_before_the_build_of_a_run_makes_no_wake_up_due_after_the_build
 fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),
-        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
         publish_as: None,

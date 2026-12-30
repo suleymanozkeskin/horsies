@@ -22,7 +22,6 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::broker::wire_forms::reads_answers::PlainValue;
-use crate::catalog::RunEndKind;
 use crate::client::operation_list::OPERATION_SCHEMAS;
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
 use crate::operations::reads::{PublishedFact, PublishedRead};
@@ -33,11 +32,12 @@ use crate::operations::wire::operation::ReachedFrom;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::WireReply;
-use crate::wire::read::ReadWire;
-use crate::wire::write::WriteWire;
 use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::wire::read::ReadWire;
+use perennial_core_model::wire::write::WriteWire;
 
 /// The wire names of the operations of the attempt itself.
 const OWN_OPERATIONS: [&str; 3] = [
@@ -153,8 +153,8 @@ fn the_answer_of_a_start_reads_back_for_each_item_each_limit_and_each_copy() {
     ];
     for (limit, copy) in limits.into_iter().zip(copies.into_iter().cycle()) {
         for form in [
-            crate::core::declarations::WorkflowForm::Graph,
-            crate::core::declarations::WorkflowForm::DurableFunction,
+            perennial_core_model::core::declarations::WorkflowForm::Graph,
+            perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
         ] {
             round_trip(&Answered {
                 answer: StartWorkflowAnswer {
@@ -219,7 +219,7 @@ fn the_answer_of_a_command_reads_back_for_each_effect() {
 /// `RelayedReplyUnreadable`, raised.
 #[test]
 fn a_reply_that_has_no_answer_member_raises_the_unreadable_reply_defect() {
-    use crate::refusal::{ContractDefect, DefectCause, PerennialDefect};
+    use perennial_core_model::refusal::{ContractDefect, DefectCause, PerennialDefect};
     let reply = WireReply::Answered {
         meta: b"{}".to_vec(),
         values: Vec::new(),
@@ -278,7 +278,7 @@ fn workflow_started() -> StartWorkflowItemOutcome {
         workflow_run_id: Uuid::from_u128(3),
         workflow_version_id: 11,
         version: 2,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
         due_at: at(),
         deadline: None,
         route_id: 4,
@@ -368,7 +368,9 @@ fn the_answer_of_each_command_reads_back() {
     }
     round_trip_written(&ScheduleFired {
         fire_time: at(),
-        run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(Uuid::from_u128(50))),
+        run: perennial_core_model::refusal::RunId::Task(
+            perennial_core_model::refusal::TaskRunId::new(Uuid::from_u128(50)),
+        ),
         target: crate::broker::schedules::FiredRunTarget::Task {
             task_name: "repeated_fire_target".to_owned(),
         },
@@ -385,7 +387,7 @@ fn the_answer_of_each_command_reads_back() {
 
 #[test]
 fn the_answer_of_a_repeat_reads_back_for_each_call_that_a_repeat_repairs() {
-    use crate::wire::shape::{WireShape, WireType};
+    use perennial_core_model::wire::shape::{WireShape, WireType};
 
     let answers = repeated_answers();
     let WireType::Tagged { variants, .. } = RepeatedAnswer::SHAPE else {
@@ -483,7 +485,7 @@ fn the_answer_of_a_start_batch_reads_back_for_each_item() {
                 workflow_run_id: Uuid::from_u128(3),
                 workflow_version_id: 11,
                 version: 2,
-                form: crate::core::declarations::WorkflowForm::Graph,
+                form: perennial_core_model::core::declarations::WorkflowForm::Graph,
                 due_at: at(),
                 deadline: None,
                 route_id: 4,

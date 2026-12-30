@@ -33,8 +33,6 @@ use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::SeatEndCode;
-use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
@@ -43,6 +41,8 @@ use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::workflow_engine::port_tests::run_end_support::refuse_end_writes;
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 
 /// One open step more than one end batch holds.
 const STEPS_OF_TWO_BATCHES: usize = END_BATCH_MAXIMUM + 1;

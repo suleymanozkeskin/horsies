@@ -23,19 +23,21 @@ use super::{
     PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
 };
 use crate::broker::workflow_reads::StepFailureCode;
-use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause, EndedBy, WorkflowFailureCause};
-use crate::core::id_texts::QuarantineId;
-use crate::core::task::error::ErrorCodeText;
-use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
 use crate::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::WireReply;
-use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
-use crate::wire::code::WireCode;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
-use crate::wire::write::WriteWire;
+use perennial_core_model::catalog::{
+    BuiltInCode, CancelCause, DeadlineCause, EndedBy, WorkflowFailureCause,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::task::error::ErrorCodeText;
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueErased};
+use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
+use perennial_core_model::wire::code::WireCode;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+use perennial_core_model::wire::write::WriteWire;
 
 pub(super) fn id(number: u128) -> Uuid {
     Uuid::from_u128(number)
@@ -251,8 +253,8 @@ pub(super) fn quarantine() -> PublicQuarantine {
     }
 }
 
-fn trace_id(number: u128) -> crate::core::trace_carrier::TraceIdHex {
-    crate::core::trace_carrier::TraceIdHex::of_uuid(id(number))
+fn trace_id(number: u128) -> perennial_core_model::core::trace_carrier::TraceIdHex {
+    perennial_core_model::core::trace_carrier::TraceIdHex::of_uuid(id(number))
 }
 
 fn workflow_facts(populated: bool) -> PublicWorkflowRunFacts {
@@ -304,7 +306,7 @@ fn workflow_facts(populated: bool) -> PublicWorkflowRunFacts {
     }
 }
 
-fn any_commands(populated: bool) -> Vec<crate::catalog::WorkflowCommand> {
+fn any_commands(populated: bool) -> Vec<perennial_core_model::catalog::WorkflowCommand> {
     match populated {
         true => (0..3).map(any).collect(),
         false => Vec::new(),
@@ -498,7 +500,7 @@ fn a_member_that_the_state_does_not_have_is_a_shape_failure() {
 #[test]
 fn an_ended_run_that_was_sent_with_a_run_limit_has_released_its_place() {
     use super::task::ended_limit_place;
-    use crate::catalog::LimitPlace;
+    use perennial_core_model::catalog::LimitPlace;
     assert_eq!(ended_limit_place(Some(3)), LimitPlace::PlaceReleased);
     assert_eq!(ended_limit_place(None), LimitPlace::NoRunLimit);
 }

@@ -18,9 +18,9 @@ use std::sync::Arc;
 use super::step_attempt_tests::turn;
 use super::tests::DurableFixture;
 use super::*;
-use crate::catalog::{BuiltInCode, WorkflowRunState};
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
+use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 
 /// Payload size large enough to distinguish value bytes from empty fields.
 const PAYLOAD_BYTES: usize = 64 * 1024;

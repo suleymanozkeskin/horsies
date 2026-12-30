@@ -9,7 +9,7 @@ use super::packed::{
     decode_group, encode_event, PackedDecodeError, PackedEncodeError, PackedEvent,
     FIXED_EVENT_BYTES,
 };
-use crate::events::feed_codes::FeedEventKind;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 fn at() -> DateTime<Utc> {
     Utc.timestamp_micros(1_796_000_000_123_456)

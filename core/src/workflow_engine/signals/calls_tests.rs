@@ -23,11 +23,6 @@ use crate::broker::outbox::{
 use crate::broker::published_values::{
     publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest,
 };
-use crate::catalog::{TaskRunStateCode, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::send_types::SendOnce;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::durable::inline_step::InlineStepConfig;
 use crate::durable::recorded_calls::{
@@ -54,6 +49,11 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::send_types::SendOnce;
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("calls_tests_checkout", "SELECT 1", &[]);
 
@@ -886,9 +886,9 @@ async fn the_same_signal_or_start_is_a_duplicate_while_its_key_refuses_a_new_sta
 #[tokio::test]
 async fn signal_or_start_meets_an_ended_run_with_a_forever_key_and_the_call_refuses_it_by_name() {
     use crate::client_calls::refusal_of::RefusalOf;
-    use crate::core::call_name::CallName;
-    use crate::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::{Failure, RefusalKind};
+    use perennial_core_model::core::call_name::CallName;
+    use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+    use perennial_core_model::refusal::{Failure, RefusalKind};
     let h = calls_fixture().await;
     let call = || signal_or_start_with_key_window(&h, "peer-forever", KeyWindow::Forever);
     let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
@@ -922,7 +922,7 @@ async fn signal_or_start_meets_an_ended_run_with_a_forever_key_and_the_call_refu
     assert_eq!(
         kind,
         RefusalKind::KeyRunEndedKeyKeptForever {
-            ended_run: crate::refusal::WorkflowRunId::new(run)
+            ended_run: perennial_core_model::refusal::WorkflowRunId::new(run)
         }
     );
 }
@@ -1142,7 +1142,7 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
             event,
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 origin: crate::feed::event::RunOrigin::SentByRun {
-                    run: crate::refusal::RunId::Workflow(run),
+                    run: perennial_core_model::refusal::RunId::Workflow(run),
                     step: Some(_),
                 },
                 ..
@@ -1256,7 +1256,7 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
                     origin: crate::feed::event::RunOrigin::SentByRun {
-                        run: crate::refusal::RunId::Workflow(run),
+                        run: perennial_core_model::refusal::RunId::Workflow(run),
                         step: Some(_),
                     },
                     ..
@@ -1505,7 +1505,7 @@ async fn a_recorded_send_of_a_task_that_is_not_registered_quarantines_the_run_an
         matches!(
             quarantined.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: crate::catalog::QuarantineReason::SentRunNotInDefinitions,
+                reason: perennial_core_model::catalog::QuarantineReason::SentRunNotInDefinitions,
                 ..
             }
         ),
@@ -1527,9 +1527,11 @@ async fn blind_fixture() -> GraphTestHarness {
         .with_workflow(
             durable("dur.blind")
                 .with_signal("approval", 2)
-                .with_observed(crate::core::declarations::WaitTarget::Workflow(
-                    "dur.seen".to_owned(),
-                )),
+                .with_observed(
+                    perennial_core_model::core::declarations::WaitTarget::Workflow(
+                        "dur.seen".to_owned(),
+                    ),
+                ),
         )
         .with_workflow(durable("dur.seen"))
         .with_workflow(durable("dur.unseen"));
@@ -1541,7 +1543,8 @@ fn assert_quarantined_observed(report: &crate::durable::DurableWakeUpReport) {
         matches!(
             report.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: crate::catalog::QuarantineReason::ObservedRunNotInDefinitions,
+                reason:
+                    perennial_core_model::catalog::QuarantineReason::ObservedRunNotInDefinitions,
                 ..
             }
         ),
@@ -1639,8 +1642,8 @@ async fn read_and_wait_causes_body(
     waits: Seen<WaitAllAnswer>,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     use crate::broker::task_run_cancel::CancelScope;
-    use crate::catalog::EndingTaskPolicy;
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use perennial_core_model::catalog::EndingTaskPolicy;
 
     let item = TaskSendItem::new("t.echo", task_class, b"\"task-done\"".to_vec());
     let RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await? else {
@@ -1709,9 +1712,9 @@ fn assert_full_reads_and_wait_causes(
     waits: &[WaitAllAnswer],
 ) {
     use crate::broker::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunEnd};
-    use crate::catalog::{CancelCause, RunEndKind};
     use crate::history::reads::detail::DecodedValue;
     use crate::workflow_engine::change_waiters::TaskEndOutcome;
+    use perennial_core_model::catalog::{CancelCause, RunEndKind};
 
     assert_eq!(reads.len(), 3);
     assert_eq!(reads[0], reads[1]);

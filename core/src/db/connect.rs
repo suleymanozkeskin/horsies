@@ -36,12 +36,12 @@ use super::url::{
     HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
     UserName, MAX_HOSTS,
 };
-use crate::core::config::socket::{
+use perennial_core_model::core::config::socket::{
     Keepalives, SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE,
     DEFAULT_KEEPALIVES_INTERVAL, DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS,
     DEFAULT_TCP_USER_TIMEOUT,
 };
-use crate::core::length::duration_millis_rounded_up;
+use perennial_core_model::core::length::duration_millis_rounded_up;
 
 /// The host name a Unix socket connection also matches in `~/.pgpass`.
 const LOCALHOST: &str = "localhost";

@@ -1,14 +1,14 @@
 //! How types of this layer stand on the wire.
 
 use crate::broker::ops::list_runs::{RunForm, RunState, RunSubject};
-use crate::catalog::{TaskRunStateCode, WorkflowRunStateCode};
-use crate::core::defaults::TEXT_FORM_MAX_PAGE_CURSOR;
-use crate::core::id_texts::TextFormError;
-use crate::refusal::ids::{RunId, TaskRunId, WorkflowRunId};
-use crate::wire::forms::sends_answers::raise_unreadable;
-use crate::wire::forms::shared::{unwritable_text, INT8_MAXIMUM};
-use crate::wire::scalars::{Decimal, Text};
-use crate::{wire_choice, wire_union_rw};
+use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunStateCode};
+use perennial_core_model::core::defaults::TEXT_FORM_MAX_PAGE_CURSOR;
+use perennial_core_model::core::id_texts::TextFormError;
+use perennial_core_model::refusal::ids::{RunId, TaskRunId, WorkflowRunId};
+use perennial_core_model::wire::forms::sends_answers::raise_unreadable;
+use perennial_core_model::wire::forms::shared::{unwritable_text, INT8_MAXIMUM};
+use perennial_core_model::wire::scalars::{Decimal, Text};
+use perennial_core_model::{wire_choice, wire_union_rw};
 
 /// The largest value of a stored `smallint` column (a registry id of a
 /// retention class, a workflow version).

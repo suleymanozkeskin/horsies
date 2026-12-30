@@ -1,10 +1,12 @@
 //! How types of this layer stand on the wire.
 
 use crate::broker::schedules::{FiredRunTarget, ScheduleFiringState, ScheduleOwner};
-use crate::core::workflow::definition::{MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION};
-use crate::refusal::subject::RegisteredName;
-use crate::wire::scalars::SmallInt;
-use crate::{wire_choice, wire_union_rw};
+use perennial_core_model::core::workflow::definition::{
+    MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION,
+};
+use perennial_core_model::refusal::subject::RegisteredName;
+use perennial_core_model::wire::scalars::SmallInt;
+use perennial_core_model::{wire_choice, wire_union_rw};
 
 /// The version that every fire of a workflow schedule starts.
 pub(crate) type WorkflowVersionWire = SmallInt<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>;

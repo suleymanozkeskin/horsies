@@ -18,10 +18,8 @@ use super::scripted::{
     task, ticket, tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 const CHILD_PROCESS_NAME: &str = "perennial-child";
-use crate::core::boot_failure::ShortageErrno;
-use crate::core::child_command::ChildCommand;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{InitFrame, IsolatedWork, ReportedBootCause};
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
@@ -29,6 +27,8 @@ use crate::worker::executor::supervisor::{
     wait_for_exit, BootFailure, BootFailureCause, ChildExit, ChildSource, LossCause, ReapedExit,
     SpawnFuture, Spawner, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
 };
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::child_command::ChildCommand;
 
 /// Wait until the pools fail, and give the failure.
 async fn failure_of(board: &PoolBoard) -> PoolFailure {
@@ -393,7 +393,7 @@ async fn a_replacement_short_of_resources_on_the_only_slot_fails_the_pool() {
         input(),
         IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },

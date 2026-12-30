@@ -13,10 +13,6 @@ use super::reception_hold::ReceptionHold;
 use super::seat_runs::*;
 use super::shared_stop::*;
 use super::RetryPlacement;
-use crate::core::child_start::MemoryLimit;
-use crate::core::reported_work::{
-    BlockedWhere, DispatchNumber, LeftoverName, RssMb, RssReading, StuckWork,
-};
 use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::StopCause;
@@ -27,6 +23,10 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
+};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, RssMb, RssReading, StuckWork,
 };
 
 fn run_ref(dispatch: u64) -> RunRef {
@@ -150,7 +150,7 @@ fn an_async_run_reports_its_stop_in_order() {
         .end_run(SharedResultFrame {
             run,
             end: SeatEnd::TimedOut,
-            started_at: crate::events::AttemptStart::Reported {
+            started_at: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             },
             rss: RssReading::Unreadable,
@@ -165,7 +165,7 @@ fn an_async_run_reports_its_stop_in_order() {
             retry: RetryPlacement::Isolated,
             cancel: TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
             seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
-                start: crate::events::AttemptStart::Reported {
+                start: perennial_core_model::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 }
             },
@@ -246,7 +246,7 @@ fn a_return_with_left_work_keeps_what_it_returned() {
         runs.end_run(SharedResultFrame {
             run,
             end: SeatEnd::TimedOut,
-            started_at: crate::events::AttemptStart::Reported {
+            started_at: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
             },
             rss: RssReading::Unreadable,
@@ -260,7 +260,7 @@ fn a_return_with_left_work_keeps_what_it_returned() {
         .end_run(SharedResultFrame {
             run,
             end: SeatEnd::Finished(RunEnd::from(returned())),
-            started_at: crate::events::AttemptStart::Reported {
+            started_at: perennial_core_model::events::AttemptStart::Reported {
                 started_at: run_start(),
             },
             rss: RssReading::Unreadable,
@@ -278,7 +278,7 @@ fn a_refusal_never_ends_at_a_timeout() {
         runs.end_run(SharedResultFrame {
             run: run_ref(1),
             end: SeatEnd::TimedOut,
-            started_at: crate::events::AttemptStart::Reported {
+            started_at: perennial_core_model::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
             },
             rss: RssReading::Unreadable,

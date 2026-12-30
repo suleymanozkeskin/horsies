@@ -1,10 +1,10 @@
 //! The message text of an error on the wire.
 
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
 use crate::durable::wire_context::scalars::MessageText;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ValueArea, ValueRefused};
-use crate::wire::scalars::RawBytes;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::defaults::ERROR_MESSAGE_MAXIMUM;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ValueArea, ValueRefused};
+use perennial_core_model::wire::scalars::RawBytes;
 use serde_json::{json, Value};
 
 /// The value refusal of the reader of `T` for `value`.

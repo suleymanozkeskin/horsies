@@ -45,16 +45,16 @@ use super::link::{start_control_thread, LeaseIntake};
 use super::relay::ReplyIntake;
 use super::rss::read_rss;
 use super::seats::ServeEnd;
-use crate::core::child_start::ChildStartFacts;
-use crate::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
-use crate::process_exit::ProcessExit;
 use crate::worker::executor::child_host::frame_writer::{Flushed, FrameWriter};
 use crate::worker::executor::protocol::{
     ChildFrame, FrameReader, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame,
     ReportedBootCause,
 };
 use crate::worker::otlp::OtlpTraceError;
-use crate::worker_manifest::WorkerEndedSpans;
+use perennial_core_model::core::child_start::ChildStartFacts;
+use perennial_core_model::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 /// The runtime threads of a handler child: the dispatch of the events, the
 /// `handler_stats` frames. The handlers run on threads of their own.

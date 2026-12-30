@@ -48,12 +48,6 @@ use crate::broker::caller_transaction::values::{read, read_opt};
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::{read_prepared_workflow_start, write_prepared_workflow_start};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
-};
-use crate::core::id_texts::{BinaryReader, TextFormKind};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
@@ -71,6 +65,12 @@ use crate::workflow_engine::start_statement::check_start_items;
 use crate::workflow_engine::start_statement::{
     StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
+};
+use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
 
 pub(super) const ANSWER_TAG_WORKFLOW_STARTED: u8 = 6;
 pub(super) const ANSWER_TAG_WORKFLOW_KEY_REPLAYED: u8 = 7;
@@ -537,7 +537,7 @@ pub(crate) fn test_definition_of(items: &[PreparedWorkflowStart]) -> RunDefiniti
     RunDefinition::Workflow {
         workflow_name: first.workflow_name.clone(),
         version: first.version.expect("a test start names a version"),
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     }
 }
 
@@ -1302,15 +1302,15 @@ mod pure_tests {
             Ok(crate::history::rerun::caller::CallerResult::One(row))
         }
 
-        fn sql_state(_error: &Self::Error) -> crate::core::sql_state::SqlStateOf {
-            crate::core::sql_state::SqlStateOf::NotADatabaseError
+        fn sql_state(_error: &Self::Error) -> perennial_core_model::core::sql_state::SqlStateOf {
+            perennial_core_model::core::sql_state::SqlStateOf::NotADatabaseError
         }
     }
 
     #[tokio::test]
     async fn owned_held_write_moves_payload_into_statements_without_copy() {
         use crate::broker::caller_transaction::runner::CallerRun;
-        use crate::core::config::app_databases::{AppDatabaseName, OutboxSchema};
+        use perennial_core_model::core::config::app_databases::{AppDatabaseName, OutboxSchema};
 
         let command_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
 

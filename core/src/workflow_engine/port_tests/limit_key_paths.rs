@@ -24,11 +24,6 @@ use crate::broker::ops::limits::{
 };
 use crate::broker::ops::list_runs::RunSubject;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::catalog::WorkflowRunState;
-use crate::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
-};
 use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
     DurableTurnOutcome,
@@ -46,6 +41,11 @@ use crate::workflow_engine::port_tests::run_end_support::{
 };
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
+};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 
 const LIMIT: &str = "lim.tenant";
@@ -168,7 +168,7 @@ async fn a_whole_value_keyed_node_takes_the_key_of_the_real_upstream_value() {
     let detail = h.read_run(run, None).await;
     assert_eq!(
         detail.run.state,
-        crate::catalog::WorkflowRunState::Completed
+        perennial_core_model::catalog::WorkflowRunState::Completed
     );
     let keyed = step_task_run(&h, run, 2).await;
     assert_eq!(
@@ -205,7 +205,7 @@ async fn a_whole_value_keyed_node_with_a_non_object_upstream_quarantines_input_r
     let detail = h.read_run(run, None).await;
     assert_eq!(
         detail.run.state,
-        crate::catalog::WorkflowRunState::Quarantined
+        perennial_core_model::catalog::WorkflowRunState::Quarantined
     );
     let text = quarantine_detail_of(&h, run).await;
     assert!(
@@ -247,7 +247,7 @@ async fn a_whole_value_keyed_node_with_a_missing_field_quarantines_key_missing()
     let detail = h.read_run(run, None).await;
     assert_eq!(
         detail.run.state,
-        crate::catalog::WorkflowRunState::Quarantined
+        perennial_core_model::catalog::WorkflowRunState::Quarantined
     );
     let text = quarantine_detail_of(&h, run).await;
     assert!(
@@ -426,7 +426,7 @@ async fn a_node_keyed_by_the_value_of_a_signal_starts_in_the_slice_that_locks_it
     h.register_builder(ORDERS, 1, |_| {
         let wait = GraphSignalWaitNodeSpec {
             signal_name: ORDER.to_owned(),
-            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: None,
@@ -571,7 +571,8 @@ async fn starts_keyed_steps(
     let same_key = ctx
         .start_task(DurableTaskRequest {
             limit_key_json: Some(
-                crate::core::keys::key_text::canonical_key_text(KEY_JSON).expect("canonical key"),
+                perennial_core_model::core::keys::key_text::canonical_key_text(KEY_JSON)
+                    .expect("canonical key"),
             ),
             ..DurableTaskRequest::new(KEYED_TASK, INPUT.to_vec())
         })
@@ -579,7 +580,7 @@ async fn starts_keyed_steps(
     let other_key = ctx
         .start_task(DurableTaskRequest {
             limit_key_json: Some(
-                crate::core::keys::key_text::canonical_key_text(OTHER_KEY_JSON)
+                perennial_core_model::core::keys::key_text::canonical_key_text(OTHER_KEY_JSON)
                     .expect("canonical key"),
             ),
             ..DurableTaskRequest::new(KEYED_TASK, br#"{"tenant":"globex"}"#.to_vec())
@@ -589,7 +590,8 @@ async fn starts_keyed_steps(
         .start_child(DurableChildRequest {
             version: Some(1),
             limit_key_json: Some(
-                crate::core::keys::key_text::canonical_key_text(KEY_JSON).expect("canonical key"),
+                perennial_core_model::core::keys::key_text::canonical_key_text(KEY_JSON)
+                    .expect("canonical key"),
             ),
             ..DurableChildRequest::new(KEYED_CHILD, INPUT.to_vec())
         })

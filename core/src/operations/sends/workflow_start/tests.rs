@@ -25,11 +25,7 @@ use crate::broker::repeat::{
     LeftOutOptions, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::{RetryCondition, WorkflowRunState};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::WorkflowForm;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::history::rerun::{
     RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
 };
@@ -38,13 +34,17 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::refusal::WhyUnknown;
-use crate::refusal::{Failure, RefusalCode, RefusalKind, WorkflowRunId};
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::workflow_engine::start::{
     PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem, WorkflowStartValidationError,
 };
 use crate::workflow_engine::start_statement::{StartWorkflowError, StartWorkflowItemOutcome};
+use perennial_core_model::catalog::{RetryCondition, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueErased};
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, WorkflowRunId};
 
 const REPEAT: CallMode = CallMode {
     origin: CallOrigin::App,
@@ -56,7 +56,7 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
     let h = harness().await;
     let on = connected(&h).await;
     let sender_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
-    let fence = crate::core::lifecycle::AttemptFence {
+    let fence = perennial_core_model::core::lifecycle::AttemptFence {
         task_run_id: sender_id,
         attempt: 1,
         worker_id: 1,
@@ -79,7 +79,7 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
     let state = dispatch(
         &on,
         crate::operations::reads::ReadWorkflowState {
-            run: crate::refusal::WorkflowRunId::new(id),
+            run: perennial_core_model::refusal::WorkflowRunId::new(id),
             expected: crate::operations::reads::ExpectedDefinition::Any,
             form: crate::operations::reads::ExpectedForm::Any,
         },
@@ -91,7 +91,9 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
     assert_eq!(
         state.run.origin,
         crate::operations::reads::PublicRunOrigin::SentByRun {
-            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(sender_id)),
+            run: perennial_core_model::refusal::RunId::Task(
+                perennial_core_model::refusal::TaskRunId::new(sender_id)
+            ),
             step: None,
         }
     );
@@ -103,7 +105,7 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
                 crate::feed::event::WorkflowRunEvent::Started {
                     run,
                     origin: crate::feed::event::RunOrigin::SentByRun {
-                        run: crate::refusal::RunId::Task(sender),
+                        run: perennial_core_model::refusal::RunId::Task(sender),
                         step: None,
                     },
                     ..
@@ -630,7 +632,7 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
     let config = PrepareWorkflowStartConfig::default();
     let unkeyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
     let mut keyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
-    keyed.once = Some(crate::core::SendOnce::new("start-retry", 60).expect("a key"));
+    keyed.once = Some(perennial_core_model::core::SendOnce::new("start-retry", 60).expect("a key"));
     let retry_of = |item: &WorkflowStartItem| {
         let start = StartWorkflow::prepare(item, &config, WorkflowForm::Graph).expect("a start");
         let LostReplyRepair::Repeat(record) = start.lost_reply() else {
@@ -700,7 +702,7 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
             definition: crate::broker::outbox::WorkflowDefinition {
                 workflow_name: "wf.rerun".to_owned(),
                 version: 1,
-                form: crate::core::declarations::WorkflowForm::Graph,
+                form: perennial_core_model::core::declarations::WorkflowForm::Graph,
             },
         }
         .to_text()
@@ -714,7 +716,7 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
     assert!(LostWorkflowRerun::parse(&over).is_err());
     let task_text = OutcomeUnknownWorkflowStart {
         start: prepared_for_text(),
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
         class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
@@ -727,7 +729,7 @@ struct TextFormKindCap;
 
 impl TextFormKindCap {
     fn bytes() -> usize {
-        crate::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes()
+        perennial_core_model::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes()
     }
 }
 
@@ -802,7 +804,8 @@ async fn assert_same_call_by_run_id_is_started(
         b"{\"same\":1}".to_vec(),
     );
     same_call_item.workflow_run_id = Some(run);
-    same_call_item.once = Some(crate::core::SendOnce::new("k-same-start", 60).expect("a key"));
+    same_call_item.once =
+        Some(perennial_core_model::core::SendOnce::new("k-same-start", 60).expect("a key"));
     let same_call = StartWorkflow::of_prepared(
         crate::workflow_engine::start::prepare_workflow_start(
             &same_call_item,
@@ -842,7 +845,7 @@ async fn the_same_keyed_start_again_answers_started_and_another_request_with_the
             h.workflow_class_id,
             b"{\"same\":1}".to_vec(),
         );
-        item.once = Some(crate::core::SendOnce::new(key, 60).expect("a key"));
+        item.once = Some(perennial_core_model::core::SendOnce::new(key, 60).expect("a key"));
         StartWorkflow::of_prepared(
             crate::workflow_engine::start::prepare_workflow_start(
                 &item,

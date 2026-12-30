@@ -27,10 +27,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::repeat::{
     OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, RepeatOutcome,
 };
-use crate::catalog::InvalidCallCode;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::id_texts::{CheckedTextForm, TextFormError};
-use crate::core::operation_form::sealed;
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
     PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
@@ -50,7 +47,10 @@ use crate::operations::{
     LostCallRecord, LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture,
     StatementAccess,
 };
-use crate::refusal::{
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::id_texts::{CheckedTextForm, TextFormError};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
     BoundedRunIds, CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     PerennialDefect, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget, TaskRunId,
 };
@@ -266,7 +266,7 @@ impl SendTask {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for SendTask {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for SendTask {}
 
 impl NoWaitOperation for SendTask {}
 
@@ -590,7 +590,7 @@ impl SendTaskBatch {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for SendTaskBatch {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for SendTaskBatch {}
 
 impl NoWaitOperation for SendTaskBatch {}
 

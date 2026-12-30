@@ -14,8 +14,6 @@
 )]
 
 use crate::broker::connected::Connected;
-use crate::core::declarations::WorkflowForm;
-use crate::core::operation_form::sealed;
 use crate::operations::reads::context::{until_closed, ReadContext};
 use crate::operations::reads::refusals::{
     refusal_set, ABSENT_RUN_CODES, DEPLOY_CODES, TRANSIENT_CODES,
@@ -24,7 +22,9 @@ use crate::operations::reads::target::workflow_definition;
 use crate::operations::{
     CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
-use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 
 /// The workflow, the version and the form of a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +58,7 @@ async fn read_workflow_definition(
     })
 }
 
-impl crate::core::operation_form::sealed::Sealed for ReadWorkflowDefinition {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadWorkflowDefinition {}
 
 impl CoreOperation for ReadWorkflowDefinition {
     const CALL: CallName = CallName::State;

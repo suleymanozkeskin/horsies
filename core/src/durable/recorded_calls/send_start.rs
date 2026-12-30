@@ -40,10 +40,8 @@ use crate::broker::enqueue_task::{
     SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage,
 };
 use crate::broker::error::BrokerError;
-use crate::catalog::{DeployCode, RunEndKind};
 use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::task::SendOnce;
 use crate::db::{IsolationLevel, SqlScript, Transaction, WorkDeadline};
 use crate::durable::frontier::{DurableContext, StopCheck};
 use crate::durable::replay::ReplayDecision;
@@ -61,6 +59,8 @@ use crate::workflow_engine::start_statement::{
     StartWorkflowError, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_model::catalog::{DeployCode, RunEndKind};
+use perennial_core_model::core::task::SendOnce;
 
 /// Opens the savepoint of a call's apply: a refused apply rolls back to it.
 static SAVEPOINT_CALL: SqlScript = SqlScript::new(
@@ -1065,7 +1065,7 @@ mod tests {
     #[test]
     fn keyed_digest_streams_with_zero_heap_allocs_and_matches_buffered_digest() {
         use crate::durable::replay::compute_durable_input_digest;
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let plain_input = vec![b'z'; 131_072];
         let once = SendOnce::new("idempotency-key-42", 60).expect("key");

@@ -27,7 +27,6 @@ use super::{
     WakeUpFailureKind, WakeUpPolicy,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{SeatEndCode, WakeUpEndCode};
 use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 use crate::host::running_body::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
@@ -37,6 +36,7 @@ use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{SeatEndCode, WakeUpEndCode};
 
 /// The durable function of these tests.
 const FLOW: &str = "dur.cut";

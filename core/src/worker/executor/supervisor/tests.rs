@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use super::channel::KillMark;
 use super::*;
-use crate::core::boot_failure::ShortageErrno;
-use crate::core::bounded_values::BoundedText;
-use crate::core::reported_work::RssReading;
 use crate::worker::executor::protocol::{
     encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildExitCode, ChildFrame,
     ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause,
 };
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::reported_work::RssReading;
 
 fn pid() -> ProcessId {
     ProcessId::new(4242).unwrap()
@@ -1437,7 +1437,7 @@ async fn a_result_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
                 r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
             ),
         ),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started,
         },
         rss: RssReading::Unreadable,

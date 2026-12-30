@@ -21,10 +21,10 @@ use super::step_run_read_tests::wait_once;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::task_waits::TaskWaitOutcome;
-use crate::catalog::{BuiltInCode, TaskRunStateCode};
-use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::host::running_body::run_work::run_cancel_signal;
 use crate::test_support::pass_time;
+use perennial_core_model::catalog::{BuiltInCode, TaskRunStateCode};
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 /// How long an inline body runs after a worker stop before returning its result.
 const AFTER_STOP_WORK: Duration = Duration::from_millis(200);

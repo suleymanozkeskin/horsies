@@ -29,13 +29,13 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{BuiltInCode, SeatEndCode, TASK_CANCELLED_CODE};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::lifecycle::attempt::AttemptFence;
 use crate::db::CorePool;
 use crate::worker::recovery::{
     reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
 };
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, TASK_CANCELLED_CODE};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::lifecycle::attempt::AttemptFence;
 
 /// A declared error that the retry policy of a task of a walk names.
 pub(super) const RETRIED_CODE: &str = "WALK_FAILED_FOR_NOW";

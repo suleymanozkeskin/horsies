@@ -21,9 +21,9 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::process_listener::CANCEL_CHANNEL;
-use crate::catalog::AttemptEndedBy;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::catalog::AttemptEndedBy;
 
 /// Moves the begun entries of `$1` to stop requested (state 5) by the path `$2`, at
 /// the time `$3`, or at the time of the statement for `NULL`. The time is never

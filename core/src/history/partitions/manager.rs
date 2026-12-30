@@ -28,9 +28,6 @@ use crate::broker::core_rows::{
     column, one_row, query_in, read_on, run_ddl_on, run_ddl_steps_in, StatementLog,
 };
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
-#[cfg(test)]
-use crate::core::declarations::RetentionFamily;
-use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
     TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
@@ -66,6 +63,9 @@ use crate::history::periods::aligned_range_for_date;
 use crate::history::periods::{
     aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, first_day_of_range,
 };
+#[cfg(test)]
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::length::postgres_millis_setting;
 
 static RECORD_LOST_LEAF: TypedStatement = TypedStatement::new(
     "partition_record_lost_leaf",

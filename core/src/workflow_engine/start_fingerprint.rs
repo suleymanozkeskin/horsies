@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn workflow_start_digest_makes_zero_heap_allocs() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut item = WorkflowStartItem::new("orders.flow", Some(1), 1, br#"{"id":42}"#.to_vec());
         item.priority_override = Some(7);

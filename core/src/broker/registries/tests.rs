@@ -4,9 +4,9 @@ use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
 use super::*;
-use crate::core::keys::MatchKeyRule;
 use crate::test_support::TestDatabase;
 use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
+use perennial_core_model::core::keys::MatchKeyRule;
 
 fn default_worker(name: &str) -> WorkerIdentity {
     WorkerIdentity {
@@ -59,7 +59,8 @@ fn default_cluster_settings() -> ClusterSettingsDeclaration {
         incident_record_days: 30,
         request_record_days: 30,
         batches_at_once: 4,
-        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        lock_entries_for_other_apps:
+            perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 
@@ -83,7 +84,7 @@ pub(crate) fn empty_request(worker_name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: default_cluster_settings(),
     }
 }
@@ -140,7 +141,7 @@ pub(super) fn simple_version(
         wake_up_priority: 50,
         execution_mode: mode,
         run_limit: None,
-        run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+        run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
         run_hooks: vec![],
         step_definitions: vec![],
         signals: vec![],
@@ -258,9 +259,9 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
     req_zero.run_limits.push(RunLimitDeclaration {
         name: "lim.zero".to_owned(),
         initial_max_open: 2,
-        place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(
-            Duration::ZERO,
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::ZERO),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -274,9 +275,11 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
     req_sub_us.run_limits.push(RunLimitDeclaration {
         name: "lim.subus".to_owned(),
         initial_max_open: 2,
-        place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(
-            Duration::from_nanos(500),
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::from_nanos(
+                500,
+            )),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -370,9 +373,11 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             RunLimitDeclaration {
                 name: "lim.wait".to_owned(),
                 initial_max_open: 10,
-                place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(
-                    Duration::from_secs(5),
-                )),
+                place_reuse: Some(
+                    perennial_core_model::core::declarations::PlaceReuse::from_take(
+                        Duration::from_secs(5),
+                    ),
+                ),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -464,7 +469,8 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 wake_up_priority: 25,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_timed.clone(), hook_wf_durable.clone()],
                 step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
                 signals: vec![],
@@ -482,14 +488,15 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 wake_up_priority: 40,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_no_deadline.clone(), hook_wf_graph.clone()],
                 step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
                 signals: vec![],
                 retention: Some(wf_rc_forever.kind),
             },
         ],
-        code_schedules: crate::core::declarations::CodeSchedules::test_set(vec![
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
             CodeScheduleDeclaration {
                 name: "sched.task".to_owned(),
                 target: ScheduleTargetSpec::Task {
@@ -498,9 +505,11 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     deadline_after: Some(Duration::from_secs(300)),
                     retention: task_rc_14.kind,
                 },
-                pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                    every: Duration::from_secs(300),
-                }),
+                pattern: perennial_core_model::core::SchedulePattern::Interval(
+                    perennial_core_model::core::IntervalSchedule {
+                        every: Duration::from_secs(300),
+                    },
+                ),
                 time_zone: "UTC".to_owned(),
                 catch_up: 3,
                 input: b"{\"hello\":\"world\"}".to_vec(),
@@ -512,10 +521,12 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     version: 1,
                     retention: wf_rc_365.kind,
                 },
-                pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-                    minute: 0,
-                    second: 0,
-                }),
+                pattern: perennial_core_model::core::SchedulePattern::Hourly(
+                    perennial_core_model::core::HourlySchedule {
+                        minute: 0,
+                        second: 0,
+                    },
+                ),
                 time_zone: "America/New_York".to_owned(),
                 catch_up: 1,
                 input: b"{}".to_vec(),
@@ -528,7 +539,8 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             incident_record_days: 21,
             request_record_days: 7,
             batches_at_once: 16,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
 
@@ -719,13 +731,17 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         kind: RetentionKind::Period { days: 7 },
     };
     let t1 = Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap();
-    let initial_pattern = crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-        minute: 0,
-        second: 0,
-    });
-    let updated_pattern = crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-        every: Duration::from_secs(900),
-    });
+    let initial_pattern = perennial_core_model::core::SchedulePattern::Hourly(
+        perennial_core_model::core::HourlySchedule {
+            minute: 0,
+            second: 0,
+        },
+    );
+    let updated_pattern = perennial_core_model::core::SchedulePattern::Interval(
+        perennial_core_model::core::IntervalSchedule {
+            every: Duration::from_secs(900),
+        },
+    );
 
     let mut req = empty_request("worker-v1");
     req.retention_classes.push(task_rc);
@@ -844,7 +860,8 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         )
         .await
         .unwrap();
-    let expected_hash = crate::core::schedule_digest::config_digest(&updated_pattern, "UTC");
+    let expected_hash =
+        perennial_core_model::core::schedule_digest::config_digest(&updated_pattern, "UTC");
     assert_ne!(state_row3.get::<_, chrono::DateTime<Utc>>(0), t1);
     assert_eq!(state_row3.get::<_, i32>(1), 7);
     assert_eq!(state_row3.get::<_, i16>(2), 2);
@@ -872,9 +889,9 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     base.run_limits.push(RunLimitDeclaration {
         name: "lim.a".to_owned(),
         initial_max_open: 10,
-        place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(
-            Duration::from_secs(5),
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(Duration::from_secs(5)),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1166,10 +1183,12 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
             deadline_after: None,
             retention: task_rc.kind,
         },
-        pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-            minute: 0,
-            second: 0,
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Hourly(
+            perennial_core_model::core::HourlySchedule {
+                minute: 0,
+                second: 0,
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
@@ -1180,7 +1199,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     req1.queues.push(uncapped_queue("default", 50));
     req1.tasks
         .push(queued_task("t.sched", "default", ExecutionMode::Isolated));
-    req1.code_schedules = crate::core::declarations::CodeSchedules::test_set(vec![
+    req1.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
         make_sched("code.keep"),
         make_sched("code.drop"),
     ]);
@@ -1254,7 +1273,9 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     let mut req2 = req1.clone();
     req2.worker = default_worker("sched-w2");
     req2.code_schedules =
-        crate::core::declarations::CodeSchedules::test_set(vec![make_sched("code.keep")]);
+        perennial_core_model::core::declarations::CodeSchedules::test_set(vec![make_sched(
+            "code.keep",
+        )]);
     let _ids2 = register_worker(&mut client, &req2).await.unwrap();
 
     let drop_def = client
@@ -1865,9 +1886,9 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     req.run_limits.push(RunLimitDeclaration {
         name: "lim.weekly_reuse".to_owned(),
         initial_max_open: 4,
-        place_reuse: Some(crate::core::declarations::PlaceReuse::from_take(
-            weekly_reuse,
-        )),
+        place_reuse: Some(
+            perennial_core_model::core::declarations::PlaceReuse::from_take(weekly_reuse),
+        ),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1897,9 +1918,11 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
                 deadline_after: Some(four_hundred_day_deadline),
                 retention: task_rc.kind,
             },
-            pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                every: Duration::from_secs(300),
-            }),
+            pattern: perennial_core_model::core::SchedulePattern::Interval(
+                perennial_core_model::core::IntervalSchedule {
+                    every: Duration::from_secs(300),
+                },
+            ),
             time_zone: "UTC".to_owned(),
             catch_up: 50_000,
             input: b"{}".to_vec(),
@@ -2783,7 +2806,7 @@ async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writ
     let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let mut request = empty_request("engine-codes-worker");
-    request.error_codes = crate::catalog::engine_written_error_codes()
+    request.error_codes = perennial_core_model::catalog::engine_written_error_codes()
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -2857,8 +2880,8 @@ fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
         family: RetentionFamily::Task,
         kind: RetentionKind::Forever,
     }];
-    req.code_schedules =
-        crate::core::declarations::CodeSchedules::test_set(vec![CodeScheduleDeclaration {
+    req.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
+        CodeScheduleDeclaration {
             name: "s".to_owned(),
             target: ScheduleTargetSpec::Task {
                 task_name: "t".to_owned(),
@@ -2866,13 +2889,16 @@ fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
                 deadline_after: None,
                 retention: RetentionKind::Forever,
             },
-            pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                every: Duration::from_secs(60),
-            }),
+            pattern: perennial_core_model::core::SchedulePattern::Interval(
+                perennial_core_model::core::IntervalSchedule {
+                    every: Duration::from_secs(60),
+                },
+            ),
             time_zone: "UTC".to_owned(),
             catch_up: 1,
             input: b"{}".to_vec(),
-        }]);
+        },
+    ]);
     let error = validate_registration_request(&req).expect_err("a priority above 100");
     assert_eq!(refused_rule(error), CheckProblemCode::ValueOutOfBound);
 }
@@ -2922,8 +2948,8 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
         kind: RetentionKind::Forever,
     }];
     req.tasks.push(database_step_task("task.step"));
-    req.code_schedules =
-        crate::core::declarations::CodeSchedules::test_set(vec![CodeScheduleDeclaration {
+    req.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
+        CodeScheduleDeclaration {
             name: "s".to_owned(),
             target: ScheduleTargetSpec::Task {
                 task_name: "task.step".to_owned(),
@@ -2931,13 +2957,16 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
                 deadline_after: None,
                 retention: RetentionKind::Forever,
             },
-            pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                every: Duration::from_secs(60),
-            }),
+            pattern: perennial_core_model::core::SchedulePattern::Interval(
+                perennial_core_model::core::IntervalSchedule {
+                    every: Duration::from_secs(60),
+                },
+            ),
             time_zone: "UTC".to_owned(),
             catch_up: 1,
             input: b"{}".to_vec(),
-        }]);
+        },
+    ]);
     let error = register_worker(&mut client, &req)
         .await
         .expect_err("a schedule on a database step task");
@@ -3003,26 +3032,26 @@ async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_
 /// The declared options of a shared async task with a timeout of 5 s and no
 /// retry.
 fn shared_async_options(
-    timeout_micros: crate::core::task::declared_options::DeclaredMicroseconds,
-) -> crate::core::task::declared_options::DeclaredTaskOptions {
-    use crate::core::task::declared_options::{
+    timeout_micros: perennial_core_model::core::task::declared_options::DeclaredMicroseconds,
+) -> perennial_core_model::core::task::declared_options::DeclaredTaskOptions {
+    use perennial_core_model::core::task::declared_options::{
         DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
     };
     DeclaredTaskOptions {
         task_name: "t.shared".to_owned(),
         queue: "default".to_owned(),
-        execution: crate::core::task::ExecutionMode::SharedAsync,
+        execution: perennial_core_model::core::task::ExecutionMode::SharedAsync,
         timeout_micros,
         cancel_grace_micros: DeclaredMicroseconds::NotSet,
         retry: DeclaredRetry::NoRetry,
         retry_codes: RetryCodeScope::AnyCustomCode,
-        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
+        output_limit: perennial_core_model::core::task::TaskOutputLimit::NotDeclared,
     }
 }
 
 #[test]
 fn declared_task_options_give_the_stored_options_text_that_the_worker_reads() {
-    use crate::core::task::declared_options::DeclaredMicroseconds;
+    use perennial_core_model::core::task::declared_options::DeclaredMicroseconds;
     let spec =
         TaskOptionsSpec::of_declared(shared_async_options(DeclaredMicroseconds::Set(5_000_000)))
             .expect("the declaration passes");
@@ -3033,21 +3062,23 @@ fn declared_task_options_give_the_stored_options_text_that_the_worker_reads() {
     assert_eq!(stored["retry_policy"], serde_json::Value::Null);
     assert_eq!(
         stored["cancel_grace_micros"],
-        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS
     );
     assert_eq!(spec, TaskOptionsSpec::from_encoded(spec.encoded.clone()));
 }
 
 #[test]
 fn declared_task_options_that_break_a_rule_give_every_refusal() {
-    use crate::core::task::declared_options::{DeclaredMicroseconds, DeclaredOptionRefusal};
+    use perennial_core_model::core::task::declared_options::{
+        DeclaredMicroseconds, DeclaredOptionRefusal,
+    };
     let refused = TaskOptionsSpec::of_declared(shared_async_options(DeclaredMicroseconds::NotSet))
         .expect_err("a shared async task needs a timeout");
     assert!(
         matches!(
             refused.as_slice(),
             [DeclaredOptionRefusal::SharedClassWithoutTimeout {
-                execution: crate::core::task::ExecutionMode::SharedAsync
+                execution: perennial_core_model::core::task::ExecutionMode::SharedAsync
             }]
         ),
         "{refused:?}"
@@ -3077,9 +3108,11 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
         family: RetentionFamily::Task,
         kind: RetentionKind::Period { days: 14 },
     };
-    let pattern = crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-        every: Duration::from_secs(300),
-    });
+    let pattern = perennial_core_model::core::SchedulePattern::Interval(
+        perennial_core_model::core::IntervalSchedule {
+            every: Duration::from_secs(300),
+        },
+    );
     let plain_input = b"{\"order\":42}".to_vec();
 
     let mut req = empty_request("sched-builder-worker");
@@ -3135,12 +3168,12 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     assert_eq!(stored_digest, expected_digest);
     assert_eq!(
         stored_input[0],
-        crate::core::value_codec::CODEC_HEADER_PLAIN
+        perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN
     );
     assert_eq!(&stored_input[1..], plain_input.as_slice());
     assert_eq!(
         stored_pattern,
-        crate::core::schedule_times::canonical_pattern_text(&pattern).unwrap()
+        perennial_core_model::core::schedule_times::canonical_pattern_text(&pattern).unwrap()
     );
     assert_eq!(stored_tz, "UTC");
 
@@ -3155,11 +3188,14 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let stored_next_fire: chrono::DateTime<Utc> = state_row.get(0);
     let stored_hash: Vec<u8> = state_row.get(1);
 
-    let expected_next_fire =
-        crate::core::schedule_times::initial_next_fire_at(&pattern, pinned_clock, "UTC")
-            .unwrap()
-            .unwrap();
-    let expected_hash = crate::core::schedule_digest::config_digest(&pattern, "UTC");
+    let expected_next_fire = perennial_core_model::core::schedule_times::initial_next_fire_at(
+        &pattern,
+        pinned_clock,
+        "UTC",
+    )
+    .unwrap()
+    .unwrap();
+    let expected_hash = perennial_core_model::core::schedule_digest::config_digest(&pattern, "UTC");
     assert_eq!(stored_next_fire, expected_next_fire);
     assert_eq!(stored_hash, expected_hash.to_vec());
 
@@ -3235,8 +3271,10 @@ fn agreement_request(case: &AgreementCase) -> RegistrationRequest {
     request
 }
 
-fn offline_definitions(request: &RegistrationRequest) -> crate::core::declarations::AppDefinitions {
-    crate::core::declarations::AppDefinitions {
+fn offline_definitions(
+    request: &RegistrationRequest,
+) -> perennial_core_model::core::declarations::AppDefinitions {
+    perennial_core_model::core::declarations::AppDefinitions {
         queues: Vec::new(),
         retention_classes: request.retention_classes.clone(),
         error_codes: request.error_codes.clone(),
@@ -3271,7 +3309,7 @@ fn tk(name: &'static str) -> WaitTarget {
 }
 
 fn agreement_cases() -> Vec<AgreementCase> {
-    use crate::core::declarations::RunLimitScope::{CreatingRun, WholeLimit};
+    use perennial_core_model::core::declarations::RunLimitScope::{CreatingRun, WholeLimit};
     vec![
         AgreementCase {
             label: "no-limits",
@@ -3443,7 +3481,7 @@ async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for
     for case in agreement_cases() {
         let request = agreement_request(&case);
         let offline = crate::check::rules::closing_limit_edges(
-            &crate::check_words::declared::DeclaredDefinitions::widened_for_test(
+            &perennial_core_model::check_words::declared::DeclaredDefinitions::widened_for_test(
                 &offline_definitions(&request),
             ),
         );
@@ -3487,7 +3525,8 @@ async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for
 /// owner, so it holds the owner's value by construction.
 #[test]
 fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() {
-    use crate::core::{defaults, task::execution};
+    use perennial_core_model::core::defaults;
+    use perennial_core_model::core::task::execution;
 
     assert_eq!(
         defaults::STORED_VALUE_MIN_BYTES,
@@ -3506,7 +3545,7 @@ fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() 
         RETENTION_PERIOD_MAXIMUM.unsigned_abs()
     );
     assert_eq!(
-        crate::core::task::retry::MIN_CANCEL_GRACE_MICROS,
+        perennial_core_model::core::task::retry::MIN_CANCEL_GRACE_MICROS,
         execution::MIN_CANCEL_GRACE_MICROS.unsigned_abs()
     );
     // The stored value maximum has one definition that the registry re-exports.
@@ -3684,9 +3723,11 @@ fn schedule_of_task(name: &str, target: &str) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Interval(
+            perennial_core_model::core::IntervalSchedule {
+                every: Duration::from_secs(60),
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),

@@ -2,8 +2,10 @@
 //! handler child: an event that carries one number, so a test tells its
 //! events apart and checks their order.
 
-use crate::catalog::RunEndKind;
-use crate::events::{AnyEvent, FeedEventNotice, FeedNotice, TaskEndCauseNotice, TaskRunNotice};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::events::{
+    AnyEvent, FeedEventNotice, FeedNotice, TaskEndCauseNotice, TaskRunNotice,
+};
 use uuid::Uuid;
 
 /// A feed notice of a task run that completed; its run id holds `number`.

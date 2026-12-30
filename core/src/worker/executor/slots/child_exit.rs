@@ -32,15 +32,15 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::dispatch::{Settlement, LOST_CHILD_REASON_PREFIX};
-use crate::catalog::ChildProcessExitKind;
-use crate::core::lifecycle::ExitFacts;
-use crate::core::reported_work::BlockedWhere;
-use crate::core::task::execution::ExecutionMode;
 use crate::durable::wake_up::FreshConfirmationOutcome;
 use crate::worker::executor::protocol::FailureDetail;
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger, WakeUpStuck};
 use crate::workflow_engine::unbegun_wake_up::WakeUpReleaseOutcome;
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::reported_work::BlockedWhere;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// One occupant of an exited child, as its slot saw it at the exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,8 +90,8 @@ pub enum WakeUpSettlement {
 /// child: the seat end and the built-in code that the end row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitDecision {
-    pub seat_end: crate::catalog::SeatEndCode,
-    pub error_code: crate::catalog::BuiltInCode,
+    pub seat_end: perennial_core_model::catalog::SeatEndCode,
+    pub error_code: perennial_core_model::catalog::BuiltInCode,
 }
 
 /// What the settlement of one child exit wrote, for each occupant.

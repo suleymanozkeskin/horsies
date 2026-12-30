@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::history::enqueue::TaskSendItem;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
@@ -31,6 +30,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 const MEBIBYTE: usize = 1_048_576;
 

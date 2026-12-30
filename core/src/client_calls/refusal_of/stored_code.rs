@@ -14,10 +14,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::RefusalKind;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::refusal::RefusalKind;
 
 /// The code of a refusal that a call keeps when it is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

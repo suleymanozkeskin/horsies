@@ -20,16 +20,18 @@ pub use crate::broker::connect_inputs::{
     ConnectInputs, ConnectInputsRefused, DatabaseDurationField, DurationSettingRefused,
 };
 use crate::client_calls::give_up::GiveUpAfter;
-pub use crate::client_settings::app_settings::{
+pub use perennial_core_model::client_settings::app_settings::{
     ConfigSites, DatabaseSettings, LogFormat, NamedSite, OtlpEndpoint, OtlpEndpointRefused,
     OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings,
     OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
-use crate::client_settings::worker_settings::{SchedulerSettings, WorkerSettings};
-use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
-use crate::core::declarations::AppCodec;
-use crate::process_exit::ProcessExit;
-use crate::worker_manifest::WorkerManifest;
+use perennial_core_model::client_settings::worker_settings::{SchedulerSettings, WorkerSettings};
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseManifest, AppDatabasesManifest,
+};
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::WorkerManifest;
 
 /// Whether the client has a worker (v9 `Config.worker`).
 #[derive(Debug, Clone, PartialEq, Eq)]

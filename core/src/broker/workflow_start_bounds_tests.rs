@@ -20,15 +20,6 @@ use crate::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::catalog::RunEndKind;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::SendOnce;
-use crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::identity::uuid7::MonotonicUuid7Generator;
 use crate::history::periods::aligned_range_for_date;
@@ -42,6 +33,15 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
 
 /// A start item of `workflow` whose key is `key` kept for one hour.
 fn keyed_item(h: &GraphTestHarness, workflow: &str, key: &str) -> WorkflowStartItem {
@@ -266,7 +266,7 @@ fn minimal_request(
             published_value_names: Vec::new(),
         }],
         workflow_versions: versions,
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -274,7 +274,8 @@ fn minimal_request(
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

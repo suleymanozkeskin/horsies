@@ -12,9 +12,9 @@
 
 use crate::broker::output_chunks::OutputChunkKind;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::wire::code::{Code, WireCode};
-use crate::wire::shape::{WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::wire::code::{Code, WireCode};
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The texts that the stored codes `1..` of a column give, until the first
 /// code that names no variant.

@@ -24,12 +24,6 @@ use super::InCaller;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::catalog::TransientCode;
-use crate::core::client_family::ClientFamily;
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
-use crate::core::fault_seam::IdClock;
-use crate::core::task::SendOnce;
-use crate::core::value_codec::CODEC_HEADER_PLAIN;
 use crate::durable::{
     database_step_app_database, run_durable_wake_up, DatabaseStepBodyError, DatabaseStepConfig,
     DatabaseStepTarget, DatabaseStepTx, DurableBodyResult, DurableContext, DurableRunOptions,
@@ -46,11 +40,6 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::values::OnceWire;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::refusal::{
-    CallerStatementCause, NameKind, NamedTarget, Refusal, RefusalKind, RegisteredName, TaskRunId,
-    WorkflowRunId,
-};
-use crate::wire::scalars::Int;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -58,6 +47,17 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::TransientCode;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
+use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
+use perennial_core_model::refusal::{
+    CallerStatementCause, NameKind, NamedTarget, Refusal, RefusalKind, RegisteredName, TaskRunId,
+    WorkflowRunId,
+};
+use perennial_core_model::wire::scalars::Int;
 
 /// The durable function whose one step makes the reruns.
 const STEP_FLOW: &str = "dur.step";

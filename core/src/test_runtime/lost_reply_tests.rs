@@ -38,11 +38,7 @@ use super::tests::{
 use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::CodeEnum;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::core::declarations::RetentionFamily;
-use crate::core::id_texts::ChangeToken;
-use crate::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
 use crate::db_test_support::own_process::OwnProcess;
 use crate::history::commands::CoverageOptions;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
@@ -56,6 +52,10 @@ use crate::test_support::TestDatabase;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
+use perennial_core_model::catalog::CodeEnum;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
 
 /// The module runs in a process of its own: a client call is refused in a
 /// process that an in-process child host test marked as one that runs task
@@ -95,7 +95,7 @@ async fn caught<T, F: std::future::Future<Output = T>>(case: F) -> Result<T, Str
     match std::panic::AssertUnwindSafe(case).catch_unwind().await {
         Ok(output) => Ok(output),
         Err(payload) => Err(
-            match payload.downcast_ref::<crate::refusal::PerennialDefect>() {
+            match payload.downcast_ref::<perennial_core_model::refusal::PerennialDefect>() {
                 Some(defect) => format!("a defect: {}", defect.cause.text()),
                 None => payload
                     .downcast_ref::<String>()
@@ -857,7 +857,7 @@ struct InstallOutboxLostReply {
     table: super::faults::LostReplyTable,
 }
 
-impl crate::core::operation_form::sealed::Sealed for InstallOutboxLostReply {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for InstallOutboxLostReply {}
 
 impl crate::client::TestFaultHooks for InstallOutboxLostReply {
     fn guard_crash<'a>(
@@ -894,9 +894,11 @@ fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() 
     use std::collections::BTreeMap;
 
     use crate::client::GiveUpAfter;
-    use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
     use crate::operations::wire::families::sends::test_support::client_giving_up_after;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::config::app_databases::{
+        AppDatabaseManifest, AppDatabasesManifest,
+    };
 
     on_big_stack(|| async {
         let main = TaskSendFixture::new().await;

@@ -19,9 +19,9 @@ use std::path::Path;
 use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
-use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::events::feed_codes::FeedEventKind;
 use crate::feed::packed::{decode_group, PackedEvent};
+use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// The kinds of rows that the test compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

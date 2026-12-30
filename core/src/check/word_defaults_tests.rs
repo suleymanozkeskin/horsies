@@ -2,18 +2,18 @@
 
 use crate::check::client::{check_definitions, DefinitionInputs};
 use crate::check::static_tests::{clean_definitions, code_of};
-use crate::check_words::client_problem::CheckSubject;
-use crate::check_words::declared::{
+use perennial_core_model::check_words::client_problem::CheckSubject;
+use perennial_core_model::check_words::declared::{
     DeclaredCancelGrace, DeclaredDefinitions, DeclaredNumber, DeclaredOnStopRequest,
     DeclaredOutputLimit, DeclaredRetention, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
-use crate::check_words::defaults::{
+use perennial_core_model::check_words::defaults::{
     effective_cancel_grace, used_defaults, DefinitionDefaults, UsedDefault,
 };
-use crate::core::client_family::ClientFamily;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::options::DEFAULT_CANCEL_GRACE_MICROS;
-use crate::core::task::output_limit::DEFAULT_OUTPUT_LIMIT_BYTES;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::options::DEFAULT_CANCEL_GRACE_MICROS;
+use perennial_core_model::core::task::output_limit::DEFAULT_OUTPUT_LIMIT_BYTES;
 
 fn task_subject(name: &str) -> CheckSubject {
     CheckSubject::Task {

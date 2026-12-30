@@ -18,7 +18,6 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::durable::wire_context::answers::{
     RecordBegunWire, RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire,
     RecordedStartWire, StatementOutcomeWire,
@@ -36,9 +35,12 @@ use crate::durable::wire_context::wait_answers::{
     WaitAllAnswerWire, WaitFirstAnswerWire,
 };
 use crate::host::{ContextCall, ContextCallName, DurableContextHandle};
-use crate::wire::read::{ReadFailure, Reader, ShapeCause, ShapeRefused, ValueRefused};
-use crate::wire::scalars::Items;
-use crate::wire::shape::{WireField, WireShape, WireType, WireVariant};
+use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
+use perennial_core_model::wire::read::{
+    ReadFailure, Reader, ShapeCause, ShapeRefused, ValueRefused,
+};
+use perennial_core_model::wire::scalars::Items;
+use perennial_core_model::wire::shape::{WireField, WireShape, WireType, WireVariant};
 
 /// The member of the metadata that names the call.
 pub const CALL_TAG: &str = "call";

@@ -17,24 +17,24 @@ use super::metadata::{
 };
 use super::notice_frames::NoticeBatch;
 use super::PROTOCOL_VERSION;
-use crate::core::codec::{check_json_bytes_with, TextRule};
-use crate::core::frame_bounds::MAX_EVENT_HANDLERS;
-use crate::core::frame_values::{
+use perennial_core_model::core::codec::{check_json_bytes_with, TextRule};
+use perennial_core_model::core::frame_bounds::MAX_EVENT_HANDLERS;
+use perennial_core_model::core::frame_values::{
     BootDetail, BootErrorName, FailureDetail, HandlerName, ProcessId, ReportedError,
     ReportedResult, ReportedValue,
 };
-use crate::core::reported_work::{
+use perennial_core_model::core::reported_work::{
     BlockedWhere, DispatchNumber, LeftoverName, LoopHoldsTasks, RssReading, StuckWork,
 };
-use crate::core::value_codec::PlainStoredValue;
-use crate::events::AttemptStart;
+use perennial_core_model::core::value_codec::PlainStoredValue;
+use perennial_core_model::events::AttemptStart;
 
-use crate::core::boot_failure::ShortageErrno;
 use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::host_seat::HostSeatReport;
 use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
+use perennial_core_model::core::boot_failure::ShortageErrno;
 
 /// A boot failure cause that a child can report (Python
 /// `core/models/boot_failure.py`). A spawn failure is the parent's to see,
@@ -1805,8 +1805,8 @@ fn decode_wake_up_ended(
     ])?;
     no_body("wake_up_ended", body)?;
     let ended_how = fields.positive_i16("ended_how")?;
-    let valid_code = crate::catalog::SeatEndCode::from_db_code(ended_how)
-        .is_some_and(crate::catalog::SeatEndCode::is_wake_up_code);
+    let valid_code = perennial_core_model::catalog::SeatEndCode::from_db_code(ended_how)
+        .is_some_and(perennial_core_model::catalog::SeatEndCode::is_wake_up_code);
     if !valid_code {
         return Err(fields.out_of_bounds("ended_how"));
     }
@@ -1838,8 +1838,8 @@ fn decode_wake_up_end_not_written(
     ])?;
     no_body("wake_up_end_not_written", body)?;
     let ended_how = fields.positive_i16("ended_how")?;
-    let valid_code = crate::catalog::SeatEndCode::from_db_code(ended_how)
-        .is_some_and(crate::catalog::SeatEndCode::is_wake_up_code);
+    let valid_code = perennial_core_model::catalog::SeatEndCode::from_db_code(ended_how)
+        .is_some_and(perennial_core_model::catalog::SeatEndCode::is_wake_up_code);
     if !valid_code {
         return Err(fields.out_of_bounds("ended_how"));
     }

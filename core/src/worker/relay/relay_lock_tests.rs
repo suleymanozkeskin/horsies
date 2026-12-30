@@ -26,13 +26,13 @@ use crate::broker::outbox::{
     ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
 use crate::db::{CorePool, IsolationLevel};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id_at;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
 
 /// The app database of the outbox.
 const APP_DATABASE: &str = "orders_app";

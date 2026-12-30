@@ -8,8 +8,8 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 use crate::history::identity::uuid7::uuid7_birth_at;
+use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
 /// Whether the loss at `lost_at` can have taken the row of `run_id`: the id is not
 /// newer than the loss. The clock of the client that made the id can be ahead by

@@ -42,13 +42,6 @@ use crate::broker::outbox::{
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::config::app_databases::{
-    AppDatabaseLocation, AppDatabaseName, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake,
-    SeparateAppDatabase,
-};
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::task::send_types::SendOnce;
-use crate::core::PostgresConfig;
 use crate::db::{
     CheckoutFailure, ConnectionEnvironment, CorePool, IsolationLevel, LoopWork, NotSentCause,
     PoolRole, StatementFailure, TypedStatement,
@@ -71,6 +64,13 @@ use crate::workflow_engine::signals::{
     prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabaseName, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake,
+    SeparateAppDatabase,
+};
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::core::PostgresConfig;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("worker_pass_tests_checkout", "SELECT 1", &[]);
@@ -246,7 +246,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         registered_workflow_versions: RegisteredWorkflowVersions::default(),
         segment_limits: HashMap::new(),
         wake_up_policy: None,
-        claim_limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        claim_limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         claim_lease: Duration::from_secs(60),
         max_claim_renew_age: Duration::from_secs(180),
         end_batch_flushers: NonZeroUsize::MIN,

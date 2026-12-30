@@ -21,9 +21,6 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::rerun::workflow::{
     validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRequest,
@@ -32,6 +29,9 @@ use crate::workflow_engine::lifecycle::CommandIssuer;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 const KEY_MAXIMUM: usize = 255;
 

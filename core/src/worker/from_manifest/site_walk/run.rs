@@ -18,8 +18,6 @@ use crate::db::statement_sites::{
     WatchWork,
 };
 use crate::db::CorePool;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::classes_database::database_with_classes;
 use crate::test_support::TestDatabase;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
@@ -30,6 +28,8 @@ use crate::worker::from_manifest::wake_up_seat_tests::manifest_document_of;
 use crate::worker::from_manifest::wake_up_tests::{
     assert_nothing_left, start_when_open, workflow_class,
 };
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// How long the worker is idle before the work, to learn the statements of
 /// its loops.

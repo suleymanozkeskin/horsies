@@ -34,10 +34,10 @@ use crate::broker::registries::{
     REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::{QueueDeclaration, TaskOptionsSpec};
-use crate::core::task::execution::ExecutionMode;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{QueueDeclaration, TaskOptionsSpec};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The stored options of the task in the registration of the other worker:
 /// they differ from the serving worker's.
@@ -111,7 +111,7 @@ fn other_declaration(serving: &AppDefinitions) -> RegistrationRequest {
         tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings,
     }
 }

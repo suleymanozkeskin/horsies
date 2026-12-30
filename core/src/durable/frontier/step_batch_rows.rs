@@ -13,7 +13,7 @@
 use super::step_batch::NewBatchStep;
 use super::step_task::RegisteredStepTask;
 use super::*;
-use crate::core::lifecycle::AttemptQueueState;
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 static UPSERT_PRIORITIES_OF_ROUTE: TypedStatement = TypedStatement::new(
     "durable_batch_upsert_route_priorities",

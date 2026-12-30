@@ -20,11 +20,11 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Column, Row, Statement};
 use uuid::Uuid;
 
-use crate::core::sql_state::SqlStateOf;
 use crate::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowShape, StatementValue,
 };
+use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// The error of the test driver.
 #[derive(Debug, thiserror::Error)]
@@ -299,9 +299,11 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
     let caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let outbox = crate::broker::outbox::AppOutbox::new(
-        crate::core::config::app_databases::AppDatabaseName::parse("caller_column_check")
-            .expect("a valid app database name"),
-        crate::core::config::app_databases::OutboxSchema::public(),
+        perennial_core_model::core::config::app_databases::AppDatabaseName::parse(
+            "caller_column_check",
+        )
+        .expect("a valid app database name"),
+        perennial_core_model::core::config::app_databases::OutboxSchema::public(),
         crate::broker::outbox::OutboxNotice::NoNotice,
     );
     caller

@@ -30,12 +30,12 @@ use super::step_batch_rows::{BatchPlace, PlacedStep, StepEntry};
 use super::step_task::RegisteredStepTask;
 use super::*;
 use crate::broker::run_limits::{arrive_new_runs, NewRun, NewRunArrival, NewRunKind};
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 use crate::durable::invalid_call::{step_input_not_encoded, StepInputNotStored, StepInputTooLarge};
 use crate::durable::step_deadline::ResolvedStepDeadline;
 use crate::durable::step_hooks::read_declared_step_hook_plans_in;
 use crate::workflow_engine::hooks::model::EndHookList;
 use crate::workflow_engine::limit_keying::TargetRunLimit;
+use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 
 /// A list of queued steps of one task, or one part of a list that its caller cut.
 #[derive(Debug, Clone, PartialEq, Eq)]

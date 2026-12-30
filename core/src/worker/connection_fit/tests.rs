@@ -3,18 +3,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::core::config::bounded::BoundedU32;
-use crate::core::config::worker_profile::input;
-use crate::core::config::worker_profile::{
-    IsolatedChildren, ParentPool, PoolSizeSetting, SharedAsyncChildren, SharedPool,
-    SharedThreadChildren, MAX_CHILD_POOL_CONNECTIONS,
-};
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
 };
 use crate::test_support::migrated_pool;
 use crate::test_support::sql;
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::config::worker_profile::input;
+use perennial_core_model::core::config::worker_profile::{
+    IsolatedChildren, ParentPool, PoolSizeSetting, SharedAsyncChildren, SharedPool,
+    SharedThreadChildren, MAX_CHILD_POOL_CONNECTIONS,
+};
 
 const THREAD_SEATS: u32 = 8;
 
@@ -107,7 +107,7 @@ fn core_pool_for(url: &str, timeout: Duration) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -117,7 +117,7 @@ fn core_pool_for(url: &str, timeout: Duration) -> CorePool {
         checkout_wait: timeout,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -259,7 +259,7 @@ fn separate_session_url_adds_session_pool_term() {
     let profile = isolated_only(1);
     let parent = profile.resolved_parent_pool().get();
     let mut separate = direct();
-    separate.session_database = crate::core::config::SessionDatabase::Separate {
+    separate.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
         url: "postgresql://postgres:none@127.0.0.1:1/none?application_name=session".to_owned(),
     };
 
@@ -343,11 +343,12 @@ async fn a_transaction_pooler_reads_no_connection_limit_at_boot() {
     let pool = unreachable_pool();
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
-        crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
+        perennial_core_model::model_test_support::key_horizon::TEST_KEY_HORIZON,
     );
-    config.database.session_database = crate::core::config::SessionDatabase::Separate {
-        url: "postgresql://postgres:none@127.0.0.1:2/none".to_owned(),
-    };
+    config.database.session_database =
+        perennial_core_model::core::config::SessionDatabase::Separate {
+            url: "postgresql://postgres:none@127.0.0.1:2/none".to_owned(),
+        };
     let boot = boot_connection_fit_on(
         &isolated_only(1),
         WorkerWorkloadKind::TasksOnly,
