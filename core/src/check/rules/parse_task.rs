@@ -141,7 +141,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         }
         DeclaredTaskPlacement::DatabaseStep => {
             let declared = database_step_options(task, timeout?, retry?);
-            let options = TaskOptionsSpec::of_declared_database_step(declared);
+            let options = TaskOptionsSpec::of_declared_database_step(&declared);
             (TaskPlacement::DatabaseStep, options)
         }
     };
@@ -167,7 +167,6 @@ fn database_step_options(
     retry: DeclaredRetry,
 ) -> DeclaredDatabaseStepOptions {
     DeclaredDatabaseStepOptions {
-        task_name: task.name.clone(),
         timeout_micros,
         retry,
         retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),

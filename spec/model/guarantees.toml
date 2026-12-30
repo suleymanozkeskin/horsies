@@ -844,14 +844,32 @@ rows = ["L49-count-fill"]
 [[fault]]
 section = "Replication and Failover"
 fault = "The primary is paused, and its standby is promoted"
-result = "A call on the paused primary ended with an unknown outcome after 40 s and did not hang. The results that the worker held were stored"
+result = "A call on the paused primary ended within its time limit and a margin, with a refusal or an unknown outcome. It did not hang. The results that the worker held were stored"
 rows = ["L26"]
 
 [[fault]]
 section = "Replication and Failover"
 fault = "The synchronous standby stops"
-result = "A send ended after its bound of 30 s with an outcome that permits the repeat. It did not answer \"sent\""
+result = "A send ended at its time limit with an outcome that permits the repeat. It did not answer \"sent\". The wait of its commit went on, because Perennial does not cancel it"
 rows = ["L27-standby-lost", "B1"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The synchronous standby stops while two tasks end, and comes back"
+result = "No end was visible on the primary while the standby was away. Then the worker stored each result once"
+rows = ["L27-task-end"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The synchronous standby stops while a task ends and a program waits for the result. Then the primary is killed and the standby is promoted"
+result = "In 95 s the program got no result, because no standby had it. After the failover the worker stored the result once"
+rows = ["B21"]
+
+[[fault]]
+section = "Replication and Failover"
+fault = "The same, but an operator cancels the wait of the commit with `pg_cancel_backend`"
+result = "The program got the result, and the failover took it back. Do not cancel a session that waits for the standby"
+rows = ["B21-control"]
 
 [[fault]]
 section = "Replication and Failover"
@@ -885,9 +903,15 @@ rows = ["L41"]
 
 [[fault]]
 section = "PgBouncer in Transaction Mode"
-fault = "A statement reaches its time limit, and its cancel arrives at another PgBouncer process"
-result = "With peered processes the statement was cancelled. With processes that are not peered it stayed on the server, and the call still ended, with a lost reply"
+fault = "A read reaches its time limit, and its cancel arrives at another PgBouncer process"
+result = "With peered processes the read was cancelled. With processes that are not peered it stayed on the server, and the call still ended, with an error that permits the repeat"
 rows = ["L28-peered", "L28-unpeered"]
+
+[[fault]]
+section = "PgBouncer in Transaction Mode"
+fault = "A send reaches its time limit"
+result = "It got no cancel. The call answered `MaybeSent`, and the send was committed once when the server could go on"
+rows = ["L28-peered"]
 
 [[fault]]
 section = "PgBouncer in Transaction Mode"
