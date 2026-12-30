@@ -14,16 +14,18 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` does not put the script folder on the path
 from rustfmt_text import formatted  # noqa: E402
 
 RUST_DIR = Path(__file__).resolve().parent.parent
+REPOSITORY = RUST_DIR.parent.parent
 SOURCE = RUST_DIR / "perennial" / "src"
 TARGET = SOURCE / "mirror.rs"
-CORE_REFUSAL_CODE = RUST_DIR.parent.parent / "core" / "src" / "refusal" / "code.rs"
-CORE_CLOSED_CODES = RUST_DIR.parent.parent / "core" / "src" / "catalog" / "closed_codes.rs"
+CORE_REFUSAL_CODE = REPOSITORY / "core/src/refusal/code.rs"
+CORE_CLOSED_CODES = REPOSITORY / "core/src/catalog/closed_codes.rs"
 
 # (client enum, core path)
 PAIRS = (
@@ -72,10 +74,16 @@ def variants_in(text: str, name: str) -> list[str]:
     return re.findall(r"^\s*([A-Z][A-Za-z0-9]*)\s*,", body, re.M)
 
 
+def core_source_files() -> list[Path]:
+    """The Rust files of each crate of the core, in the order of core/tests/fixtures/crates.toml."""
+    crates = tomllib.loads((REPOSITORY / "core/tests/fixtures/crates.toml").read_text(encoding="utf-8"))["crate"]
+    return [path for crate in crates for path in sorted((REPOSITORY / crate["folder"] / "src").rglob("*.rs"))]
+
+
 def core_variants(core_path: str) -> list[str]:
     """The members of the core enum at `core_path` (`perennial_core::catalog::TransientCode`), read from the core source."""
     name = core_path.rsplit("::", 1)[1]
-    for path in sorted((RUST_DIR.parent.parent / "core" / "src").rglob("*.rs")):
+    for path in core_source_files():
         text = path.read_text()
         if re.search(r"pub enum %s \{" % name, text):
             return variants_in(text, name)

@@ -952,6 +952,24 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
         run: uv run --no-sync pytest tests/e2e/test_second_set_live.py -k transaction_pooler -v --tb=short
 
+      # The scenarios themselves do not know the pool: tests/e2e/scenarios/topology.py sends each app through it, and the
+      # fixture fails when the pool carried no transaction. They cover signals, reruns, caller transactions, database steps
+      # and the cancel of a running body.
+      - name: Run Python scenarios through the pool
+        if: ${{ !cancelled() }}
+        working-directory: clients/python
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
+        run: >-
+          uv run --no-sync pytest -v --tb=short
+          tests/e2e/scenarios/test_sig_06_signal_at_suspend.py
+          tests/e2e/scenarios/test_tok_01_rerun_tokens.py
+          tests/e2e/scenarios/test_transactions.py
+          tests/e2e/scenarios/test_dur_02_ledger.py
+          tests/e2e/scenarios/test_ctl_04_reviews.py
+          -k "sig_06 or tok_01 or txn_01 or database_step or ctl_04"
+
       - name: Run the TypeScript file
         if: ${{ !cancelled() }}
         working-directory: clients/typescript
@@ -960,6 +978,21 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
           PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
         run: bun test ./tests/e2e/pooler_smoke_live.test.ts --timeout 180000
+
+      # As for Python: tests/e2e/scenarios/topology.ts sends each app through the pool.
+      - name: Run TypeScript scenarios through the pool
+        if: ${{ !cancelled() }}
+        working-directory: clients/typescript
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
+          PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
+        run: >-
+          bun test --timeout 300000
+          ./tests/e2e/scenarios/test_tok_01_rerun_tokens.test.ts
+          ./tests/e2e/scenarios/test_txn_01_order_intake.test.ts
+          ./tests/e2e/scenarios/test_dur_02_ledger.test.ts
+          ./tests/e2e/scenarios/test_ctl_04_reviews.test.ts
 
       - name: Stop PgBouncer fixture stack
         if: always()

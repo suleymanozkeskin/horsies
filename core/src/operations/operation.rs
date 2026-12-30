@@ -89,7 +89,7 @@ pub enum Tried<A> {
 
 /// One call of the public API as a typed value. Sealed: only the core
 /// implements it.
-pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
+pub trait CoreOperation: sealed::Sealed + Clone + Send + Sync + Sized + 'static {
     /// The call name: the subject of a refusal, the key of a lost reply and
     /// of a crash point.
     const CALL: CallName;
@@ -139,9 +139,27 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
         EarlierCall::NoneNamed
     }
 
+    /// Whether a client close must wait for this call (`true` for writes,
+    /// `false` for read-only calls). Operations with a [`LostReplyRepair::Repeat`]
+    /// record override this to return `true` without cloning their record.
+    fn is_write(&self) -> bool {
+        !matches!(self.lost_reply(), LostReplyRepair::ReadOnly)
+    }
+
     /// Runs the operation. It checks no guard, applies no test fault and
     /// builds no subject: `dispatch` does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer>;
+
+    /// Borrows `self` to run one try without cloning payloads across retries.
+    /// Payload-bearing operations override this; the default clones and delegates
+    /// to [`CoreOperation::apply`].
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Self::Answer> {
+        self.clone().apply(on, mode)
+    }
 
     /// Runs the operation as [`CoreOperation::apply`] does, for a call that can
     /// build its operation again from its request.
@@ -161,6 +179,16 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
         Box::pin(async move { applied.await.map(Tried::Answered) })
     }
 
+    /// Borrowed counterpart of [`CoreOperation::apply_or_build_again`].
+    fn apply_or_build_again_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        let applied = self.apply_ref(on, mode);
+        Box::pin(async move { applied.await.map(Tried::Answered) })
+    }
+
     /// Whether this value is an outside wait, with its bound.
     fn outside_wait(&self) -> OutsideWait {
         OutsideWait::NotAWait
@@ -175,6 +203,16 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
         _wait_try: WaitTry,
     ) -> OperationFuture<'a, Self::Answer> {
         self.apply(on, mode)
+    }
+
+    /// Borrowed counterpart of [`CoreOperation::apply_try_of_wait`].
+    fn apply_try_of_wait_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+        wait_try: WaitTry,
+    ) -> OperationFuture<'a, Self::Answer> {
+        self.clone().apply_try_of_wait(on, mode, wait_try)
     }
 }
 

@@ -77,18 +77,31 @@ pub(crate) trait OperationSource: Send {
     ) -> OperationOfCall<'a, Self::Operation>;
 }
 
-/// The source of a call whose operation is built already.
-pub(crate) struct BuiltOperation<O>(pub(crate) O);
+/// The source of a call whose operation is built already. Moves the operation
+/// out on the first build without cloning it.
+pub(crate) struct BuiltOperation<O>(Option<O>);
+
+impl<O: CoreOperation> BuiltOperation<O> {
+    pub(crate) fn new(op: O) -> Self {
+        Self(Some(op))
+    }
+}
 
 impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
     type Operation = O;
 
     fn target(&self) -> SubjectTarget {
-        self.0.target()
+        self.0
+            .as_ref()
+            .expect("BuiltOperation::target called before operation_on")
+            .target()
     }
 
     fn earlier_call(&self) -> EarlierCall {
-        self.0.earlier_call()
+        self.0
+            .as_ref()
+            .expect("BuiltOperation::earlier_call called before operation_on")
+            .earlier_call()
     }
 
     /// The maker of the operation gave every option, so `_defaults` names
@@ -99,7 +112,11 @@ impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
         _connected: &'a Connected,
         _defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, O> {
-        Box::pin(std::future::ready(Ok(self.0.clone())))
+        let op = self
+            .0
+            .take()
+            .expect("BuiltOperation::operation_on called at most once");
+        Box::pin(std::future::ready(Ok(op)))
     }
 }
 
@@ -122,7 +139,7 @@ impl ClientCore {
     ///    registry gives other options and no copy of it is written or can be:
     ///    then the steps 3 and 4 run once more, and that build reads the
     ///    registry. A close of the client waits for a call that writes
-    ///    ([`Connected::register_call`]).
+    ///    ([`Connected::register_write_call`]).
     ///
     /// The bound of the call holds the steps 2 to 4.
     ///
@@ -175,7 +192,7 @@ impl ClientCore {
             let (connected, operation) = self
                 .ready_for_first_try((&mut source, defaults), &subject, terms.wait, &within)
                 .await?;
-            let _until_the_answer = connected.register_call(&operation.lost_reply());
+            let _until_the_answer = connected.register_write_call(operation.is_write());
             let dispatched = dispatch_within_bound_or_build_again(
                 &connected,
                 operation,

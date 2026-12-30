@@ -244,6 +244,13 @@ The `summary` job fails when the run has one of these:
 - a revert check that is not CAUGHT;
 - a fault job that the judge fails.
 
+## The crate of a command
+
+A command of `ci/test-map.toml` or `ci/revert-checks.toml` that runs unit tests of the core names their crate with
+`-p <package>`. `core/tests/fixtures/crates.toml` is the list of the crates of the core. `.github/scripts/test_core_crates.py`
+fails when a command names a crate that is not in the list, a feature that the crate does not have, or a test that it does not
+have. `scripts/move_core_module.py` writes the new crate into the commands when a module moves.
+
 ## Revert checks: `ci/revert-checks.toml`
 
 The integration branch holds the file, with the entries of its group only.

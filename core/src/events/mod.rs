@@ -33,7 +33,7 @@
 
 pub(crate) mod feed_codes;
 mod feed_values;
-mod from_feed;
+pub(crate) mod from_feed;
 pub(crate) mod held_call_codes;
 mod records;
 mod schema;
@@ -56,9 +56,6 @@ pub use feed_values::{
     MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS,
     MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
 };
-pub(crate) use from_feed::notice_of;
-#[cfg(test)]
-pub(crate) use from_feed::NoticeRefusal;
 pub use records::FeedNotice;
 pub use schema::{
     wire_text, wire_variant, BoundedList, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal,

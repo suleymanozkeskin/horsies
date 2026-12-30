@@ -102,8 +102,8 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
 [[check]]
 id = "the-close-of-a-client-waits-for-a-send"
 file = "core/src/client/client_core/app_call.rs"
-find = '            let _until_the_answer = connected.register_call(&operation.lost_reply());'
-replace = '            let _until_the_answer = connected.register_call(&crate::operations::LostReplyRepair::ReadOnly);'
+find = '            let _until_the_answer = connected.register_write_call(operation.is_write());'
+replace = '            let _until_the_answer = connected.register_write_call(false);'
 command = 'cargo test -p perennial-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1592,9 +1592,10 @@ timeout_minutes = 45
 [[check]]
 id = "a-second-try-looks-with-the-options-of-its-first-copy"
 file = "core/src/operations/sends/task_send/send.rs"
-find = '''        let batch = batch_of_one_send(&self.prepared);
+find = '''
+        repeated_one(on, &site, &self.prepared, lineage, &self.options).await
 '''
-replace = '''        let mut batch = batch_of_one_send(&self.prepared);
+replace = '''
         let now = crate::operations::wire::families::sends::resolve::task_send_defaults(
             on,
             site.call,
@@ -1602,9 +1603,11 @@ replace = '''        let mut batch = batch_of_one_send(&self.prepared);
             &[],
         )
         .await?;
-        batch.items[0].retention_class_id = now
+        let mut prepared = self.prepared.clone();
+        prepared.retention_class_id = now
             .retention_class_id
-            .unwrap_or(batch.items[0].retention_class_id);
+            .unwrap_or(prepared.retention_class_id);
+        repeated_one(on, &site, &prepared, lineage, &self.options).await
 '''
 command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries --exact'
 expect = "fail"
@@ -1898,13 +1901,17 @@ timeout_minutes = 45
 [[check]]
 id = "a-second-try-of-a-start-looks-with-the-class-of-its-first-copy"
 file = "core/src/operations/sends/workflow_start/class_of_version.rs"
-find = '''    let batch = batch_of_one_start(start);
+find = '''
+    let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
 '''
-replace = '''    let mut batch = batch_of_one_start(start);
+replace = '''
+    let mut start_of_now = start.clone();
     let version = start.version.unwrap_or(1);
     let name = start.workflow_name.as_str();
-    batch.items[0].retention_class_id =
+    start_of_now.retention_class_id =
         workflow_default_retention_class_id(on, site.call, name, version).await?;
+    let items = std::slice::from_ref(&start_of_now);
+    let looked = look_for_first_copy_of_start_items(pool, log, items)
 '''
 command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_second_try_of_a_start_finds_its_run_after_a_deploy_between_the_tries --exact'
 expect = "fail"
@@ -1913,10 +1920,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-start-repeat-looks-for-its-first-copy-before-the-registry"
 file = "core/src/operations/sends/workflow_start/class_of_version.rs"
-find = '''    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+find = '''
+    let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
 '''
-replace = '''    let _read_first = repeat_write(on, site, start, class).await?;
-    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+replace = '''
+    let _read_first = repeat_write(on, site, start, class).await?;
+    let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
 '''
 command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_registry --exact'
 expect = "fail"

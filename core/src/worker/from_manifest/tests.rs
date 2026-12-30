@@ -170,7 +170,6 @@ pub(super) fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> W
         })),
         app: AttemptApp::NoClient,
         served_app: ServedApp::NoClient,
-        loop_fault: LoopFault::default(),
     }
 }
 
@@ -523,6 +522,7 @@ async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_ref
         run_worker_with(
             start_of(manifest, &self_stopped),
             &schedule,
+            LoopFault::default(),
             CancellationToken::new(),
         ),
     )
@@ -581,6 +581,7 @@ mod span_sink_tests {
             run_worker_with(
                 start_of(manifest, &self_stopped),
                 &schedule,
+                LoopFault::default(),
                 CancellationToken::new(),
             ),
         )

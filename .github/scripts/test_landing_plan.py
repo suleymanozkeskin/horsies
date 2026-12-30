@@ -19,22 +19,37 @@ sys.modules['landing_plan'] = landing_plan
 spec.loader.exec_module(landing_plan)
 
 REPOSITORY = landing_plan.REPOSITORY
+CORE = landing_plan.CoreCrate('perennial-core', 'core', ('web', 'metrics-endpoint'))
+LOWER = landing_plan.CoreCrate('perennial-core-lower', 'core/lower', ())
+NO_CORE_TEST = landing_plan.CoreRun((), ())
+
+
+def outputs_of(checks: dict[str, str], tests: object) -> dict[str, str]:
+    """The outputs of a run whose core tests are in the crate perennial-core."""
+    filters = landing_plan.core_filters_of(checks, tests)
+    return landing_plan.outputs_of(checks, tests, landing_plan.CoreRun(filters, (CORE,)) if filters else NO_CORE_TEST)
+
+
+def checked(tests: object, repository: Path, *crates: object) -> object:
+    return landing_plan.check_filters(tests.core, tests.rust_client_filters, crates or (CORE,), repository)
 
 
 @pytest.mark.parametrize(
     ('paths', 'checks'),
     [
-        (['core/src/lib.rs'], {'rust', 'generated'}),
+        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness'}),
         (['clients/python/perennial/_app.py'], {'python', 'generated'}),
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/quarantine.toml', 'README.md'], set[str]()),
+        (['faults/manifest.toml'], {'fault_harness'}),
+        (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
-        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
+        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -90,14 +105,14 @@ def test_a_name_that_starts_nothing_is_refused(names: list[str]) -> None:
 
 def test_a_change_of_rust_code_runs_the_guards_of_the_generated_files() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
-    assert landing_plan.outputs_of({'rust': 'core/x'}, none)['core_tests'].split() == list(landing_plan.GUARDS_OF_GENERATED_FILES)
-    assert landing_plan.outputs_of({}, none)['core_tests'] == ''
+    assert outputs_of({'rust': 'core/x'}, none)['core_tests'].split() == list(landing_plan.GUARDS_OF_GENERATED_FILES)
+    assert outputs_of({}, none)['core_tests'] == ''
 
 
 def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
     folder = 'clients/rust/perennial/tests'
     tests = landing_plan.named_tests([f'{folder}/caller_transaction_e2e.rs', f'{folder}/statement_log.rs'], REPOSITORY)
-    outputs = landing_plan.outputs_of({}, tests)
+    outputs = outputs_of({}, tests)
     assert outputs['rust_client_modules'] == 'caller_transaction_e2e::'
     assert outputs['rust_client_programs'] == '--test statement_log'
 
@@ -105,7 +120,7 @@ def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     for path, runs in [('webui/src/lib/http.ts', 'true'), ('core/webui-dist/index.html', 'true'), ('core/src/lib.rs', 'false')]:
-        assert landing_plan.outputs_of(landing_plan.checks_of([path]), none)['run_webui'] == runs, path
+        assert outputs_of(landing_plan.checks_of([path]), none)['run_webui'] == runs, path
 
 
 def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() -> None:
@@ -116,14 +131,34 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
     assert 'run: bun run build' not in job
 
 
+def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    for path, runs in [
+        ('core/src/worker/liveness.rs', 'true'),
+        ('core/store/src/broker/pools.rs', 'true'),
+        ('faults/tier1/harness/verdicts.py', 'true'),
+        ('clients/rust/perennial/src/lib.rs', 'false'),
+        ('README.md', 'false'),
+    ]:
+        assert outputs_of(landing_plan.checks_of([path]), none)['run_fault_harness'] == runs, path
+
+
+def test_the_job_of_the_fault_harness_runs_both_folders_when_the_plan_says_so() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    job = workflow.partition('\n  landing-fault-harness:\n')[2].partition('\n  landing-python:\n')[0]
+    assert "if: inputs.scope == 'landing' && needs.scope.outputs.run_fault_harness == 'true'" in job
+    for tier in ('tier1', 'tier2'):
+        assert f'-c faults/{tier}/pytest.ini --rootdir . faults/{tier}/tests_unit' in job
+
+
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:
     tests = landing_plan.named_tests(['clients/python/tests/unit/test_codec.py'], REPOSITORY)
-    assert landing_plan.outputs_of({}, tests)['landing_python'] == 'true'
+    assert outputs_of({}, tests)['landing_python'] == 'true'
 
 
 def test_a_test_of_the_ci_scripts_has_a_job_of_its_own() -> None:
     tests = landing_plan.named_tests(['.github/scripts/test_run_scopes.py'], REPOSITORY)
-    outputs = landing_plan.outputs_of({}, tests)
+    outputs = outputs_of({}, tests)
     assert outputs['ci_script_tests'] == '.github/scripts/test_run_scopes.py'
     assert outputs['landing_python'] == 'false'
 
@@ -138,10 +173,10 @@ MACRO_OF_TESTS = 'macro_rules! cases { ($name:ident) => { #[test] fn $name() {} 
 
 
 def test_a_filter_with_a_test_in_its_crate_is_checked(tmp_path: Path) -> None:
-    crate(tmp_path, landing_plan.CORE_LIBRARY, 'mod signals { #[test] fn a_signal_arrives() {} }')
+    crate(tmp_path, CORE.root_file, 'mod signals { #[test] fn a_signal_arrives() {} }')
     crate(tmp_path, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[tokio::test] async fn a_call_ends() {} }')
     tests = landing_plan.named_tests(['signals::a_', 'perennial::calls::'], tmp_path)
-    assert landing_plan.check_filters(tests, tmp_path) == landing_plan.FiltersChecked(())
+    assert checked(tests, tmp_path) == (landing_plan.CoreRun(('signals::a_',), (CORE,)), ())
 
 
 @pytest.mark.parametrize(
@@ -153,25 +188,60 @@ def test_a_filter_with_a_test_in_its_crate_is_checked(tmp_path: Path) -> None:
     ],
 )
 def test_a_filter_with_no_test_that_runs_is_refused(tmp_path: Path, name: str, cause: str) -> None:
-    crate(tmp_path, landing_plan.CORE_LIBRARY, 'mod signals { #[test] fn a() {} #[test] #[ignore = "x"] fn writes_a_file() {} }')
+    crate(tmp_path, CORE.root_file, 'mod signals { #[test] fn a() {} #[test] #[ignore = "x"] fn writes_a_file() {} }')
     crate(tmp_path, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
-    checked = landing_plan.check_filters(landing_plan.named_tests([name], tmp_path), tmp_path)
-    assert checked == landing_plan.NameRefused(name, cause)
+    assert checked(landing_plan.named_tests([name], tmp_path), tmp_path) == landing_plan.NameRefused(name, cause)
 
 
 def test_a_filter_that_only_a_macro_can_meet_is_allowed_with_a_note(tmp_path: Path) -> None:
-    crate(tmp_path, landing_plan.CORE_LIBRARY, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
-    checked = landing_plan.check_filters(landing_plan.named_tests(['walks::a_walk'], tmp_path), tmp_path)
-    assert checked == landing_plan.FiltersChecked(('walks::a_walk',))
+    crate(tmp_path, CORE.root_file, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
+    found = checked(landing_plan.named_tests(['walks::a_walk'], tmp_path), tmp_path)
+    assert found == (landing_plan.CoreRun(('walks::a_walk',), (CORE,)), ('walks::a_walk',))
+
+
+@pytest.mark.parametrize(
+    ('names', 'crates'),
+    [
+        (['signals::'], (CORE,)),
+        (['rows::'], (LOWER,)),
+        (['rows::', 'signals::'], (CORE, LOWER)),
+        # A part of a name can stand in both crates: both run it.
+        (['tests::'], (CORE, LOWER)),
+    ],
+)
+def test_a_run_takes_the_crates_that_have_a_named_test(tmp_path: Path, names: list[str], crates: tuple[object, ...]) -> None:
+    crate(tmp_path, CORE.root_file, 'mod signals { mod tests { #[test] fn a() {} } }')
+    crate(tmp_path, LOWER.root_file, 'mod rows { mod tests { #[test] fn a() {} } }')
+    found = checked(landing_plan.named_tests(names, tmp_path), tmp_path, CORE, LOWER)
+    assert found == (landing_plan.CoreRun(tuple(names), crates), ())
+
+
+def test_a_filter_with_no_test_in_any_crate_is_refused_with_the_names_of_all(tmp_path: Path) -> None:
+    crate(tmp_path, CORE.root_file, 'mod signals { #[test] fn a() {} }')
+    crate(tmp_path, LOWER.root_file, 'mod rows { #[test] #[ignore = "x"] fn writes_a_file() {} }')
+    crates = 'in the crate of core/src/lib.rs or of core/lower/src/lib.rs'
+    for name, cause in [('gone', 'no test has this filter in its name'), ('writes_a', 'only ignored tests have this filter in their names')]:
+        assert checked(landing_plan.named_tests([name], tmp_path), tmp_path, CORE, LOWER) == landing_plan.NameRefused(name, f'{cause} {crates}')
+
+
+def test_the_run_of_the_core_names_its_crates_and_their_features_for_cargo() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    assert landing_plan.outputs_of({}, none, NO_CORE_TEST)['core_test_crates'] == ''
+    run = landing_plan.CoreRun(('a::b',), (CORE, LOWER))
+    outputs = landing_plan.outputs_of({}, none, run)
+    assert outputs['core_test_crates'] == '-p perennial-core -p perennial-core-lower --features perennial-core/web,perennial-core/metrics-endpoint'
 
 
 def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
     """Runs the program as the workflow does, in a small repository whose core has a macro of tests."""
     scripts = repository / '.github/scripts'
     scripts.mkdir(parents=True)
-    for name in ('landing_plan.py', 'rust_test_names.py'):
+    for name in ('landing_plan.py', 'rust_test_names.py', 'core_crates.py'):
         shutil.copy2(SCRIPT.with_name(name), scripts / name)
-    crate(repository, landing_plan.CORE_LIBRARY, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
+    crate_list = repository / 'core/tests/fixtures/crates.toml'
+    crate_list.parent.mkdir(parents=True)
+    shutil.copy2(REPOSITORY / 'core/tests/fixtures/crates.toml', crate_list)
+    crate(repository, CORE.root_file, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
     crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
     (repository / 'clients/rust/perennial/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')
     author = ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false']
