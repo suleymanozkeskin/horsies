@@ -22,7 +22,7 @@ A write is a send, a start, a signal, a rerun, a command or a schedule change. I
 
 A `Maybe...` outcome is never a kind of `Not...`. The caller must handle the third fact: do not read it as a failure and do not read it as success.
 
-Perennial does not cancel a commit that has no answer at its deadline. The commit can wait for a synchronous standby, and nobody reads the write before the standby has it. The outcome is then a `Maybe...` outcome, and the connection stays in its place of the pool until the server answers. A single statement that writes follows the same rule: the call gets its outcome at the deadline, and the server ends a statement that still waits for a lock 40 s after its start (with the default settings). Through a transaction pooler, `statement_timeout` of the server is that limit.
+Perennial does not cancel a commit that has no answer at its deadline. The commit can wait for a synchronous standby, and nobody reads the write before the standby has it. The outcome is then a `Maybe...` outcome, and the connection stays in its place of the pool until the server answers, or until the URL leads to another server. A single statement that writes follows the same rule: the call gets its outcome at the deadline, and the server ends a statement that still waits for a lock 40 s after its start (with the default settings). Through a transaction pooler, `statement_timeout` of the server is that limit.
 
 A read or a wait has its own pair: `Found` or `Completed` when the value exists, and `NotRead(reason)` when the call could not read. A wait adds `StillOpen(state)`: the time passed and the run is open.
 

@@ -72,7 +72,6 @@ use tokio::time::Instant;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{AsyncMessage, CancelToken, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use tokio_util::sync::CancellationToken;
 
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
@@ -85,7 +84,7 @@ use super::failure::{
 use super::feed_tap::FeedTap;
 use super::idle_transaction::{
     session_idle_bound_sql, session_statement_limit_sql, IdleBoundAtBegin, ServerIdleLimit,
-    READ_SERVER_IDLE_LIMIT_SQL,
+    READ_SHARED_SERVER_SQL,
 };
 use super::install_lock::InstallLockHeld;
 use super::leaf_statements::{
@@ -604,6 +603,14 @@ pub(crate) struct CoreConnection {
     followers: HeldFollowers,
     idle_bound_at_begin: IdleBoundAtBegin,
     session_setup: SessionSetup,
+    server: ServerSeen,
+}
+
+/// What a connection learned and set when it opened.
+struct SessionStart {
+    idle_bound_at_begin: IdleBoundAtBegin,
+    session_setup: SessionSetup,
+    server: ServerSeen,
 }
 
 /// What a connection set for its session when it opened.
@@ -690,7 +697,11 @@ impl Manager for CoreManager {
         let abort = driver.abort_handle();
         // Dropping the wrapper on a failed setup aborts the driver task.
         let client = ClientWrapper::new(client, driver);
-        let (idle_bound_at_begin, session_setup) = set_up_session(
+        let SessionStart {
+            idle_bound_at_begin,
+            session_setup,
+            server,
+        } = set_up_session(
             &client,
             self.protocol,
             &self.plan,
@@ -706,6 +717,7 @@ impl Manager for CoreManager {
             followers: HeldFollowers::default(),
             idle_bound_at_begin,
             session_setup,
+            server,
         })
     }
 
@@ -744,7 +756,8 @@ impl Manager for CoreManager {
 }
 
 /// Sets up a new connection of a pool, within the plan's connection attempt bound, and
-/// gives what each `BEGIN` on it does for the bound of an idle transaction, and what it set.
+/// gives what each `BEGIN` on it does for the bound of an idle transaction, what it set, and
+/// the start of its server, which the same message reads.
 ///
 /// A pool that keeps its session runs [`KEPT_SESSION_SETUP_SQL`] and sets the bound
 /// `idle_transaction_bound` ([`session_idle_bound_sql`]) in one script. A pool in
@@ -759,7 +772,7 @@ async fn set_up_session(
     protocol: StatementProtocol,
     plan: &ConnectPlan,
     (idle_transaction_bound, session_limit): (Duration, Duration),
-) -> Result<(IdleBoundAtBegin, SessionSetup), ConnectError> {
+) -> Result<SessionStart, ConnectError> {
     let bound = plan.attempt_bound();
     let setup = async {
         match protocol {
@@ -770,24 +783,25 @@ async fn set_up_session(
                     session_statement_limit_sql(session_limit)
                 );
                 client
-                    .batch_execute(&script)
+                    .simple_query(&format!("{script}; {READ_SERVER_START_SQL}"))
                     .await
-                    .map(|()| {
-                        let ran = SessionSetup::Ran(script.into());
-                        let held = IdleBoundAtBegin::HeldBySession {
+                    .map(|answer| SessionStart {
+                        idle_bound_at_begin: IdleBoundAtBegin::HeldBySession {
                             statement_limit: session_limit,
-                        };
-                        (held, ran)
+                        },
+                        session_setup: SessionSetup::Ran(script.into()),
+                        server: ServerSeen::of_script(&answer),
                     })
                     .map_err(|error| (KEPT_SESSION_SETUP_SQL, error))
             }
-            StatementProtocol::UnnamedOnly => read_server_idle_limit(client)
+            StatementProtocol::UnnamedOnly => read_shared_server(client)
                 .await
-                .map(|limit| {
-                    let bound = IdleBoundAtBegin::SetForEachTransaction(limit);
-                    (bound, SessionSetup::SharedSession)
+                .map(|(limit, server)| SessionStart {
+                    idle_bound_at_begin: IdleBoundAtBegin::SetForEachTransaction(limit),
+                    session_setup: SessionSetup::SharedSession,
+                    server,
                 })
-                .map_err(|error| (READ_SERVER_IDLE_LIMIT_SQL, error)),
+                .map_err(|error| (READ_SHARED_SERVER_SQL, error)),
         }
     };
     let cause = match tokio::time::timeout(bound, setup).await {
@@ -801,13 +815,17 @@ async fn set_up_session(
     })
 }
 
-/// The bound of an idle transaction that the server gives, in one unnamed statement.
-async fn read_server_idle_limit(
+/// The bound of an idle transaction that the server gives, and the start of that server,
+/// in one unnamed statement.
+async fn read_shared_server(
     client: &ClientWrapper,
-) -> Result<ServerIdleLimit, tokio_postgres::Error> {
-    let rows = client.query_typed(READ_SERVER_IDLE_LIMIT_SQL, &[]).await?;
+) -> Result<(ServerIdleLimit, ServerSeen), tokio_postgres::Error> {
+    let rows = client.query_typed(READ_SHARED_SERVER_SQL, &[]).await?;
     let row = rows.first().expect("a SELECT with no FROM gives one row");
-    Ok(ServerIdleLimit::of_millis(row.try_get("millis")?))
+    Ok((
+        ServerIdleLimit::of_millis(row.try_get("millis")?),
+        ServerSeen::of_read(row.try_get("server_start")?),
+    ))
 }
 
 /// Open a connection of `plan` and start its driver, both on the runtime of
@@ -1106,6 +1124,7 @@ impl CorePool {
             },
         };
         let upkeep = Upkeep::start(&pool, &plan, home);
+        let kept_commits = kept_commits::KeptCommits::new(Arc::clone(&connect));
         CorePool {
             pool,
             _upkeep: upkeep,
@@ -1126,7 +1145,7 @@ impl CorePool {
             retention_classes: Arc::new(RetentionClassCache::default()),
             send_defaults: SendDefaultsCache::default(),
             home,
-            kept_commits: kept_commits::KeptCommits::default(),
+            kept_commits,
         }
     }
 
@@ -1369,7 +1388,7 @@ impl CorePool {
             in_transaction: false,
             retention_classes: Arc::clone(&self.retention_classes),
             home: self.home,
-            pool_closing: self.kept_commits.closing(),
+            wait_ends: self.kept_commits.ends(),
             permit,
         };
         let role = self.plan.role;
@@ -1622,8 +1641,8 @@ pub struct PooledConnection {
     in_transaction: bool,
     retention_classes: Arc<RetentionClassCache>,
     home: ConnectionHome,
-    /// Cancelled when the pool closes or drops.
-    pool_closing: CancellationToken,
+    /// What ends the wait of this connection for the answer to a commit.
+    wait_ends: Arc<kept_commits::WaitEnds>,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     permit: GatePermit,
@@ -3443,7 +3462,7 @@ impl Drop for PooledConnection {
                     object,
                     std::mem::replace(&mut self.permit, GatePermit::NotGated),
                     after,
-                    self.pool_closing.clone(),
+                    Arc::clone(&self.wait_ends),
                     self.home,
                     self.plan.role,
                 );
@@ -3761,6 +3780,9 @@ where
 
 mod kept_commits;
 use kept_commits::AfterTheAnswer;
+
+mod server_look;
+use server_look::{ServerSeen, READ_SERVER_START_SQL};
 
 #[cfg(test)]
 mod kept_commit_tests;
