@@ -404,7 +404,6 @@ async fn load_phase1(
         log,
         leaves,
         begun,
-        look,
         deadline,
         ..
     } = *input;
@@ -420,21 +419,7 @@ async fn load_phase1(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
-    let behind = ReadsBehindTheLock::of(
-        own_location,
-        leaves,
-        run.workflow_version_id,
-        input.kept_front.through(run.segment_first_seq),
-    );
-    let lock = lock_open_wait_targets_in_phase1(
-        tx,
-        log,
-        leaves,
-        own_location,
-        look,
-        behind.reads(),
-        deadline,
-    );
+    let lock = lock_targets_and_read_on(tx, input, &run, own_location);
     let LeafAnswer::Answered(locked_targets) = lock.await? else {
         return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
     };
@@ -476,6 +461,42 @@ async fn load_phase1(
         open_with_work,
         ended_through,
     })))
+}
+
+/// Takes the locks of `run` and of the targets of its open wait, and sends the reads that
+/// phase 1 does next right behind them ([`ReadsBehindTheLock`]).
+///
+/// Errors: as [`lock_open_wait_targets_in_phase1`].
+async fn lock_targets_and_read_on(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+    run: &DurableRunRow,
+    own_location: WorkflowRunLocation,
+) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
+    let Phase1Input {
+        log,
+        leaves,
+        look,
+        kept_front,
+        deadline,
+        ..
+    } = *input;
+    let behind = ReadsBehindTheLock::of(
+        own_location,
+        leaves,
+        run.workflow_version_id,
+        kept_front.through(run.segment_first_seq),
+    );
+    lock_open_wait_targets_in_phase1(
+        tx,
+        log,
+        leaves,
+        own_location,
+        look,
+        behind.reads(),
+        deadline,
+    )
+    .await
 }
 
 /// Loads the steps of the active segment and the hook plan of the steps that

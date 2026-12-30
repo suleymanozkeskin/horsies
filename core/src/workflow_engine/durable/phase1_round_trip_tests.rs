@@ -58,7 +58,7 @@ async fn first_wake_up(fx: &DurableFixture, pool: &Arc<CorePool>) -> BeforeTheBo
     let capture = LogCapture::new();
     let _installed = capture.set_default();
     let at_the_body = Arc::new(Mutex::new(None));
-    let (in_body, counted, seen) = (at_the_body.clone(), Arc::clone(pool), capture.clone());
+    let (in_body, counted, seen) = (Arc::clone(&at_the_body), Arc::clone(pool), capture.clone());
     let sent_before = pool.statements_sent();
 
     let turn = run_durable_wake_up(

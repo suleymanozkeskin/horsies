@@ -49,7 +49,8 @@ pub(super) async fn read_up_to_the_lock_in(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
-    let own_run = vec![begun.workflow_run_id];
+    let own_run = [begun.workflow_run_id];
+    let own_run = own_run.as_slice();
     let claim = READ_WAKE_UP_CLAIMED_AT
         .bind()
         .value(&begun.workflow_run_id)

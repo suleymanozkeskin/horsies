@@ -26,9 +26,7 @@ use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocat
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::read_ahead::AheadRead;
-use crate::db::{
-    BoundStatement, ParameterType, SizedValue, Transaction, TypedStatement, WorkDeadline,
-};
+use crate::db::{BoundStatement, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::refusal::RegisteredName;
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
@@ -150,9 +148,9 @@ pub(crate) async fn lock_runs_in_key_order_in(
     lock_runs_and_read_on_in(tx, log, runs, Vec::new(), deadline).await
 }
 
-/// The read of the lock keys of the runs `ids` (a `Vec<Uuid>`), which
-/// [`lock_runs_in_key_order_in`] sends first, for a transaction that reads it ahead.
-pub(crate) fn run_lock_keys_read(ids: &dyn SizedValue) -> AheadRead<'_> {
+/// The read of the lock keys of the runs `ids`, which [`lock_runs_in_key_order_in`] sends
+/// first, for a transaction that reads it ahead.
+pub(crate) fn run_lock_keys_read<'v>(ids: &'v &'v [Uuid]) -> AheadRead<'v> {
     AheadRead::of(&RUN_LOCK_KEYS.bind().value(ids).finish())
 }
 

@@ -20,6 +20,7 @@
 
 use std::borrow::Cow;
 use std::error::Error;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
