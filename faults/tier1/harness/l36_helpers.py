@@ -24,7 +24,6 @@ from faults.tier1.app.config import (
     WORKER_SHARED_ASYNC_SEATS,
     WORKER_SHARED_THREAD_SEATS,
     end_send_wait_s,
-    phase2_retry_delay_s,
 )
 from faults.tier1.app.instance import (
     L36DiamondInput,
@@ -79,11 +78,11 @@ POST_CLEAR_BACKEND_SETTLE_S: Final = 0.1
 TASK_WAIT_MIN_S: Final = 60.0
 TASK_WAIT_MARGIN_S: Final = 45.0
 WORKFLOW_RESET_TOXICITY: Final = 0.75
-# Reset window of each workflow wave: the end sends of one step under reset, plus a further time, plus a margin. A step
-# sends its end again after each failed send (core/worker/src/worker/end_write_span.rs). The further time was the retry of a
-# second phase of the 0.8 worker. The core has no such phase now, so it only makes the window longer.
+# Reset window of each workflow wave: the end sends of one step under reset, then the sends of the wake-up that puts the
+# next steps in the queue, plus a margin. The end of a step and the end of a wake-up are sent again by the same rule
+# (core/worker/src/worker/end_write_span.rs).
 L36_END_RESENDS_UNDER_RESET: Final = 5
-L36_PHASE2_RETRIES_UNDER_RESET: Final = 2
+L36_WAKE_UP_RESENDS_UNDER_RESET: Final = 2
 L36_WINDOW_MARGIN_S: Final = 1.0
 WORKFLOW_RESET_POLL_S: Final = 0.05
 WORKFLOW_WAIT_MIN_S: Final = 90.0
@@ -107,20 +106,19 @@ def l36_workflow_reset_bound_s(timing: ProfileTiming) -> float:
     """Reset window of one workflow wave in seconds for ``timing``. Pure.
 
     ``sum(end_send_wait_s(1..L36_END_RESENDS_UNDER_RESET))
-    + sum(phase2_retry_delay_s(1..L36_PHASE2_RETRIES_UNDER_RESET)) + L36_WINDOW_MARGIN_S``.
+    + sum(end_send_wait_s(1..L36_WAKE_UP_RESENDS_UNDER_RESET)) + L36_WINDOW_MARGIN_S``.
     Raises ``WorkflowResetBoundError`` (naming both numbers) when the window is not below
-    ``min(held_span_s, fail_closed_window_s)``: a held span would end or the worker would stop
-    closed under the toxic, so the row would not test the reset.
+    ``survivable_outage_s``: the worker could stop itself under the toxic, so the row would not test the reset.
     """
     bound_s = (
         sum(end_send_wait_s(n) for n in range(1, L36_END_RESENDS_UNDER_RESET + 1))
-        + sum(phase2_retry_delay_s(n) for n in range(1, L36_PHASE2_RETRIES_UNDER_RESET + 1))
+        + sum(end_send_wait_s(n) for n in range(1, L36_WAKE_UP_RESENDS_UNDER_RESET + 1))
         + L36_WINDOW_MARGIN_S
     )
-    ceiling_s = min(timing.held_span_s, timing.fail_closed_window_s)
+    ceiling_s = timing.survivable_outage_s
     if bound_s >= ceiling_s:
         raise WorkflowResetBoundError(
-            f'L36 reset window {bound_s:g}s is not below min(held_span, fail_closed_window)='
+            f'L36 reset window {bound_s:g}s is not below survivable_outage='
             f'{ceiling_s:g}s on profile {timing.name!r}',
         )
     return bound_s

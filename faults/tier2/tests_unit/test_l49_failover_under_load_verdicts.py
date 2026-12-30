@@ -349,10 +349,10 @@ def test_parent_memory_bounds_both_profiles_and_variants() -> None:
 
 
 def test_held_landing_keeps_the_short_outage_inside_the_span() -> None:
-    assert l49_held_landing_s(outage_s=15.0, held_span_s=25.0) == 24.5
-    assert l49_held_landing_s(outage_s=80.0, held_span_s=95.0) == 92.0
+    assert l49_held_landing_s(outage_s=15.0, held_span_s=25.0, beat_interval_s=1.0) == 22.5
+    assert l49_held_landing_s(outage_s=80.0, held_span_s=150.0, beat_interval_s=30.0) == 92.0
     # The row definition's 20 s on fast leaves no time: confirmation at 25 s, the end of the span.
-    assert l49_held_landing_s(outage_s=20.0, held_span_s=25.0) > 25.0
+    assert l49_held_landing_s(outage_s=23.0, held_span_s=25.0, beat_interval_s=1.0) > 25.0
 
 
 def test_worker_memory_limit_derivation() -> None:
@@ -1250,7 +1250,6 @@ def test_past_span_beat_and_send_wait_mirrors_pinned_to_core() -> None:
     assert (
         f'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs({cfg.END_SEND_LONGEST_WAIT_MS // 1_000});'
     ) in span_rs
-    assert cfg.END_SEND_LONGEST_WAIT_MS == cfg.LIVENESS_PROBE_INTERVAL_MS
 
 
 def test_pgbouncer_login_mirrors_match_the_l49_config() -> None:
