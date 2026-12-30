@@ -58,8 +58,6 @@ CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
 RECOVERY_WAIT_MIN_S: Final = 110.0
 RECOVERY_RETRY_AND_SETTLE_SLACK_S: Final = 20.0
 POST_CLEAR_EXIT_TIMEOUT_S: Final = 20.0
-PAUSE_CHILD_POLL_S: Final = 0.25
-PAUSE_POST_KILL_SETTLE_S: Final = 1.0
 
 
 class _PreFaultTickTimeout(RuntimeError):
@@ -239,35 +237,6 @@ async def _run_l7_subcase(
                     child_state_during_fault,
                     sampled_child,
                 )
-                else:
-                    poll_deadline = t_fault + child_kill_upper_bound_s
-                    while time.monotonic() < poll_deadline:
-                        sampled_state, sampled_exited, sampled_child = (
-                            _sample_worker_and_child_state(env.docker, child_pid)
-                        )
-                        if sampled_state is not None:
-                            state_during_fault = sampled_state
-                        worker_exited_during_fault = worker_exited_during_fault or sampled_exited
-                        child_state_during_fault = _merge_child_state(
-                            child_state_during_fault,
-                            sampled_child,
-                        )
-                        if worker_exited_during_fault:
-                            time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
-                            break
-                        if child_state_during_fault is ChildProcState.GONE:
-                            await asyncio.sleep(PAUSE_POST_KILL_SETTLE_S)
-                            try:
-                                settled_state = env.docker.inspect('worker')
-                            except DOCKER_PROBE_ERRORS:
-                                settled_state = None
-                            if settled_state is not None:
-                                state_during_fault = settled_state
-                                worker_exited_during_fault = not settled_state.running
-                            if worker_exited_during_fault:
-                                time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
-                            break
-                        await asyncio.sleep(PAUSE_CHILD_POLL_S)
                 paused_before_unpause = env.docker.inspect('postgres').paused
                 fault_proven = bool(fault_proven and paused_before_unpause)
             case _ as unreachable:
