@@ -46,7 +46,7 @@
 "client::guarded_call" = "operations"
 "client::guards" = "operations"
 "client::settings" = "model"
-"client::worker_settings" = "operations"
+"client::worker_settings" = "model"
 "core" = "model"
 "core::history" = "store"
 "db" = "db"

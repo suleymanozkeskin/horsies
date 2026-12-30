@@ -498,6 +498,10 @@ pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
 /// refused repeat cannot tell for a moment. Both answers stay right.
 pub const LOCK_NS_CALL: i32 = 1_213_354_836;
 
+/// The most rows that one count of the fleet reads. A count that finds more
+/// stops at this value: a gauge never grows with the rows of a table.
+pub const FLEET_COUNT_LIMIT: i64 = 100_000;
+
 #[cfg(test)]
 mod tests {
     use super::*;

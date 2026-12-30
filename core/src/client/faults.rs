@@ -21,7 +21,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::operations::{sealed, CallName, OperationFuture};
+use crate::core::operation_form::{sealed, OperationFuture};
+use crate::operations::CallName;
 use crate::test_runtime::CrashPoint;
 
 /// An answer with its type erased, so one hook serves every operation.

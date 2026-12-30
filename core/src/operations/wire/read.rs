@@ -469,3 +469,15 @@ pub fn read_answer_member<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<
         None => W::read_absent().ok_or_else(|| from.member_missing(name)),
     }
 }
+
+/// Reads the member `name` of the record at `from` as `W`. A missing member is
+/// the absent value of `W` when `W` has one.
+///
+/// Errors: the failure of `W::read`; a shape failure when a required member is
+/// missing.
+pub fn read_plain_member<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W, ReadFailure> {
+    match from.optional_member(name)? {
+        Some(member) => W::read(&member),
+        None => W::read_absent().ok_or_else(|| from.member_missing(name)),
+    }
+}
