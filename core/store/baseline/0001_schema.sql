@@ -2727,7 +2727,8 @@ CREATE TABLE perennial_feed_pending (
         autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_insert_scale_factor = 0,
         autovacuum_vacuum_insert_threshold = 10000);
 -- A summary of the pages and no B-tree. The sequencer skips the pages whose rows are all moved, also while an old snapshot
--- keeps vacuum from removing them. Vacuum summarises new pages; a page with no summary yet is read. A writer to a page
+-- keeps vacuum from removing them. The sequencer (perennial_feed_summarise_pages) and vacuum summarise new pages; a page
+-- with no summary yet is read. A writer to a page
 -- with a summary updates it when its value is outside, and transaction ids only rise, so an index of xact_id itself would
 -- cost each writer one more WAL record. The index holds xact_id >> 13: of the writers to a range, only the first of each
 -- 8,192 transaction ids updates it. The sequencer compares both that value, for the index, and xact_id.
@@ -3499,6 +3500,26 @@ BEGIN
     UPDATE perennial_feed_counter SET whole_look_at = perennial_clock_timestamp()
     WHERE whole_look_at <= perennial_clock_timestamp() - make_interval(secs => p_whole_look_seconds);
     RETURN FOUND;
+END $$;
+
+-- Summarises the new pages of perennial_feed_pending, so that the next passes skip the ones whose rows are moved, also when
+-- no vacuum runs. true: every full page range has a summary. false: another session holds a lock of this kind on the table
+-- (a vacuum, which summarises them itself, or another worker), and nothing was done. It never waits for that lock:
+-- PostgreSQL cancels an autovacuum that another session waits for. The lock stays until the caller commits, so the caller
+-- runs this alone in its transaction; no reader and no writer waits for it. Only the owner of an index may summarise it,
+-- and a worker can have another role, so it runs with the rights of its owner.
+CREATE FUNCTION perennial_feed_summarise_pages() RETURNS boolean
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+    SET search_path = perennial, pg_temp
+    AS $$
+BEGIN
+    BEGIN
+        LOCK TABLE perennial_feed_pending IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
+    EXCEPTION WHEN lock_not_available THEN
+        RETURN false;
+    END;
+    PERFORM brin_summarize_new_values('perennial_feed_pending_pages');
+    RETURN true;
 END $$;
 
 -- What waits for the sequencer: groups, at most p_count_cap of them; oldest_xact_id, the oldest writing transaction with

@@ -29,8 +29,8 @@ use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementL
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use perennial_core_db::db::{
-    CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    BoundStatement, CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel,
+    ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL;
 use perennial_core_model::core::defaults::{
@@ -221,6 +221,12 @@ static CLAIM_WHOLE_LOOK: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+static SUMMARISE_PAGES: TypedStatement = TypedStatement::new(
+    "feed_sequencer_summarise_pages",
+    "SELECT perennial.perennial_feed_summarise_pages() AS made",
+    &[],
+);
+
 static RING_DOORBELL: TypedStatement = TypedStatement::new(
     "feed_sequencer_ring_doorbell",
     "WITH pos AS ( \
@@ -285,13 +291,61 @@ pub async fn claim_whole_look(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<WholeLookClaim, SequencerError> {
+    let every = FEED_WHOLE_TABLE_INTERVAL_SECS as i32;
+    let bound = CLAIM_WHOLE_LOOK.bind().value(&every).finish();
+    Ok(
+        match yes_or_no_alone(pool, log, &CLAIM_WHOLE_LOOK, &bound, "given").await? {
+            true => WholeLookClaim::Given,
+            false => WholeLookClaim::NotGiven,
+        },
+    )
+}
+
+/// What [`summarise_pages`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageSummary {
+    /// Every full page range of the pending groups has a summary.
+    Made,
+    /// A vacuum or another worker holds the lock. Nothing was done.
+    LockHeld,
+}
+
+/// Summarises the new pages of the pending groups, so that a pass skips those whose groups are
+/// moved, also when no vacuum runs.
+///
+/// Effects: writes the index of the pending table, in one transaction of its own that commits. It
+/// waits for no vacuum, and no reader and no writer waits for it. It never retries.
+///
+/// Errors: `NotCommitted` (nothing was written), `OutcomeUnknown` (the summary may be written).
+/// After both, a pass reads the pages with no summary.
+pub async fn summarise_pages(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<PageSummary, SequencerError> {
+    let bound = SUMMARISE_PAGES.bind().finish();
+    Ok(
+        match yes_or_no_alone(pool, log, &SUMMARISE_PAGES, &bound, "made").await? {
+            true => PageSummary::Made,
+            false => PageSummary::LockHeld,
+        },
+    )
+}
+
+/// Runs `statement` alone in a transaction, commits it, and gives its one boolean `answer`.
+async fn yes_or_no_alone(
+    pool: &CorePool,
+    log: StatementLog,
+    statement: &'static TypedStatement,
+    bound: &BoundStatement<'_>,
+    answer: &'static str,
+) -> Result<bool, SequencerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = pool
         .checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             SequencerError::NotCommitted(StatementFailure::NotSent {
-                statement: CLAIM_WHOLE_LOOK.name(),
+                statement: statement.name(),
                 cause: perennial_core_db::db::NotSentCause::Checkout(cause),
             })
         })?;
@@ -299,25 +353,12 @@ pub async fn claim_whole_look(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(SequencerError::NotCommitted)?;
-    let every = FEED_WHOLE_TABLE_INTERVAL_SECS as i32;
-    let rows = query_in(
-        &mut transaction,
-        log,
-        &CLAIM_WHOLE_LOOK.bind().value(&every).finish(),
-        deadline,
-    )
-    .await
-    .map_err(SequencerError::NotCommitted)?;
-    let given: bool = column(
-        &one_row(rows, &CLAIM_WHOLE_LOOK)?,
-        &CLAIM_WHOLE_LOOK,
-        "given",
-    )?;
+    let rows = query_in(&mut transaction, log, bound, deadline)
+        .await
+        .map_err(SequencerError::NotCommitted)?;
+    let said: bool = column(&one_row(rows, statement)?, statement, answer)?;
     transaction.commit(deadline).await.map_err(commit_failure)?;
-    Ok(match given {
-        true => WholeLookClaim::Given,
-        false => WholeLookClaim::NotGiven,
-    })
+    Ok(said)
 }
 
 /// Runs one sequencer transaction and commits it synchronously.

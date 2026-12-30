@@ -1831,6 +1831,7 @@ The schema has 190 functions. A function that a client calls is part of the inst
 - `perennial_feed_event`
 - `perennial_feed_make_leaf`
 - `perennial_feed_sequence`
+- `perennial_feed_summarise_pages`
 - `perennial_feed_waiting`
 - `perennial_feed_workflow_event_data`
 - `perennial_give_back_unbegun_wake_up`

@@ -33,6 +33,9 @@
 //! - A pass looks from the place that the last one left on. One worker of the
 //!   cluster looks at every row each `FEED_WHOLE_TABLE_INTERVAL_SECS`: the
 //!   counter row holds the time, and [`claim_whole_look`] gives it to one.
+//! - After a turn that moved groups, and at most once each `FEED_SUMMARY_INTERVAL_MS`, the loop
+//!   summarises the new pages ([`summarise_pages`]). So a pass reads few pages of moved groups,
+//!   also when no vacuum runs.
 //! - The loop never waits for the database longer than the worker parent
 //!   deadline of its statements, and returns at the stop between two turns.
 
@@ -58,15 +61,15 @@ use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use perennial_core_model::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
+use perennial_core_model::core::defaults::{FEED_SEQUENCE_INTERVAL_MS, FEED_SUMMARY_INTERVAL_MS};
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_store::broker::core_rows::{column, count_column, read_on, StatementLog};
 use perennial_core_store::broker::owed_notices::PumpPool;
 use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::feed::health::{read_pending, PendingAge};
 use perennial_core_store::feed::sequencer::{
-    claim_whole_look, sequence_once, GroupsLeft, SequenceBatch, SequenceScope, SequencerOutcome,
-    WholeLookClaim,
+    claim_whole_look, sequence_once, summarise_pages, GroupsLeft, PageSummary, SequenceBatch,
+    SequenceScope, SequencerOutcome, WholeLookClaim,
 };
 
 /// The most sequencer transactions of one turn. A turn that reaches it
@@ -296,6 +299,16 @@ enum TurnEnd {
     Failed,
 }
 
+impl TurnEnd {
+    /// Whether this turn left pages whose groups are moved. Pure.
+    fn moved_groups(self) -> bool {
+        match self {
+            Self::MovedAll | Self::PassBoundReached => true,
+            Self::MovedNothing | Self::Failed => false,
+        }
+    }
+}
+
 impl FeedSequencerLoop {
     /// Runs turns until `stop`: each turn looks at the pending groups, and
     /// moves and counts them when there are any. Returns at the stop, between
@@ -317,6 +330,7 @@ impl FeedSequencerLoop {
     pub(super) async fn run_turns(self, stop: CancellationToken) {
         let mut age = PendingAge::default();
         let mut plan = PassPlan::FIRST;
+        let mut summary_due = Instant::now();
         while !stop.is_cancelled() {
             let look = self.look(&mut age).await;
             if look.whole_look_due {
@@ -327,6 +341,10 @@ impl FeedSequencerLoop {
                 (Pending::Nothing, SequenceScope::WholeTable)
                 | (Pending::Groups | Pending::NotRead, _) => self.turn(&mut plan).await,
             };
+            if turn.moved_groups() && Instant::now() >= summary_due {
+                self.summarise().await;
+                summary_due = Instant::now() + Duration::from_millis(FEED_SUMMARY_INTERVAL_MS);
+            }
             tokio::select! {
                 () = stop.cancelled() => {}
                 () = self.wait_after(turn) => {}
@@ -423,6 +441,19 @@ impl FeedSequencerLoop {
                 }
             };
             self.telemetry.feed_moved(u64::from(part), &counts);
+        }
+    }
+
+    /// Summarises the pages that this loop has emptied. When a vacuum or another worker holds the
+    /// lock, or it fails, the next passes read those pages, and a later summary follows.
+    async fn summarise(&self) {
+        match summarise_pages(&self.pool, self.log).await {
+            Ok(PageSummary::Made | PageSummary::LockHeld) => {}
+            Err(error) => tracing::warn!(
+                %error,
+                "the new pages of the pending feed groups got no summary ({error}); a later one \
+                 follows"
+            ),
         }
     }
 

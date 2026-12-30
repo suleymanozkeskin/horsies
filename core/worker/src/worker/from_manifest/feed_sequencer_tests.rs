@@ -316,6 +316,8 @@ fn times_run(capture: &LogCapture, statement: &str) -> usize {
 
 /// The statement of one look at the pending groups.
 const LOOK: &str = "feed_health_read_pending";
+/// The statement of one summary of the new pages.
+const SUMMARISE: &str = "feed_sequencer_summarise_pages";
 /// The statement of one sequencer transaction.
 const SEQUENCE: &str = "feed_sequencer_sequence";
 
@@ -357,6 +359,7 @@ async fn an_idle_loop_only_looks_after_its_first_pass_and_a_group_without_a_poke
         })
         .await;
         assert_eq!(times_run(&capture, SEQUENCE), 1);
+        assert_eq!(times_run(&capture, SUMMARISE), 0, "nothing moved");
 
         write_group(
             &observer,
@@ -377,6 +380,7 @@ async fn an_idle_loop_only_looks_after_its_first_pass_and_a_group_without_a_poke
         })
         .await;
         assert_eq!(times_run(&capture, SEQUENCE), 2);
+        assert_eq!(times_run(&capture, SUMMARISE), 1, "one turn moved groups");
         stop.cancel();
     };
     tokio::join!(turns, watched);

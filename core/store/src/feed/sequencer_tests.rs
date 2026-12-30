@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use super::health::read_pending;
 use super::sequencer::{
-    claim_whole_look, sequence_once, sequence_until_idle, GroupsLeft, IdleStop, SequenceBatch,
-    SequenceScope, SequencerAnswer, SequencerAnswerOutsideCatalog, SequencerError,
-    SequencerOutcome, WholeLookClaim,
+    claim_whole_look, sequence_once, sequence_until_idle, summarise_pages, GroupsLeft, IdleStop,
+    PageSummary, SequenceBatch, SequenceScope, SequencerAnswer, SequencerAnswerOutsideCatalog,
+    SequencerError, SequencerOutcome, WholeLookClaim,
 };
 use super::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, sequenced_groups, write_group,
@@ -488,7 +488,7 @@ async fn pages_read(session: &tokio_postgres::Client) -> i64 {
 }
 
 /// A pass and a look begin after the moved groups: the pages that hold only their dead rows
-/// are not read, whatever scans the session allows.
+/// are not read after a summary, with no vacuum, whatever scans the session allows.
 #[tokio::test]
 async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
     let fx = feed_fixture().await;
@@ -516,10 +516,8 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
         matches!(moved, SequencerOutcome::Moved { groups: 20_000, .. }),
         "{moved:?}"
     );
-    writer
-        .batch_execute("SELECT brin_summarize_new_values('perennial.perennial_feed_pending_pages')")
-        .await
-        .expect("summarise the pages, as vacuum does");
+    let summary = summarise_pages(&fx.core, StatementLog::Off).await;
+    assert_eq!(summary.expect("summarise the pages"), PageSummary::Made);
     write_n_groups(&writer, 3).await;
     let pages: i64 = writer
         .query_one(
@@ -834,6 +832,26 @@ async fn a_pass_takes_the_groups_beside_a_border_of_the_index_exactly() {
             "from the place {place}"
         );
     }
+}
+
+/// A vacuum holds this lock on its table. The summary gives up at once and does not wait: a
+/// session that waits for an autovacuum makes PostgreSQL cancel it.
+#[tokio::test]
+async fn a_summary_gives_up_while_a_vacuum_holds_its_lock_and_is_made_after_it() {
+    let fx = feed_fixture().await;
+    let vacuum = crate::test_support::connect(fx.pool.url()).await;
+    vacuum
+        .batch_execute(
+            "BEGIN; LOCK TABLE perennial.perennial_feed_pending IN SHARE UPDATE EXCLUSIVE MODE",
+        )
+        .await
+        .expect("take the lock of a vacuum");
+    // The lock is never released while the call runs, so an answer proves that it did not wait.
+    let beside = summarise_pages(&fx.core, StatementLog::Off).await;
+    assert_eq!(beside.expect("an answer"), PageSummary::LockHeld);
+    vacuum.batch_execute("ROLLBACK").await.expect("end it");
+    let after = summarise_pages(&fx.core, StatementLog::Off).await;
+    assert_eq!(after.expect("an answer"), PageSummary::Made);
 }
 
 /// The bytes end a pass between two transactions, and one transaction moves with any bound.
