@@ -9,7 +9,7 @@ use perennial_core_store::workflow_engine::signals::{prepare_signal, send_signal
 use std::sync::{Arc, Mutex};
 
 const OWN_PROCESS: OwnProcess =
-    OwnProcess::of_module("workflow_engine::signals::taken_signal_count_tests", "ts_");
+    OwnProcess::of_module("durable::signal_tests::taken_signal_count", "ts_");
 
 /// The statements of the one transaction of such a wait, `BEGIN` and `COMMIT` included. The
 /// write that takes the signal gives its values, so nothing is read after the commit.

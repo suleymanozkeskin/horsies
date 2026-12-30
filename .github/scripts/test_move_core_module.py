@@ -252,7 +252,7 @@ def test_a_revert_check_whose_text_changed_is_noted(repository: Path) -> None:
 
 
 def test_a_command_with_tests_of_two_crates_is_noted_and_stays(repository: Path) -> None:
-    command = "command = 'cargo test -p perennial-core-worker --lib -- store::rows::tests::a worker::tests::b'\n"
+    command = "command = 'cargo test -p perennial-core --lib -- store::rows::tests::a worker::tests::b'\n"
     _write(repository, {'ci/test-map.toml': command})
     notes = _move(repository, 'store=perennial-core-lower:store')
     assert _text(repository, 'ci/test-map.toml') == command

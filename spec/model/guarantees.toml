@@ -789,10 +789,10 @@ promises = ["D07p", "D11p"]
 guarantee = "When the child process of an inline step dies while the step runs, the next turn of the function records the attempt as lost: with the code of the loss, the worker, the claim and begin times, and the signal that ended the process. The step runs again only when its retry policy names that code. Without such a policy it ends with the code after one attempt, and the function reads the failure. A step that still runs at the drain deadline of a stopping worker is recorded in the same way, as `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`."
 precondition = "A worker that serves the function runs its next turn."
 core.tests = [
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss",
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once",
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown",
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown",
 ]
 core.not_covered = "A kill of the whole worker, or a network cut, while an inline step runs."
 
@@ -803,13 +803,13 @@ promises = ["E1", "C20"]
 guarantee = "A write to the Perennial tables with a claim that is no longer held changes nothing. This holds for the end of a task, a published value, a send from the body, the end of an inline step, a database step with its SQL, and the return of a durable function. When a worker ends two tasks while recovery ends the work of that worker, each task ends once or is retried once, in every order of their statements with at most two preemptions."
 precondition = "None."
 core.tests = [
-  "perennial-core --exact durable::store_call_tests::end_kind::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation",
-  "perennial-core --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing",
+  "perennial-core-durable --exact durable::store_call_tests::end_kind::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation",
+  "perennial-core-store --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing",
   "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_retry_replaced_writes_nothing",
   "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing",
-  "perennial-core --exact durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing",
-  "perennial-core --exact durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step",
-  "perennial-core --exact durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending",
+  "perennial-core-durable --exact durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing",
+  "perennial-core-durable --exact durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step",
+  "perennial-core-durable --exact durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending",
   "perennial-core --exact sql_tests::v57::races::explore::pairs::end_reap::a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once",
 ]
 core.not_covered = "A chunk of live output. A write to another system: use the [fencing token](/perennial/concepts/fencing-token/)."
@@ -821,9 +821,9 @@ promises = ["L1", "L5", "L17"]
 guarantee = "A worker that cannot confirm its heartbeat stops itself before recovery gives its attempts to another worker. Recovery declares a worker dead only after the [death span](/perennial/workers/heartbeats-recovery/#the-reaper), which is longer than `self_stop_after`. A worker that keeps beating is not declared dead."
 precondition = "The process of the worker runs. A process that is frozen as a whole, for example by a paused virtual machine, cannot stop itself. When it runs again, its late writes are refused: see `late-write-refused`."
 core.tests = [
-  "perennial-core --exact worker::liveness::tests::watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy",
-  "perennial-core --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals",
-  "perennial-core --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval",
+  "perennial-core-worker --exact worker::liveness::tests::watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy",
+  "perennial-core-worker --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals",
+  "perennial-core-worker --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval",
 ]
 core.not_covered = "A body that still runs when its worker stops: in the three fault rows the bodies had returned and the worker held their results."
 python.tests = [

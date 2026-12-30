@@ -259,7 +259,7 @@ def test_each_command_names_a_crate_of_the_core_that_has_its_features_and_its_te
     ('command', 'fault'),
     [
         ('cargo test -p perennial-core-gone --lib -- broker::', 'perennial-core-gone is not in core/tests/fixtures/crates.toml'),
-        ('cargo test -p perennial-core-store --lib broker::', 'no feature gone in perennial-core'),
+        ('cargo test -p perennial-core --features gone --lib web::', 'no feature gone in perennial-core'),
         ('cargo test -p perennial-core --lib -- a_module_that_is_gone:: --test-threads 4', 'no test that runs has a_module_that_is_gone:: in its name in perennial-core'),
     ],
 )

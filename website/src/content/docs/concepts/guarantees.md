@@ -545,14 +545,14 @@ The tests of `inline-step-lost` are in `core/worker/src/worker/from_manifest/los
 - `an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown`
 - `an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown`
 
-The tests of `late-write-refused` are below `core/src/`:
+The tests of `late-write-refused`:
 
-- `broker/end_kind_tests.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
-- `broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
-- `sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
-- `workflow_engine/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
-- `workflow_engine/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
-- `sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
+- `core/durable/src/durable/store_call_tests/end_kind.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
+- `core/store/src/broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
+- `core/src/sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
+- `core/durable/src/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
+- `core/durable/src/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
+- `core/src/sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
 
 The tests of `worker-stops-before-takeover` are below `core/worker/src/worker/`:
 
