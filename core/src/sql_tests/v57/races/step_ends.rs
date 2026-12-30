@@ -26,7 +26,6 @@ use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
 use crate::broker::BrokerError;
-use crate::db::IsolationLevel;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::graph_runtime::{
@@ -36,6 +35,7 @@ use crate::workflow_engine::port_tests::run_end_support::{begin_claimed, claim_w
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{
     AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
 };

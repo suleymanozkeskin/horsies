@@ -24,8 +24,8 @@ use crate::broker::claims::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, PooledConnection, WorkDeadline};
 use perennial_core_model::core::value_codec::{value_tree_root, CodecRoot};
 
 /// The name of the statement that reads the tree facts of a task run.
@@ -92,7 +92,7 @@ pub(crate) fn root_of_task_run(
 }
 
 fn decode_uuid_option(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<Option<Uuid>, BrokerError> {
@@ -330,7 +330,7 @@ pub(crate) async fn owner_root_of_facts_on(
     log: StatementLog,
     task_run_id: Uuid,
     retention_class_id: i16,
-    meta: crate::db::retention_class_cache::RetentionClassMeta,
+    meta: perennial_core_db::db::retention_class_cache::RetentionClassMeta,
     facts: TaskRunTreeFacts,
     deadline: WorkDeadline,
 ) -> Result<CodecRoot, BrokerError> {

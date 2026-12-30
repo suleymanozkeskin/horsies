@@ -111,7 +111,6 @@ use super::{WorkerRunEnd, WorkerStopped};
 use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::broker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
-use crate::db::WakeSubscription;
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, UnbegunClaim};
@@ -137,6 +136,7 @@ use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
 };
+use perennial_core_db::db::WakeSubscription;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::retry::StoredOptionsCache;

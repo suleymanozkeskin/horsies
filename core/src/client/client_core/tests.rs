@@ -175,7 +175,7 @@ fn checked_with_telemetry(
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::db_test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("client::client_core::tests::span_sink_tests", "sc_");
@@ -286,7 +286,7 @@ impl CoreOperation for ProbeStatement {
             let pools = on.open_pools().expect("the pools of the client are open");
             let _connection = pools
                 .main()
-                .checkout(crate::db::CheckoutClass::Batch)
+                .checkout(perennial_core_db::db::CheckoutClass::Batch)
                 .await
                 .expect("the schema check of the call met the full pool first");
             Ok(())
@@ -828,12 +828,12 @@ async fn client_of_one_connection_with_a_due_check(url: &str) -> ClientCore {
 }
 
 /// The one connection of the pool of `client`.
-async fn only_connection_of(client: &ClientCore) -> crate::db::PooledConnection {
+async fn only_connection_of(client: &ClientCore) -> perennial_core_db::db::PooledConnection {
     connected_of(client)
         .open_pools()
         .expect("the pools of the client are open")
         .main()
-        .checkout(crate::db::CheckoutClass::Batch)
+        .checkout(perennial_core_db::db::CheckoutClass::Batch)
         .await
         .expect("the one connection of the pool")
 }

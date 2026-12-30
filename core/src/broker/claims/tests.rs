@@ -2562,33 +2562,37 @@ async fn seed_claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, i64) {
     (task_run_id, claim_generation)
 }
 
-async fn short_bound_pool(url: &str, bound: Duration) -> crate::db::CorePool {
-    let env = crate::db::ConnectionEnvironment::isolated();
-    let settings = crate::db::parse_connection_url(url, &env).expect("url");
-    let connect = crate::db::ConnectPlan::load(
+async fn short_bound_pool(url: &str, bound: Duration) -> perennial_core_db::db::CorePool {
+    let env = perennial_core_db::db::ConnectionEnvironment::isolated();
+    let settings = perennial_core_db::db::parse_connection_url(url, &env).expect("url");
+    let connect = perennial_core_db::db::ConnectPlan::load(
         &settings,
         &env,
         &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
-        crate::db::ConnectPurpose::Writes,
+        perennial_core_db::db::ConnectPurpose::Writes,
     )
     .expect("connect plan");
-    let pool = crate::db::CorePool::on_checkout_runtime(
-        crate::db::PoolPlan {
-            role: crate::db::PoolRole::WorkerProfile,
-            sizing: crate::db::PoolSizing::new(2, crate::db::Reserve::NoReserve).expect("sizing"),
+    let pool = perennial_core_db::db::CorePool::on_checkout_runtime(
+        perennial_core_db::db::PoolPlan {
+            role: perennial_core_db::db::PoolRole::WorkerProfile,
+            sizing: perennial_core_db::db::PoolSizing::new(
+                2,
+                perennial_core_db::db::Reserve::NoReserve,
+            )
+            .expect("sizing"),
             checkout_wait: bound,
-            idle_ping: crate::db::IdlePing::Off,
-            max_age: crate::db::ConnectionAge::Unlimited,
+            idle_ping: perennial_core_db::db::IdlePing::Off,
+            max_age: perennial_core_db::db::ConnectionAge::Unlimited,
             idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
-            protocol: crate::db::StatementProtocol::PreparedPerConnection,
+            protocol: perennial_core_db::db::StatementProtocol::PreparedPerConnection,
         },
         std::sync::Arc::new(connect),
     );
     // Warm up one connection so the bound measures the lock wait, not connection setup.
     let _ = pool
         .query(
-            crate::db::CheckoutClass::Batch,
-            &crate::db::TypedStatement::new("begin_lock_warmup", "SELECT 1", &[])
+            perennial_core_db::db::CheckoutClass::Batch,
+            &perennial_core_db::db::TypedStatement::new("begin_lock_warmup", "SELECT 1", &[])
                 .bind()
                 .finish(),
             pool.worker_parent_work_deadline(),

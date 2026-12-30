@@ -13,8 +13,8 @@
 
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::defaults::FLEET_COUNT_LIMIT;
 
 /// The due tasks and turns that no worker has claimed, over the queues that are

@@ -23,11 +23,11 @@ use crate::broker::repeat::{
 };
 use crate::client_calls::refusal_of::database::{database_failure, defect};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::db::StatementFailure;
 use crate::history::enqueue::SendValidationError;
 use crate::history::reads::TaskAbsenceReason;
 use crate::history::rerun::{TaskRerunError, TaskRerunRefusal};
 use crate::operations::{CallCopy, CallName, CallSite, LostReplyRepair};
+use perennial_core_db::db::StatementFailure;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use perennial_core_model::core::value_codec::ValueCodecError;
 use perennial_core_model::refusal::WhyUnknown;

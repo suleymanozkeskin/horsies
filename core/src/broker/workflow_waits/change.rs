@@ -51,7 +51,7 @@ use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunLocation,
 };
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use perennial_core_model::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
 use perennial_core_model::core::value_codec::ValueCodec;
@@ -482,15 +482,16 @@ async fn read_state_once(watch: &Watch<'_>, sql: &str) -> Result<Read, ChangeWai
 }
 
 fn column_of<'r, T: tokio_postgres::types::FromSql<'r>>(
-    row: &'r crate::db::Row,
+    row: &'r perennial_core_db::db::Row,
     name: &'static str,
-) -> Result<T, crate::db::row_decode::RowDecodeError> {
-    row.try_get(name)
-        .map_err(|cause| crate::db::row_decode::RowDecodeError::Column {
+) -> Result<T, perennial_core_db::db::row_decode::RowDecodeError> {
+    row.try_get(name).map_err(
+        |cause| perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement: READ_STATE,
             column: name,
             cause,
-        })
+        },
+    )
 }
 
 /// The answer of a wait whose run is gone at a read: the absence, classified.

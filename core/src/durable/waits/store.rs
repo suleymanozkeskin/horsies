@@ -23,8 +23,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::frontier::LeafNames;
 use crate::durable::journal_state::StoredChangeAnswer;
 use crate::durable::recorded_calls::{
@@ -53,6 +51,8 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::step_events::record_durable_step_change_in;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::WorkflowEventKind;
 use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 
@@ -1008,8 +1008,6 @@ pub(super) mod tests {
     use super::*;
     use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
     use crate::broker::core_rows::{checkout_batch, query_unnamed_in};
-    use crate::db::IsolationLevel;
-    use crate::db_test_support::errors::test_deadline;
     use crate::durable::journal_state::StoredRecordedWaitAnswer as RecordedWaitAnswer;
     use crate::durable::tests::DurableFixture;
     use crate::durable::waits::StoredWaitKind;
@@ -1021,6 +1019,8 @@ pub(super) mod tests {
         SignalSendRequest, SignalSender,
     };
     use crate::workflow_engine::stored_run::StoredObservedFact;
+    use perennial_core_db::db::IsolationLevel;
+    use perennial_core_db::db_test_support::errors::test_deadline;
     use perennial_core_model::catalog::QuarantineReason;
     use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 
@@ -1031,7 +1031,7 @@ pub(super) mod tests {
     pub(in crate::durable::waits) fn leaves_of(
         run: Uuid,
         class_id: i16,
-        meta: crate::db::retention_class_cache::RetentionClassMeta,
+        meta: perennial_core_db::db::retention_class_cache::RetentionClassMeta,
     ) -> LeafNames {
         let name = |table: &str| {
             retention_leaf_name(table, run, class_id, meta).expect("the leaf of the run")

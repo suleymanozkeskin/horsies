@@ -30,9 +30,9 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::history::reads::pages::{validate_page_size, PageRequestError};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::{PauseReason, QuarantineReason, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::id_texts::QuarantineId;
@@ -374,10 +374,10 @@ pub(crate) async fn first_quarantined_of(
 
 /// The version ids of a version filter: `None` for every version.
 async fn version_ids(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
     versions: &VersionFilter,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<Option<Vec<i32>>, BrokerError> {
     let (name, version) = match versions {
         VersionFilter::Every => return Ok(None),

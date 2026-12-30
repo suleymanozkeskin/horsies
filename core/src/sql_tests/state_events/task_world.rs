@@ -36,7 +36,6 @@ use crate::broker::registries::{
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
-use crate::db::CorePool;
 use crate::history::commands::CoverageOptions;
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline, TaskSendDue,
@@ -45,6 +44,7 @@ use crate::history::enqueue::{
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::engine_written_error_codes;
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,

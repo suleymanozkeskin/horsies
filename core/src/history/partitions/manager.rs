@@ -28,10 +28,6 @@ use crate::broker::core_rows::{
     column, one_row, query_in, read_on, run_ddl_on, run_ddl_steps_in, StatementLog,
 };
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
-    TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
-};
 use crate::history::commands::{AnalyzeOptions, CoverageOptions};
 use crate::history::ddl::classes::{
     built_identifier, class_partition_name, forever_class_partition_plan,
@@ -62,6 +58,10 @@ use crate::history::partitions::standing::{ClassWindowStart, StandingPartitions}
 use crate::history::periods::aligned_range_for_date;
 use crate::history::periods::{
     aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, first_day_of_range,
+};
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
+    TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
 #[cfg(test)]
 use perennial_core_model::core::declarations::RetentionFamily;
@@ -1228,7 +1228,7 @@ async fn analyze_one_leaf(
 async fn collect_open_leaf_names(
     pool: &CorePool,
     log: StatementLog,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
 ) -> Result<Vec<String>, HistoryError> {
     let mut names = BTreeSet::new();
     let classes = list_retention_classes(pool, log, deadline).await?;

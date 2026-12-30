@@ -28,9 +28,9 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::db::IsolationLevel;
 use crate::history::enqueue::TaskSendItem;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::AttemptEndedBy;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;

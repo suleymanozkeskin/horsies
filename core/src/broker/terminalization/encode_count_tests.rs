@@ -302,11 +302,14 @@ async fn end_task_runs_in_tx_over_batch_maximum_encodes_each_item_once() {
     let deadline = fx.core.worker_parent_work_deadline();
     let mut conn = fx
         .core
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("checkout");
     let mut tx = conn
-        .begin_owing_permit_returns(crate::db::IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(
+            perennial_core_db::db::IsolationLevel::ReadCommitted,
+            deadline,
+        )
         .await
         .expect("begin");
     let outcome = end_task_runs_in_tx(

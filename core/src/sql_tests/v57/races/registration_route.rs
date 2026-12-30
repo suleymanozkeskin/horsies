@@ -27,9 +27,9 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::db::{IsolationLevel, RollbackOutcome};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::{IsolationLevel, RollbackOutcome};
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
     RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,

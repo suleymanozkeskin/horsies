@@ -46,13 +46,13 @@ use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
 };
 use crate::broker::process_listener::ProcessListener;
-use crate::db::{
+use crate::history::rerun::caller::CallerTransactionId;
+use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
     OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
     StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER, WORST_END_AFTER_DEADLINE,
 };
-use crate::history::rerun::caller::CallerTransactionId;
 use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
@@ -309,7 +309,7 @@ impl BrokerPools {
     /// The session URL with its password masked (the main URL when both are
     /// the same), from the connection plan of the session work pool.
     #[cfg(test)]
-    pub(crate) fn session_masked_url(&self) -> &crate::db::MaskedUrl {
+    pub(crate) fn session_masked_url(&self) -> &perennial_core_db::db::MaskedUrl {
         self.session_work().connect_plan().masked_url()
     }
 
@@ -1111,7 +1111,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
-    use crate::db::{CheckoutClass, CheckoutFailure};
+    use perennial_core_db::db::{CheckoutClass, CheckoutFailure};
     use perennial_core_model::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
         TcpUserTimeoutMicros,
@@ -1733,10 +1733,10 @@ mod kept_session_tests {
     use std::num::NonZeroU32;
 
     use super::*;
-    use crate::db::{
+    use crate::test_support::TestDatabase;
+    use perennial_core_db::db::{
         CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, TypedStatement,
     };
-    use crate::test_support::TestDatabase;
 
     /// The value and `pg_settings.source` of each kept setting on the connection.
     static KEPT_SESSION_SETTINGS: TypedStatement = TypedStatement::new(
@@ -1796,7 +1796,7 @@ mod kept_session_tests {
                 enable_bitmapscan_source: "session".to_owned(),
                 isolation: "read committed".to_owned(),
                 isolation_source: "session".to_owned(),
-                search_path: crate::db::PERENNIAL_SEARCH_PATH.to_owned(),
+                search_path: perennial_core_db::db::PERENNIAL_SEARCH_PATH.to_owned(),
                 search_path_source: "session".to_owned(),
             }
         }
@@ -1806,7 +1806,7 @@ mod kept_session_tests {
         let rows = connection
             .query(
                 &KEPT_SESSION_SETTINGS.bind().finish(),
-                crate::db_test_support::errors::test_deadline(),
+                perennial_core_db::db_test_support::errors::test_deadline(),
             )
             .await
             .expect("read the kept session settings");
@@ -1877,7 +1877,7 @@ mod kept_session_tests {
             .await
             .expect("check out the only connection");
 
-        let deadline = crate::db_test_support::errors::test_deadline();
+        let deadline = perennial_core_db::db_test_support::errors::test_deadline();
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await

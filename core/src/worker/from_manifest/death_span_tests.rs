@@ -36,9 +36,9 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::config::recovery::RecoveryConfig;

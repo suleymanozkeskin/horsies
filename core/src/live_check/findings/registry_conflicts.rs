@@ -26,8 +26,10 @@ use crate::broker::registries::conflicts::{
     READ_VERSION_WAIT_EDGES_SQL,
 };
 use crate::broker::registries::{RegistrationError, RegistrationRequest};
-use crate::db::{CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
 use crate::workflow_engine::hooks::target_ids::COUNT_HOOK_TARGETS_SQL;
+use perennial_core_db::db::{
+    CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::core::declarations::{
     CodeSchedules, EndHookDeadline, HookTargetSpec, RunLimitScope, WaitEdgeSpec, WorkflowForm,
     WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,

@@ -48,16 +48,16 @@ use crate::broker::core_rows::{
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::RunKey;
-use crate::db::retention_class_cache::CachedClass;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
-};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::identity::uuid7::uuid_time_birth_at;
 use crate::history::periods::aligned_range_for_date;
+use perennial_core_db::db::retention_class_cache::CachedClass;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::RetentionFamily;
@@ -558,7 +558,7 @@ pub struct ClaimWakeUpsOutcome {
     pub left: LeftInRoutes,
 }
 
-use crate::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 
 /// The key of the pre-begin read of one claimed attempt: its task run, the
 /// retention class of the task run's rows, and the attempt number that the
@@ -1270,7 +1270,7 @@ pub(crate) async fn load_classes_in(
 
 /// The classes of the rows of [`LOAD_RETENTION_CLASSES`].
 fn decode_retention_classes(
-    rows: &[crate::db::Row],
+    rows: &[perennial_core_db::db::Row],
 ) -> Result<Vec<(i16, CachedClass)>, BrokerError> {
     let statement = &LOAD_RETENTION_CLASSES;
     let mut out = Vec::with_capacity(rows.len());
@@ -1522,7 +1522,7 @@ async fn run_input_read(
     ids: &[Uuid],
     attempts: &[i16],
     deadline: WorkDeadline,
-) -> Result<Vec<crate::db::Row>, crate::db::StatementFailure> {
+) -> Result<Vec<perennial_core_db::db::Row>, perennial_core_db::db::StatementFailure> {
     read_leaf_on(
         conn,
         log,
@@ -1660,7 +1660,7 @@ struct RowOwner {
 /// The owner columns of one row of the pre-begin read. Pure.
 ///
 /// Errors: a column that does not decode; an owner with no root in its row.
-fn decode_row_owner(row: &crate::db::Row) -> Result<RowOwner, BrokerError> {
+fn decode_row_owner(row: &perennial_core_db::db::Row) -> Result<RowOwner, BrokerError> {
     let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
     let workflow_run_id: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
     let owner_root: Option<Uuid> = decode_unnamed_col(row, "owner_root")?;
@@ -1690,7 +1690,7 @@ fn decode_row_owner(row: &crate::db::Row) -> Result<RowOwner, BrokerError> {
 /// Errors: a column that does not decode; a row or probed superseded attempt
 /// rows that break their contract ([`BrokerError::ReadContract`]).
 fn decode_task_run_input_row(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     owner: RowOwner,
     lineage: AttemptLineage,
 ) -> Result<TaskRunInputRow, BrokerError> {
@@ -1734,7 +1734,10 @@ fn decode_task_run_input_row(
     })
 }
 
-fn decode_unnamed_col<'a, T>(row: &'a crate::db::Row, col: &'static str) -> Result<T, BrokerError>
+fn decode_unnamed_col<'a, T>(
+    row: &'a perennial_core_db::db::Row,
+    col: &'static str,
+) -> Result<T, BrokerError>
 where
     T: tokio_postgres::types::FromSql<'a>,
 {
@@ -2308,7 +2311,7 @@ fn items_not_begun<'a>(
 
 /// The begun outcome of one row of the batch update `statement`.
 fn begun_of_row(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     statement: &'static str,
 ) -> Result<(Uuid, BeginAttemptOutcome), BrokerError> {
     let id: Uuid = decode_named_col(row, statement, "task_run_id")?;
@@ -2324,7 +2327,7 @@ fn begun_of_row(
 }
 
 fn decode_named_col<'a, T>(
-    row: &'a crate::db::Row,
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     col: &'static str,
 ) -> Result<T, BrokerError>
@@ -2799,7 +2802,7 @@ pub(crate) async fn release_attempt_without_drain(
 /// a claimed attempt, names.
 fn release_attempt_outcome_of(
     statement: &'static TypedStatement,
-    rows: Vec<crate::db::Row>,
+    rows: Vec<perennial_core_db::db::Row>,
 ) -> Result<ReleaseAttemptOutcome, BrokerError> {
     let row = one_row(rows, statement)?;
     let status: String = column(&row, statement, "outcome")?;

@@ -51,7 +51,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
@@ -76,6 +75,7 @@ use crate::workflow_engine::start_statement::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::call_site::CallMode;
 use perennial_core_model::core::client_family::ClientFamily;
@@ -1706,9 +1706,11 @@ async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_i
     let run = send_item(&fx, &item).await;
     let _ = fx.end_task_run_completed(run, fx.period_30d_class).await;
     let reading_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
-    let other_class = crate::db::retention_class_cache::CachedClass {
+    let other_class = perennial_core_db::db::retention_class_cache::CachedClass {
         family: perennial_core_model::core::declarations::RetentionFamily::Task,
-        meta: crate::db::retention_class_cache::RetentionClassMeta::Period { leaf_days: 1 },
+        meta: perennial_core_db::db::retention_class_cache::RetentionClassMeta::Period {
+            leaf_days: 1,
+        },
     };
     reading_pool.retention_class_cache().remember_family(
         perennial_core_model::core::declarations::RetentionFamily::Task,

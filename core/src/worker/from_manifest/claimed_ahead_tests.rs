@@ -32,12 +32,12 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::history::reads::detail::{TaskReadOutcome, TaskRunLifecycleState};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run_after, child_holding_its_first_run, process_ended,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::model_test_support::test_dir::TestDir;

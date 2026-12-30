@@ -28,7 +28,6 @@ use crate::broker::outbox::{
     ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::{CorePool, IsolationLevel};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
@@ -37,6 +36,7 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::task_send_fixture::RETRYING_TASK;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
 };
@@ -427,8 +427,8 @@ async fn a_wire_call_answer_of_a_text_that_is_not_a_deferred_call_is_refused_on_
     assert_eq!(record["field"], "call");
 }
 
-static TEST_CHECKOUT: crate::db::TypedStatement =
-    crate::db::TypedStatement::new("sends_wire_tests_checkout", "SELECT 1", &[]);
+static TEST_CHECKOUT: perennial_core_db::db::TypedStatement =
+    perennial_core_db::db::TypedStatement::new("sends_wire_tests_checkout", "SELECT 1", &[]);
 
 /// The app databases of a client that declares `orders` as a separate
 /// database at `url`.

@@ -25,7 +25,6 @@ use crate::broker::enqueue_task::{
 use crate::broker::history_reads::read_task_run_end;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::client_calls::attempt::AttemptApp;
-use crate::db::CorePool;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::reads::detail::{DecodedValue, TaskReadOutcome};
 use crate::history::reads::result::TaskEndRead;
@@ -41,6 +40,7 @@ use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::runner_beats::FnSelfStopHook;
 use crate::worker::worker::EndsAtStop;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::declarations::{
@@ -547,7 +547,7 @@ async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_ref
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::db_test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("worker::from_manifest::tests::span_sink_tests", "sw_");

@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::db::WorkDeadline;
+use perennial_core_db::db::WorkDeadline;
 use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 
 /// The most pieces with statements of their own that one phase takes. Engine

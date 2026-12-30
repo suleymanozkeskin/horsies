@@ -1,7 +1,7 @@
 //! The refusal that a failed login gives.
 
 use crate::client_calls::refusal_of::database::connect_error_failure;
-use crate::db::{
+use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectError, ConnectFailure, ConnectPlan,
     ConnectPurpose, ConnectionEnvironment, Transience,
 };

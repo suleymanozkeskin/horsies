@@ -26,8 +26,6 @@ use super::health::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::ops::database_time::read_database_time;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, StatementFailure};
 use crate::feed::health::{
     read_lag_facts, FeedHealthError, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
 };
@@ -36,6 +34,8 @@ use crate::history::periods::uuid_utc_datetime;
 use crate::history::purge::{
     read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, ReadyPartitions,
 };
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, StatementFailure};
 
 /// The oldest pending group of the feed and when a read first saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

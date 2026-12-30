@@ -29,14 +29,9 @@ use super::seats::{
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::client_calls::attempt::AttemptAppFacts;
 use crate::client_calls::process_role::mark_process_runs_task_bodies;
-use crate::db::KeptOpen;
 use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 use crate::host::AppCode;
 use crate::operations::wire::operation::BuildFacts;
-use crate::process_runtime::{
-    process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
-    ShapeOutcome, ThreadStart,
-};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
@@ -46,6 +41,11 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
+use perennial_core_db::db::KeptOpen;
+use perennial_core_db::process_runtime::{
+    process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
+    ShapeOutcome, ThreadStart,
+};
 use perennial_core_model::core::boot_failure::ShortageErrno;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::child_start::{AsyncSeats, MemoryLimit, ThreadSeats};
@@ -69,7 +69,7 @@ const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 /// At least two: an async body that blocks its thread leaves one thread for the
 /// frames of the worker and for the batch task of the span exporter. No more: two
 /// threads gave the same latency of a call as eight
-/// ([`PRODUCER_WORKER_THREADS`](crate::process_runtime::PRODUCER_WORKER_THREADS)),
+/// ([`PRODUCER_WORKER_THREADS`](perennial_core_db::process_runtime::PRODUCER_WORKER_THREADS)),
 /// and each child of a worker starts its own.
 const SMALL_RUNTIME_THREADS: usize = 2;
 const _: () = assert!(

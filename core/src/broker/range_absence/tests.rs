@@ -19,9 +19,6 @@ use crate::broker::outbox::{
 use crate::broker::repeat::{
     repeat_task_send, repeat_task_send_batch, RemovedRecord, RepeatOutcome, RepeatWrite,
 };
-use crate::db::{CheckoutClass, IsolationLevel};
-use crate::db_test_support::errors::test_deadline;
-use crate::db_test_support::overtaken::overtaken_before;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
@@ -33,6 +30,9 @@ use crate::history::reads::TaskReadOutcome;
 use crate::history::rerun::{read_rerun_source_on_pool, RerunSourceSnapshot, TaskRerunRequest};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{connect, LogCapture};
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
+use perennial_core_db::db_test_support::errors::test_deadline;
+use perennial_core_db::db_test_support::overtaken::overtaken_before;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 static TAKE_A_SNAPSHOT: TypedStatement = TypedStatement::new(

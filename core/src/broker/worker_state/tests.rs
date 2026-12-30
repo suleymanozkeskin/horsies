@@ -11,11 +11,11 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::db::{
+use crate::test_support::TestDatabase;
+use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
 };
-use crate::test_support::TestDatabase;
 use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 
 fn core_pool_for(url: &str) -> CorePool {

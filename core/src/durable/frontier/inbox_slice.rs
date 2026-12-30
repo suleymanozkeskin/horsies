@@ -24,10 +24,10 @@ use std::collections::BTreeSet;
 
 use uuid::Uuid;
 
-use crate::db::WorkDeadline;
 use crate::durable::waits::LockedTargets;
 use crate::workflow_engine::signals::matching::WaitInboxItem;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use perennial_core_db::db::WorkDeadline;
 
 /// What phase 1 left in the inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

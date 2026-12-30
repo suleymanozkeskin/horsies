@@ -30,8 +30,6 @@ use crate::broker::workflow_reads::{
 };
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::db::send_defaults_cache::TaskSendDefaults;
-use crate::db::{ParameterType, TypedStatement};
 use crate::history::enqueue::{PrepareSendConfig, SendValidationError};
 use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::history::reads::TaskReadOutcome;
@@ -40,6 +38,8 @@ use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
+use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
@@ -598,7 +598,7 @@ pub(crate) async fn workflow_location(
 /// `RunNotFoundMayStillCommit` for a run that the read does not find; the
 /// failure of the read.
 pub(crate) async fn workflow_definition(
-    pool: &crate::db::CorePool,
+    pool: &perennial_core_db::db::CorePool,
     log: StatementLog,
     call: CallName,
     location: WorkflowRunLocation,

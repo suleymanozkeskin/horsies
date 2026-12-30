@@ -26,8 +26,8 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::claims::StopRequestFacts;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
-use crate::db::{ConnectPurpose, PayloadFilter, QueueCapacity, WakeEvent};
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{ConnectPurpose, PayloadFilter, QueueCapacity, WakeEvent};
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The longest wait for a routed stop.

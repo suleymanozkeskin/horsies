@@ -41,8 +41,8 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::chain::{classify_chain, ChainState, StoredMigration};
 use crate::broker::migrations::{expected_schema_version, shipped_chain, CATALOG_ROW_LIMIT};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 
 /// The sequencer looks at the pending groups at most every

@@ -45,7 +45,11 @@ pub(crate) async fn send_plain(fx: &TaskSendFixture, tag: &str) -> Uuid {
 }
 
 /// Sends one task run of [`PLAIN_TASK`] on `pool` in retention class `class`.
-pub(crate) async fn send_plain_on(pool: &crate::db::CorePool, class: i16, tag: &str) -> Uuid {
+pub(crate) async fn send_plain_on(
+    pool: &perennial_core_db::db::CorePool,
+    class: i16,
+    tag: &str,
+) -> Uuid {
     let item = TaskSendItem::new(PLAIN_TASK, class, tag.as_bytes().to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send");
     let answer = send_task(

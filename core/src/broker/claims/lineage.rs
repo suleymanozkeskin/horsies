@@ -26,9 +26,9 @@ use super::{decode_unnamed_col, is_undefined_table};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, PooledConnection, Row, StatementFailure, WorkDeadline};
 use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::workflow_engine::run_origin::{HookSubject, OriginFacts, RunLineage, WorkflowRunOrigin};
+use perennial_core_db::db::{ParameterType, PooledConnection, Row, StatementFailure, WorkDeadline};
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
 use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
@@ -479,7 +479,7 @@ fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::RowDecode(crate::db::row_decode::RowDecodeError::Column {
+        BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement,
             column: name,
             cause,

@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use super::*;
 use crate::broker::core_rows::{checkout_batch, query_on};
-use crate::db::{CorePool, TypedStatement};
-use crate::db_test_support::errors::test_deadline;
+use perennial_core_db::db::{CorePool, TypedStatement};
+use perennial_core_db::db_test_support::errors::test_deadline;
 
 /// The routes of the claim beside the route of the first task.
 const MORE_ROUTES: i32 = 39;

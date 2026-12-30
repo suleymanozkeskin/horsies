@@ -32,7 +32,6 @@ use super::support::{install_window_reads, wal_parts, wal_position};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::db::StatementFailure;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -41,6 +40,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_db::db::StatementFailure;
 
 const GRAPH: &str = "wf.build_rows";
 /// The child workflow of the child root (a graph of the default harness).

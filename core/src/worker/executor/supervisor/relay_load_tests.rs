@@ -27,7 +27,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{CoreHandle, OpenPools};
 use crate::broker::PoolProfile;
-use crate::db::{CheckoutClass, ConnectionEnvironment};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
@@ -37,6 +36,7 @@ use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
+use perennial_core_db::db::{CheckoutClass, ConnectionEnvironment};
 use perennial_core_model::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
 use perennial_core_model::core::config::worker_profile::WorkerProfile;
 use perennial_core_model::core::fault_seam::FaultSeam;

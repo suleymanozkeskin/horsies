@@ -121,7 +121,7 @@ impl RerunTaskRunInCaller {
     /// the transaction of `run`.
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
-        pool: &crate::db::CorePool,
+        pool: &perennial_core_db::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,
@@ -166,10 +166,10 @@ impl RerunTaskRunInCaller {
     /// database.
     pub(crate) async fn apply_in_tx(
         self,
-        tx: &mut crate::db::Transaction<'_>,
+        tx: &mut perennial_core_db::db::Transaction<'_>,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
-        deadline: crate::db::WorkDeadline,
+        deadline: perennial_core_db::db::WorkDeadline,
     ) -> Result<CallerCommit<CallerRerunAnswer>, perennial_core_model::refusal::Failure> {
         use crate::history::rerun::caller::OwnTransaction;
         use crate::history::rerun::rerun_in::prepare_task_rerun_in_tx;
@@ -192,7 +192,7 @@ impl RerunTaskRunInCaller {
     async fn apply_prepared<T: CallerTransaction>(
         rerun: RerunTaskRun,
         target: PreparedRerunTarget,
-        pool: &crate::db::CorePool,
+        pool: &perennial_core_db::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,

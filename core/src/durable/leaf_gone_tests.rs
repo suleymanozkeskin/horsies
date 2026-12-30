@@ -46,7 +46,6 @@ use super::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::CorePool;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::frontier::dry_replay::{
     dry_replay_run, DryReplayEnd, DryReplayInputs, NotReplayableKind,
@@ -64,6 +63,7 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::SignalMatchKey;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::task::DeadlineScope;

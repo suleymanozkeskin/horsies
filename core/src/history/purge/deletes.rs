@@ -21,7 +21,6 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{count_column, query_unnamed_in};
-use crate::db::{ParameterType, Transaction, WorkDeadline};
 use crate::history::errors::HistoryError;
 use crate::history::partitions::catalog::unnamed_column;
 use crate::history::purge::leaf_sql::{
@@ -29,6 +28,7 @@ use crate::history::purge::leaf_sql::{
     WORKFLOW_TABLES_CHILDREN_FIRST,
 };
 use crate::history::purge::range::RangeJob;
+use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
 
 const DELETE_ROWS: &str = "purge_delete_rows";
 const DELETE_SOME_ROWS: &str = "purge_delete_some_rows";
@@ -173,7 +173,10 @@ async fn delete_some_rows_in(
 }
 
 /// The count of the one row that a delete statement answers.
-fn removed_of(rows: &[crate::db::Row], statement: &'static str) -> Result<u64, HistoryError> {
+fn removed_of(
+    rows: &[perennial_core_db::db::Row],
+    statement: &'static str,
+) -> Result<u64, HistoryError> {
     let row = rows.first().ok_or_else(|| {
         ContractBreach::impossible(
             format!("the statement {statement}"),

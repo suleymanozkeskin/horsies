@@ -12,8 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::test_support::server_address;
+use perennial_core_db::db::CorePool;
 
 /// Exact PostgreSQL wire-protocol v3 `CommandComplete("COMMIT")` frame:
 /// tag `'C'`, big-endian length `11` (`4 + len("COMMIT\0")`), payload `"COMMIT\0"`.
@@ -530,7 +530,7 @@ async fn handle_connection(
 pub(crate) async fn warm_pool_connection(pool: &CorePool) {
     let deadline = pool.caller_work_deadline();
     let conn = pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("warm up proxy pool connection");
     drop(conn);

@@ -24,9 +24,9 @@ use crate::client_calls::refusal_of::database::{
     connect_error_failure, database_failure, defect, driver_error_failure, transient_refusal,
 };
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
-use crate::db::{ListenerStartFailure, SubscribeError};
 use crate::history::errors::HistoryError;
 use crate::operations::CallSite;
+use perennial_core_db::db::{ListenerStartFailure, SubscribeError};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, RefusalKind, SchemaVersions, StoredWhat,

@@ -1,12 +1,12 @@
 //! The feed events of a committed send in the tap of a pool.
 
-use crate::db::{
-    CheckoutClass, FeedTap, IsolationLevel, StatementFailure, TapFeedOutcome, Transience,
-    WorkDeadline,
-};
 use crate::feed::packed::decode_group;
 use crate::feed::support::{event_of, feed_fixture, send_plain, PLAIN_TASK};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::{
+    CheckoutClass, FeedTap, IsolationLevel, StatementFailure, TapFeedOutcome, Transience,
+    WorkDeadline,
+};
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ async fn a_rolled_back_transaction_gives_the_tap_nothing_and_the_next_commit_giv
         tx.query_unnamed(
             "feed_tap_test_insert",
             INSERT_GROUP,
-            &[crate::db::ParameterType::Bytea],
+            &[perennial_core_db::db::ParameterType::Bytea],
             &[&bytes],
             deadline,
         )

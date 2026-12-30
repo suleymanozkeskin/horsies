@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::ops::database_time::read_database_time;
-use crate::db::{CheckoutClass, IsolationLevel};
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::graph_runtime::{
@@ -19,6 +18,7 @@ use crate::workflow_engine::quarantine::detail::tests::sample_detail;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, render_quarantine_detail, QuarantineRequest, QuarantineWrite,
 };
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 use perennial_core_model::catalog::WorkflowEventKind;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 

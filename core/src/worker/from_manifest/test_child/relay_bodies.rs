@@ -22,7 +22,7 @@ use crate::client_calls::attempt::AttemptHandle;
 use crate::host::current_attempt;
 use crate::host::running_body::run_work::run_task_attempt;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::process_runtime::process_runtime;
+use perennial_core_db::process_runtime::process_runtime;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
@@ -165,7 +165,7 @@ async fn script(input: &[u8]) -> RawTaskResult {
     let report = match outcome {
         Ok(read) => json!({
             "read": String::from_utf8_lossy(&read),
-            "connections_opened": crate::db::connections_opened_in_this_process(),
+            "connections_opened": perennial_core_db::db::connections_opened_in_this_process(),
             "pid": std::process::id(),
         }),
         Err(refusal) => json!({"refused": refusal}),

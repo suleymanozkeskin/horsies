@@ -21,7 +21,6 @@ use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, hand_off, pid_in, HandOff};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::db::IsolationLevel;
 use crate::durable::recorded_calls::RecordedWorkflowCommand;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{
@@ -35,6 +34,7 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::declarations::WaitTarget;
 

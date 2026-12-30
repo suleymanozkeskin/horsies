@@ -25,7 +25,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::db::{ParameterType, TypedStatement};
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
 };

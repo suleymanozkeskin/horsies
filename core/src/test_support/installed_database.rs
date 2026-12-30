@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
-use crate::db_test_support::databases::{
+use perennial_core_db::db_test_support::databases::{
     close_sessions_of, connect, copy_database, copy_for_this_test, create_empty_template,
     server_url, with_database, RuntimeDatabase, TestDatabase,
 };

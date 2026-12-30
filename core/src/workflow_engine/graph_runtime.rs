@@ -31,11 +31,10 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::row_decode::RowDecodeError;
+use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::catalog::{DeployCode, WorkflowOrigin};
 use perennial_core_model::core::declarations::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::history::enqueue::TaskSendDeadline;
 use crate::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::workflow_engine::args_merge::{
@@ -58,6 +57,7 @@ use crate::workflow_engine::run_origin::WorkflowRunOrigin;
 use crate::workflow_engine::signals::WaitMatchKey;
 use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::value_refusal::ValueRefusal;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::defaults::{
     GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, STORED_VALUE_MAXIMUM,
 };
@@ -1954,7 +1954,7 @@ pub async fn load_graph_shape_in(
 }
 
 fn decode_graph_shape_row(
-    row: Option<crate::db::Row>,
+    row: Option<perennial_core_db::db::Row>,
 ) -> Result<Option<DecodedGraphShape>, BrokerError> {
     let Some(row) = row else {
         return Ok(None);

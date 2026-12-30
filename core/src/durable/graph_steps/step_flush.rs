@@ -45,8 +45,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_step_changes_in, step_change_has_own_event, StepEventScope,
@@ -54,6 +52,8 @@ use crate::workflow_engine::step_events::{
 };
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
 
 /// The statement name of the update of the changed step rows.
 const CHANGED_STEPS_UPDATE: &str = "graph_steps_flush_changed_steps";
@@ -487,7 +487,7 @@ async fn update_changed_step_rows_in(
 /// The count column of the update's one row.
 ///
 /// Errors: no row, or a count that does not decode.
-fn updated_count(row: Option<crate::db::Row>) -> Result<i64, BrokerError> {
+fn updated_count(row: Option<perennial_core_db::db::Row>) -> Result<i64, BrokerError> {
     let row = row.ok_or(RowDecodeError::NoRow {
         statement: CHANGED_STEPS_UPDATE,
     })?;

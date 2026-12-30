@@ -23,12 +23,6 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
-    StatementProtocol, TypedStatement, WorkDeadline,
-};
-use crate::db_test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
 use crate::worker::reconnect_flush::LastRegain;
 use crate::worker::recovery::owner_gone::{
@@ -39,6 +33,12 @@ use crate::worker::runner_beats::{
     FnLeaseSink, FnSelfStopHook, SelfStopReason, SelfStopTrigger, WorkerBeatRuntime,
     WorkerBeatRuntimeConfig,
 };
+use perennial_core_db::db::{
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    StatementProtocol, TypedStatement, WorkDeadline,
+};
+use perennial_core_db::db_test_support::silent_server::LostHost;
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
     RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkflowDeclaration,

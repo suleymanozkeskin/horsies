@@ -28,7 +28,6 @@ use super::{
 use crate::broker::core_rows::query_in;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::db::Transaction;
 use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_end_join_not_met_envelope, EndJoinNotMetDetail,
 };
@@ -38,6 +37,7 @@ use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::run_ending::EnterEndingAnswer;
 use crate::workflow_engine::value_refusal::{CodecFailure, ValueRefusal};
+use perennial_core_db::db::Transaction;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 
 /// The cause code that the end function takes for a run whose own steps ended it: a

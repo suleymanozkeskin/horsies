@@ -56,7 +56,7 @@ const SHORT_SLEEP: Duration = Duration::from_millis(300);
 /// task bounds it.
 pub(in crate::worker::from_manifest) const UNTIL_STOPPED_TASK: &str = "app.tasks.until_stopped";
 /// A part of the text of each refusal that a walk makes
-/// ([`crate::db::statement_sites`]).
+/// ([`perennial_core_db::db::statement_sites`]).
 const REFUSED_BY_THE_WALK: &str = "the walk refuses this statement";
 
 /// Registers the bodies of this module in the app of the core test child.

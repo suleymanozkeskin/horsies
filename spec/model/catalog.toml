@@ -444,7 +444,7 @@ OBSERVED_RUN_NOT_IN_DEFINITIONS = []
 
 [family.t_database]
 catalog = "TransientCode"
-source = "core/src/db/failure.rs, core/src/client_calls/refusal_of/database.rs: every statement on the Perennial database"
+source = "core/db/src/db/failure.rs, core/src/client_calls/refusal_of/database.rs: every statement on the Perennial database"
 codes = [
   "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT",
   "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
@@ -468,7 +468,7 @@ codes = [
 
 [family.t_read_completion]
 catalog = "TransientCode"
-source = "core/src/db/failure.rs (SQLSTATE 40003): only a call that writes nothing; a write with a lost reply is a Maybe outcome"
+source = "core/db/src/db/failure.rs (SQLSTATE 40003): only a call that writes nothing; a write with a lost reply is a Maybe outcome"
 codes = ["DATABASE_STATEMENT_COMPLETION_UNKNOWN"]
 
 [family.t_id_range]
@@ -488,7 +488,7 @@ codes = ["APP_DATABASE_UNREACHABLE"]
 
 [family.d_database]
 catalog = "DeployCode"
-source = "core/src/db/failure.rs: the SQLSTATE classes of a statement"
+source = "core/db/src/db/failure.rs: the SQLSTATE classes of a statement"
 codes = [
   "DATABASE_SERVER_DISK_FULL", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING",
   "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "DATABASE_DATA_CORRUPTED",
@@ -498,7 +498,7 @@ codes = [
 
 [family.d_database_write]
 catalog = "DeployCode"
-source = "core/src/db/failure.rs (SQLSTATE 25006): only a call that writes"
+source = "core/db/src/db/failure.rs (SQLSTATE 25006): only a call that writes"
 codes = ["DATABASE_READ_ONLY"]
 
 [family.d_connect]

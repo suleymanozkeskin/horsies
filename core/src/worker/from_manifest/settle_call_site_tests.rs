@@ -41,7 +41,7 @@ const BLOCKING_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 /// process: the test runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::db_test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "worker::from_manifest::settle_call_site_tests::span_sink_tests",

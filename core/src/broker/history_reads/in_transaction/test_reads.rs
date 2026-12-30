@@ -15,8 +15,8 @@ use uuid::Uuid;
 use super::super::{read_task_run_detail, read_task_run_input, HISTORY_READS_CHECKOUT_TAG};
 use super::{read_task_run_detail_in, read_task_run_input_in, TaskRunRead};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::db::{CorePool, IsolationLevel};
 use crate::history::reads::{TaskReadOutcome, TaskRunDetail};
+use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::value_codec::ValueCodec;
 
 /// The detail of the task run `task_run_id`, read in a `READ COMMITTED`

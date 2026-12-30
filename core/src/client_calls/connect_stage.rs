@@ -40,7 +40,7 @@ use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::process_runtime::spawn_on_process_runtime;
+use perennial_core_db::process_runtime::spawn_on_process_runtime;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
 use perennial_core_model::refusal::{

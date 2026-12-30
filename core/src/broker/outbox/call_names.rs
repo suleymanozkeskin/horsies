@@ -35,12 +35,12 @@ use crate::broker::outbox::{
 use crate::broker::repeat::{
     read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed, write_trace,
 };
-use crate::db::WorkDeadline;
 use crate::history::enqueue::{
     DeclaredRunLimitBinding, RunLimitKeying, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
 use crate::history::rerun::CallerTransaction;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace};
+use perennial_core_db::db::WorkDeadline;
 use perennial_core_model::core::declarations::{RetentionKind, WorkflowForm};
 use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
 use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};

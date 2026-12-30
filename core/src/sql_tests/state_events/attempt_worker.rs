@@ -29,10 +29,10 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::db::CorePool;
 use crate::worker::recovery::{
     reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, TASK_CANCELLED_CODE};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::lifecycle::attempt::AttemptFence;

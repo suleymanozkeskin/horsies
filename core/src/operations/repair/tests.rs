@@ -1220,7 +1220,7 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
 /// its key by the call `later`, before the next try.
 struct MovesTheKeyAfterTheLostTry {
     ends: EndsARunAfterTheLostTry,
-    pool: Arc<crate::db::CorePool>,
+    pool: Arc<perennial_core_db::db::CorePool>,
     later: crate::operations::sends::signals::SignalOrStartWorkflow,
 }
 

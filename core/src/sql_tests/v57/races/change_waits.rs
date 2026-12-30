@@ -28,7 +28,6 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunRetry,
 };
-use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
@@ -46,6 +45,7 @@ use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::port_tests::support::{RunningTestAttempt, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 use crate::workflow_engine::stored_run::StoredObservedFact;
+use perennial_core_db::db::{IsolationLevel, Transaction, WorkDeadline};
 use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::value_codec::{CodecRoot, CODEC_HEADER_PLAIN};

@@ -19,9 +19,9 @@ use super::sequencer::{sequence_once, SequenceBatch};
 use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::process_listener::ProcessListener;
-use crate::db::ConnectPurpose;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::ConnectPurpose;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::defaults::LOCK_NS_FEED_REGISTRY;
@@ -792,7 +792,8 @@ async fn a_read_wakes_at_the_doorbell_notice_of_a_sequencer_before_its_next_poll
     let (read, ()) = tokio::join!(
         read_feed_polling(&context, &request, Duration::from_secs(3_600)),
         async {
-            crate::db_test_support::listening::until_the_wait_listens(fx.pool.url()).await;
+            perennial_core_db::db_test_support::listening::until_the_wait_listens(fx.pool.url())
+                .await;
             sequence(&fx).await;
             send_every_owed_notice(&fx.pool).await;
         }

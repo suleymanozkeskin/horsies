@@ -73,8 +73,8 @@ use crate::broker::ops::value_compression::PglzCause;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::RegistrationRequest;
 use crate::check::CheckText;
-use crate::db::CorePool;
 use crate::host::{AppCode, StoredValueOwner};
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::config::AppConfig;
 use perennial_core_model::core::declarations::RunLimitScope;
@@ -439,7 +439,7 @@ fn count_of(
     statement: &'static str,
     column: &'static str,
     value: i64,
-) -> Result<u64, crate::db::row_decode::RowDecodeError> {
+) -> Result<u64, perennial_core_db::db::row_decode::RowDecodeError> {
     crate::broker::core_rows::count_column(statement, column, value)
 }
 

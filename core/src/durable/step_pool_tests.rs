@@ -32,7 +32,6 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::handle_for_test_url;
-use crate::db::{CheckoutClass, CorePool, PooledConnection};
 use crate::durable::wake_up::{EngineStopCause, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 use crate::host::running_body::wake_up_host::{
     PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpHost, WakeUpPhaseTracker,
@@ -44,6 +43,7 @@ use crate::host::{
 };
 use crate::test_support::pass_time;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{CheckoutClass, CorePool, PooledConnection};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::TaskRegistry;
@@ -352,7 +352,7 @@ async fn a_hosted_step_runs_on_a_connection_of_the_step_pool_of_its_wake_up() {
     let rows = only
         .query_unnamed(
             "backend_of_the_steps",
-            crate::db::CommitOfRun::ShowsNothing,
+            perennial_core_db::db::CommitOfRun::ShowsNothing,
             "SELECT pg_backend_pid()",
             &[],
             &[],

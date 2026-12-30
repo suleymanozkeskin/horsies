@@ -23,8 +23,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::history::identity::uuid7::uuid7_birth_at;
+use perennial_core_db::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use perennial_core_model::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
 
 /// Tries the call lock of `$2` and reads the clock after it. The lock ends with the statement.

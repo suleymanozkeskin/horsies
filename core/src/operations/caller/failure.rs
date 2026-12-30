@@ -16,9 +16,11 @@
 
 use crate::client_calls::refusal_of::database::{defect, transaction_already_aborted};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::db::{classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION};
 use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
+use perennial_core_db::db::{
+    classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION,
+};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::refusal::{

@@ -40,12 +40,12 @@ use crate::broker::core_rows::{
     column, count_column, execute_in, first_row, one_row, query_in, StatementLog,
 };
 use crate::broker::BrokerError;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use crate::workflow_engine::unbegun_wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::unbegun_wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 
 #[cfg(test)]
@@ -1527,7 +1527,7 @@ async fn checkout_reserved(
     pool: &CorePool,
     first: &TypedStatement,
     deadline: WorkDeadline,
-) -> Result<crate::db::PooledConnection, BrokerError> {
+) -> Result<perennial_core_db::db::PooledConnection, BrokerError> {
     pool.checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {

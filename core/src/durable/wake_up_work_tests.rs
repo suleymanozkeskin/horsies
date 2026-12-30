@@ -32,7 +32,6 @@ use super::{
     DurableSuspendReason, DurableTurnEnd, DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::db::CorePool;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
 };
@@ -50,6 +49,7 @@ use crate::workflow_engine::stored_run::DurableStepKind;
 use crate::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{
     ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState,
 };

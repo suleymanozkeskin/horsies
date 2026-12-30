@@ -35,7 +35,6 @@ use crate::broker::caller_transaction::values::{
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
-use crate::db::{ParameterType, TypedStatement};
 use crate::history::enqueue::resolve::{
     bind_registrations, bind_routes, period_requests, range_not_open, refuse_unopened_classes,
     resolve_item_timings, stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
@@ -48,6 +47,7 @@ use crate::history::rerun::{
     StatementValue,
 };
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
 

@@ -11,7 +11,6 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::{CheckoutClass, IsolationLevel, PartitionDdl};
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
@@ -30,6 +29,7 @@ use crate::test_support::partitions::{
     CoveredTaskRange, CoveredWorkflowRange,
 };
 use crate::test_support::sql::{self, TestPool};
+use perennial_core_db::db::{CheckoutClass, IsolationLevel, PartitionDdl};
 
 async fn register_period_class(
     pool: &TestPool,
@@ -1597,12 +1597,12 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
 use std::sync::Arc;
 
-use crate::db::CorePool;
 use crate::history::names::FEED_EVENTS;
 use crate::history::periods::uuid_utc_date;
 use crate::history::purge::test_fixture::purged_class_of;
 use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePlaces};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL;
 
 /// The days that the two workers of the two-worker test run through: more

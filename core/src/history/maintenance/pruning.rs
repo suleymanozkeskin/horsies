@@ -3,8 +3,6 @@
 #[cfg(test)]
 use crate::broker::core_rows::StatementLog;
 #[cfg(test)]
-use crate::db::CorePool;
-#[cfg(test)]
 use crate::history::commands::{CloseOptions, DropOptions};
 #[cfg(test)]
 use crate::history::errors::HistoryError;
@@ -12,6 +10,8 @@ use crate::history::errors::HistoryError;
 use crate::history::outcomes::{ClosePassReport, DropPassReport, FeedLeafDropOutcome};
 #[cfg(test)]
 use crate::history::partitions::retirement;
+#[cfg(test)]
+use perennial_core_db::db::CorePool;
 
 #[cfg(test)]
 /// Runs one non-blocking close pass across eligible open and pinned ranges.

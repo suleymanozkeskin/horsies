@@ -40,7 +40,6 @@ use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, Stat
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::durable::body_panic::{legacy_result, settle_ended_body, BodyFuture, CaughtBody};
 use crate::durable::context_database::ContextDatabase;
 use crate::durable::replay::ReplayCursor;
@@ -54,6 +53,7 @@ use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
 use crate::workflow_engine::run_origin::load_root_origin_on;
+use perennial_core_db::db::{CorePool, IsolationLevel, WorkDeadline};
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::core::value_codec::ValueCodec;
 
@@ -142,7 +142,7 @@ pub(crate) struct DryReplayInputs<'a> {
 /// The leaf names of the run's retention class.
 fn leaves_of(
     run: WorkflowRunLocation,
-    meta: crate::db::retention_class_cache::RetentionClassMeta,
+    meta: perennial_core_db::db::retention_class_cache::RetentionClassMeta,
 ) -> Result<LeafNames, BrokerError> {
     let leaf =
         |table: &str| retention_leaf_name(table, run.workflow_run_id, run.retention_class_id, meta);
@@ -343,7 +343,7 @@ type Journal = (
 );
 
 async fn load_version_meta_in(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     log: StatementLog,
     workflow_version_id: i32,
     deadline: WorkDeadline,
@@ -375,7 +375,7 @@ async fn load_version_meta_in(
 ///
 /// Errors: a statement failed, or a stored fact broke its contract.
 async fn read_journal(
-    tx: &mut crate::db::Transaction<'_>,
+    tx: &mut perennial_core_db::db::Transaction<'_>,
     inputs: &DryReplayInputs<'_>,
     leaves: &LeafNames,
 ) -> Result<Option<Journal>, BrokerError> {

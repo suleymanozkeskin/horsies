@@ -30,10 +30,10 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::db::CorePool;
 use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
 use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::CorePool;
 
 /// The longest that a body may go on after its stop: the default cancel grace
 /// of a wake-up. A body that runs longer makes its wake-up a stuck occupant of

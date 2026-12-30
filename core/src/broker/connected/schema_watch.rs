@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use crate::broker::core_rows::{column, first_row, StatementLog};
 use crate::broker::schema_admission::{SchemaRead, SchemaStop};
-use crate::db::{
+use perennial_core_db::db::{
     CheckoutClass, CheckoutFailure, CorePool, NotSentCause, StatementFailure, TypedStatement,
 };
 

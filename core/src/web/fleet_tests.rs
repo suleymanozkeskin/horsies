@@ -275,7 +275,7 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use crate::db::{
+    use perennial_core_db::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };

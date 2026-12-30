@@ -26,7 +26,7 @@ pub use crate::broker::installation::{InstallationId, InstallationReset, ResetAf
 use crate::broker::migrations::shipped_chain;
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::client::ConnectInputs;
-use crate::db::LoopWork;
+use perennial_core_db::db::LoopWork;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::own_frame::EntryFuture;

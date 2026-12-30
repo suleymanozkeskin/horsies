@@ -24,8 +24,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::one_row;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
     TypedStatement, UnknownOutcomeCause, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
@@ -1136,7 +1136,7 @@ impl<T> CallerCommit<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::AbortedBy;
+    use perennial_core_db::db::AbortedBy;
 
     /// Each outcome of the code text has its own variant.
     #[test]

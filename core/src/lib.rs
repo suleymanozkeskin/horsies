@@ -27,7 +27,7 @@ pub(crate) mod broker;
 pub use perennial_core_model::catalog;
 pub mod check;
 pub mod client;
-pub mod db;
+pub use perennial_core_db::db;
 pub mod definitions;
 // The public lifecycle events of the core worker and their wire codec.
 pub use perennial_core_model::events;
@@ -38,8 +38,6 @@ pub mod host;
 // pub mod handle;
 pub(crate) mod client_calls;
 pub(crate) mod cluster_gauges;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod db_test_support;
 pub(crate) mod durable;
 pub(crate) mod history;
 pub(crate) mod live_check;
@@ -47,8 +45,8 @@ pub use perennial_core_model::manifest;
 pub use perennial_core_model::manifest_schema;
 pub mod operations;
 pub mod ops_cli;
+pub use perennial_core_db::process_runtime;
 pub use perennial_core_model::process_exit;
-pub mod process_runtime;
 /// The module of `perennial_core_model`, with the public paths whose code stands higher.
 pub mod refusal {
     pub use crate::client_calls::refusal_of as convert;
@@ -169,7 +167,7 @@ pub(crate) use crate::broker::{
     BrokerError, CheckInterruption, HeartbeatRow, ListenError, ListenerPlanError, PoolProfile,
     PoolSettingsError, SessionCheckFailure, StoredEnvelopeRefused, StoredEnvelopeText, TaskInfoRow,
 };
-pub(crate) use crate::db::row_decode::RowDecodeError;
+pub(crate) use perennial_core_db::db::row_decode::RowDecodeError;
 pub(crate) use perennial_core_model::catalog::database_error_code::DatabaseErrorCode;
 pub(crate) use perennial_core_model::core::cut_text::truncate_utf8_to_bytes;
 pub(crate) use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
@@ -181,7 +179,7 @@ pub(crate) use perennial_core_model::core::periods::RetentionDays;
 
 // The payload of the gap notice of a channel, for the contract check, which
 // ties it to its protocol item.
-pub(crate) use crate::db::listener::GAP_NOTICE_PAYLOAD;
+pub(crate) use perennial_core_db::db::listener::GAP_NOTICE_PAYLOAD;
 
 pub(crate) use crate::history::enqueue::SendPart;
 
@@ -302,7 +300,7 @@ pub(crate) use crate::broker::outbox::{
     SignalRefusedAtApply, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_NOTICE_CHANNEL, APP_OUTBOX_TABLE,
     CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
 };
-pub(crate) use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
+pub(crate) use perennial_core_db::db::failure_cause::{FailureCause, ServerErrorFacts};
 pub(crate) use perennial_core_model::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
     WorkflowHookDeadline, WorkflowKind, WorkflowTimerDuration, WorkflowVersionNumber,

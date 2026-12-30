@@ -25,7 +25,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{CancelTaskRunError, CancelTaskRunOutcome};
 use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::operations::commands::test_kit::{
@@ -43,6 +42,7 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::signals::{
     EndRequestAnswer, EndRequestError, EndRequestRefusal, SignalRefusal, SignalSendError,
 };
+use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use perennial_core_model::catalog::{
     DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
     WorkflowRunStateCode,

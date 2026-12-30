@@ -40,7 +40,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::step_gate::SessionIndex;
 use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal, RecordedWorkflowCommand};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{
@@ -57,6 +56,7 @@ use crate::workflow_engine::signals::{
     request_end, EndRequestAnswer, EndRequestCommand, EndRequestError, SignalDedup, SignalMatchKey,
     SignalSendRequest,
 };
+use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 
@@ -575,7 +575,7 @@ async fn walks_clean(call: RecordedCall, operator: OperatorCall, name: &'static 
 /// its own: a test run can give each of the two modules a machine.
 mod recorded_cancel_and_signal {
     use super::{walks_clean, OperatorCall, RecordedCall};
-    use crate::db_test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal",
@@ -639,7 +639,7 @@ mod recorded_cancel_and_signal {
 /// its own: a test run can give each of the two modules a machine.
 mod recorded_end_request {
     use super::{walks_clean, OperatorCall, RecordedCall};
-    use crate::db_test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request",

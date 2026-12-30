@@ -8,7 +8,6 @@ use super::frame_writer::FrameWriter;
 use super::host::child_broker_config;
 use super::wake_up_seat::{open_wake_up_database, tell_commits, StepConnections, WakeUpDatabase};
 use crate::client_calls::attempt::AttemptAppFacts;
-use crate::db::KeptOpen;
 use crate::durable::StepPool;
 use crate::feed::packed::decode_group;
 use crate::feed::support::{feed_fixture, send_plain_on};
@@ -16,6 +15,7 @@ use crate::operations::wire::operation::BuildFacts;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildFrame, ChildPool, NoticeForwarding, PoolMaxSize, PoolMinSize,
 };
+use perennial_core_db::db::KeptOpen;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 
 fn child_pool() -> ChildPool {

@@ -37,7 +37,6 @@ use crate::broker::outbox::{
     AppDatabaseInstallationOutcome, AppOutbox, InstallationComparison, OutboxError,
 };
 use crate::broker::pools::{app_outbox_relay_pool, OpenPools};
-use crate::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
 use crate::worker::cancel_router::{
     spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
@@ -50,6 +49,7 @@ use crate::worker::scheduler::service::{
 };
 use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::WorkerCoordinator;
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
 use perennial_core_model::caught_future::Panicked;
 use perennial_core_model::core::config::app_databases::AppDatabases;
 use perennial_core_model::core::config::worker_profile::WorkerProfile;
@@ -258,7 +258,7 @@ pub(super) async fn start_app_outbox_relays(
 pub enum StartRelaysRefused {
     /// The connection environment of the relay pools could not be read.
     #[error("the connection environment of the relay pools could not be read: {0}")]
-    Environment(crate::db::EnvironmentError),
+    Environment(perennial_core_db::db::EnvironmentError),
     /// The relay of one separate app database could not start.
     #[error("{0}")]
     Relay(AppOutboxRelayRefused),
@@ -395,8 +395,8 @@ mod tests {
 
     use super::*;
     use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::db_test_support::silent_server::SilentServer;
     use crate::test_support::TestDatabase;
+    use perennial_core_db::db_test_support::silent_server::SilentServer;
     use perennial_core_model::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
     };

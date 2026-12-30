@@ -44,8 +44,8 @@ fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
         BTreeSet::from([
             crate::workflow_engine::hooks::run_end::ENDING_CAUSE_MISSING_SQLSTATE,
             crate::broker::terminalization::ERROR_CODE_NOT_REGISTERED_SQLSTATE,
-            crate::db::claim_of_call::CLAIM_OF_CALL_LOST_SQLSTATE,
-            crate::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
+            perennial_core_db::db::claim_of_call::CLAIM_OF_CALL_LOST_SQLSTATE,
+            perennial_core_db::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
         ])
     );
 }
@@ -1833,13 +1833,17 @@ async fn a_failure_that_is_no_deadlock_does_not_run_the_install_again() {
 /// lost lock and a refusal of the database do not.
 #[tokio::test]
 async fn only_a_deadlock_runs_the_install_again() {
-    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+    use perennial_core_db::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
 
     let refusal = |code: &'static str| async move {
         StatementFailure::StatementRefused {
             statement: "install_statement",
             cause: RefusalCause::Server(Box::new(
-                crate::db_test_support::errors::raised_server_error(code, "test refusal").await,
+                perennial_core_db::db_test_support::errors::raised_server_error(
+                    code,
+                    "test refusal",
+                )
+                .await,
             )),
         }
     };
@@ -1963,7 +1967,7 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
     let pool = core_pool_for_test_url(database.url());
     let deadline = pool.caller_work_deadline();
     let connection = pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("check out a connection");
     let session = LockSession {

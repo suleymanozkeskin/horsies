@@ -23,10 +23,10 @@ use crate::broker::output_chunks::{
     append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
 };
 use crate::broker::workflow_waits::ChangeAfter;
-use crate::db_test_support::listening::until_the_wait_listens;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::MaxWait;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db_test_support::listening::until_the_wait_listens;
 use perennial_core_model::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::lifecycle::AttemptFence;

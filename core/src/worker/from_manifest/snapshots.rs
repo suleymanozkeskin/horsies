@@ -36,7 +36,6 @@ use crate::broker::worker_state::{
     ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
     WorkerStateSnapshot,
 };
-use crate::db::{CorePool, OversizedEvictions};
 use crate::history::purge::read_pinned_ranges;
 use crate::worker::children::{BoardFacts, ChildrenView};
 use crate::worker::claim_skips::MissingBodySnapshot;
@@ -45,6 +44,7 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::telemetry::{PinnedReading, WorkerTelemetry};
 use crate::worker::worker::WorkerCoordinator;
+use perennial_core_db::db::{CorePool, OversizedEvictions};
 use perennial_core_model::core::config::worker_profile::is_valid_profile_name;
 use perennial_core_model::core::config::worker_profile::WorkerProfile;
 

@@ -16,10 +16,10 @@ use super::harness::{wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in, signals_fixture, GRAPH};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::IsolationLevel;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::lookup_engine_error_code_id_in;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::BuiltInCode;
 
 /// Registers `first` in a transaction that commits when the registration of

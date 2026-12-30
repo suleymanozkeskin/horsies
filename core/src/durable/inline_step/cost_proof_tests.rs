@@ -64,12 +64,6 @@ use crate::broker::terminalization::{
     end_direct_step_task_in_tx, end_task_run_batch_in_tx, DirectStepTaskEnd, EndBatchOptions,
     EndBatchTime, EndTaskRunItem, EndTaskRunItemOutcome, RunKey,
 };
-use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
-    WorkDeadline,
-};
-use crate::db_test_support::own_process::OwnProcess;
-use crate::db_test_support::reply_relay::{Passing, ReplyRelay};
 use crate::durable::recorded_calls::TaskRunTarget;
 use crate::durable::replay::compute_durable_input_digest;
 use crate::durable::waits::{
@@ -104,6 +98,12 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
+    WorkDeadline,
+};
+use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_db::db_test_support::reply_relay::{Passing, ReplyRelay};
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -1621,7 +1621,7 @@ mod proof_2_lock_order {
     }
 
     async fn end_queued_step_holding_shared_lock<'c>(
-        tx: &mut crate::db::Transaction<'c>,
+        tx: &mut perennial_core_db::db::Transaction<'c>,
         worker_id: i32,
         queued: (Uuid, i64, i16, i16),
         deadline: WorkDeadline,
@@ -2263,7 +2263,6 @@ mod proof_3_lost_answer {
 mod commit_bell_and_gating_tests {
     use super::*;
     use crate::broker::error::BrokerError;
-    use crate::db::{FeedTap, TapFeedOutcome};
     use crate::durable::frontier::StepAtCall;
     use crate::durable::inline_step::{
         end_inline_success_autocommit, AutocommitSuccessEnd, BegunInlineAttempt, InlineResult,
@@ -2272,6 +2271,7 @@ mod commit_bell_and_gating_tests {
     use crate::durable::step_definitions::ListedTask;
     use crate::durable::DurableBodyError;
     use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+    use perennial_core_db::db::{FeedTap, TapFeedOutcome};
     use perennial_core_model::core::task::AttemptOrigin;
 
     fn begun_request_for(fx: &DurableFixture, call: &FoldedEndCall) -> InlineStepRequest {

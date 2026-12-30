@@ -49,7 +49,6 @@ use uuid::Uuid;
 use super::wake_up_report::{WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, StatementFailure};
 use crate::durable::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, EngineStopCause,
@@ -58,6 +57,7 @@ use crate::durable::wake_up::{
 };
 use crate::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_db::db::{CorePool, StatementFailure};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::reported_work::DispatchNumber;
 

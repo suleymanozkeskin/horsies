@@ -2,7 +2,7 @@
 //! profiles for all partitioned fact tables, catalog tables, and event feed
 //! tables.
 
-use crate::db::LeafStorageProfile;
+use perennial_core_db::db::LeafStorageProfile;
 use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The workflow run table name.

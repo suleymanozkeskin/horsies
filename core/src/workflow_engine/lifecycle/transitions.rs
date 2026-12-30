@@ -26,8 +26,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::signals::target_run::{
@@ -40,6 +38,8 @@ use crate::workflow_engine::version_move::{
     insert_version_move_event_in, MoveDifference, PendingMove, RunVersions, VersionMoveEvent,
     VersionRunLimit,
 };
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{
     EndingTaskPolicy, PauseReason, QuarantineReason, WakeUpQueueState, WorkflowEventKind,
     WorkflowFailureCause, WorkflowRunState,
@@ -331,7 +331,7 @@ fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
+        BrokerError::from(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement: "workflow_command_lock_run",
             column: name,
             cause,
@@ -795,7 +795,7 @@ async fn compare_and_swap_in(
         ParameterType::Int2,
         ParameterType::Int2,
     ];
-    let mut values: Vec<&dyn crate::db::SizedValue> = vec![
+    let mut values: Vec<&dyn perennial_core_db::db::SizedValue> = vec![
         &command.target.workflow_run_id,
         &command.target.retention_class_id,
         &from,
@@ -918,7 +918,7 @@ fn swap_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::from(crate::db::row_decode::RowDecodeError::Column {
+        BrokerError::from(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement: "workflow_command_swap_state",
             column: name,
             cause,

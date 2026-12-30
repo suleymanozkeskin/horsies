@@ -2,8 +2,8 @@
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::is_retryable_statement_failure;
-use crate::db::row_decode::RowDecodeError;
-use crate::db::StatementFailure;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::StatementFailure;
 
 /// The SQLSTATE that means "a partition leaf that the statement needs is
 /// missing, detached, or being detached".
@@ -123,7 +123,7 @@ mod leaf_refusal_tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::db::{
+    use perennial_core_db::db::{
         CancelRequestOutcome, CheckoutFailure, NotSentCause, PoolRole, RefusalCause,
         UnknownOutcomeCause,
     };
@@ -133,7 +133,11 @@ mod leaf_refusal_tests {
         StatementFailure::StatementRefused {
             statement: "end_write",
             cause: RefusalCause::Server(Box::new(
-                crate::db_test_support::errors::raised_server_error(code, "test refusal").await,
+                perennial_core_db::db_test_support::errors::raised_server_error(
+                    code,
+                    "test refusal",
+                )
+                .await,
             )),
         }
     }

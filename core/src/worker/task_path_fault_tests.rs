@@ -56,7 +56,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
     TerminalizationError,
 };
-use crate::db::{CorePool, IsolationLevel, StatementFailure};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
     PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
@@ -74,6 +73,7 @@ use crate::worker::probation::{
 use crate::worker::relay::{
     apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_app_outbox, PassPosition,
 };
+use perennial_core_db::db::{CorePool, IsolationLevel, StatementFailure};
 use perennial_core_model::catalog::{BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
@@ -1647,7 +1647,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     // Open a caller transaction on the separate app DB (acquires shared lock 1213354830).
     let deadline = app_pool.caller_work_deadline();
     let mut app_conn = app_pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("checkout app DB conn");
     let mut app_tx = app_conn

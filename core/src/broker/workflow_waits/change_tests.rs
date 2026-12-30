@@ -28,9 +28,6 @@ use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline};
-use crate::db_test_support::listening::until_the_wait_listens;
-use crate::db_test_support::silent_server::SilentServer;
 use crate::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -41,6 +38,11 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_db::db::{
+    CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline,
+};
+use perennial_core_db::db_test_support::listening::until_the_wait_listens;
+use perennial_core_db::db_test_support::silent_server::SilentServer;
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -217,7 +219,7 @@ fn publishes_three_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<
 }
 
 fn single_conn_pool(url: &str) -> CorePool {
-    use crate::db::{
+    use perennial_core_db::db::{
         parse_connection_url, ConnectPlan, ConnectionAge, ConnectionEnvironment, IdlePing,
         PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };

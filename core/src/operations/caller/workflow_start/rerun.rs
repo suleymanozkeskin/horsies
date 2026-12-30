@@ -23,7 +23,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::HeldCallOrigin;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::db::{Transaction, WorkDeadline};
 use crate::history::rerun::caller::{OwedAtCommit, OwnTransaction};
 use crate::history::rerun::workflow::prepare_workflow_rerun_in_tx;
 use crate::history::rerun::{
@@ -39,6 +38,7 @@ use crate::operations::caller::workflow_start::answer::{
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, CallerOperation, OperationFuture};
 use crate::refusal_set;
+use perennial_core_db::db::{Transaction, WorkDeadline};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::operation_form::sealed;
 use perennial_core_model::core::value_codec::ValueCodec;
@@ -111,7 +111,7 @@ impl RerunWorkflowRunInCaller {
     /// the transaction of `run`.
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
-        pool: &crate::db::CorePool,
+        pool: &perennial_core_db::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,

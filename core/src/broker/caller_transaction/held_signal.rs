@@ -28,7 +28,6 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     HeldPayloadTooLarge, HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
 };
-use crate::db::{ParameterType, TypedStatement};
 use crate::history::identity::call_clock::CallClock;
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::rerun::caller::CallerTransactionId;
@@ -37,6 +36,7 @@ use crate::history::rerun::{
     RowShape,
 };
 use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
+use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;

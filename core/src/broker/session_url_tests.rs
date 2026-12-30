@@ -17,9 +17,9 @@ use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::process_listener::SESSION_CAPABILITY_TIMEOUT;
 use crate::broker::PoolProfile;
 use crate::broker::SessionCheckFailure;
-use crate::db::LoopWork;
-use crate::db_test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::LoopWork;
+use perennial_core_db::db_test_support::silent_server::LostHost;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::PostgresConfig;
 

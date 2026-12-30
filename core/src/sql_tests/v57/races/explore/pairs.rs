@@ -20,8 +20,8 @@ use super::walk::WalkBounds;
 use super::walk_pair::{WalkEnd, WalkPlan};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::db::{RefusalCause, StatementFailure, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
-use crate::db_test_support::own_process::OwnProcess;
+use perennial_core_db::db::{RefusalCause, StatementFailure, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 
 mod claim_lease;
 mod command_lock_order;

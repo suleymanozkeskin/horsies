@@ -1201,7 +1201,7 @@ async fn arm_one_shot_step_serialization_failure(fx: &DurableFixture) {
 #[tokio::test]
 async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next_wake_up_completes()
 {
-    use crate::db::{RefusalCause, StatementFailure};
+    use perennial_core_db::db::{RefusalCause, StatementFailure};
 
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;

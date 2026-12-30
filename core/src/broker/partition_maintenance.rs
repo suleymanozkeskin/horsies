@@ -17,9 +17,6 @@
 //!   once they reach at least 32 heap pages (256 KiB).
 
 use crate::broker::core_rows::StatementLog;
-use crate::db::CorePool;
-#[cfg(test)]
-use crate::db::{Transaction, WorkDeadline};
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::history::errors::HistoryError;
 use crate::history::maintenance::coverage;
@@ -33,6 +30,9 @@ use crate::history::outcomes::{
 use crate::history::outcomes::{CoveragePassReport, MaintenancePassReport};
 #[cfg(test)]
 use crate::history::partitions::catalog;
+use perennial_core_db::db::CorePool;
+#[cfg(test)]
+use perennial_core_db::db::{Transaction, WorkDeadline};
 
 #[cfg(test)]
 use uuid::Uuid;

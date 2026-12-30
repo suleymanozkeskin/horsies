@@ -19,8 +19,8 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::db::CorePool;
 use crate::test_support::{connect, TestDatabase};
+use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 /// The longest wait until the second install waits for the first one.

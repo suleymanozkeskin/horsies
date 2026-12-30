@@ -170,7 +170,7 @@ pub(crate) async fn quarantine_by_wake_up(
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
         .pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("checkout");
     let mut tx = conn

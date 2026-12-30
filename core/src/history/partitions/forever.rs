@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::history::names::fact_tables_for_family;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The SQL text of the count of the fact tables that have no class partition of

@@ -1,7 +1,7 @@
 //! `parse_connection_url`: no panic, and the masked text never holds the
 //! password.
 
-use perennial_core::db::{parse_connection_url, ConnectionEnvironment, UrlPassword};
+use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment, UrlPassword};
 
 use crate::{targets::Outcome, Target};
 

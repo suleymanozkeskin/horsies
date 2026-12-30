@@ -29,7 +29,7 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, RunKey,
     TerminalizationError,
 };
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::lifecycle::{AttemptFence, ExitFacts};
 use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};

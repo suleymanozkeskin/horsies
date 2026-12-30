@@ -24,11 +24,11 @@
 )]
 
 use super::{BrokerError, ContractBreach, ScheduleError, StatementLog, Transaction, WorkDeadline};
-use crate::db::CorePool;
 use crate::history::errors::HistoryError;
 use crate::history::partitions::call_ranges::{
     make_ranges_of_runs, open_closed_ranges_in, RunOfCall,
 };
+use perennial_core_db::db::CorePool;
 
 /// What a fire transaction does with the days that are over.
 #[derive(Debug, Clone, Copy)]

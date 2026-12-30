@@ -12,10 +12,6 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
-};
 use crate::test_support::TestDatabase;
 use crate::worker::runner_beats::suspend::{
     BootInstant, ClockReading, SuspendWatch, WatchClockReader, WatchClocks,
@@ -23,6 +19,10 @@ use crate::worker::runner_beats::suspend::{
 use crate::worker::runner_beats::{
     test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
     SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
+use perennial_core_db::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
 };
 use perennial_core_model::core::config::recovery::RecoveryConfig;
 use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
@@ -498,7 +498,8 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
         .expect("acquire exclusive lock on perennial_workers");
 
     // Verify main pool remains completely healthy while beats are blocked.
-    let ping_stmt = crate::db::TypedStatement::new("main_pool_ping", "SELECT 1::int4 AS ok", &[]);
+    let ping_stmt =
+        perennial_core_db::db::TypedStatement::new("main_pool_ping", "SELECT 1::int4 AS ok", &[]);
     let ping_bound = ping_stmt.bind().finish();
     let ping_rows = main_pool
         .query(

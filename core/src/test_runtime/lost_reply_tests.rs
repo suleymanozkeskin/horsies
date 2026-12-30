@@ -39,7 +39,6 @@ use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::db_test_support::own_process::OwnProcess;
 use crate::history::commands::CoverageOptions;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::wire::families::sends::test_support::{
@@ -52,6 +51,7 @@ use crate::test_support::TestDatabase;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::catalog::CodeEnum;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::id_texts::ChangeToken;

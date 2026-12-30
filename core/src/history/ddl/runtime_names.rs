@@ -4,10 +4,10 @@
 use chrono::NaiveDate;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::db::{PartitionDdl, SqlIdentifier};
 use crate::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::history::names::{FactTableSpec, FEED_EVENTS};
 use crate::history::periods::{boundary_uuid, leaf_name_date_suffix};
+use perennial_core_db::db::{PartitionDdl, SqlIdentifier};
 
 /// Derives the period leaf relation name
 /// `<table_name>_c<class_id>_<YYYYMMDD>` and validates that it fits PostgreSQL's
@@ -130,8 +130,8 @@ pub fn build_leaf_attach_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::MAX_IDENTIFIER_BYTES;
     use crate::history::names::{ALL_FACT_TABLES, WORKFLOW_FACT_TABLES};
+    use perennial_core_db::db::MAX_IDENTIFIER_BYTES;
 
     #[test]
     fn all_fourteen_fact_tables_fit_postgres_identifier_limit_with_range_check() {

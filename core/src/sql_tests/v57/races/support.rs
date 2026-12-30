@@ -18,7 +18,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{query_in, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{Transaction, TypedStatement, WorkDeadline};
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -34,6 +33,7 @@ use crate::workflow_engine::signals::{
     prepare_signal, EndRequestCommand, PreparedSignal, SignalDedup, SignalMatchKey,
     SignalSendRequest, SignalSender,
 };
+use perennial_core_db::db::{Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::declarations::WorkflowForm;
 
 /// A graph workflow whose one node waits for the signal [`APPROVAL`].

@@ -2378,9 +2378,9 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
     use crate::broker::core_rows::{checkout_batch, StatementLog};
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::db::IsolationLevel;
     use crate::history::commands::CoverageOptions;
     use crate::workflow_engine::start_statement::{apply_start_items_on_tx, StartMode};
+    use perennial_core_db::db::IsolationLevel;
 
     /// The longest time a registration beside the held start may take.
     const NO_WAIT: Duration = Duration::from_secs(10);
@@ -2440,8 +2440,8 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
 }
 
 /// The statement that the cycle race checks out its start connection with.
-static REGISTRATION_TEST_CHECKOUT: crate::db::TypedStatement =
-    crate::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);
+static REGISTRATION_TEST_CHECKOUT: perennial_core_db::db::TypedStatement =
+    perennial_core_db::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);
 
 #[tokio::test]
 async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_refused() {

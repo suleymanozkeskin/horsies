@@ -34,8 +34,6 @@ use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
-use crate::db::row_decode::RowDecodeError;
-use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::history::commands::CoverageOptions;
 use crate::history::errors::HistoryError;
 use crate::history::outcomes::CoveragePassReport;
@@ -46,6 +44,8 @@ use crate::history::partitions::manager::{cover_class, CoverageLockMode};
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::partitions::standing::{ClassWindowStart, StandingPartitions};
 use crate::history::periods::{aligned_range_for_date, uuid_utc_date, EPOCH_DATE};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// Takes the shared id range locks of the ranges that hold the runs (`$1` the
 /// class, `$2` the id of each run), as every creator of a run does, and gives

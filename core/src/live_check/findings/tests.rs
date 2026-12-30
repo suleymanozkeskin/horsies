@@ -27,7 +27,6 @@ use crate::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::db::{CorePool, SessionSetup};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -42,6 +41,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_db::db::{CorePool, SessionSetup};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::config::app_databases::{
@@ -754,7 +754,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
 fn separate_connection(name: &str, url: &str, wake: RelayWake) -> SeparateAppDatabaseConnection {
     let database = AppDatabaseName::parse(name).expect("a name");
     let declared = SeparateAppDatabase::new(url, OutboxSchema::public(), wake);
-    let environment = crate::db::ConnectionEnvironment::capture().expect("environment");
+    let environment = perennial_core_db::db::ConnectionEnvironment::capture().expect("environment");
     SeparateAppDatabaseConnection {
         outbox: AppOutbox::of_declaration(database.clone(), &declared),
         pool: session_core_pool_for_test_url(url, 2),

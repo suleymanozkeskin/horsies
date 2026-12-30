@@ -35,7 +35,7 @@ use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunDetail,
 };
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{WorkflowRunState, WorkflowRunStateCode};
 use perennial_core_model::core::value_codec::ValueCodec;
 
