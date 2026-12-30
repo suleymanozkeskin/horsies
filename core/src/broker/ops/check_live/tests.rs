@@ -41,7 +41,7 @@ use crate::core::config::worker_profile::{
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
-use crate::db::CorePool;
+use crate::db::{CorePool, SessionSetup};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
@@ -249,6 +249,7 @@ fn depends_on_the_server(finding: &LiveFinding) -> bool {
             | LiveFinding::ServerDefaultIsolationNotReadCommitted { .. }
             | LiveFinding::ValueCompressionWithoutLz4 { .. }
             | LiveFinding::IdleTransactionTimeoutOff
+            | LiveFinding::StatementTimeoutOff
     )
 }
 
@@ -1270,6 +1271,7 @@ use super::settings::{findings_of_settings, read_server_settings, ServerSettings
 use super::{
     DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit, SynchronousReplicationGap,
 };
+use crate::broker::ops::server_settings::StatementLimit;
 use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
 use crate::check::CheckText;
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
@@ -1282,6 +1284,34 @@ fn standard_settings() -> ServerSettings {
         synchronous_commit: SynchronousCommit::On,
         default_isolation: DefaultIsolation::ReadCommitted,
         idle_timeout: Duration::from_secs(10),
+        statement_limit: StatementLimit::SetForEachSession,
+    }
+}
+
+/// Only a client behind a transaction pooler, with no limit of the server, has the
+/// finding: the core sets the limit on each other connection.
+#[test]
+fn a_server_that_ends_no_statement_has_a_finding_only_behind_a_transaction_pooler() {
+    let ran = SessionSetup::Ran("SET a = 1".into());
+    let shared = SessionSetup::SharedSession;
+    let off = Duration::ZERO;
+    let limit = Duration::from_secs(40);
+    for (setup, of_the_server, found) in [
+        (&ran, off, false),
+        (&ran, limit, false),
+        (&shared, off, true),
+        (&shared, limit, false),
+    ] {
+        let settings = ServerSettings {
+            statement_limit: StatementLimit::of(setup, of_the_server),
+            ..standard_settings()
+        };
+        let findings = findings_of_settings(&settings, WakeUpTimeLimit::NoWorker);
+        assert_eq!(
+            matches!(findings.as_slice(), [LiveFinding::StatementTimeoutOff]),
+            found,
+            "{setup:?} {of_the_server:?}: {findings:?}"
+        );
     }
 }
 
@@ -3097,4 +3127,76 @@ async fn the_whole_live_check_needs_one_connection_of_the_pool() {
     one.close();
     harness.teardown().await;
     assert!(answer.is_ok(), "{report}");
+}
+
+#[tokio::test]
+async fn check_live_deduplicates_worker_facts_and_run_limits_and_batches_hook_targets() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut reg = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    reg.run_limits.push(RunLimitDeclaration {
+        name: "lim.count_check".to_owned(),
+        initial_max_open: 4,
+        when_full: RunLimitWhenFull::Wait,
+        scope: RunLimitScope::WholeLimit,
+        key_field: None,
+        place_reuse: None,
+    });
+    if let Some(version) = reg.workflow_versions.first_mut() {
+        version.run_hooks = vec![
+            HookTargetSpec::Task {
+                task_name: ALL_TASKS[0].to_owned(),
+                deadline: EndHookDeadline::NoDeadline,
+            },
+            HookTargetSpec::Task {
+                task_name: ALL_TASKS[0].to_owned(),
+                deadline: EndHookDeadline::AfterEnd(Duration::from_secs(30)),
+            },
+            HookTargetSpec::Task {
+                task_name: ALL_TASKS[0].to_owned(),
+                deadline: EndHookDeadline::AfterEnd(Duration::from_secs(60)),
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name: ALL_WORKFLOWS[0].0.to_owned(),
+                version: 1,
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name: ALL_WORKFLOWS[0].0.to_owned(),
+                version: 2,
+            },
+        ];
+    }
+    let inputs = LiveCheckInputs {
+        declared: &reg,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+
+    let capture = crate::test_support::LogCapture::new();
+    let answer = {
+        let _installed = capture.set_default();
+        check_live(&harness.pool, StatementLog::Info, &inputs)
+            .await
+            .expect("check_live succeeds")
+    };
+    let _ = answer;
+
+    let count = |stmt: &str| {
+        capture
+            .events()
+            .into_iter()
+            .filter(|rec| rec.field("statement") == Some(stmt))
+            .count()
+    };
+    assert_eq!(count("ops_read_worker_facts"), 1);
+    assert_eq!(count("check_live_run_limit_rows"), 1);
+    assert_eq!(count("check_live_task_hook_targets_batch"), 1);
+    assert_eq!(count("check_live_workflow_hook_targets_batch"), 1);
+
+    harness.teardown().await;
 }

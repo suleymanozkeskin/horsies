@@ -38,10 +38,12 @@ ARG UV_VERSION
 RUN apk add --no-cache bash procps-ng && pip install --no-cache-dir "uv==${UV_VERSION}"
 DOCKERFILE
     # As the job `e2e` of tests-full.yml: the tests read the source of the client, and its native module comes from the wheel.
+    # The module loads the libgcc_s that the wheel holds, from the folder perennial_engine.libs beside the package.
     "${in_alpine[@]}" --env UV_PROJECT=/work/clients/python --env UV_NO_SYNC=1 "$image" bash -euo pipefail -c '
       uv sync --dev --no-install-project
       uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*musllinux*.whl
       unzip -o -j dist/perennial_engine-*musllinux*.whl "perennial/_core*.so" -d clients/python/perennial
+      unzip -o dist/perennial_engine-*musllinux*.whl "perennial_engine.libs/*" -d clients/python
       scripts/run_e2e_suite.sh -v --tb=short'
     ;;
   *) echo "worker-on-musl.sh: $client is no client" >&2; exit 2 ;;

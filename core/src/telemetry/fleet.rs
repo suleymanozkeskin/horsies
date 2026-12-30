@@ -42,7 +42,7 @@ use crate::broker::class_coverage::{
     stream_coverage, ExecutionClassBudgets, LiveWorker, StreamCoverageState,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, non_negative_age_seconds, query_on, RowDecodeError, StatementLog,
+    checkout_batch, column, non_negative_age_seconds, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{
@@ -565,11 +565,11 @@ async fn rows_of(
     let rows = match parameter {
         Some(value) => {
             let bound = statement.bind().value(&value).finish();
-            query_on(&mut connection, LOG, &bound, deadline).await
+            read_on(&mut connection, LOG, &bound, deadline).await
         }
         None => {
             let bound = statement.bind().finish();
-            query_on(&mut connection, LOG, &bound, deadline).await
+            read_on(&mut connection, LOG, &bound, deadline).await
         }
     }
     .map_err(BrokerError::from)?;

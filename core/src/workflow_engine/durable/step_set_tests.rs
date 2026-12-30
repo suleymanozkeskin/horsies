@@ -340,6 +340,31 @@ async fn the_drain_of_an_ending_runs_the_same_statements_for_three_and_for_three
     assert_eq!(counts[1], counts[2]);
 }
 
+/// A wake-up reads the stored input of its run one time, for its body. The drain of
+/// the ending reads the row of the run again, and it does not read the input.
+#[tokio::test]
+async fn the_drain_of_an_ending_reads_no_input_of_the_run() {
+    let h = harness().await;
+    let run = h.start_graph(PARENT, 1, b"{}").await;
+    let _started = counted_turn(&h, PARENT, waits_for_tasks(3)).await;
+    cancel(&h, run).await;
+    let (outcome, capture) = logged_turn(&h, PARENT, waits_for_tasks(3)).await;
+    assert!(
+        matches!(outcome, DurableTurnOutcome::Cancelled { .. }),
+        "{outcome:?}"
+    );
+    let reads_of = |statement: &str| -> Vec<bool> {
+        capture
+            .events()
+            .into_iter()
+            .filter(|event| event.field("statement") == Some(statement))
+            .map(|event| event.message.contains(" input,"))
+            .collect()
+    };
+    assert_eq!(reads_of("durable_load_run_row"), vec![true]);
+    assert_eq!(reads_of("durable_drain_load_ending_run"), vec![false]);
+}
+
 /// The outcome of a child step is the output of its child run.
 async fn assert_outputs_of_the_children(h: &GraphTestHarness, run: Uuid, count: usize) {
     let own_outputs: i64 =

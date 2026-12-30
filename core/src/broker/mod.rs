@@ -33,6 +33,7 @@ pub mod outbox;
 pub mod output_chunks;
 pub(crate) mod owed_notices;
 pub mod partition_maintenance;
+pub(crate) mod pass_scan;
 pub mod paused_queue_timers;
 #[cfg(test)]
 mod pgbouncer_contract_tests;
@@ -47,7 +48,7 @@ pub mod repeat_signal;
 pub mod result_types;
 pub(crate) mod retention_class_cache;
 #[cfg(test)]
-mod round_trip_ceilings;
+pub(crate) mod round_trip_ceilings;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;

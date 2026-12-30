@@ -25,9 +25,9 @@ use super::{
     NOTICE_RUNG_WITH_ONE_SEND, ONE_SEND_WRITES, PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY,
     SEND_BY_TRANSACTION_KEYED, SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT,
     SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_UNKEYED, SEND_WHOSE_KEY_EXISTS,
-    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE,
-    TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM,
-    WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
+    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, START_OF_ONE_RUN_STATEMENTS, TYPED_WAIT_ENDED,
+    TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN,
+    WAKE_UP_CLAIM, WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -1000,13 +1000,22 @@ async fn a_workflow_start_stays_within_its_ceiling() {
 
 /// One start of `wf.main` by the statement for one run, which must write it.
 async fn start_item_in_one_statement(h: &GraphTestHarness) -> Uuid {
+    start_with_the_statement(h, &h.pool, NoticeDrain::LeaveInOutbox).await
+}
+
+/// As [`start_item_in_one_statement`], on `pool` with the drain `drain`.
+async fn start_with_the_statement(
+    h: &GraphTestHarness,
+    pool: &CorePool,
+    drain: NoticeDrain<'_>,
+) -> Uuid {
     let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
     let prepared =
         prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("prepare");
     let started = start_in_one_statement(
-        &h.pool,
+        pool,
         LOG,
-        NoticeDrain::LeaveInOutbox,
+        drain,
         &prepared,
         StartLineage::Caller,
         ClassCompare::NotCompared,
@@ -1039,9 +1048,10 @@ async fn rows_and_entries_of_tables(
     counts
 }
 
-/// One start of one run on a warm pool is its one statement by name, in one round trip:
-/// no transaction command is in the count. It writes one run, one wake-up entry, one feed
-/// group and one owed notice, as the transaction does.
+/// One start of one run on a warm pool is its one statement and the statement that rings its
+/// doorbell, by name, in one round trip: no transaction command is in the count. It writes
+/// one run, one wake-up entry and one feed group, as the transaction does. It owes no
+/// notice, and the transaction owes one.
 #[tokio::test]
 async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
     const TABLES: [&str; 4] = [
@@ -1050,6 +1060,7 @@ async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
         "perennial_feed_pending",
         "perennial_notice_outbox",
     ];
+    const OUTBOX: usize = 3;
     let h = graph_harness().await;
     let _knows_the_class = start_item(&h).await;
     let _warm = start_item_in_one_statement(&h).await;
@@ -1058,7 +1069,7 @@ async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
     let (round_trips, statements, _run) =
         counted_named(&h.pool, start_item_in_one_statement(&h)).await;
 
-    assert_eq!(statements, ["wf_start_one_run_in_one_statement"]);
+    assert_eq!(statements, START_OF_ONE_RUN_STATEMENTS);
     assert_eq!(round_trips, WORKFLOW_START_ONE_RUN);
     let by_statement: Vec<(i64, i64)> = rows_and_entries_of_tables(&h, &TABLES)
         .await
@@ -1074,8 +1085,98 @@ async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
         .zip(&before)
         .map(|(after, before)| (after.0 - before.0, after.1 - before.1))
         .collect();
-    assert_eq!(by_statement, by_transaction, "{TABLES:?}");
-    assert_eq!(by_statement.iter().map(|table| table.0).sum::<i64>(), 4);
+    assert_eq!(
+        by_statement[..OUTBOX],
+        by_transaction[..OUTBOX],
+        "{TABLES:?}"
+    );
+    assert!(by_statement[..OUTBOX].iter().all(|table| table.0 == 1));
+    let owed = (by_statement[OUTBOX].0, by_transaction[OUTBOX].0);
+    assert_eq!(owed, (0, 1), "only the transaction owes a notice");
+    h.teardown().await;
+}
+
+/// The starts of a client that names no retention: each start is one round trip, and no
+/// drain of owed notices follows it. A start that silently took the transaction would show
+/// as 9 more round trips and one drain.
+#[tokio::test]
+async fn a_warm_client_starts_runs_with_one_round_trip_each_and_no_drain() {
+    const STARTS: RoundTrips = 20;
+    let h = graph_harness().await;
+    let client = wire::client_on(h.db.url());
+    let start = || start_with_retention(&client, serde_json::Value::Null);
+    // The first start goes by the transaction, and its commit starts a drain on the main pool.
+    start().await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    // The first start by the statement prepares the statement of the doorbell on its
+    // connection. The pool gives the connection that came back last, so each later start has
+    // that connection.
+    for _warm in 0..2 {
+        start().await;
+    }
+    let pump_before = pools.pump().counts();
+    let (count, ()) = counted(pools.main(), async {
+        for _start in 0..STARTS {
+            start().await;
+        }
+    })
+    .await;
+    let pump_after = pools.pump().counts();
+    assert_eq!(count, STARTS, "one round trip for each start");
+    assert_eq!(
+        (pump_after.runs, pump_after.drains),
+        (pump_before.runs, pump_before.drains),
+        "no drain follows a start of one run"
+    );
+    h.teardown().await;
+}
+
+/// Through a transaction pooler a start of one run is its first statement alone, in one round
+/// trip. Its commit owes the notice, and it pokes the pump of its process, which sends it. A
+/// start on a pool that keeps its sessions pokes nothing.
+#[tokio::test]
+async fn a_start_of_one_run_starts_a_drain_only_when_its_commit_owes() {
+    let h = graph_harness().await;
+    let client = wire::client_on(h.db.url());
+    for _warm in 0..2 {
+        start_with_retention(&client, serde_json::Value::Null).await;
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let pooled = transaction_mode_core_pool_for_test_url(h.db.url(), 2);
+    let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
+    let prepared =
+        prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("prepare");
+    let drain = NoticeDrain::Pump(&pools);
+    let _knows_the_class = start_workflow(&pooled, LOG, drain, &prepared, StartMode::Fresh)
+        .await
+        .expect("a start by the transaction");
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+
+    let before = pools.pump().counts();
+    let _rung = start_with_the_statement(&h, pools.main(), drain).await;
+    let after_the_pair = pools.pump().counts();
+    assert_eq!(
+        (after_the_pair.pokes, after_the_pair.runs),
+        (before.pokes, before.runs),
+        "a start that rings its doorbell starts no drain"
+    );
+
+    let (round_trips, statements, _run) =
+        counted_named(&pooled, start_with_the_statement(&h, &pooled, drain)).await;
+    assert_eq!(statements, [START_OF_ONE_RUN_STATEMENTS[0]]);
+    assert_eq!(round_trips, WORKFLOW_START_ONE_RUN);
+    assert_eq!(pools.pump().counts().pokes, before.pokes + 1);
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    let reader = crate::test_support::connect(h.db.url()).await;
+    assert_eq!(
+        rows_and_entries(&reader, "perennial_notice_outbox").await.0,
+        0
+    );
+    drop(reader);
+    pooled.close();
     h.teardown().await;
 }
 
@@ -1108,7 +1209,8 @@ async fn statements_of_a_start(
 }
 
 /// A start that names no retention, by a client whose pool remembers the class of the
-/// version: the one statement, with no read of the class and no transaction.
+/// version: the one statement and its doorbell, with no read of the class and no
+/// transaction.
 #[tokio::test]
 async fn a_warm_client_starts_a_run_that_names_no_retention_with_one_statement() {
     let h = graph_harness().await;

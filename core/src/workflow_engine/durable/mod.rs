@@ -80,6 +80,8 @@ mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 #[cfg(test)]
+mod phase1_round_trip_tests;
+#[cfg(test)]
 mod record_count_tests;
 pub mod recorded_calls;
 #[cfg(test)]
@@ -89,6 +91,8 @@ pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;
 mod replay_words;
+#[cfg(test)]
+mod return_encode_count_tests;
 #[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, one_row, query_on, query_unnamed_on, required_column,
+    checkout_batch, column, count_column, one_row, read_on, read_unnamed_on, required_column,
     RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
@@ -1726,7 +1726,7 @@ async fn confirm_replication(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let statement = REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish();
-    let _waited = query_on(conn, log, &statement, deadline).await?;
+    let _waited = read_on(conn, log, &statement, deadline).await?;
     Ok(())
 }
 
@@ -1743,7 +1743,7 @@ pub async fn probe_operator_command_repeat(
 
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_OPERATOR_COMMAND_REPEAT, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &PROBE_OPERATOR_COMMAND_REPEAT
@@ -1775,7 +1775,7 @@ pub async fn probe_operator_command_repeat(
             column(&row, &PROBE_OPERATOR_COMMAND_REPEAT, "answer_detail")
                 .map_err(BrokerError::from)?;
 
-        let _ = query_on(
+        let _ = read_on(
             &mut conn,
             log,
             &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
@@ -1826,7 +1826,7 @@ async fn load_repeat_classes(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_REPEAT_RETENTION_CLASSES
@@ -1938,7 +1938,7 @@ async fn probe_task_runs_by_leaf(
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
-        let result = query_unnamed_on(
+        let result = read_unnamed_on(
             conn,
             log,
             "repeat_probe_task_run_leaf",
@@ -2203,7 +2203,7 @@ async fn replayed_key_rows(
     }
     let statement = &LOOKUP_REPLAYED_KEYS;
     let bound = statement.bind().value(&digests).finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     let mut keys = HashMap::with_capacity(rows.len());
     for row in &rows {
         let end_kind: Option<i16> = column(row, statement, "end_kind")?;
@@ -2247,7 +2247,7 @@ async fn removed_range_of(
         .value(&run_ids)
         .value(&run_leaves)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     for row in &rows {
         match range_of_repeat(row)? {
             (index, RangeOfRepeat::RowsRemoved { range_id }) => {
@@ -2305,7 +2305,7 @@ async fn classify_absent_batch_ranges(
         return Ok(None);
     }
 
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_PARTITION_RANGES_FOR_REPEAT
@@ -2726,7 +2726,7 @@ async fn after_ended_starts(
         .value(&LOCK_NS_ROOT_START_ID)
         .value(&run_ids)
         .finish();
-    let _waited = query_on(&mut conn, log, &wait, deadline)
+    let _waited = read_on(&mut conn, log, &wait, deadline)
         .await
         .map_err(BrokerError::from)?;
     // The lock before the look: a copy that ended before it has committed its run by then.
@@ -2811,7 +2811,7 @@ async fn load_repeat_workflow_classes(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_REPEAT_RETENTION_CLASSES
@@ -2931,7 +2931,7 @@ async fn probe_workflow_runs_by_leaf(
              WHERE w.id = ANY($1::uuid[]) \
                AND w.retention_class_id = $2"
         );
-        let result = query_unnamed_on(
+        let result = read_unnamed_on(
             conn,
             log,
             "repeat_probe_workflow_run_leaf",
@@ -3165,7 +3165,7 @@ async fn classify_absent_workflow_batch_ranges(
         return Ok(None);
     }
 
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_PARTITION_RANGES_FOR_REPEAT

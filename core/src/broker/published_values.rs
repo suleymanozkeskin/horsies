@@ -32,8 +32,8 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_in, query_on, query_unnamed_in,
-    query_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, query_in, query_unnamed_in, read_on,
+    read_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -193,7 +193,7 @@ pub async fn resolve_task_value_name_id(
         .value(&task_name_id)
         .value(&name)
         .finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
@@ -382,7 +382,7 @@ pub async fn read_published_value(
            AND retention_class_id = $3"
     );
 
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         &mut conn,
         log,
         "published_values_read_one_leaf",
@@ -438,10 +438,10 @@ fn decode_published_row(
     let value_name_id: i32 = decode_col(row, statement, "value_name_id")?;
     let publish_count: i32 = decode_col(row, statement, "publish_count")?;
     let attempt: i16 = decode_col(row, statement, "attempt")?;
-    let stored: Vec<u8> = decode_col(row, statement, "value")?;
+    let stored: &[u8] = decode_col(row, statement, "value")?;
 
     let ctx = CodecContext::new(CodecRole::PublishedValue, root);
-    let value = match decode_stored_bytes(codec, &stored, &ctx) {
+    let value = match decode_stored_bytes(codec, stored, &ctx) {
         Ok(plain) => PublishedValueData::Decoded(plain),
         Err(ValueCodecError::Erased(erased)) => PublishedValueData::Erased(erased),
         Err(err) => return Err(PublishedValueError::Codec(err)),
@@ -1094,5 +1094,83 @@ mod tests {
             "got {outcome:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Proves that `decode_published_row` borrows `value` as `&[u8]` directly
+    /// from the `tokio_postgres::Row` wire buffer without an intermediate
+    /// `Vec<u8>` copy before `ValueCodec::decode`.
+    #[tokio::test]
+    async fn decode_published_row_borrows_stored_bytes_directly_from_row() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct PointerCodec {
+            last_input_ptr: AtomicUsize,
+            last_input_len: AtomicUsize,
+        }
+
+        impl ValueCodec for PointerCodec {
+            fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+                data.to_vec()
+            }
+
+            fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+                self.last_input_ptr
+                    .store(data.as_ptr() as usize, Ordering::SeqCst);
+                self.last_input_len.store(data.len(), Ordering::SeqCst);
+                Some(data.to_vec())
+            }
+        }
+
+        let fx = TaskSendFixture::new().await;
+        let codec = PointerCodec {
+            last_input_ptr: AtomicUsize::new(0),
+            last_input_len: AtomicUsize::new(0),
+        };
+        let mut stored = Vec::with_capacity(64 * 1024 + 1);
+        stored.push(crate::core::value_codec::CODEC_HEADER_CUSTOM);
+        stored.extend_from_slice(&vec![b'p'; 64 * 1024]);
+
+        let stmt = crate::db::TypedStatement::new(
+            "test_published_row_borrow",
+            "SELECT $1::uuid AS task_run_id, \
+                    now() AS published_at, \
+                    1::bigint AS claim_generation, \
+                    1::integer AS value_name_id, \
+                    1::integer AS publish_count, \
+                    1::smallint AS attempt, \
+                    $2::bytea AS value",
+            &[ParameterType::Uuid, ParameterType::Bytea],
+        );
+        let task_run_id = Uuid::new_v4();
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .await
+            .expect("checkout");
+        let rows = conn
+            .query(
+                &stmt.bind().value(&task_run_id).value(&stored).finish(),
+                deadline,
+            )
+            .await
+            .expect("query synthetic published row");
+        let row = &rows[0];
+        let row_bytes: &[u8] = row.get("value");
+        let expected_ptr = row_bytes.as_ptr() as usize + 1;
+
+        let decoded = decode_published_row(
+            row,
+            "test_published_row_borrow",
+            Some(&codec),
+            CodecRoot::task_run(task_run_id),
+        )
+        .expect("decode published row");
+        assert_eq!(codec.last_input_ptr.load(Ordering::SeqCst), expected_ptr);
+        assert_eq!(codec.last_input_len.load(Ordering::SeqCst), 64 * 1024);
+        assert!(matches!(
+            decoded.value,
+            PublishedValueData::Decoded(ref bytes) if bytes.len() == 64 * 1024
+        ));
     }
 }

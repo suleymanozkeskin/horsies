@@ -98,7 +98,7 @@ async fn the_detail_of_a_long_run_costs_what_the_detail_of_a_short_run_costs() {
     let _third = turn().await;
     let (three_segments, long) = web.count(&path).await;
 
-    assert_eq!((one_segment, three_segments), (22, 22));
+    assert_eq!((one_segment, three_segments), (15, 15));
     assert_eq!((&short["steps"], &long["steps"]), (&json!([]), &json!([])));
     assert_eq!(long["run"]["segment"], 4, "{long}");
     h.teardown().await;
@@ -163,7 +163,7 @@ async fn the_detail_of_a_task_run_costs_the_same_with_a_cut_output() {
         .expect("the output is cut");
     let (cut, ended) = web.count(&path).await;
 
-    assert_eq!((uncut, cut), (22, 22));
+    assert_eq!((uncut, cut), (20, 20));
     assert_eq!(
         open["output"],
         json!({"kind": "stored", "cuts": []}),

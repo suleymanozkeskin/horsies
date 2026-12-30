@@ -189,13 +189,49 @@ impl<T: EventValue, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize>
     }
 }
 
+/// Zero-allocation byte counter implementing [`std::io::Write`] for measuring
+/// compact JSON wire byte length without constructing a `String`.
+struct ByteCountWriter(usize);
+
+impl std::io::Write for ByteCountWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn wire_value_byte_len(wire: &WireValue) -> usize {
+    let mut counter = ByteCountWriter(0);
+    let _written = serde_json::to_writer(&mut counter, wire);
+    counter.0
+}
+
+fn json_str_wire_len(text: &str) -> usize {
+    let mut len = 2usize; // opening and closing quotes
+    for &byte in text.as_bytes() {
+        len += match byte {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        };
+    }
+    len
+}
+
 /// The bytes of the compact JSON of the array of the wire forms of `items`.
 fn wire_bytes_of_items<T: EventValue>(items: &[T]) -> Result<usize, EncodeRefusal> {
-    let wires = items
-        .iter()
-        .map(EventValue::to_wire)
-        .collect::<Result<Vec<WireValue>, EncodeRefusal>>()?;
-    Ok(WireValue::Array(wires).to_string().len())
+    let mut bytes = 2usize; // '[' and ']'
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            bytes = bytes.saturating_add(1); // ','
+        }
+        bytes = bytes.saturating_add(item.wire_byte_len()?);
+    }
+    Ok(bytes)
 }
 
 impl<T: EventValue, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize> EventValue
@@ -216,6 +252,10 @@ impl<T: EventValue, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize> EventVa
         Ok(WireValue::Array(wires))
     }
 
+    fn wire_byte_len(&self) -> Result<usize, EncodeRefusal> {
+        wire_bytes_of_items(&self.0)
+    }
+
     fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
         let WireValue::Array(wires) = wire else {
             return Err(DecodeRefusal::wrong_kind(JsonKind::Array));
@@ -226,7 +266,7 @@ impl<T: EventValue, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize> EventVa
                 bound: MAX_ITEMS,
             }));
         }
-        let bytes = wire.to_string().len();
+        let bytes = wire_value_byte_len(wire);
         if bytes > MAX_WIRE_BYTES {
             return Err(DecodeRefusal::new(DecodeCause::ListOverWireBytes {
                 bytes,
@@ -250,6 +290,13 @@ pub trait EventValue: Sized {
     ///
     /// Errors: a duration or a time that its wire form cannot hold.
     fn to_wire(&self) -> Result<WireValue, EncodeRefusal>;
+
+    /// The compact JSON byte length of [`Self::to_wire`]. Default counts bytes
+    /// through a zero-alloc writer; leaf types override to avoid building a
+    /// `WireValue` altogether.
+    fn wire_byte_len(&self) -> Result<usize, EncodeRefusal> {
+        Ok(wire_value_byte_len(&self.to_wire()?))
+    }
 
     /// The value of a wire form.
     ///
@@ -479,10 +526,16 @@ impl EventValue for Uuid {
         Ok(WireValue::String(self.hyphenated().to_string()))
     }
 
+    fn wire_byte_len(&self) -> Result<usize, EncodeRefusal> {
+        // Quoted hyphenated UUID is always 38 ASCII bytes.
+        Ok(38)
+    }
+
     fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
         let text = wire_text(wire)?;
+        let mut stack = [0u8; 36];
         match Uuid::parse_str(text) {
-            Ok(uuid) if uuid.hyphenated().to_string() == text => Ok(uuid),
+            Ok(uuid) if uuid.hyphenated().encode_lower(&mut stack) == text => Ok(uuid),
             Ok(_) | Err(_) => Err(DecodeRefusal::new(DecodeCause::NotCanonicalUuid)),
         }
     }
@@ -495,6 +548,10 @@ impl<const MAX_CHARS: usize> EventValue for BoundedText<MAX_CHARS> {
 
     fn to_wire(&self) -> Result<WireValue, EncodeRefusal> {
         Ok(WireValue::String(self.as_str().to_owned()))
+    }
+
+    fn wire_byte_len(&self) -> Result<usize, EncodeRefusal> {
+        Ok(json_str_wire_len(self.as_str()))
     }
 
     fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
@@ -590,5 +647,42 @@ impl EventValue for DateTime<Utc> {
                 i128::from(i64::MAX),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod schema_allocation_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_list_uuids_and_uuid_from_wire_allocate_zero_heap_blocks() {
+        let uuids: Vec<Uuid> = (1u128..=100).map(Uuid::from_u128).collect();
+        let before_list = crate::test_support::allocator::alloc_count_of_this_thread();
+        let list = BoundedList::<Uuid, 100, 16_384>::new(uuids).expect("within bounds");
+        let after_list = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(
+            after_list - before_list,
+            0,
+            "BoundedList::new(100 UUIDs) allocated {} heap blocks (expected 0)",
+            after_list - before_list
+        );
+        // Verify exact wire byte length matches serialized JSON length.
+        let wire = list.to_wire().expect("to_wire");
+        assert_eq!(
+            list.wire_byte_len().expect("wire_byte_len"),
+            wire.to_string().len()
+        );
+
+        let sample_wire = WireValue::String(Uuid::from_u128(42).hyphenated().to_string());
+        let before_uuid = crate::test_support::allocator::alloc_count_of_this_thread();
+        let parsed = Uuid::from_wire(&sample_wire).expect("valid uuid");
+        let after_uuid = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(parsed, Uuid::from_u128(42));
+        assert_eq!(
+            after_uuid - before_uuid,
+            0,
+            "Uuid::from_wire allocated {} heap blocks (expected 0)",
+            after_uuid - before_uuid
+        );
     }
 }

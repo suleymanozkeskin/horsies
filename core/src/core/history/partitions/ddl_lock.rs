@@ -41,7 +41,7 @@
 
 use tokio_postgres::error::SqlState;
 
-use crate::broker::core_rows::{column, execute_in, one_row, query_in, query_on, StatementLog};
+use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 use crate::core::defaults::LOCK_NS_PARTITION_DDL;
 use crate::core::history::errors::HistoryError;
@@ -207,7 +207,7 @@ pub(crate) async fn try_ddl_session_lock_on(
         .value(&namespace)
         .value(&relation_text)
         .finish();
-    let rows = query_on(connection, log, &bound, deadline).await?;
+    let rows = read_on(connection, log, &bound, deadline).await?;
     answer_of_row(rows, &TRY_PARTITION_DDL_SESSION_LOCK)
 }
 
@@ -227,7 +227,7 @@ pub(crate) async fn release_ddl_session_lock_on(
         .value(&namespace)
         .value(&relation_text)
         .finish();
-    let released = match query_on(connection, log, &bound, deadline).await {
+    let released = match read_on(connection, log, &bound, deadline).await {
         Ok(rows) => match one_row(rows, &RELEASE_PARTITION_DDL_SESSION_LOCK) {
             Ok(row) => column::<bool>(&row, &RELEASE_PARTITION_DDL_SESSION_LOCK, "released")
                 .unwrap_or(false),

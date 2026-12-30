@@ -399,13 +399,21 @@ async fn workflow_detail(
         run_id,
         read_workflow_view(pool, LOG, location, root, bounds).await,
     )?;
-    let shape = match read_graph_shape(pool, LOG, run_id, Some(location.retention_class_id))
-        .await
-        .map_err(|error| workflow_read_error(&error))?
-    {
-        GraphShapeReadOutcome::Found(shape) => Some(shape),
-        GraphShapeReadOutcome::GraphNotBuiltYet | GraphShapeReadOutcome::NotAGraphWorkflow => None,
-        GraphShapeReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
+    let shape = match detail.run.form {
+        WorkflowForm::Graph => {
+            match read_graph_shape(pool, LOG, run_id, Some(location.retention_class_id))
+                .await
+                .map_err(|error| workflow_read_error(&error))?
+            {
+                GraphShapeReadOutcome::Found(shape) => Some(shape),
+                GraphShapeReadOutcome::GraphNotBuiltYet
+                | GraphShapeReadOutcome::NotAGraphWorkflow => None,
+                GraphShapeReadOutcome::Absent(reason) => {
+                    return Err(workflow_absence(run_id, reason))
+                }
+            }
+        }
+        WorkflowForm::DurableFunction => None,
     };
     let child = quarantined_child(pool, &parts.steps).await?;
     let mut run = WorkflowRunView::of(&detail)?;

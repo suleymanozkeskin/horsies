@@ -47,12 +47,13 @@ use uuid::Uuid;
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    first_row, query_leaf_in, query_leaf_on, query_unnamed_in, RowDecodeError, StatementLog,
+    first_row, query_leaf_in, query_unnamed_in, read_leaf_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
+use crate::db::read_ahead::AheadRead;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, ChangeWaiterRegistration,
@@ -79,7 +80,7 @@ use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::signals::matching::{
     read_oldest_signals_in_tx, FirstAnswer, OpenSignalWait, UnconsumedSignal, WaitInboxItem,
 };
-use crate::workflow_engine::signals::{lock_runs_in_key_order_in, LeftInDatabase, RunLockMode};
+use crate::workflow_engine::signals::{lock_runs_and_read_on_in, LeftInDatabase, RunLockMode};
 
 const LOAD_OPEN_WAIT: &str = "durable_waits_load_open_wait";
 
@@ -125,11 +126,18 @@ pub(in crate::workflow_engine::durable) enum OpenWaitSettled {
 
 /// The open wait of the run with its stored members.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OpenWait {
+pub(in crate::workflow_engine::durable) struct OpenWait {
     pub(super) step_seq: i32,
     pub(super) stored: StoredMembers,
     due_at: Option<DateTime<Utc>>,
     remaining_members: Option<i32>,
+}
+
+/// The targets locked by phase 1 together with the open wait already verified
+/// under lock X of the run, so settlement does not query the open wait again.
+pub(in crate::workflow_engine::durable) struct Phase1Locked {
+    pub(in crate::workflow_engine::durable) targets: LockedTargets,
+    pub(in crate::workflow_engine::durable) open_wait: Option<OpenWait>,
 }
 
 /// The open wait for first or for all of the run `$1` of the class `$2`.
@@ -141,6 +149,22 @@ fn open_wait_sql(leaves: &LeafNames) -> String {
           AND s.retention_class_id = $2 \
          WHERE ow.workflow_run_id = $1 AND ow.kind IN (13, 14)",
         leaves.steps_leaf
+    )
+}
+
+/// The parameters of [`open_wait_sql`].
+const OPEN_WAIT_PARAMETERS: [ParameterType; 2] = [ParameterType::Uuid, ParameterType::Int2];
+
+/// The read of the open wait of `run`, for a transaction that reads it ahead.
+pub(in crate::workflow_engine::durable) fn open_wait_read<'v>(
+    leaves: &LeafNames,
+    run: &'v WorkflowRunLocation,
+) -> AheadRead<'v> {
+    AheadRead::of_leaf(
+        LOAD_OPEN_WAIT,
+        open_wait_sql(leaves),
+        &OPEN_WAIT_PARAMETERS,
+        vec![&run.workflow_run_id, &run.retention_class_id],
     )
 }
 
@@ -157,7 +181,7 @@ async fn load_open_wait(
         log,
         LOAD_OPEN_WAIT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
+        &OPEN_WAIT_PARAMETERS,
         &[&run.workflow_run_id, &run.retention_class_id],
         deadline,
     )
@@ -177,7 +201,7 @@ pub(super) async fn load_open_wait_on(
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Option<OpenWait>>, BrokerError> {
     let sql = open_wait_sql(leaves);
-    let rows = match query_leaf_on(
+    let rows = match read_leaf_on(
         conn,
         log,
         LOAD_OPEN_WAIT,
@@ -264,6 +288,9 @@ impl LockedTargets {
 /// the leaf holds it until the transaction ends, so no later statement of
 /// phase 1 finds it gone.
 ///
+/// The reads `then` of phase 1 go to the server right behind the locks, and their calls take
+/// the answers ([`lock_runs_and_read_on_in`]).
+///
 /// Errors: a statement failed, or the open wait does not decode.
 pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase1(
     tx: &mut Transaction<'_>,
@@ -271,8 +298,9 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     leaves: &LeafNames,
     run: WorkflowRunLocation,
     look: &EarlyLook,
+    then: Vec<AheadRead<'_>>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
+) -> Result<LeafAnswer<Phase1Locked>, BrokerError> {
     let unlocked = match load_open_wait(tx, log, leaves, run, deadline).await {
         Ok(open) => open,
         Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
@@ -296,10 +324,13 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
             .iter()
             .map(|target| (*target, RunLockMode::Shared)),
     );
-    lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
+    lock_runs_and_read_on_in(tx, log, &locks, then, deadline).await?;
     let locked = load_open_wait(tx, log, leaves, run, deadline).await?;
     assert_open_wait_unchanged(run, unlocked.as_ref(), locked.as_ref());
-    Ok(LeafAnswer::Answered(targets.locked))
+    Ok(LeafAnswer::Answered(Phase1Locked {
+        targets: targets.locked,
+        open_wait: locked,
+    }))
 }
 
 /// The workflow runs that phase 1 locks for its open wait, and what that says
@@ -407,11 +438,12 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     wait: &Phase1Wait<'_>,
+    open_wait: Option<&OpenWait>,
     steps: &mut [RecordedStepRow],
     counters: &mut Phase1Counters,
     deadline: WorkDeadline,
 ) -> Result<OpenWaitSettled, BrokerError> {
-    let Some(open) = load_open_wait(tx, log, wait.leaves, wait.run, deadline).await? else {
+    let Some(open) = open_wait else {
         return Ok(OpenWaitSettled::NoAnswerYet);
     };
     // The time of a wait on other runs answers only after a last look at them,
@@ -421,7 +453,7 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
         true => wait.look.is_taken_at_its_time(),
         false => open.due_at.is_some_and(|due| due <= wait.db_now),
     };
-    let draft = match answer_in_inbox_order(tx, log, wait, &open, steps, deadline).await? {
+    let draft = match answer_in_inbox_order(tx, log, wait, open, steps, deadline).await? {
         InboxAnswer::Answered(draft) => draft,
         InboxAnswer::NotStorable(detail) => return Ok(OpenWaitSettled::AnswerNotStorable(detail)),
         InboxAnswer::NoAnswer if time_answers => {
@@ -603,10 +635,16 @@ fn signal_draft(signal: UnconsumedSignal) -> WaitAnswerDraft {
     }
 }
 
+/// Whether step `step_seq` in `steps` (sorted ascending by `step_seq`) is ended.
 fn step_ended(steps: &[RecordedStepRow], step_seq: i32) -> bool {
     steps
-        .iter()
-        .any(|step| step.step_seq == step_seq && step.state.is_ended())
+        .binary_search_by_key(&step_seq, |step| {
+            #[cfg(test)]
+            STEP_ENDED_COMPARISONS.with(|count| count.set(count.get() + 1));
+            step.step_seq
+        })
+        .ok()
+        .is_some_and(|index| steps[index].state.is_ended())
 }
 
 /// The first inbox item that ends or answers a member of a wait for first. Its
@@ -671,8 +709,8 @@ async fn all_from_items(
     }
     if open.remaining_members != Some(remaining) {
         write_remaining(tx, log, wait, open.step_seq, remaining, deadline).await?;
-        if let Some(step) = steps.iter_mut().find(|step| step.step_seq == open.step_seq) {
-            step.remaining_members = Some(remaining);
+        if let Ok(index) = steps.binary_search_by_key(&open.step_seq, |step| step.step_seq) {
+            steps[index].remaining_members = Some(remaining);
         }
     }
     Ok(InboxAnswer::NoAnswer)
@@ -834,11 +872,11 @@ impl ArrivedReads<'_> {
     ) -> Result<(), BrokerError> {
         match read {
             ChangeMemberRead::Answered(answer) => {
-                let answer = self.answered.take(index, answer, self.room)?;
+                let (_answer, encoded) = self.answered.take_encoded(index, answer, self.room)?;
                 let member = MemberPosition::of_index(index)?;
                 let _stored_bytes = self
                     .inserts
-                    .add_in(tx, log, member, &answer, deadline)
+                    .add_encoded_in(tx, log, member, encoded, deadline)
                     .await?;
             }
             ChangeMemberRead::Waiting(token) => {
@@ -1032,4 +1070,60 @@ mod pure_tests {
     fn phase_one_fails_loud_when_the_open_wait_changed_while_it_took_its_locks() {
         assert_open_wait_unchanged(run(), Some(&open_wait(3)), Some(&open_wait(4)));
     }
+
+    /// Checking whether a step is ended across 1,000 sorted active-segment steps
+    /// uses binary search (at most 10 comparisons per lookup, not a 1,000-step
+    /// linear scan).
+    #[test]
+    fn step_ended_uses_binary_search_over_1000_sorted_steps() {
+        use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+
+        let steps: Vec<RecordedStepRow> = (1..=1_000_i32)
+            .map(|step_seq| RecordedStepRow {
+                step_seq,
+                kind: DurableStepKind::QueuedTask,
+                state: if step_seq % 2 == 0 {
+                    DurableStepState::Succeeded
+                } else {
+                    DurableStepState::Started
+                },
+                segment: 1,
+                task_run_id: None,
+                child_workflow_run_id: None,
+                input_digest: None,
+                due_at: None,
+                started_at: None,
+                ended_at: None,
+                ended_rank: None,
+                wait_member_step_seqs: None,
+                remaining_members: None,
+                inline_attempt_claimed_at: None,
+                inline_attempt_began_at: None,
+                inline_attempt_claim_generation: None,
+                metadata: None,
+            })
+            .collect();
+
+        STEP_ENDED_COMPARISONS.with(|c| c.set(0));
+        let mut ended_count = 0_usize;
+        for seq in 1..=1_000_i32 {
+            if step_ended(&steps, seq) {
+                ended_count += 1;
+            }
+        }
+        let comparisons = STEP_ENDED_COMPARISONS.with(std::cell::Cell::get);
+
+        assert_eq!(ended_count, 500);
+        // Rust's branchless binary search over 1,000 items takes ceil(log2(1000)) + 1 = 11
+        // comparisons per lookup (11,000 total) vs 500,500 for linear scan.
+        assert!(
+            comparisons <= 12_000,
+            "1,000 lookups took {comparisons} comparisons; expected <= 12,000"
+        );
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static STEP_ENDED_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

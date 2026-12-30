@@ -1557,12 +1557,12 @@ mod tests {
     fn a_send_of_a_task_that_the_definitions_do_not_list_has_the_facts_of_its_definition() {
         use crate::Task;
 
-        let specs = CallSpecs {
-            tasks: Vec::new(),
-            database_steps: Vec::new(),
-            workflows: Vec::new(),
-            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
-        };
+        let specs = CallSpecs::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            crate::registry::StoredValueLimit::Bytes(1 << 20),
+        );
         let request = send_call_of(&specs, &Ships::call(1), None).expect("a request");
         assert_eq!(
             (
@@ -1585,12 +1585,12 @@ mod tests {
         use crate::Task;
 
         const BULK: crate::Queue = crate::Queue::new("bulk", 90);
-        let specs = CallSpecs {
-            tasks: Vec::new(),
-            database_steps: Vec::new(),
-            workflows: Vec::new(),
-            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
-        };
+        let specs = CallSpecs::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            crate::registry::StoredValueLimit::Bytes(1 << 20),
+        );
         let request = |call: TaskCall<i64, i64, crate::NoError>| {
             send_call_of(&specs, &call, None).expect("a request")
         };

@@ -17,7 +17,7 @@
 //!   (`state IN (3, 4, 5)` / `42P01`) monotonically produces
 //!   [`WorkflowAbsenceReason::RunDroppedByRetention`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -27,7 +27,7 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
+    checkout_batch, column, first_row, one_row, query_in, query_unnamed_in, read_on,
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -39,8 +39,8 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
-    BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
-    PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
+    AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage,
+    LimitPlace, PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
     WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
     WorkflowRunStateCode, WorkflowStateChangeCause,
 };
@@ -68,15 +68,12 @@ use crate::workflow_engine::graph_runtime::{
     load_graph_shape_in, DecodedGraphShape, GraphNodeKind, ShapeNodeMeta,
 };
 use crate::workflow_engine::hooks::end_cause::{
-    read_run_ending_event_in, run_end_cause, ResolvedEndCause, ResolvedStepEndCause,
+    read_run_ending_event_in, read_run_ending_events_in, run_end_cause, task_run_end_cause,
+    ResolvedEndCause, ResolvedStepEndCause, RunEndingEvent,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::model::{HookRun, HookSubject};
-use crate::workflow_engine::hooks::reference::EndHookReference;
-use crate::workflow_engine::hooks::resolve::{
-    resolve_end_hook_input_in, resolve_end_hook_input_text_in, ResolveEndHookInputError,
-    ResolvedEndHookInput, StoredHookInput,
-};
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{QuarantineDetail, QuarantineId};
 use crate::workflow_engine::signals::{
@@ -89,6 +86,15 @@ const WORKFLOW_LIST_CURSOR_LIST_TAG: u8 = 4;
 
 static WORKFLOW_READS_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("workflow_reads_checkout", "SELECT 1", &[]);
+
+static BATCH_TASK_RUN_END_CAUSES: TypedStatement = TypedStatement::new(
+    "workflow_reads_cancelled_task_end_causes",
+    "SELECT e.task_run_id, e.outcome, e.ended_by, ec.code AS error_code \
+     FROM perennial.perennial_task_run_ends e \
+     LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
+     WHERE e.task_run_id = ANY($1::uuid[]) AND e.retention_class_id = $2",
+    &[ParameterType::UuidArray, ParameterType::Int2],
+);
 
 static PROBE_WAKE_UP_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_wake_up_queue",
@@ -1151,6 +1157,17 @@ pub(crate) fn build_workflow_signal_payload_sql(signals_leaf: &str) -> String {
     )
 }
 
+/// Builds the batched leaf-named signal payload query on `perennial_workflow_run_signals_<leaf>`.
+fn build_workflow_signal_payloads_batch_sql(signals_leaf: &str) -> String {
+    format!(
+        "SELECT signal_seq, payload \
+         FROM perennial.{signals_leaf} \
+         WHERE workflow_run_id = $1 \
+           AND signal_seq = ANY($2::int8[]) \
+           AND retention_class_id = $3"
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Public read entry points
 // ---------------------------------------------------------------------------
@@ -1858,13 +1875,13 @@ async fn run_input_in(
         segment: row_col(row, STATEMENT, "segment")?,
         schedule_name: schedule_name.as_deref(),
     };
-    let stored: Vec<u8> = row_col(row, STATEMENT, "input")?;
+    let stored: &[u8] = row_col(row, STATEMENT, "input")?;
     match owner.input_form().map_err(BrokerError::from)? {
-        StoredInputForm::Value(context) => decode_value_with_erasure(codec, &stored, &context),
+        StoredInputForm::Value(context) => decode_value_with_erasure(codec, stored, &context),
         StoredInputForm::HookSubject => {
             let input = StoredHookInput {
                 hook_run: HookRun::Workflow(workflow_run_id),
-                stored: &stored,
+                stored,
             };
             match resolve_end_hook_input_text_in(tx, log, input, codec, deadline).await? {
                 Ok(text) => Ok(DecodedValue::Decoded(text)),
@@ -2369,26 +2386,25 @@ pub async fn read_workflow_steps_in_range(
         LeafProbe::Rows(rows) => rows,
     };
 
-    let mut signal_payloads: Vec<Option<Vec<u8>>> = Vec::with_capacity(step_rows.len());
+    let mut signal_seqs: Vec<i64> = Vec::new();
+    let mut row_signal_seqs: Vec<Option<i64>> = Vec::with_capacity(step_rows.len());
     for row in &step_rows {
         let sseq_opt: Option<i64> = row_col(row, "workflow_reads_steps_by_run", "signal_seq")?;
-        let raw = match sseq_opt {
-            Some(sseq) => {
-                load_signal_payload_in_snapshot(
-                    &mut tx,
-                    log,
-                    &signals_leaf,
-                    workflow_run_id,
-                    sseq,
-                    matched_class_id,
-                    deadline,
-                )
-                .await?
-            }
-            None => None,
-        };
-        signal_payloads.push(raw);
+        if let Some(sseq) = sseq_opt {
+            signal_seqs.push(sseq);
+        }
+        row_signal_seqs.push(sseq_opt);
     }
+    let signal_payloads = load_signal_payloads_in_snapshot(
+        &mut tx,
+        log,
+        &signals_leaf,
+        workflow_run_id,
+        &signal_seqs,
+        matched_class_id,
+        deadline,
+    )
+    .await?;
 
     let location = WorkflowRunLocation {
         workflow_run_id,
@@ -2406,14 +2422,16 @@ pub async fn read_workflow_steps_in_range(
     roll_back(tx, deadline).await?;
 
     let mut out = Vec::with_capacity(step_rows.len());
-    for ((row, sig_raw), work_end) in step_rows.iter().zip(signal_payloads.iter()).zip(&work_ends) {
+    for ((row, sseq_opt), work_end) in step_rows.iter().zip(row_signal_seqs.iter()).zip(&work_ends)
+    {
         let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
+        let sig_raw = sseq_opt.and_then(|sseq| signal_payloads.get(&sseq).map(Vec::as_slice));
         out.push(decode_workflow_step_row(
             row,
             "workflow_reads_steps_by_run",
             shape.as_ref().and_then(|s| s.node(seq)),
             root_workflow_run_id,
-            sig_raw.as_deref(),
+            sig_raw,
             work_end.as_ref(),
             codec,
         )?);
@@ -2543,7 +2561,7 @@ pub async fn read_workflow_run_for_key(
     let digest = workflow_key_digest(workflow_name, key);
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_WORKFLOW_KEY_ROW, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &PROBE_WORKFLOW_KEY_ROW.bind().value(&digest).finish(),
@@ -2630,7 +2648,7 @@ pub async fn list_workflow_runs(
 
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_WORKFLOW_RUNS, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_WORKFLOW_RUNS
@@ -3046,6 +3064,69 @@ async fn load_signal_payload_in_snapshot(
     }
 }
 
+/// Loads raw stored payloads for all `signal_seqs` of one workflow run in a
+/// single savepoint-guarded leaf query (`0` statements when `signal_seqs` is empty).
+async fn load_signal_payloads_in_snapshot(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    signals_leaf: &str,
+    workflow_run_id: Uuid,
+    signal_seqs: &[i64],
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<HashMap<i64, Vec<u8>>, WorkflowReadError> {
+    if signal_seqs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    const STMT: &str = "workflow_reads_signal_payloads_batch";
+    let sql = build_workflow_signal_payloads_batch_sql(signals_leaf);
+    log.log_script(&SAVEPOINT_WF_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match query_unnamed_in(
+        tx,
+        log,
+        STMT,
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int8Array,
+            ParameterType::Int2,
+        ],
+        &[&workflow_run_id, &signal_seqs, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => {
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            let mut map = HashMap::with_capacity(rows.len());
+            for row in rows {
+                let sseq: i64 = row_col(&row, STMT, "signal_seq")?;
+                let payload: Vec<u8> = row_col(&row, STMT, "payload")?;
+                let _ = map.insert(sseq, payload);
+            }
+            Ok(map)
+        }
+        Err(failure) if is_undefined_table(&failure) => {
+            log.log_script(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE);
+            tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            Ok(HashMap::new())
+        }
+        Err(failure) => Err(BrokerError::from(failure).into()),
+    }
+}
+
 /// The facts of a run that its own row does not hold.
 struct RunExtras {
     /// When the end request was recorded; none before a request.
@@ -3063,6 +3144,12 @@ async fn read_run_extras_in(
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<RunExtras, WorkflowReadError> {
+    if run.end_window_ends_at.is_none() && run.end_kind.is_none() {
+        return Ok(RunExtras {
+            end_requested_at: None,
+            end_cause: None,
+        });
+    }
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
         return Ok(RunExtras {
             end_requested_at: None,
@@ -3176,39 +3263,133 @@ fn failure_cause_of(
     }
 }
 
-/// How the work of the cancelled step `step_seq` ended: the end of its task
-/// run or of its child run. `None`: the step has no work to resolve (a wait
-/// that the run's ending cancelled).
-async fn resolve_cancelled_work_in(
+/// Maps a stored workflow run state code to its terminal [`RunEndKind`], or
+/// `None` if the run has not ended.
+fn terminal_run_end_kind(run_id: Uuid, stored: i16) -> Result<Option<RunEndKind>, BrokerError> {
+    let state = WorkflowRunState::from_db_code(stored).ok_or_else(|| {
+        ContractBreach::outside_its_set(format!("workflow run {run_id}"), "state", stored)
+    })?;
+    Ok(match state {
+        WorkflowRunState::Completed => Some(RunEndKind::Completed),
+        WorkflowRunState::Failed => Some(RunEndKind::Failed),
+        WorkflowRunState::Cancelled => Some(RunEndKind::Cancelled),
+        WorkflowRunState::Expired => Some(RunEndKind::DeadlinePassed),
+        WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused => None,
+    })
+}
+
+/// Resolves end causes for all cancelled task steps in one batched query on
+/// `perennial_task_run_ends` (without reading task inputs or holding run leaves).
+async fn resolve_cancelled_task_causes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    retention_class_id: i16,
+    task_ids: &[Uuid],
+    deadline: WorkDeadline,
+) -> Result<HashMap<Uuid, ResolvedEndCause>, BrokerError> {
+    if task_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = query_in(
+        tx,
+        log,
+        &BATCH_TASK_RUN_END_CAUSES
+            .bind()
+            .value(&task_ids)
+            .value(&retention_class_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let mut causes = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let task_run_id: Uuid = column(row, &BATCH_TASK_RUN_END_CAUSES, "task_run_id")?;
+        let outcome_raw: i16 = column(row, &BATCH_TASK_RUN_END_CAUSES, "outcome")?;
+        let ended_by_raw: i16 = column(row, &BATCH_TASK_RUN_END_CAUSES, "ended_by")?;
+        let error_code: Option<&str> = column(row, &BATCH_TASK_RUN_END_CAUSES, "error_code")?;
+        let subject = || format!("the end of task run {task_run_id}");
+        let outcome = RunEndKind::from_db_code(outcome_raw)
+            .ok_or_else(|| ContractBreach::outside_its_set(subject(), "outcome", outcome_raw))?;
+        let ended_by = AttemptEndedBy::from_db_code(ended_by_raw)
+            .ok_or_else(|| ContractBreach::outside_its_set(subject(), "ender", ended_by_raw))?;
+        let cause = task_run_end_cause(task_run_id, outcome, ended_by, error_code)?;
+        let _ = causes.insert(task_run_id, cause);
+    }
+    Ok(causes)
+}
+
+/// Resolves end causes for all cancelled child workflow steps in one leaf hold,
+/// one batched child-state query, and one batched ending-events query.
+async fn resolve_cancelled_child_causes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: WorkflowRunLocation,
-    step_seq: i32,
+    child_ids: &[Uuid],
     deadline: WorkDeadline,
-) -> Result<Option<ResolvedStepEndCause>, WorkflowReadError> {
-    let reference = EndHookReference {
-        owner: location,
-        subject: HookSubject::StepEnd { step_seq },
-    };
-    match resolve_end_hook_input_in(tx, log, reference, deadline).await {
-        Ok(ResolvedEndHookInput::Step(step)) => Ok(Some(step.end_cause)),
-        Ok(ResolvedEndHookInput::Run(_) | ResolvedEndHookInput::RefusedStep(_)) => {
-            Err(ContractBreach::impossible(
-                format!(
-                    "step {step_seq} of workflow run {}",
-                    location.workflow_run_id
-                ),
-                "the read of the rows of its end gave the end of another subject",
-            )
-            .into())
-        }
-        Err(ResolveEndHookInputError::SubjectNotResolvable { .. }) => Ok(None),
-        Err(ResolveEndHookInputError::Database(error)) => Err(error.into()),
+) -> Result<HashMap<Uuid, ResolvedEndCause>, WorkflowReadError> {
+    if child_ids.is_empty() {
+        return Ok(HashMap::new());
     }
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(HashMap::new());
+    };
+    const STMT: &str = "workflow_reads_cancelled_child_states";
+    let sql = format!(
+        "SELECT id, state FROM perennial.{} \
+         WHERE id = ANY($1::uuid[]) AND retention_class_id = $2",
+        leaves.run
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        STMT,
+        &sql,
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&child_ids, &location.retention_class_id],
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut ended_children: Vec<(Uuid, RunEndKind)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let child_id: Uuid = row_col(row, STMT, "id")?;
+        let state: i16 = row_col(row, STMT, "state")?;
+        if let Some(end_kind) = terminal_run_end_kind(child_id, state)? {
+            ended_children.push((child_id, end_kind));
+        }
+    }
+    if ended_children.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ended_ids: Vec<Uuid> = ended_children.iter().map(|(id, _)| *id).collect();
+    let mut events = read_run_ending_events_in(
+        tx,
+        log,
+        &leaves.events,
+        location.retention_class_id,
+        &ended_ids,
+        deadline,
+    )
+    .await?;
+    let mut causes = HashMap::with_capacity(ended_children.len());
+    for (child_id, end_kind) in ended_children {
+        let event = events
+            .remove(&child_id)
+            .unwrap_or(RunEndingEvent::DirectEnd);
+        let cause = run_end_cause(child_id, end_kind, event).map_err(BrokerError::from)?;
+        let _ = causes.insert(child_id, cause);
+    }
+    Ok(causes)
 }
 
 /// How the work of each cancelled step of `rows` ended, in the order of
-/// `rows`; `None` for every other step.
+/// `rows`; `None` for every other step. Batches all cancelled task steps and
+/// all cancelled child steps instead of issuing per-step hook resolution queries.
 async fn resolve_cancelled_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3217,16 +3398,53 @@ async fn resolve_cancelled_steps_in(
     rows: &[Row],
     deadline: WorkDeadline,
 ) -> Result<Vec<Option<ResolvedStepEndCause>>, WorkflowReadError> {
-    let mut resolved = Vec::with_capacity(rows.len());
-    for row in rows {
+    let mut resolved = vec![None; rows.len()];
+    let mut task_steps: Vec<(usize, Uuid)> = Vec::new();
+    let mut child_steps: Vec<(usize, Uuid)> = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
         let state: i16 = row_col(row, stmt, "state")?;
-        let step_seq: i32 = row_col(row, stmt, "step_seq")?;
-        resolved.push(match WorkflowStepState::from_db_code(state) {
-            Some(WorkflowStepState::Cancelled) => {
-                resolve_cancelled_work_in(tx, log, location, step_seq, deadline).await?
-            }
-            Some(_) | None => None,
-        });
+        if WorkflowStepState::from_db_code(state) != Some(WorkflowStepState::Cancelled) {
+            continue;
+        }
+        let kind: i16 = row_col(row, stmt, "kind")?;
+        if !matches!(kind, 1..=4) {
+            continue;
+        }
+        let task_run_id: Option<Uuid> = row_col(row, stmt, "task_run_id")?;
+        let child_run_id: Option<Uuid> = row_col(row, stmt, "child_workflow_run_id")?;
+        match (task_run_id, child_run_id) {
+            (Some(task_id), None) => task_steps.push((idx, task_id)),
+            (None, Some(child_id)) => child_steps.push((idx, child_id)),
+            (None, None) | (Some(_), Some(_)) => {}
+        }
+    }
+    if !task_steps.is_empty() {
+        let task_ids: Vec<Uuid> = task_steps.iter().map(|(_, id)| *id).collect();
+        let causes = resolve_cancelled_task_causes_in(
+            tx,
+            log,
+            location.retention_class_id,
+            &task_ids,
+            deadline,
+        )
+        .await?;
+        for (idx, task_id) in task_steps {
+            resolved[idx] = causes
+                .get(&task_id)
+                .cloned()
+                .map(ResolvedStepEndCause::WorkEnded);
+        }
+    }
+    if !child_steps.is_empty() {
+        let child_ids: Vec<Uuid> = child_steps.iter().map(|(_, id)| *id).collect();
+        let causes =
+            resolve_cancelled_child_causes_in(tx, log, location, &child_ids, deadline).await?;
+        for (idx, child_id) in child_steps {
+            resolved[idx] = causes
+                .get(&child_id)
+                .cloned()
+                .map(ResolvedStepEndCause::WorkEnded);
+        }
     }
     Ok(resolved)
 }
@@ -3258,7 +3476,7 @@ fn decode_workflow_step_row(
     let outcome_kind: Option<i16> = row_col(row, stmt, "outcome_kind")?;
     let error_code_id: Option<i32> = row_col(row, stmt, "error_code_id")?;
     let signal_seq: Option<i64> = row_col(row, stmt, "signal_seq")?;
-    let envelope: Option<Vec<u8>> = row_col(row, stmt, "envelope")?;
+    let envelope: Option<&[u8]> = row_col(row, stmt, "envelope")?;
     let error_code_col: Option<String> = row_col(row, stmt, "error_code")?;
 
     let outcome = match outcome_kind {
@@ -3291,7 +3509,7 @@ fn decode_workflow_step_row(
                     SucceededEnvelope::StoredValue(role) => {
                         let ctx =
                             CodecContext::new(role, CodecRoot::workflow_run(root_workflow_run_id));
-                        let value = decode_value_with_erasure(codec, &raw, &ctx)?;
+                        let value = decode_value_with_erasure(codec, raw, &ctx)?;
                         Some(WorkflowStepOutcomeRead::Succeeded { value })
                     }
                     SucceededEnvelope::RecordedAnswer => None,
@@ -3311,8 +3529,8 @@ fn decode_workflow_step_row(
                     reason: "failed step outcome missing envelope".to_owned(),
                 })
             })?;
-            if is_step_error_envelope(&raw) {
-                let env = decode_step_error_envelope(&raw).map_err(|err| {
+            if is_step_error_envelope(raw) {
+                let env = decode_step_error_envelope(raw).map_err(|err| {
                     BrokerError::RowDecode(RowDecodeError::Shape {
                         statement: stmt,
                         reason: format!("malformed step error envelope: {err}"),
@@ -3339,7 +3557,7 @@ fn decode_workflow_step_row(
                     CodecRole::ErrorData,
                     CodecRoot::workflow_run(root_workflow_run_id),
                 );
-                let data = Some(decode_value_with_erasure(codec, &raw, &ctx)?);
+                let data = Some(decode_value_with_erasure(codec, raw, &ctx)?);
                 let code = required_column(stmt, "error_code", error_code_col)
                     .map_err(BrokerError::RowDecode)?;
                 Some(WorkflowStepOutcomeRead::Failed {
@@ -3824,7 +4042,7 @@ pub(crate) async fn absence_without_leaf_on(
         .value(&retention_class_id)
         .value(&run_id)
         .finish();
-    let ranges = query_on(conn, log, &bound, deadline)
+    let ranges = read_on(conn, log, &bound, deadline)
         .await?
         .iter()
         .map(|row| RangeSeen::of_row(row, statement, run_id, |_class_id| true))
@@ -3840,7 +4058,7 @@ async fn classify_workflow_absence(
     missing_leaf_classes: &HashSet<i16>,
     deadline: WorkDeadline,
 ) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_WORKFLOW_COVERING_RANGES
@@ -3956,7 +4174,7 @@ fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowRead
     let reason: Option<i16> = row_col(row, STMT, "quarantine_reason")?;
     let event_seq: Option<i64> = row_col(row, STMT, "quarantine_event_seq")?;
     let since: Option<DateTime<Utc>> = row_col(row, STMT, "quarantined_at")?;
-    let stored: Option<Vec<u8>> = row_col(row, STMT, "quarantine_detail")?;
+    let stored: Option<&[u8]> = row_col(row, STMT, "quarantine_detail")?;
     let shape = |reason: String| -> WorkflowReadError {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: STMT,
@@ -3967,7 +4185,7 @@ fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowRead
     match (reason, event_seq, since, stored) {
         (None, None, None, None) => Ok(None),
         (Some(_), Some(event_seq), Some(since), Some(bytes)) => {
-            let detail = QuarantineDetail::decode(&bytes)
+            let detail = QuarantineDetail::decode(bytes)
                 .map_err(|cause| shape(format!("the quarantine detail does not decode: {cause}")))?;
             Ok(Some(ListedQuarantine {
                 id: QuarantineId::from_event_seq(event_seq),
@@ -5498,5 +5716,235 @@ mod tests {
             compute_limit_place(Some(2), S::Active, None),
             LimitPlace::HoldsPlace
         );
+    }
+
+    /// Reading an open workflow run with no end request and no end kind skips
+    /// `workflow_reads_hold_leaf` (0 hold-leaf statements instead of 1).
+    #[tokio::test]
+    async fn read_open_workflow_run_skips_hold_leaf_statement() {
+        let fx = setup_reads_fixture().await;
+        let dur_item = WorkflowStartItem::new(
+            "reads.durable",
+            Some(1),
+            fx.period_class_id,
+            br#"{}"#.to_vec(),
+        );
+        let cfg = PrepareWorkflowStartConfig::default();
+        let pd = prepare_workflow_start(&dur_item, &cfg).unwrap();
+        let dur_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &pd,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started durable run, got {other:?}"),
+        };
+
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        let outcome = read_workflow_run(
+            &fx.pool,
+            StatementLog::Info,
+            dur_id,
+            Some(fx.period_class_id),
+            None,
+        )
+        .await
+        .expect("read open workflow run");
+        assert!(matches!(outcome, WorkflowReadOutcome::Found(_)));
+
+        let hold_leaf_statements = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "perennial.sql")
+            .filter(|event| event.field("statement") == Some("workflow_reads_hold_leaf"))
+            .count();
+        assert_eq!(
+            hold_leaf_statements, 0,
+            "open workflow run with no end request must not call workflow_reads_hold_leaf"
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// `read_workflow_steps` batches all signal payload reads into 1 query and
+    /// all cancelled task work-end resolutions into 1 query (was 3*N and 2*N+).
+    #[tokio::test]
+    async fn read_workflow_steps_batches_signal_payloads_and_cancelled_task_causes() {
+        use std::time::Duration;
+
+        use crate::core::history::identity::uuid7::mint_workflow_id;
+        use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+        use crate::workflow_engine::graph_runtime::{
+            GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+            GraphTaskNodeSpec, GraphTimerTarget,
+        };
+        use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+        use crate::workflow_engine::port_tests::support::{
+            GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+        };
+        use crate::workflow_engine::signals::{
+            prepare_signal, send_signal, MatchKeyRule, SignalDedup, SignalMatchKey,
+            SignalSendRequest, SignalSender, WaitMatchKey,
+        };
+
+        const WF: &str = "wf.steps_batch_reads";
+        const SIG: &str = "sig.item";
+        let cfg = HarnessConfig::default()
+            .with_workflow(WorkflowSpecConfig::graph(WF).with_signal(SIG, 16));
+        let mut h = GraphTestHarness::new(cfg).await;
+        h.register_builder(WF, 1, |_| {
+            let mut nodes = Vec::new();
+            let mut end = Vec::new();
+            for i in 1..=5 {
+                let wait = GraphSignalWaitNodeSpec {
+                    signal_name: SIG.to_owned(),
+                    match_key_rule: MatchKeyRule::NotTaken,
+                    match_key: WaitMatchKey::NotGiven,
+                    until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
+                    publish_as: None,
+                };
+                nodes.push(GraphNodeSpec::signal_wait(
+                    i,
+                    format!("sig{i}"),
+                    wait,
+                    vec![],
+                ));
+                end.push(GraphEdge::ended(i));
+            }
+            for i in 6..=10 {
+                nodes.push(GraphNodeSpec::task(
+                    i,
+                    format!("task{i}"),
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![],
+                ));
+                end.push(GraphEdge::ended(i));
+            }
+            Ok(GraphBlueprint {
+                nodes,
+                end: GraphEndRule::all_of(None, end),
+            })
+        });
+
+        async fn run_wake_up(h: &GraphTestHarness, wf: &str) {
+            let begun = h.begin_next_wake_up_of(wf).await;
+            let _ = crate::workflow_engine::steps::execute_graph_wake_up(
+                &h.pool,
+                StatementLog::Off,
+                None,
+                &begun,
+                &h.builders,
+                h.wake_up_options.clone(),
+                None,
+            )
+            .await
+            .expect("graph wake-up");
+        }
+
+        let run = h.start_graph(WF, 1, b"{}").await;
+        run_wake_up(&h, WF).await;
+        for i in 1..=5 {
+            let req = SignalSendRequest {
+                target: WorkflowRunLocation {
+                    workflow_run_id: run,
+                    retention_class_id: h.workflow_class_id,
+                },
+                expected: ExpectedWorkflowRun::named(WF.to_owned()),
+                signal_name: SIG.to_owned(),
+                payload: format!("{{\"n\":{i}}}").into_bytes(),
+                match_key: SignalMatchKey::NoKey,
+                dedup: SignalDedup::ByRequestId,
+                request_id: mint_workflow_id().expect("request id"),
+            };
+            let prepared = prepare_signal(req, SignalSender::Caller).expect("prepare signal");
+            let _ = send_signal(&h.pool, StatementLog::Off, None, None, &prepared)
+                .await
+                .expect("send signal");
+        }
+        run_wake_up(&h, WF).await;
+        h.command_applies(
+            run,
+            WorkflowRunCommandAction::Cancel {
+                running_steps: EndingTaskPolicy::IncludeRunning,
+            },
+        )
+        .await;
+        run_wake_up(&h, WF).await;
+
+        let capture = crate::test_support::LogCapture::new();
+        let outcome = {
+            let _installed = capture.set_default();
+            read_workflow_steps(
+                &h.pool,
+                StatementLog::Info,
+                run,
+                Some(h.workflow_class_id),
+                None,
+            )
+            .await
+            .expect("read_workflow_steps succeeds")
+        };
+        let WorkflowStepsReadOutcome::Found(steps) = outcome else {
+            panic!("expected Found steps, got {outcome:?}");
+        };
+        assert_eq!(steps.len(), 10);
+        for (idx, step) in steps.iter().enumerate() {
+            if idx < 5 {
+                let expected = format!("{{\"n\":{}}}", idx + 1).into_bytes();
+                assert_eq!(step.state, WorkflowStepState::Succeeded);
+                assert!(
+                    matches!(
+                        &step.outcome,
+                        Some(WorkflowStepOutcomeRead::SignalConsumed {
+                            payload: Some(DecodedValue::Decoded(bytes)),
+                            ..
+                        }) if bytes == &expected
+                    ),
+                    "expected SignalConsumed payload {expected:?}, got {:?}",
+                    step.outcome
+                );
+            } else {
+                assert_eq!(step.state, WorkflowStepState::Cancelled);
+                assert_eq!(
+                    step.outcome,
+                    Some(WorkflowStepOutcomeRead::Cancelled {
+                        cause: CancelCause::CancelledByWorkflowEnding,
+                    })
+                );
+            }
+        }
+        let count_stmt = |name: &str| {
+            capture
+                .events()
+                .iter()
+                .filter(|event| event.target == "perennial.sql")
+                .filter(|event| event.field("statement") == Some(name))
+                .count()
+        };
+        assert_eq!(
+            count_stmt("workflow_reads_signal_payloads_batch"),
+            1,
+            "all 5 signal payloads must be loaded in 1 batched query (was 5)"
+        );
+        assert_eq!(count_stmt("workflow_reads_signal_payload"), 0);
+        assert_eq!(
+            count_stmt("workflow_reads_cancelled_task_end_causes"),
+            1,
+            "all 5 cancelled task causes must be resolved in 1 batched query (was 5+)"
+        );
+        assert_eq!(count_stmt("end_hooks_read_step_end"), 0);
+        assert_eq!(count_stmt("workflow_reads_hold_leaf"), 0);
+
+        h.teardown().await;
     }
 }

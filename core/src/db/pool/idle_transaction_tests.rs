@@ -58,6 +58,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
         checkout_wait: Duration::from_secs(30),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
+        idle_close: crate::db::IdleClose::Never,
         protocol,
     };
     let deadlines = PoolDeadlines {
@@ -213,7 +214,8 @@ async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
 }
 
 /// `BEGIN` is one message in both modes. It carries one statement more only where the
-/// session is not kept and the value of the server is no limit or a longer one.
+/// session is not kept and the value of the server is no limit or a longer one, or
+/// where the unit of work can be longer than the statement limit of the session.
 #[tokio::test(start_paused = true)]
 async fn only_a_begin_that_must_set_the_bound_carries_it() {
     let deadline = WorkDeadline::caller_work(Duration::from_secs(30));
@@ -221,10 +223,17 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
     let alone = "BEGIN ISOLATION LEVEL READ COMMITTED";
     let with_the_bound = "BEGIN ISOLATION LEVEL READ COMMITTED; \
                           SET LOCAL idle_in_transaction_session_timeout = '40000ms'";
+    let with_the_value_of_the_server = "BEGIN ISOLATION LEVEL READ COMMITTED; \
+                                        SET LOCAL statement_timeout TO DEFAULT";
+    let held = |statement_limit: Duration| IdleBoundAtBegin::HeldBySession { statement_limit };
     let server =
         |millis: i64| IdleBoundAtBegin::SetForEachTransaction(ServerIdleLimit::of_millis(millis));
     for (idle, text) in [
-        (IdleBoundAtBegin::HeldBySession, alone),
+        (held(Duration::from_secs(40)), alone),
+        (
+            held(Duration::from_millis(39_999)),
+            with_the_value_of_the_server,
+        ),
         (server(2_000), alone),
         (server(40_000), alone),
         (server(40_001), with_the_bound),
@@ -234,12 +243,21 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
     }
     for command in [
         TransactionCommand::Commit(PermitReturns::AtOnce),
-        TransactionCommand::Commit(PermitReturns::OwedUntilCommit),
         TransactionCommand::Rollback(SessionLocks::Kept),
         TransactionCommand::Rollback(SessionLocks::Released),
     ] {
         assert_eq!(command.text(server(0), deadline), command.sql());
     }
+    // A commit that owes its permit returns limits the statement of the returns to
+    // the time left.
+    let owing_commit = TransactionCommand::Commit(PermitReturns::OwedUntilCommit);
+    assert_eq!(
+        owing_commit.text(server(0), deadline),
+        format!(
+            "SET LOCAL statement_timeout = '30000ms'; {}",
+            owing_commit.sql()
+        ),
+    );
     // A begin that owes its permit returns carries the bound after its own setting.
     let owing = TransactionCommand::Begin(
         IsolationLevel::ReadCommitted,
@@ -253,7 +271,7 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
         ),
     );
     assert_eq!(
-        owing.text(IdleBoundAtBegin::HeldBySession, deadline),
+        owing.text(held(Duration::from_secs(40)), deadline),
         owing.sql()
     );
 }

@@ -131,7 +131,12 @@ impl OutcomeUnknownSignal {
     /// another subtag.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::from_payload(&bytes)
+    }
+
+    /// Reads a lost signal from an already decoded `OutcomeUnknown` payload.
+    pub(crate) fn from_payload(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         if reader.read_u8()? != LostCallSubtag::Signal.byte() {
             return Err(malformed("unexpected OutcomeUnknown operation tag"));
         }

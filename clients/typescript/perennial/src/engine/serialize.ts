@@ -46,6 +46,7 @@ import { getAddon, unwrapSync } from "./bridge.ts";
 import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
+  IdleCloseInternal,
   OutputLimitInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
@@ -74,6 +75,7 @@ import type {
   Definitions,
   Duration,
   GraphBody,
+  IdleClose,
   MatchKey,
   Schema,
   ValueCodec,
@@ -1459,6 +1461,32 @@ export function serializeDefinitions(
   };
 }
 
+/** Whether `value` was built by `IdleClose`. Pure. */
+function isBuiltIdleClose(value: IdleClose): value is IdleCloseInternal {
+  return "_close" in value;
+}
+
+/** The wire form of `Database.closeIdleAfter`; absent: the default wait. Defect: a value that `IdleClose` did not
+ * build. */
+function serializeIdleClose(value: IdleClose | undefined): Record<string, unknown> {
+  if (value === undefined) {
+    return { kind: "AFTER", wait_us: CLIENT_DEFAULTS.database.closeIdleAfterSeconds * MICROS_PER_SECOND };
+  }
+
+  if (!isBuiltIdleClose(value)) {
+    throw new PerennialDefect("IdleClose", "database.closeIdleAfter: expected IdleClose.NEVER or IdleClose.after(duration)");
+  }
+
+  const close = value._close;
+
+  switch (close.kind) {
+    case "NEVER":
+      return { kind: "NEVER" };
+    case "AFTER":
+      return { kind: "AFTER", wait_us: durationToMicros(close.wait, "database.closeIdleAfter") };
+  }
+}
+
 /** Serialize `Database` settings into `DatabaseDto` JSON. */
 export function serializeDatabaseConfig(database: Database): Record<string, unknown> {
   return {
@@ -1469,6 +1497,7 @@ export function serializeDatabaseConfig(database: Database): Record<string, unkn
     ),
     recycle_after_us: durationOrDefaultUs(database.recycleAfter, CLIENT_DEFAULTS.database.recycleAfterSeconds, "database.recycleAfter",
     ),
+    close_idle_after: serializeIdleClose(database.closeIdleAfter),
     tcp_user_timeout_us: durationOrDefaultUs(database.tcpUserTimeout, CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds, "database.tcpUserTimeout",
     ),
     log_statements: database.logStatements ?? false,

@@ -58,6 +58,7 @@ mod notice;
 mod payload;
 mod pool;
 mod pooling_check;
+pub(crate) mod read_ahead;
 pub(crate) mod retention_class_cache;
 pub(crate) mod row_decode;
 mod schema;
@@ -126,8 +127,8 @@ pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
 pub use pool::{
-    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
-    PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
+    CheckoutClass, ConnectionAge, CorePool, IdleClose, IdlePing, KeptOpen, PoolPlan, PoolRole,
+    PoolSizing, PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
     DEFAULT_IDLE_PING_AFTER, IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL,
     POSTGRES_MAX_BACKENDS, WORKER_RESERVED_CONNECTIONS,
 };
@@ -138,7 +139,7 @@ pub use session_lock::{
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 pub use sized_value::SizedValue;
-pub(crate) use statement::{starts_with_words, CountedFirstRows, FirstRows};
+pub(crate) use statement::{starts_with_words, CommitOfRun, CountedFirstRows, FirstRows};
 pub use statement::{
     BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
     StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,

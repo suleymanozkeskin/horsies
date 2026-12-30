@@ -97,8 +97,8 @@ pub use signal_or_start::{
     SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
 };
 pub(crate) use target_run::{
-    lock_run_exclusive_in, lock_runs_in_key_order_in, workflow_run_leaves_in, RunLockMode,
-    WorkflowRunLeaves,
+    lock_run_exclusive_in, lock_runs_and_read_on_in, lock_runs_in_key_order_in,
+    workflow_run_leaves_in, RunLockMode, WorkflowRunLeaves,
 };
 
 /// Upper bound of a signal name, in UTF-8 bytes (the registry's name bound).
@@ -306,8 +306,14 @@ impl PreparedSignal {
 
     /// The signal as a reply wait names it.
     pub fn sent_ref(&self) -> SentSignalRef {
+        self.sent_ref_at(self.target)
+    }
+
+    /// Reference to this signal addressed to `receiver` without cloning the
+    /// prepared signal payload.
+    pub(crate) fn sent_ref_at(&self, receiver: WorkflowRunLocation) -> SentSignalRef {
         SentSignalRef {
-            receiver: self.target,
+            receiver,
             dedup_digest: self.dedup_digest,
         }
     }
@@ -638,12 +644,23 @@ pub(crate) fn classify_found_signal(
     stored: &StoredSignalRequest,
     signal_name_id: Option<i32>,
 ) -> Result<SignalSendAnswer, SignalRefusal> {
+    classify_found_signal_at(prepared, prepared.target, stored, signal_name_id)
+}
+
+/// Classifies a found dedup row against `prepared` addressed to `location`
+/// without cloning `prepared` to overwrite `prepared.target`.
+pub(crate) fn classify_found_signal_at(
+    prepared: &PreparedSignal,
+    location: WorkflowRunLocation,
+    stored: &StoredSignalRequest,
+    signal_name_id: Option<i32>,
+) -> Result<SignalSendAnswer, SignalRefusal> {
     if stored.request_id == prepared.request_id {
         return Ok(SignalSendAnswer::AlreadyApplied {
             signal_seq: stored.signal_seq,
             delivery: stored.delivery,
             buffered: stored.buffered,
-            sent: prepared.sent_ref(),
+            sent: prepared.sent_ref_at(location),
         });
     }
     let same_request_shape = Some(stored.signal_name_id) == signal_name_id
@@ -652,7 +669,7 @@ pub(crate) fn classify_found_signal(
     if same_request_shape {
         Ok(SignalSendAnswer::Duplicate {
             signal_seq: stored.signal_seq,
-            sent: prepared.sent_ref(),
+            sent: prepared.sent_ref_at(location),
         })
     } else {
         Err(SignalRefusal::DedupKeyConflict {

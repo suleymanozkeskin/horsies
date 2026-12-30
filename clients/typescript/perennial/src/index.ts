@@ -20,6 +20,7 @@ export {
   GraphRunRef,
   Perennial,
   PerennialDefect,
+  IdleClose,
   Instant,
   NOT_COMPLETED_ENDS,
   NOT_KNOWN,

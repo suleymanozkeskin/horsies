@@ -10,10 +10,11 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{NestedPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -109,6 +110,10 @@ pub(crate) struct WebState {
     pub fleet: Arc<FleetReads>,
     /// The due work of the last 15 minutes. It counts from the first request on.
     pub due_history: Arc<DueHistory>,
+    /// Weak cache of the connected handle after the first successful connect,
+    /// avoiding a `tokio::spawn` per HTTP request while never extending the
+    /// lifetime of `Connected` across `client.close()`.
+    pub connected_cache: Arc<std::sync::OnceLock<std::sync::Weak<Connected>>>,
 }
 
 /// The call whose refusals are the refusals of a connect (`DeployError |
@@ -124,6 +129,15 @@ impl WebState {
     /// A defect of the connect unwinds, except a ledger row that does not
     /// read back, which is [`Err`] with the answer for it.
     pub(crate) async fn connect_refusal(&self) -> Result<Arc<Connected>, GateRefusal> {
+        if !self.client.is_closed() {
+            if let Some(connected) = self
+                .connected_cache
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                return Ok(connected);
+            }
+        }
         let client = Arc::clone(&self.client);
         let joined = tokio::spawn(async move {
             client
@@ -139,7 +153,10 @@ impl WebState {
         })
         .await;
         match joined {
-            Ok(Ok(connected)) => Ok(connected),
+            Ok(Ok(connected)) => {
+                let _ = self.connected_cache.set(Arc::downgrade(&connected));
+                Ok(connected)
+            }
             Ok(Err(refusal)) => Err(GateRefusal::Refused(refusal)),
             Err(failed) => Err(GateRefusal::Defect(gate_failure(failed))),
         }
@@ -379,6 +396,13 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
     .into_response()
 }
 
+fn body_of_asset(bytes: Cow<'static, [u8]>) -> Body {
+    match bytes {
+        Cow::Borrowed(slice) => Body::from(Bytes::from_static(slice)),
+        Cow::Owned(owned) => Body::from(owned),
+    }
+}
+
 async fn serve_spa(State(state): State<WebState>, request: Request) -> Response {
     let path = request.uri().path();
     let inner_path = path.trim_start_matches('/');
@@ -388,8 +412,8 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
     if let Some(asset_path) = safe_asset_path(path) {
         if let Some(asset) = state.assets.get(&asset_path) {
             return (
-                [(header::CONTENT_TYPE, asset.content_type)],
-                Body::from(asset.bytes.into_owned()),
+                [(header::CONTENT_TYPE, asset.content_type.as_ref())],
+                body_of_asset(asset.bytes),
             )
                 .into_response();
         }
@@ -415,4 +439,23 @@ fn assets_missing(detail: &str) -> Response {
         detail,
     )
     .into_response()
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_spa_asset_body_makes_zero_payload_copies() {
+        static LARGE_JS: [u8; 256 * 1024] = [b'a'; 256 * 1024];
+        crate::test_support::allocator::start_peak_of_this_thread();
+        let base = crate::test_support::allocator::held_bytes_of_this_thread();
+        let body = body_of_asset(Cow::Borrowed(&LARGE_JS));
+        let peak_delta = crate::test_support::allocator::peak_bytes_of_this_thread() - base;
+        drop(body);
+        assert!(
+            peak_delta < 4096,
+            "body_of_asset copied borrowed 256 KiB asset ({peak_delta} B peak)"
+        );
+    }
 }

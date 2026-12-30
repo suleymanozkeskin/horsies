@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, StatementLog,
+    checkout_batch, column, first_row, query_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RetentionFamily, RetentionKind};
@@ -120,13 +120,43 @@ impl ValueNameOwner {
     }
 }
 
+#[derive(Default)]
+struct ValueNameMap {
+    task: HashMap<String, HashMap<String, i32>>,
+    workflow: HashMap<String, HashMap<String, i32>>,
+}
+
+impl ValueNameMap {
+    fn get(&self, owner: &ValueNameOwner, name: &str) -> Option<i32> {
+        let by_owner = match owner {
+            ValueNameOwner::Task(_) => &self.task,
+            ValueNameOwner::Workflow(_) => &self.workflow,
+        };
+        by_owner.get(owner.name())?.get(name).copied()
+    }
+
+    fn insert(&mut self, owner: &ValueNameOwner, name: &str, id: i32) {
+        let by_owner = match owner {
+            ValueNameOwner::Task(_) => &mut self.task,
+            ValueNameOwner::Workflow(_) => &mut self.workflow,
+        };
+        if let Some(names) = by_owner.get_mut(owner.name()) {
+            let _ = names.insert(name.to_owned(), id);
+        } else {
+            let mut names = HashMap::new();
+            let _ = names.insert(name.to_owned(), id);
+            let _ = by_owner.insert(owner.name().to_owned(), names);
+        }
+    }
+}
+
 /// Shared cache of retention classes and published value names for durable
 /// wake-ups.
 #[derive(Default)]
 pub(crate) struct DurableRegistryCache {
     retention_by_key: Mutex<HashMap<(RetentionFamily, RetentionKind), i16>>,
     retention_by_id: Mutex<HashMap<i16, RetentionKind>>,
-    value_names: Mutex<HashMap<(ValueNameOwner, String), i32>>,
+    value_names: Mutex<ValueNameMap>,
     db_lookups: AtomicUsize,
 }
 
@@ -221,7 +251,7 @@ impl DurableRegistryCache {
                 .value(&kind_code)
                 .finish(),
         };
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };
@@ -243,7 +273,7 @@ impl DurableRegistryCache {
         let mut conn = checkout_batch(pool, &LOOKUP_TASK_DEFAULT_CLASS, deadline).await?;
         let name_text = task_name.to_owned();
         let bound = LOOKUP_TASK_DEFAULT_CLASS.bind().value(&name_text).finish();
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(Err(crate::catalog::DeployCode::TaskNotRegistered));
         };
@@ -278,7 +308,7 @@ impl DurableRegistryCache {
             Some(ver) => statement.bind().value(&name_text).value(ver).finish(),
             None => statement.bind().value(&name_text).finish(),
         };
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };
@@ -310,7 +340,7 @@ impl DurableRegistryCache {
             .bind()
             .value(&retention_class_id)
             .finish();
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };
@@ -351,13 +381,8 @@ impl DurableRegistryCache {
         }
         self.db_lookups.fetch_add(1, Ordering::AcqRel);
         let statement = owner.lookup();
-        let owner_text = owner.name().to_owned();
-        let name_text = name.to_owned();
-        let bound = statement
-            .bind()
-            .value(&owner_text)
-            .value(&name_text)
-            .finish();
+        let owner_text = owner.name();
+        let bound = statement.bind().value(&owner_text).value(&name).finish();
         let rows = query_in(tx, log, &bound, deadline).await?;
         self.remember_value_name(statement, rows, owner, name)
     }
@@ -366,8 +391,7 @@ impl DurableRegistryCache {
         self.value_names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&(owner.clone(), name.to_owned()))
-            .copied()
+            .get(owner, name)
     }
 
     /// The id in the first of `rows`, which the cache keeps from here on.
@@ -382,11 +406,38 @@ impl DurableRegistryCache {
             return Ok(None);
         };
         let id: i32 = column(&row, statement, "value_name_id")?;
-        let _ = self
+        self.value_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(owner, name, id);
+        Ok(Some(id))
+    }
+}
+
+#[cfg(test)]
+mod cache_alloc_tests {
+    use super::*;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    #[test]
+    fn registry_cache_known_value_name_id_makes_zero_heap_allocs() {
+        let cache = DurableRegistryCache::new();
+        let owner = ValueNameOwner::Task("demo.task".to_owned());
+        cache
             .value_names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert((owner.clone(), name.to_owned()), id);
-        Ok(Some(id))
+            .insert(&owner, "progress", 42);
+
+        let before = alloc_count_of_this_thread();
+        for _ in 0..100 {
+            assert_eq!(cache.known_value_name_id(&owner, "progress"), Some(42));
+            assert_eq!(cache.known_value_name_id(&owner, "missing"), None);
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "known_value_name_id lookups must make 0 heap allocs, got {allocs}"
+        );
     }
 }

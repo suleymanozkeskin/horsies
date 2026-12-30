@@ -1028,7 +1028,7 @@ where
     let Some(step) = prepare_step(call, &mut conn).await? else {
         return Ok(DatabaseStepOutcome::RunAbsent);
     };
-    match run_attempt(call, &step, &mut conn, &mut body).await? {
+    match run_attempt(call, &step, conn, &mut body).await? {
         AttemptEnd::Ended(outcome) => Ok(outcome),
         AttemptEnd::NotDue { retry_due_at } | AttemptEnd::Retried { retry_due_at } => {
             Ok(retry_scheduled(call, &step, retry_due_at))
@@ -1118,7 +1118,7 @@ async fn prepare_step(
 async fn run_attempt<F>(
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
-    conn: &mut PooledConnection,
+    mut conn: PooledConnection,
     body: &mut F,
 ) -> Result<AttemptEnd, DurableBodyError>
 where
@@ -1163,7 +1163,65 @@ where
     let end = run_body_in(&mut tx, call, &open, budget, body).await;
     let _end_phase = call.phase.enter(end.phase());
     let end_deadline = pool.worker_parent_work_deadline();
-    end_attempt(tx, call, step, &open, end, end_deadline).await
+    match (end, tx.late_cancel()) {
+        (BodyEnd::Failed(failure), LateCancel::Possible) => {
+            roll_back_attempt(tx, named, end_deadline).await;
+            // Its place in the pool is free before the next checkout: the pool of the
+            // steps can have one place.
+            drop(conn);
+            // On the heap: a step without a cancel request does not carry this future.
+            Box::pin(end_failed_on_a_new_session(call, step, open, failure)).await
+        }
+        (end, LateCancel::Possible | LateCancel::NotPossible) => {
+            end_attempt(tx, call, step, &open, end, end_deadline).await
+        }
+    }
+}
+
+/// Writes the failed end of the attempt `first`, whose transaction rolled back,
+/// in a transaction on another connection. A cancel request of the watchdog can
+/// still come to the session of the body, and there it could end the wait of
+/// this commit for a synchronous standby.
+///
+/// The attempt opens again, with its checks, and keeps the start of `first`.
+/// When the wake-up is stopped before a connection is free, nothing is written,
+/// and a later wake-up runs the attempt again.
+async fn end_failed_on_a_new_session(
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    first: OpenAttempt,
+    failure: AttemptFailure,
+) -> Result<AttemptEnd, DurableBodyError> {
+    let Some(mut conn) = connection_of_step(call).await? else {
+        return Ok(stopped_by_wake_up(call));
+    };
+    let deadline = call.target.pool.worker_parent_work_deadline();
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let unopened = RollbackLog::before_open(call, step);
+    let open = match open_attempt_in(&mut tx, call, step, deadline).await {
+        Ok(AttemptOpening::Open(again)) => OpenAttempt {
+            began_at: first.began_at,
+            ..again
+        },
+        Ok(AttemptOpening::Closed(end)) => {
+            roll_back_attempt(tx, unopened, deadline).await;
+            return Ok(end);
+        }
+        Err(error) => {
+            roll_back_attempt(tx, unopened, deadline).await;
+            return Err(error);
+        }
+    };
+    call.log.log_script(&OPEN_BODY_SCOPE_SCRIPT);
+    if let Err(error) = tx.run_script(&OPEN_BODY_SCOPE_SCRIPT, deadline).await {
+        roll_back_attempt(tx, unopened, deadline).await;
+        return Err(BrokerError::from(error).into());
+    }
+    let end = BodyEnd::Failed(failure);
+    end_attempt(tx, call, step, &open, end, deadline).await
 }
 
 /// Opens one attempt: the backend pid, the lock of the open database step of the
@@ -1810,8 +1868,8 @@ fn unhandled(message: String) -> AttemptFailure {
 ///
 /// Engine tuning. A longer wait lets a body of several statements run longer
 /// past its timeout; a shorter one sends more requests for a statement that the
-/// server has just ended. The end of the attempt is right with each value: it
-/// meets a request that comes late ([`end_failed`]).
+/// server has just ended. The end of the attempt is right with each value: after
+/// a request it uses another session ([`end_failed_on_a_new_session`]).
 const SERVER_TIMEOUT_FIRST: Duration = Duration::from_millis(100);
 
 /// Whether the watchdog sent a cancel request for the session of its attempt.
@@ -2099,9 +2157,8 @@ enum WrittenFailure {
 /// and attempts are left, else the step's failed end. A savepoint that does not
 /// roll back loses the transaction.
 ///
-/// A cancel request of the watchdog that comes late ends one statement of this
-/// write. The write then starts again from the savepoint: one request ends one
-/// statement, so the second write meets none.
+/// No cancel request of the watchdog can come to the session of `tx`
+/// ([`end_failed_on_a_new_session`]).
 async fn end_failed(
     mut tx: Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -2124,13 +2181,7 @@ async fn end_failed(
         error_data: error_data.as_deref(),
         then,
     };
-    let first = write_failed_end_in(&mut tx, call, step, open, &end, deadline).await;
-    let written = match first {
-        Err(error) if is_ended_by_a_late_cancel(&error, tx.late_cancel()) => {
-            write_failed_end_in(&mut tx, call, step, open, &end, deadline).await
-        }
-        first => first,
-    };
+    let written = write_failed_end_in(&mut tx, call, step, open, &end, deadline).await;
     match finish_attempt_tx(tx, written, named, deadline).await? {
         WrittenFailure::RetryDueAt(retry_due_at) => Ok(AttemptEnd::Retried { retry_due_at }),
         WrittenFailure::StepEnded {
@@ -2151,25 +2202,9 @@ async fn end_failed(
     }
 }
 
-/// Whether the cancel request of another task ended the statement that failed
-/// with `error` (`query_canceled`, 57014). Pure.
-fn is_ended_by_a_late_cancel(error: &DurableBodyError, late_cancel: LateCancel) -> bool {
-    match (late_cancel, error) {
-        (
-            LateCancel::Possible,
-            DurableBodyError::Broker(BrokerError::Statement(StatementFailure::StatementRefused {
-                cause,
-                ..
-            })),
-        ) => *cause.server_error().code() == SqlState::QUERY_CANCELED,
-        (LateCancel::Possible | LateCancel::NotPossible, _) => false,
-    }
-}
-
 /// Writes the failed end of the attempt after its savepoint: the body's writes
 /// roll back, the engine's session comes back, then the locks of the end, the end
-/// of the attempt, and the started step or the failed end of the step. The savepoint stays until
-/// the commit, so a second call after a failed statement undoes the first one.
+/// of the attempt, and the started step or the failed end of the step.
 ///
 /// The row of the task run holds the attempts of the step from its first one, so
 /// the end of the attempt answers whether a retry follows. A policy that a

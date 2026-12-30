@@ -628,8 +628,10 @@ pub(super) fn child_broker_config(
             CHILD_POOL_CHECKOUT_WAIT_SECONDS,
         ),
         pool_recycle: CHILD_POOL_MAX_AGE,
+        pool_idle_close: connection.pool_idle_close,
         tcp_keepalives: connection.tcp_keepalives.into(),
         tcp_user_timeout: connection.tcp_user_timeout.into(),
+        echo: connection.statement_log.echo(),
         ..PostgresConfig::from_database_url(database_url).with_exact_pool(connections)
     }
 }
@@ -1208,6 +1210,7 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::core_rows::StatementLog;
     use crate::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
         TcpUserTimeoutMicros,
@@ -1889,6 +1892,36 @@ mod tests {
         }
     }
 
+    /// The statement log setting of the worker reaches the pool config of the
+    /// wake-ups of a child, and the statements that the child runs itself.
+    #[test]
+    fn the_wake_ups_of_a_child_have_the_statement_log_of_the_worker() {
+        for statement_log in [StatementLog::Info, StatementLog::Off] {
+            let connection = ChildConnection {
+                statement_log,
+                ..ChildConnection::default()
+            };
+            let config = child_broker_config(URL, &connection, child_pool(2, false));
+            assert_eq!(StatementLog::from_echo(config.echo), statement_log);
+
+            let child = IsolatedChild {
+                pool: child_pool(2, false),
+            };
+            let mut init = wake_up_init(ChildKind::Isolated(child));
+            init.database
+                .as_mut()
+                .expect("the child runs wake-ups")
+                .connection = connection;
+            let runtime = small_runtime();
+            let opened = wake_up_database_of(&runtime, &init, TaskChild::Isolated(child));
+            runtime.shutdown_background();
+            let Ok(WakeUpDatabase::Open(core)) = opened else {
+                panic!("a child with a database opens its pools");
+            };
+            assert_eq!(core.statement_log(), statement_log);
+        }
+    }
+
     /// The most connections that a child of `kind` opens for its wake-ups and
     /// for its database steps. It connects to nothing.
     fn pool_sizes_of(kind: TaskChild) -> (usize, usize) {
@@ -2014,7 +2047,9 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After {
                 microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
+            pool_idle_close: crate::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::Kept,
+            statement_log: StatementLog::Off,
         };
         let config = child_broker_config(URL, &connection, child_pool(2, false));
         assert_eq!(
@@ -2040,9 +2075,11 @@ mod tests {
         let connection = ChildConnection {
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
+            pool_idle_close: crate::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::PgBouncerTransactionMode {
                 session_database_url: DatabaseUrl::new(SESSION_URL.to_owned()),
             },
+            statement_log: StatementLog::Off,
         };
         let config = child_broker_config(URL, &connection, child_pool(2, false));
         assert!(config.pgbouncer_transaction_mode());

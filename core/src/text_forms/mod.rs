@@ -238,11 +238,21 @@ fn start_definition(
 
 /// The runs that the lost call text `text` names. Pure: reads the text only.
 ///
+/// Decodes the base64url + checksum envelope once for the `text_forms` subtags
+/// (`Signal`, `SignalOrStart`, `TaskRerun`, `WorkflowRerun`) instead of
+/// decoding once for the subtag and a second time for the payload.
+///
 /// Errors: [`TextFormError`] for a text that is not a well-formed
 /// `OutcomeUnknown` text form of one of the eight subtags, a rerun text that
 /// holds no new run id, or a workflow start text that names no version.
 pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
-    match subtag_of_text(text)? {
+    let payload = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
+    let subtag = payload
+        .first()
+        .copied()
+        .and_then(LostCallSubtag::from_byte)
+        .ok_or_else(|| malformed("unknown OutcomeUnknown operation tag"))?;
+    match subtag {
         LostCallSubtag::TaskSend => {
             let send = OutcomeUnknownTaskSend::parse(text)?.send;
             Ok(task_runs(vec![send.task_run_id], send.task_name))
@@ -263,19 +273,21 @@ pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
         }
         LostCallSubtag::WorkflowStartBatch => workflow_batch_runs(text),
         LostCallSubtag::Signal => {
-            let target = OutcomeUnknownSignal::parse(text)?.signal.target();
+            let target = OutcomeUnknownSignal::from_payload(&payload)?
+                .signal
+                .target();
             Ok(workflow_runs(
                 vec![target.workflow_run_id],
                 RunDefinition::SignalTarget,
             ))
         }
         LostCallSubtag::SignalOrStart => {
-            let lost = OutcomeUnknownSignalOrStart::parse(text)?;
+            let lost = OutcomeUnknownSignalOrStart::from_payload(&payload)?;
             let definition = start_definition(&lost.start, lost.form)?;
             Ok(workflow_runs(vec![lost.start.workflow_run_id], definition))
         }
         LostCallSubtag::TaskRerun => {
-            let lost = OutcomeUnknownTaskRerun::parse(text)?;
+            let lost = OutcomeUnknownTaskRerun::from_payload(&payload)?;
             let request = lost.request;
             match request.new_task_run_id.or(request.command_id) {
                 Some(run) => Ok(task_runs(vec![run], lost.task_name)),
@@ -283,7 +295,7 @@ pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
             }
         }
         LostCallSubtag::WorkflowRerun => {
-            let lost = LostWorkflowRerun::parse(text)?;
+            let lost = LostWorkflowRerun::from_payload(&payload)?;
             Ok(workflow_runs(
                 vec![lost.request.command_id],
                 lost.definition.run_definition(),
@@ -334,6 +346,44 @@ mod tests {
     fn a_byte_without_a_subtag_reads_as_none() {
         assert_eq!(LostCallSubtag::from_byte(0), None);
         assert_eq!(LostCallSubtag::from_byte(9), None);
+    }
+
+    /// Exact-count test: `runs_of_text` decodes a `TaskRerun` text form
+    /// with a 64 KiB `input_override` once (rather than twice via `subtag_of_text`
+    /// + `parse`), keeping total allocations low and avoiding a second decode.
+    #[test]
+    fn runs_of_text_decodes_text_form_once_for_text_forms_subtags() {
+        use super::{runs_of_text, task_rerun::OutcomeUnknownTaskRerun, LostCallRuns};
+        use crate::core::history::rerun::TaskRerunRequest;
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use uuid::Uuid;
+
+        let command_id = Uuid::from_u128(0x10);
+        let source_id = Uuid::from_u128(0x20);
+        let mut request = TaskRerunRequest::new(source_id, 1, "retry".to_owned());
+        request.command_id = Some(command_id);
+        request.new_task_run_id = Some(command_id);
+        request.input_override = Some(vec![b'z'; 64 * 1024]);
+        let text = OutcomeUnknownTaskRerun {
+            task_name: "orders.charge".to_owned(),
+            request,
+        }
+        .to_text()
+        .expect("encode rerun text");
+
+        let before_parse = alloc_count_of_this_thread();
+        let _parsed = OutcomeUnknownTaskRerun::parse(&text).expect("parse once");
+        let single_parse_allocs = alloc_count_of_this_thread() - before_parse;
+
+        let before_runs = alloc_count_of_this_thread();
+        let runs = runs_of_text(&text).expect("runs_of_text");
+        let runs_allocs = alloc_count_of_this_thread() - before_runs;
+
+        assert!(matches!(runs, LostCallRuns::Task { ref runs, .. } if runs.len() == 1));
+        assert!(
+            runs_allocs <= single_parse_allocs + 2,
+            "runs_of_text must decode once (allocs={runs_allocs}, single parse={single_parse_allocs})"
+        );
     }
 }
 

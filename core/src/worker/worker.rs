@@ -324,11 +324,21 @@ pub struct ChildExitSettlement {
 ///
 /// When no occupant has that id: the classification gives one verdict per
 /// occupant it was given, so a verdict for another task run is a defect.
+#[cfg(test)]
 fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOccupant {
-    match occupants
+    let by_id: HashMap<Uuid, &ExitedOccupant> = occupants
         .iter()
-        .find(|occupant| occupant.facts.task_run_id == task_run_id)
-    {
+        .map(|occupant| (occupant.facts.task_run_id, occupant))
+        .collect();
+    exited_occupant_in(&by_id, task_run_id)
+}
+
+/// Looks up `task_run_id` in the pre-indexed occupant map in O(1).
+fn exited_occupant_in<'a>(
+    occupants: &HashMap<Uuid, &'a ExitedOccupant>,
+    task_run_id: Uuid,
+) -> &'a ExitedOccupant {
+    match occupants.get(&task_run_id) {
         Some(occupant) => occupant,
         None => panic!("the verdict of an exited child names task run {task_run_id}, which no occupant of the exit is"),
     }
@@ -1137,9 +1147,14 @@ impl WorkerCoordinator {
         exit: &ChildExitInput<'_>,
         verdicts: Vec<ProbationVerdict>,
     ) -> Vec<(Uuid, HeldEndWrite)> {
+        let occupants_by_id: HashMap<Uuid, &ExitedOccupant> = exit
+            .occupants
+            .iter()
+            .map(|occupant| (occupant.facts.task_run_id, occupant))
+            .collect();
         let mut handles = Vec::with_capacity(verdicts.len());
         for verdict in verdicts {
-            let occupant = exited_occupant(exit.occupants, verdict.task_run_id);
+            let occupant = exited_occupant_in(&occupants_by_id, verdict.task_run_id);
             let item = self.child_exit_end_item(occupant, &verdict, exit.loss, exit.blocked_loop);
             let batcher = self.batcher.clone();
             let held_ends = self.held_ends.clone();

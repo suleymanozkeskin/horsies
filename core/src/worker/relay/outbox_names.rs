@@ -18,6 +18,8 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
+
 use uuid::Uuid;
 
 use super::registered_names::{SendNames, StartNames};
@@ -40,8 +42,8 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{read_workflow_run_definition_in, WorkflowReadOutcome};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedOnceKey,
-    PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendItem,
+    encode_send_options_parts, OptionSource, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
+    PreparedTaskSendBatch, SendValidationError,
 };
 use crate::core::history::identity::fingerprint::task_request_digest;
 use crate::core::history::reads::{TaskAbsenceReason, TaskReadOutcome};
@@ -54,7 +56,7 @@ use crate::core::history::rerun::{
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
     decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    STORED_VALUE_MAXIMUM,
+    CODEC_HEADER_PLAIN, STORED_VALUE_MAXIMUM,
 };
 use crate::db::{Transaction, TypedStatement, WorkDeadline};
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
@@ -62,7 +64,7 @@ use crate::refusal::convert::RefusalOf;
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
-use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
+use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest_parts;
 
 static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_names_read_stored_limit",
@@ -127,24 +129,28 @@ fn malformed() -> ResolveError {
     refused(CallRefusedAtApply::PayloadMalformed)
 }
 
-fn once_of(once: &OutboxOnce) -> Result<PreparedOnceKey, ResolveError> {
+fn once_of(once: OutboxOnce) -> Result<PreparedOnceKey, ResolveError> {
     let key_digest = once.key_digest.ok_or_else(malformed)?;
     Ok(PreparedOnceKey {
         key_digest,
-        encoded_key_text: once.encoded_text.clone(),
+        encoded_key_text: once.encoded_text,
         keep_micros: once.keep_micros,
     })
 }
 
-fn decode_input(
+fn decode_input_borrowed<'a>(
     codec: Option<&dyn ValueCodec>,
-    stored: &[u8],
+    stored: &'a [u8],
     role: CodecRole,
     root: CodecRoot,
     index: u32,
-) -> Result<Vec<u8>, ResolveError> {
+) -> Result<Cow<'a, [u8]>, ResolveError> {
+    if let Some((&CODEC_HEADER_PLAIN, body)) = stored.split_first() {
+        return Ok(Cow::Borrowed(body));
+    }
     let context = CodecContext::new(role, root);
     decode_stored_bytes(codec, stored, &context)
+        .map(Cow::Owned)
         .map_err(|error| ResolveError::from(value_failure(error, index)))
 }
 
@@ -168,21 +174,22 @@ fn priority_of(
 }
 
 /// The prepared send of `item`, the item `index` of its call, with the
-/// registered `names` of the call. The codec decodes its input.
+/// registered `names` of the call. Takes `item` by value to move its payload
+/// and strings without cloning, and hashes plain stored inputs directly.
 ///
 /// Errors: the refusal of a name that is not registered, or a failure of the
 /// codec on the input.
 fn resolve_task_item(
     codec: Option<&dyn ValueCodec>,
     names: &SendNames,
-    item: &OutboxTaskItem,
+    item: OutboxTaskItem,
     index: usize,
 ) -> Result<PreparedTaskSend, ResolveError> {
     let item_index = index_of(index);
     let defaults = names
         .task(&item.task_name)
         .ok_or_else(|| deploy(item_index, DeployCode::TaskNotRegistered))?;
-    let priority = priority_of(names, item, defaults.queue_priority, item_index)?;
+    let priority = priority_of(names, &item, defaults.queue_priority, item_index)?;
     let retention_class_id = match item.retention.kind() {
         Some(kind) => names
             .retention_class(kind)
@@ -191,59 +198,53 @@ fn resolve_task_item(
     };
     let max_attempts = defaults.max_attempts;
     let root = value_tree_root(None, None, item.task_run_id);
-    let plain = decode_input(
-        codec,
-        &item.encoded_input,
-        CodecRole::Input,
-        root,
-        item_index,
-    )?;
-    let fingerprint_item = TaskSendItem {
-        task_run_id: Some(item.task_run_id),
-        task_name: item.task_name.clone(),
-        queue_override: item.queue_override.clone(),
-        priority,
-        priority_source: OptionSource::of(item.priority.is_some()),
-        max_attempts,
-        retention_class_id,
-        retention_source: OptionSource::of(item.retention.kind().is_some()),
-        plain_input: Vec::new(),
-        due: item.due,
-        deadline: item.deadline,
-        once: None,
-        declared_run_limit: item.declared_run_limit.clone(),
-        trace: None,
-        sent_at: Some(item.sent_at),
+    let request_digest = {
+        let plain = decode_input_borrowed(
+            codec,
+            &item.encoded_input,
+            CodecRole::Input,
+            root,
+            item_index,
+        )?;
+        let options_fp = encode_send_options_parts(
+            item.queue_override.as_deref(),
+            priority,
+            OptionSource::of(item.priority.is_some()),
+            retention_class_id,
+            OptionSource::of(item.retention.kind().is_some()),
+            item.due,
+            item.deadline,
+        );
+        task_request_digest(&item.task_name, &plain, &options_fp)
     };
-    let options_fp = encode_send_options_fingerprint(&fingerprint_item);
-    let request_digest = task_request_digest(&item.task_name, &plain, &options_fp);
-    let once = item.once.as_ref().map(once_of).transpose()?;
+    let once = item.once.map(once_of).transpose()?;
     Ok(PreparedTaskSend {
         task_run_id: item.task_run_id,
-        task_name: item.task_name.clone(),
-        queue_override: item.queue_override.clone(),
+        task_name: item.task_name,
+        queue_override: item.queue_override,
         priority,
         max_attempts,
         retention_class_id,
         request_digest,
-        encoded_input: item.encoded_input.clone(),
+        encoded_input: item.encoded_input,
         sent_at: item.sent_at,
         due: item.due,
         deadline: item.deadline,
         once,
-        declared_run_limit: item.declared_run_limit.clone(),
-        trace: item.trace.clone(),
+        declared_run_limit: item.declared_run_limit,
+        trace: item.trace,
     })
 }
 
 /// The prepared start of `item`, the item `index` of its call, with the
-/// registered `names` of the call. The codec decodes its input.
+/// registered `names` of the call. Takes `item` by value to move its payload
+/// and strings without cloning, and hashes plain stored inputs directly.
 ///
 /// Errors: as [`resolve_task_item`].
 fn resolve_start_item(
     codec: Option<&dyn ValueCodec>,
     names: &StartNames,
-    item: &OutboxStartItem,
+    item: OutboxStartItem,
     index: usize,
 ) -> Result<PreparedWorkflowStart, ResolveError> {
     let item_index = index_of(index);
@@ -256,44 +257,39 @@ fn resolve_start_item(
             .ok_or_else(|| deploy(item_index, DeployCode::WorkflowVersionNotRegistered))?,
     };
     let root = CodecRoot::workflow_run(item.workflow_run_id);
-    let plain = decode_input(
-        codec,
-        &item.encoded_input,
-        CodecRole::Input,
-        root,
-        item_index,
-    )?;
-    let fingerprint_item = crate::workflow_engine::start::WorkflowStartItem {
-        workflow_run_id: Some(item.workflow_run_id),
-        workflow_name: item.workflow_name.clone(),
-        version: Some(item.version),
-        priority_override: item.priority_override,
-        retention_class_id,
-        retention_source: OptionSource::of(item.retention.kind().is_some()),
-        plain_input: plain,
-        due: item.due,
-        deadline: item.deadline,
-        once: None,
-        declared_run_limit: item.declared_run_limit.clone(),
-        trace: None,
-        started_at: Some(item.started_at),
+    let request_digest = {
+        let plain = decode_input_borrowed(
+            codec,
+            &item.encoded_input,
+            CodecRole::Input,
+            root,
+            item_index,
+        )?;
+        compute_workflow_start_digest_parts(
+            &item.workflow_name,
+            &plain,
+            retention_class_id,
+            OptionSource::of(item.retention.kind().is_some()),
+            item.priority_override,
+            item.due,
+            item.deadline,
+        )
     };
-    let request_digest = compute_workflow_start_digest(&fingerprint_item);
-    let once = item.once.as_ref().map(once_of).transpose()?;
+    let once = item.once.map(once_of).transpose()?;
     Ok(PreparedWorkflowStart {
         workflow_run_id: item.workflow_run_id,
-        workflow_name: item.workflow_name.clone(),
+        workflow_name: item.workflow_name,
         version: Some(item.version),
         priority_override: item.priority_override,
         retention_class_id,
         request_digest,
-        encoded_input: item.encoded_input.clone(),
+        encoded_input: item.encoded_input,
         started_at: item.started_at,
         due: item.due,
         deadline: item.deadline,
         once,
-        declared_run_limit: item.declared_run_limit.clone(),
-        trace: item.trace.clone(),
+        declared_run_limit: item.declared_run_limit,
+        trace: item.trace,
     })
 }
 
@@ -305,13 +301,13 @@ async fn resolve_send_batch(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    items: &[OutboxTaskItem],
+    items: Vec<OutboxTaskItem>,
     deadline: WorkDeadline,
 ) -> Result<PreparedTaskSendBatch, ResolveError> {
-    let names = SendNames::read_in(tx, log, items, deadline).await?;
+    let names = SendNames::read_in(tx, log, &items, deadline).await?;
     let mut prepared = Vec::with_capacity(items.len());
     let mut total_stored_bytes = 0usize;
-    for (index, item) in items.iter().enumerate() {
+    for (index, item) in items.into_iter().enumerate() {
         let one = resolve_task_item(codec, &names, item, index)?;
         total_stored_bytes = total_stored_bytes.saturating_add(one.stored_bytes());
         prepared.push(one);
@@ -329,13 +325,13 @@ async fn resolve_start_batch(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    items: &[OutboxStartItem],
+    items: Vec<OutboxStartItem>,
     deadline: WorkDeadline,
 ) -> Result<PreparedWorkflowStartBatch, ResolveError> {
-    let names = StartNames::read_in(tx, log, items, deadline).await?;
+    let names = StartNames::read_in(tx, log, &items, deadline).await?;
     let mut prepared = Vec::with_capacity(items.len());
     let mut total_stored_bytes = 0usize;
-    for (index, item) in items.iter().enumerate() {
+    for (index, item) in items.into_iter().enumerate() {
         let one = resolve_start_item(codec, &names, item, index)?;
         total_stored_bytes = total_stored_bytes.saturating_add(one.stored_bytes());
         prepared.push(one);
@@ -685,14 +681,13 @@ pub(super) async fn resolve_outbox_call(
     match kind {
         CallerCommandKind::TaskSend => {
             let item = decode_outbox_task_send(payload).map_err(|_| malformed())?;
-            let named = std::slice::from_ref(&item);
-            let names = SendNames::read_in(tx, log, named, deadline).await?;
-            let prepared = resolve_task_item(codec, &names, &item, 0)?;
+            let names = SendNames::read_in(tx, log, std::slice::from_ref(&item), deadline).await?;
+            let prepared = resolve_task_item(codec, &names, item, 0)?;
             Ok(ResolvedOutbox::TaskSend(Box::new(prepared)))
         }
         CallerCommandKind::TaskSendBatch => {
             let items = decode_outbox_task_send_batch(payload).map_err(|_| malformed())?;
-            let batch = resolve_send_batch(tx, log, codec, &items, deadline).await?;
+            let batch = resolve_send_batch(tx, log, codec, items, deadline).await?;
             Ok(ResolvedOutbox::TaskSendBatch(batch))
         }
         CallerCommandKind::TaskRerun => {
@@ -702,14 +697,13 @@ pub(super) async fn resolve_outbox_call(
         }
         CallerCommandKind::WorkflowStart => {
             let item = decode_outbox_start(payload).map_err(|_| malformed())?;
-            let named = std::slice::from_ref(&item);
-            let names = StartNames::read_in(tx, log, named, deadline).await?;
-            let prepared = resolve_start_item(codec, &names, &item, 0)?;
+            let names = StartNames::read_in(tx, log, std::slice::from_ref(&item), deadline).await?;
+            let prepared = resolve_start_item(codec, &names, item, 0)?;
             Ok(ResolvedOutbox::Start(Box::new(prepared)))
         }
         CallerCommandKind::WorkflowStartBatch => {
             let items = decode_outbox_start_batch(payload).map_err(|_| malformed())?;
-            let batch = resolve_start_batch(tx, log, codec, &items, deadline).await?;
+            let batch = resolve_start_batch(tx, log, codec, items, deadline).await?;
             Ok(ResolvedOutbox::StartBatch(batch))
         }
         CallerCommandKind::WorkflowRerun => {
@@ -729,9 +723,10 @@ pub(super) async fn resolve_outbox_call(
         }
         CallerCommandKind::SignalOrStart => {
             let decoded = decode_outbox_signal_or_start(payload).map_err(|_| malformed())?;
-            let named = std::slice::from_ref(&decoded.start);
-            let names = StartNames::read_in(tx, log, named, deadline).await?;
-            let start = resolve_start_item(codec, &names, &decoded.start, 0)?;
+            let names =
+                StartNames::read_in(tx, log, std::slice::from_ref(&decoded.start), deadline)
+                    .await?;
+            let start = resolve_start_item(codec, &names, decoded.start, 0)?;
             Ok(ResolvedOutbox::SignalOrStart {
                 start: Box::new(start),
                 values: decoded.values,
@@ -905,5 +900,79 @@ mod pure_tests {
                 "{text}"
             );
         }
+    }
+
+    /// Exact-count test: `resolve_task_item` and `resolve_start_item`
+    /// move `encoded_input` (exact pointer identity) and hash plain bytes in
+    /// place with 0 heap allocations.
+    #[test]
+    fn resolve_task_and_start_item_move_payload_with_zero_allocs() {
+        use std::collections::HashMap;
+
+        use chrono::Utc;
+
+        use super::super::registered_names::TaskDefaults;
+        use crate::broker::outbox::call_names::OutboxRetention;
+        use crate::core::history::enqueue::TaskSendDue;
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+
+        let task_payload = vec![CODEC_HEADER_PLAIN; 64 * 1024 + 1];
+        let task_ptr = task_payload.as_ptr();
+        let task_item = OutboxTaskItem {
+            task_run_id: Uuid::from_u128(1),
+            task_name: "orders.charge".to_owned(),
+            queue_override: Some("payments".to_owned()),
+            priority: Some(50),
+            retention: OutboxRetention::NotSet,
+            encoded_input: task_payload,
+            sent_at: Utc::now(),
+            due: TaskSendDue::Immediate,
+            deadline: None,
+            once: None,
+            declared_run_limit: None,
+            trace: None,
+        };
+        let send_names = SendNames::for_test(
+            HashMap::from([(
+                "orders.charge".to_owned(),
+                TaskDefaults {
+                    queue_priority: 50,
+                    max_attempts: 3,
+                    retention_class_id: 1,
+                },
+            )]),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let start_payload = vec![CODEC_HEADER_PLAIN; 64 * 1024 + 1];
+        let start_ptr = start_payload.as_ptr();
+        let start_item = OutboxStartItem {
+            workflow_run_id: Uuid::from_u128(2),
+            workflow_name: "orders.flow".to_owned(),
+            version: 1,
+            priority_override: None,
+            retention: OutboxRetention::NotSet,
+            encoded_input: start_payload,
+            started_at: Utc::now(),
+            due: WorkflowStartDue::Immediate,
+            deadline: WorkflowStartDeadline::OfVersion,
+            once: None,
+            declared_run_limit: None,
+            trace: None,
+        };
+        let start_names = StartNames::for_test(
+            HashMap::new(),
+            HashMap::from([("orders.flow".to_owned(), vec![(1, 7)])]),
+        );
+
+        let before = alloc_count_of_this_thread();
+        let prepared_task = resolve_task_item(None, &send_names, task_item, 0).expect("task");
+        let prepared_start = resolve_start_item(None, &start_names, start_item, 0).expect("start");
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(prepared_task.encoded_input.as_ptr(), task_ptr);
+        assert_eq!(prepared_start.encoded_input.as_ptr(), start_ptr);
+        assert_eq!(allocs, 0, "expected 0 heap allocs, got {allocs}");
     }
 }

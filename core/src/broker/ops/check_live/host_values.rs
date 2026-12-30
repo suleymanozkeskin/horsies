@@ -24,7 +24,7 @@ use super::samples::{
 };
 use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
@@ -32,7 +32,8 @@ use crate::broker::registries::{
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodecError,
+    decode_stored_bytes, decode_stored_bytes_borrowed, value_tree_root, CodecContext, CodecRole,
+    ValueCodecError,
 };
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
@@ -105,7 +106,7 @@ impl StoredIds {
             .collect();
         let read = TASK_NAME_IDS.bind().value(&names).finish();
         let mut tasks = BTreeMap::new();
-        for row in &query_on(&mut conn, log, &read, deadline).await? {
+        for row in &read_on(&mut conn, log, &read, deadline).await? {
             let name: String = column(row, &TASK_NAME_IDS, "name")?;
             let id: i32 = column(row, &TASK_NAME_IDS, "task_name_id")?;
             let _new = tasks.insert(name, id);
@@ -121,7 +122,7 @@ impl StoredIds {
             .value(&numbers)
             .finish();
         let mut versions = BTreeMap::new();
-        for row in &query_on(&mut conn, log, &read, deadline).await? {
+        for row in &read_on(&mut conn, log, &read, deadline).await? {
             let workflow: String = column(row, &VERSION_IDS, "workflow")?;
             let version: i16 = column(row, &VERSION_IDS, "version")?;
             let stored = StoredVersion {
@@ -194,7 +195,7 @@ pub(super) async fn codec_findings(
     for batch in batches(&found.chosen) {
         for sampled in read_batch(pool, log, table, batch).await? {
             let value = StoredOutput::of_row(&sampled.row, table)?;
-            match decode_stored_bytes(inputs.codec, &value.stored, &value.context) {
+            match decode_stored_bytes_borrowed(inputs.codec, &value.stored, &value.context) {
                 Ok(_plain) => {}
                 Err(ValueCodecError::Erased(_)) => {}
                 Err(cause) => findings.push(LiveFinding::ValueCodecCannotDecode {
@@ -416,7 +417,7 @@ fn mismatch_finding(
     sample: &TypedSample,
     value: &StoredOutput,
 ) -> Option<LiveFinding> {
-    let plain = decode_stored_bytes(inputs.codec, &value.stored, &value.context).ok()?;
+    let plain = decode_stored_bytes_borrowed(inputs.codec, &value.stored, &value.context).ok()?;
     let mismatch = sample.check.check(&plain).err()?;
     Some(LiveFinding::StoredOutcomeTypeChanged {
         owner: sample.owner.clone(),
@@ -499,7 +500,7 @@ async fn schedule_input_findings(
     let limit = bound(inputs.sample.values());
     let read = DATA_SCHEDULE_INPUTS.bind().value(&limit).finish();
     let mut findings = Vec::new();
-    for row in &query_on(&mut conn, log, &read, deadline).await? {
+    for row in &read_on(&mut conn, log, &read, deadline).await? {
         let schedule: String = column(row, &DATA_SCHEDULE_INPUTS, "schedule_name")?;
         let task: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "task_name")?;
         let workflow: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "workflow_name")?;
@@ -510,12 +511,12 @@ async fn schedule_input_findings(
         let Some(check) = inputs.host.value_type_check(&owner) else {
             continue;
         };
-        let stored: Vec<u8> = column(row, &DATA_SCHEDULE_INPUTS, "input")?;
+        let stored: &[u8] = column(row, &DATA_SCHEDULE_INPUTS, "input")?;
         let context = CodecContext::new(
             CodecRole::StoredScheduleInput,
             schedule_codec_root(&schedule),
         );
-        let Ok(plain) = decode_stored_bytes(inputs.codec, &stored, &context) else {
+        let Ok(plain) = decode_stored_bytes_borrowed(inputs.codec, stored, &context) else {
             continue;
         };
         if let Err(mismatch) = check.check(&plain) {

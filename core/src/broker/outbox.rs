@@ -49,7 +49,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, required_column, roll_back,
+    checkout_batch, column, execute_in, one_row, query_in, read_on, required_column, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::UnknownRunEndCode;
@@ -1938,7 +1938,7 @@ pub(crate) async fn read_outbox_schema(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &statement, deadline).await?;
     let bound = statement.bind().value(&table).value(&owner_table).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &statement)?;
     Ok(OutboxSchemaFacts {
         columns: column(&row, &statement, "columns")?,
@@ -1957,7 +1957,7 @@ async fn app_outbox_table_exists(
     let check_table = &outbox.statements().check_table;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, check_table, deadline).await?;
-    match query_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
+    match read_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
         Ok(_) => Ok(true),
         Err(failure) if failure.names_a_missing_object() => Ok(false),
         Err(failure) => Err(BrokerError::from(failure).into()),
@@ -3140,7 +3140,7 @@ async fn call_answer_perennial_inline(
 
     let deadline = perennial_pool.caller_work_deadline();
     let mut conn = checkout_batch(perennial_pool, &PROBE_PERENNIAL_INLINE_CALL, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &PROBE_PERENNIAL_INLINE_CALL
@@ -3259,7 +3259,7 @@ async fn probe_held_call(
     let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_PERENNIAL_HELD_CALL
@@ -3495,7 +3495,7 @@ async fn caller_transaction_status(
         .bind()
         .value(&transaction_id)
         .finish();
-    let rows = match query_on(conn, log, &bound, deadline).await {
+    let rows = match read_on(conn, log, &bound, deadline).await {
         Ok(rows) => rows,
         // `pg_xact_status` has this code for an id in the future only.
         Err(StatementFailure::StatementRefused { cause, .. })
@@ -3565,7 +3565,7 @@ async fn first_range_with_no_leaf(
     }
     let leaves: Vec<&str> = kept.keys().map(String::as_str).collect();
     let bound = FIRST_MISSING_RUN_LEAF.bind().value(&leaves).finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -3791,7 +3791,7 @@ pub(crate) async fn call_answer_outbox(
         perennial_deadline,
     )
     .await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut perennial_conn,
         log,
         &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX
@@ -3890,7 +3890,7 @@ async fn wait_for_replication_on(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), OutboxError> {
-    let _ = query_on(
+    let _ = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),

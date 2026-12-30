@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::broker::claims::NextDue;
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
-    query_on, query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
+    query_unnamed_in, read_on, required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
@@ -392,32 +392,35 @@ static SCAN_IDLE_LIMIT_KEYS: TypedStatement = TypedStatement::new(
 
 static RECHECK_IDLE_LIMIT_KEY: TypedStatement = TypedStatement::new(
     "run_limit_recheck_idle_key",
-    "SELECT 1 AS still_idle \
-     FROM perennial.perennial_run_limit_keys \
-     WHERE run_limit_id = $1 \
-       AND key_digest = $2 \
-       AND holders = 0 \
-       AND waiters = 0 \
-       AND idle_from IS NOT NULL \
-       AND idle_from <= perennial.perennial_now() \
-     FOR UPDATE",
-    &[ParameterType::Int4, ParameterType::Uuid],
+    "SELECT k.run_limit_id, k.key_digest \
+     FROM perennial.perennial_run_limit_keys k \
+     JOIN unnest($1::int4[], $2::uuid[]) AS c(run_limit_id, key_digest) \
+       ON k.run_limit_id = c.run_limit_id AND k.key_digest = c.key_digest \
+     WHERE k.holders = 0 \
+       AND k.waiters = 0 \
+       AND k.idle_from IS NOT NULL \
+       AND k.idle_from <= perennial.perennial_now() \
+     ORDER BY k.run_limit_id ASC, k.key_digest ASC \
+     FOR UPDATE OF k",
+    &[ParameterType::Int4Array, ParameterType::UuidArray],
 );
 
 static DELETE_IDLE_KEY_PLACES: TypedStatement = TypedStatement::new(
     "run_limit_delete_idle_key_places",
-    "DELETE FROM perennial.perennial_run_limit_places \
-     WHERE run_limit_id = $1 \
-       AND key_digest = $2",
-    &[ParameterType::Int4, ParameterType::Uuid],
+    "DELETE FROM perennial.perennial_run_limit_places p \
+     USING unnest($1::int4[], $2::uuid[]) AS c(run_limit_id, key_digest) \
+     WHERE p.run_limit_id = c.run_limit_id \
+       AND p.key_digest = c.key_digest",
+    &[ParameterType::Int4Array, ParameterType::UuidArray],
 );
 
 static DELETE_IDLE_KEY_ROW: TypedStatement = TypedStatement::new(
     "run_limit_delete_idle_key_row",
-    "DELETE FROM perennial.perennial_run_limit_keys \
-     WHERE run_limit_id = $1 \
-       AND key_digest = $2",
-    &[ParameterType::Int4, ParameterType::Uuid],
+    "DELETE FROM perennial.perennial_run_limit_keys k \
+     USING unnest($1::int4[], $2::uuid[]) AS c(run_limit_id, key_digest) \
+     WHERE k.run_limit_id = c.run_limit_id \
+       AND k.key_digest = c.key_digest",
+    &[ParameterType::Int4Array, ParameterType::UuidArray],
 );
 
 static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
@@ -598,7 +601,7 @@ pub(crate) async fn read_next_arrival(
     let statement = &READ_NEXT_ARRIVAL;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
     let answered_at = Instant::now();
     let row = one_row(rows, statement)?;
     let seconds_away: Option<f64> = column(&row, statement, "next_arrival_seconds")?;
@@ -749,7 +752,7 @@ pub async fn run_workflow_arrival_pass(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &SCAN_DUE_STATE7_WAKE_UP_BATCH, deadline).await?;
 
-    let scanned = query_on(
+    let scanned = read_on(
         &mut conn,
         log,
         &SCAN_DUE_STATE7_WAKE_UP_BATCH
@@ -1326,7 +1329,7 @@ async fn read_pending_growths(
     deadline: WorkDeadline,
 ) -> Result<Vec<PendingGrowth>, BrokerError> {
     let list = LIST_PENDING_GROWTHS.bind().finish();
-    let rows = query_on(conn, log, &list, deadline).await?;
+    let rows = read_on(conn, log, &list, deadline).await?;
     rows.iter()
         .map(|row| -> Result<PendingGrowth, BrokerError> {
             Ok(PendingGrowth {
@@ -1528,37 +1531,50 @@ pub async fn sweep_idle_limit_keys(
 
     acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
 
-    // Order row mutations canonically by `(run_limit_id, key_digest)`.
+    // Order row mutations canonically by `(run_limit_id, key_digest)` and
+    // batch recheck + place delete + key delete into 3 `unnest` statements.
     candidates.sort();
+    candidates.dedup();
 
-    let mut swept = 0_usize;
-    for (run_limit_id, key_digest) in candidates {
-        let recheck_stmt = RECHECK_IDLE_LIMIT_KEY
-            .bind()
-            .value(&run_limit_id)
-            .value(&key_digest)
-            .finish();
-        let recheck = query_in(&mut tx, log, &recheck_stmt, deadline).await?;
-        if recheck.is_empty() {
-            continue;
-        }
-        let del_places = DELETE_IDLE_KEY_PLACES
-            .bind()
-            .value(&run_limit_id)
-            .value(&key_digest)
-            .finish();
-        let _ = execute_in(&mut tx, log, &del_places, deadline).await?;
-
-        let del_key = DELETE_IDLE_KEY_ROW
-            .bind()
-            .value(&run_limit_id)
-            .value(&key_digest)
-            .finish();
-        let deleted = execute_in(&mut tx, log, &del_key, deadline).await?;
-        if deleted > 0 {
-            swept += 1;
-        }
+    let mut cand_limits = Vec::with_capacity(candidates.len());
+    let mut cand_digests = Vec::with_capacity(candidates.len());
+    for &(run_limit_id, key_digest) in &candidates {
+        cand_limits.push(run_limit_id);
+        cand_digests.push(key_digest);
     }
+
+    let recheck_stmt = RECHECK_IDLE_LIMIT_KEY
+        .bind()
+        .value(&cand_limits)
+        .value(&cand_digests)
+        .finish();
+    let still_idle_rows = query_in(&mut tx, log, &recheck_stmt, deadline).await?;
+    if still_idle_rows.is_empty() {
+        roll_back(tx, deadline).await?;
+        return Ok(0);
+    }
+
+    let mut idle_limits = Vec::with_capacity(still_idle_rows.len());
+    let mut idle_digests = Vec::with_capacity(still_idle_rows.len());
+    for row in &still_idle_rows {
+        idle_limits.push(column::<i32>(row, &RECHECK_IDLE_LIMIT_KEY, "run_limit_id")?);
+        idle_digests.push(column::<Uuid>(row, &RECHECK_IDLE_LIMIT_KEY, "key_digest")?);
+    }
+
+    let del_places = DELETE_IDLE_KEY_PLACES
+        .bind()
+        .value(&idle_limits)
+        .value(&idle_digests)
+        .finish();
+    let _ = execute_in(&mut tx, log, &del_places, deadline).await?;
+
+    let del_keys = DELETE_IDLE_KEY_ROW
+        .bind()
+        .value(&idle_limits)
+        .value(&idle_digests)
+        .finish();
+    let deleted = execute_in(&mut tx, log, &del_keys, deadline).await?;
+    let swept = usize::try_from(deleted).unwrap_or(usize::MAX);
 
     tx.commit(deadline).await?;
     Ok(swept)
@@ -1582,7 +1598,7 @@ pub(crate) async fn read_holders_over_maximum(
         .value(&run_limit_id)
         .value(&max_open)
         .finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &COUNT_HOLDERS_OVER_MAXIMUM)?;
     let over: i64 = column(&row, &COUNT_HOLDERS_OVER_MAXIMUM, "holders_over")?;
     Ok(count_column(
@@ -1601,7 +1617,7 @@ pub async fn read_run_limit_facts(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_RUN_LIMIT_FACTS, deadline).await?;
     let stmt = READ_RUN_LIMIT_FACTS.bind().value(&name).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let rows = read_on(&mut conn, log, &stmt, deadline).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -2630,5 +2646,89 @@ mod tests {
             lost_err,
             RunLimitError::RequestRecordLostToRetention { .. }
         ));
+    }
+
+    /// Exact-count test: sweeping 20 idle limit keys runs 3 batched `unnest`
+    /// statements total (1 recheck + 1 delete places + 1 delete key rows)
+    /// instead of 3 * 20 = 60 per-key statements.
+    #[tokio::test]
+    async fn sweep_idle_limit_keys_batches_20_keys_into_3_statements() {
+        use crate::test_support::LogCapture;
+
+        let fx = TaskSendFixture::new().await;
+        let run_limit_id = fx.ids.run_limits["wait_per_field"];
+        sql::query(
+            "UPDATE perennial.perennial_run_limits \
+             SET place_reuse_after = interval '60 seconds', place_reuse_from = 2 \
+             WHERE run_limit_id = $1",
+        )
+        .bind(run_limit_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let cfg = PrepareSendConfig::default();
+
+        for i in 0..20_u32 {
+            let field_bytes = format!(r#""idle-{i}""#).into_bytes();
+            let mut item = TaskSendItem::new(
+                "wait_per_field_task",
+                fx.period_14d_class,
+                format!(r#"{{"tenant":"idle-{i}"}}"#).into_bytes(),
+            );
+            item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
+                "wait_per_field",
+                "tenant",
+                &field_bytes,
+            ));
+            let prepared = prepare_task_send(&item, &cfg).unwrap();
+            let ans = send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
+            .unwrap();
+            let task_run_id = match ans.item {
+                SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+                other => panic!("expected Sent, got {other:?}"),
+            };
+            fx.end_task_run_completed(task_run_id, fx.period_14d_class)
+                .await;
+        }
+
+        // Advance past idle_from so all 20 keys are eligible for sweep.
+        fx.advance_clock(Duration::from_secs(120)).await;
+
+        let capture = LogCapture::new();
+        let swept = {
+            let _installed = capture.set_default();
+            sweep_idle_limit_keys(&fx.core, StatementLog::Info, 64)
+                .await
+                .unwrap()
+        };
+        assert_eq!(swept, 20);
+
+        let count_stmt = |name: &str| {
+            capture
+                .events()
+                .iter()
+                .filter(|event| event.target == "perennial.sql")
+                .filter(|event| event.field("statement") == Some(name))
+                .count()
+        };
+        assert_eq!(count_stmt("run_limit_recheck_idle_key"), 1);
+        assert_eq!(count_stmt("run_limit_delete_idle_key_places"), 1);
+        assert_eq!(count_stmt("run_limit_delete_idle_key_row"), 1);
+
+        let remaining_keys: i64 = sql::query_scalar(
+            "SELECT count(*) FROM perennial.perennial_run_limit_keys WHERE run_limit_id = $1",
+        )
+        .bind(run_limit_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining_keys, 0);
     }
 }

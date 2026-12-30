@@ -66,6 +66,10 @@ fn config_default_entries() -> Vec<ConstEntry> {
         ),
         timedelta_secs("DATABASE_RECYCLE_AFTER", d.database.recycle_after.as_secs()),
         timedelta_secs(
+            "DATABASE_CLOSE_IDLE_AFTER",
+            d.database.close_idle_after.as_secs(),
+        ),
+        timedelta_secs(
             "DATABASE_TCP_USER_TIMEOUT",
             d.database.tcp_user_timeout.as_secs(),
         ),

@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 
 use super::worker_facts::WORKER_FACTS_MAXIMUM;
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, query_on, RowDecodeError, StatementLog,
+    checkout_batch, column, count_column, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::ChildProcessExitKind;
@@ -102,7 +102,7 @@ pub async fn read_child_exits(
     let limit = i64::try_from(CHILD_EXIT_GROUPS_MAXIMUM + 1)
         .unwrap_or_else(|_| panic!("the group bound {CHILD_EXIT_GROUPS_MAXIMUM} passes i64"));
     let bound = READ_CHILD_EXITS.bind().value(&limit).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline)
+    let rows = read_on(&mut conn, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     if rows.len() > CHILD_EXIT_GROUPS_MAXIMUM {
