@@ -14,7 +14,7 @@ tags: [typescript, configuration, Perennial.create, Database, Worker, Queue, Run
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, type TaskResult } from "perennial-engine";
+import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, StoredValueLimit, type TaskResult } from "perennial-engine";
 
 // A queue with a priority and a cap on the attempts that run at once.
 export const REPORTS = Queue("reports", { priority: 20, cap: Cap.atMost(4) });
