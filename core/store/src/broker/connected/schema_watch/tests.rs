@@ -7,6 +7,7 @@ use super::*;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::{core_pool_for_test_url, core_pool_of_one_for_test_url};
 use crate::test_support::TestDatabase;
+use perennial_core_telemetry::telemetry::logs::logger_name;
 
 /// The version of the build in the tests that read no database.
 const OWN: i64 = 2;
@@ -229,4 +230,15 @@ async fn a_read_that_got_no_connection_ends_the_call_and_is_read_again() {
     );
     pool.close();
     database.drop().await;
+}
+
+/// The three warnings of the run-time read of the schema chain are written in the module above
+/// this one. A log filter of a user names their logger, so it stays, wherever the module stands.
+#[test]
+fn the_warnings_of_the_run_time_read_keep_their_logger() {
+    let of_this_module = module_path!();
+    let written_in = of_this_module
+        .strip_suffix("::tests")
+        .expect("the tests stand below the module");
+    assert_eq!(logger_name(written_in), Some("perennial.core"));
 }
