@@ -56,6 +56,7 @@ use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
 use crate::worker::held_ends::{EndSubject, HeldEnds};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::codec::JsonText;
 use perennial_core_model::core::config::payload::{
     enforce_payload_policy, PayloadKind, PayloadPolicy,
@@ -578,6 +579,7 @@ impl OutcomeWriter {
     }
 
     /// [`Self::release_unreached`] of the attempt of `claim`.
+    #[compiled_once]
     async fn release_unreached_claim(&self, claim: &AttemptClaim, due: ReleaseDue) -> Settlement {
         let step = self
             .send_release(claim, move || async move {
