@@ -4324,7 +4324,7 @@ runner = "harness-row"
 id = "L15-python-refuse"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python observe-only FastAPI web mount + perennial metrics collector under warm db.refuse"
+note = "Python FastAPI web mount under warm db.refuse: reads and commands answer 503 in bound, /api/meta keeps MATCH, and the fleet metrics of the same process mark every query failed and show no gauge of the reading before the fault"
 
 [[entry]]
 cell = "O13/db-stop"
@@ -4334,7 +4334,7 @@ runner = "harness-row"
 id = "L15-python-pause"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python observe-only FastAPI web mount + perennial metrics collector under warm db.pause"
+note = "Python FastAPI web mount under warm db.pause: reads and commands answer 503 in bound, /api/meta keeps MATCH, and the fleet metrics of the same process mark every query failed and show no gauge of the reading before the fault"
 
 [[entry]]
 cell = "O13/db-stop"
@@ -4354,7 +4354,7 @@ runner = "harness-row"
 id = "L15-rust-refuse"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust observe-only axum web mount + perennial metrics collector under warm db.refuse"
+note = "Rust axum web mount under warm db.refuse: reads and commands answer 503 in bound, /api/meta keeps MATCH, and the fleet metrics of the same process mark every query failed and show no gauge of the reading before the fault"
 
 [[entry]]
 cell = "O13/db-stop"
@@ -4364,7 +4364,7 @@ runner = "harness-row"
 id = "L15-rust-pause"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust observe-only axum web mount + perennial metrics collector under warm db.pause"
+note = "Rust axum web mount under warm db.pause: reads and commands answer 503 in bound, /api/meta keeps MATCH, and the fleet metrics of the same process mark every query failed and show no gauge of the reading before the fault"
 
 [[entry]]
 cell = "O13/db-stop"
@@ -4384,7 +4384,7 @@ runner = "harness-row"
 id = "L15-ts-refuse"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript observe-only createMonitoringHandler web mount + perennial metrics collector under warm db.refuse"
+note = "TypeScript createMonitoringHandler web mount under warm db.refuse: reads and commands answer 503 in bound, /api/meta keeps MATCH, and the fleet metrics of the same process mark every query failed and show no gauge of the reading before the fault"
 
 [[entry]]
 cell = "O13/db-stop"
@@ -4394,7 +4394,7 @@ runner = "harness-row"
 id = "L15-ts-pause"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript observe-only createMonitoringHandler web mount + perennial metrics collector under warm db.pause"
+note = "TypeScript createMonitoringHandler web mount under warm db.pause: reads and commands answer 503 in bound, /api/meta keeps MATCH, and the fleet metrics of the same process mark every query failed and show no gauge of the reading before the fault"
 
 [[entry]]
 cell = "O13/mapping"

@@ -1,4 +1,4 @@
-"""Fault Rows L15-{python,rust,ts}-{cold,refuse,pause}: Mounted web UI & fleet collector under DB failure.
+"""Fault Rows L15-{python,rust,ts}-{cold,refuse,pause}: the mounted web UI and its fleet metrics under DB failure.
 
 One independent manifest row per (client, sub-case) under ``O13/db-stop``
 so no client or sub-case colors another:
@@ -11,18 +11,20 @@ so no client or sub-case colors another:
   derived request bound; after re-enabling ``web-pg``, ``/monitoring/api/meta`` recovers to
   ``MATCH``/``ENABLED`` and ``GET /monitoring/api/tasks`` returns HTTP ``200`` with zero DDL
   captured by PostgreSQL's ``ddl_command_start`` event trigger and zero container restarts.
-- ``L15-{python,rust,ts}-refuse``: Warm observe-only web mount and standalone observe-only
-  ``perennial metrics`` collector under ``db.refuse`` (Toxiproxy ``web-pg`` disabled + zero
-  ``pg_stat_activity`` backends): concurrent read & action routes return HTTP ``503`` within
-  the derived bound; ``/monitoring/api/meta`` retains ``MATCH``; mounted
-  ``/monitoring/metrics`` and standalone ``perennial metrics`` stay alive, mark all 7 fleet
-  queries failed, increment ``perennial_exporter_collect_errors_total`` on EVERY query
-  (per-query delta >= 1), omit stale ``perennial_schema_version``, execute zero DDL, and
-  recover cleanly with zero restarts.
-- ``L15-{python,rust,ts}-pause``: Warm observe-only web mount and standalone observe-only
-  ``perennial metrics`` collector under ``db.pause`` (``docker pause postgres`` + protocol-layer
-  ``SELECT 1`` unresponsive source probe): same assertions with both a derived lower bound
-  (distinguishing frozen PostgreSQL from instant refusal) and derived upper bound.
+- ``L15-{python,rust,ts}-refuse``: Warm web mount under ``db.refuse`` (Toxiproxy ``web-pg``
+  disabled + zero ``pg_stat_activity`` backends): concurrent read & action routes return HTTP
+  ``503`` within the derived bound; ``/monitoring/api/meta`` retains ``MATCH``; the fleet
+  collector, which is the route ``/monitoring/metrics`` of the same process, answers ``200``, marks
+  every fleet query failed, increments ``perennial_fleet_query_errors_total`` of EVERY query
+  (per-query delta >= 1), and shows no state gauge of the reading before the fault; the row
+  executes zero DDL and recovers with zero restarts, and the state gauges come back.
+- ``L15-{python,rust,ts}-pause``: Warm web mount under ``db.pause`` (``docker pause postgres`` +
+  protocol-layer ``SELECT 1`` unresponsive source probe): same assertions with both a derived
+  lower bound (distinguishing frozen PostgreSQL from instant refusal) and derived upper bound.
+
+The fleet metrics are read three times, always at ``/monitoring/metrics`` of the web service: before the
+fault, in it, and after it. No client has a collector process of its own
+(``core/src/cluster_gauges/fleet.rs``).
 """
 
 from __future__ import annotations
@@ -45,8 +47,9 @@ from faults.tier1.harness.compat_api import is_ok, send_task
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
+    CALLER_WORK_BOUND_MS,
+    WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
-    resolve_web_pool_timeout_s,
 )
 from faults.tier1.app.instance import fault_echo
 from faults.tier1.harness.db import (
@@ -69,6 +72,7 @@ from faults.tier1.harness.invariants import (
 )
 from faults.tier1.harness.metrics import (
     FLEET_QUERY_NAMES,
+    FLEET_STATE_GAUGES_ALWAYS_WRITTEN,
     FleetMetricsSnapshot,
     parse_fleet_metrics,
 )
@@ -88,12 +92,10 @@ from faults.tier1.tests.conftest import (
     _ensure_postgres_unpaused,
 )
 
-# core/db/src/db/statement.rs CANCEL_REQUEST_BOUND and CANCEL_GRACE, pinned in the unit tests.
-CANCEL_REQUEST_BOUND_S: Final = 5.0
-CANCEL_GRACE_S: Final = 5.0
-# No source: a read of core/src/cluster_gauges/fleet.rs has the time of one unit of caller work now, CALLER_WORK_BOUND of
-# core/store/src/broker/pools.rs.
-FLEET_QUERY_TIMEOUT_S: Final = 2.0
+# One read or command of the web UI is one unit of work for a caller, with its wait for a connection (CALLER_WORK_BOUND_MS: the
+# declared wait of each client here is not longer), then the cancel of a statement with no answer. A reading of the fleet
+# takes one unit too when the database does not answer: its first read fails, and then no other query runs.
+READ_UNIT_END_S: Final = (CALLER_WORK_BOUND_MS + WORST_END_AFTER_DEADLINE_MS) / 1_000.0
 # core/src/cluster_gauges/fleet.rs FLEET_READ_INTERVAL, pinned in the unit tests.
 FLEET_COLLECT_INTERVAL_S: Final = 15.0
 FLEET_QUERY_COUNT: Final = len(FLEET_QUERY_NAMES)
@@ -104,8 +106,7 @@ MOUNT_PATH: Final = '/monitoring'
 INTENT_HEADER: Final = 'X-Perennial-Intent'
 INTENT_VALUE: Final = 'action'
 HTTP_HANDLING_SLACK_S: Final = 4.0
-WEB_METRICS_SLACK_S: Final = 6.0
-COLLECTOR_TICK_SLACK_S: Final = 8.0
+FLEET_RECOVERY_SLACK_S: Final = 8.0
 HTTP_CLIENT_OVERHEAD_S: Final = 10.0
 HTTP_PROBE_TIMEOUT_S: Final = 5.0
 HTTP_MIN_REMAINING_TIMEOUT_S: Final = 0.5
@@ -140,70 +141,24 @@ DEFAULT_TS_DIRECT_DB_URL: Final = (
 
 @dataclass(frozen=True, slots=True)
 class L15DerivedBounds:
-    """Product-derived request and fleet-collector bounds for the active profile."""
+    """Product-derived time bounds of the web UI under a database that does not answer."""
 
-    pool_timeout_s: int
-    connect_timeout_s: float
-    cancel_bound_s: float
-    refuse_request_upper_bound_s: float
-    pause_request_lower_bound_s: float
-    pause_request_upper_bound_s: float
-    web_metrics_refuse_upper_bound_s: float
-    web_metrics_pause_lower_bound_s: float
-    web_metrics_pause_upper_bound_s: float
-    cold_recovery_wait_s: float
-    collector_refuse_wait_s: float
-    collector_pause_wait_s: float
-    collector_recovery_wait_s: float
+    request_upper_bound_s: float
+    pause_lower_bound_s: float
+    fleet_recovery_wait_s: float
 
 
 def derive_l15_bounds(timing: ProfileTiming) -> L15DerivedBounds:
-    """Derive all L15 lower and upper time bounds strictly from named product constants. Pure."""
-    pool_timeout_s = resolve_web_pool_timeout_s(timing)
-    connect_timeout_s = timing.effective_connect_timeout_s
-    cancel_bound_s = min(connect_timeout_s, CANCEL_REQUEST_BOUND_S)
-    refuse_request_upper = float(pool_timeout_s) + CANCEL_GRACE_S + HTTP_HANDLING_SLACK_S
-    pause_request_lower = max(
-        0.0,
-        min(float(pool_timeout_s), connect_timeout_s) - PAUSE_LOWER_TOLERANCE_S,
-    )
-    pause_request_upper = (
-        float(pool_timeout_s) + cancel_bound_s + CANCEL_GRACE_S + HTTP_HANDLING_SLACK_S
-    )
-    web_metrics_refuse_upper = FLEET_QUERY_COUNT * FLEET_QUERY_TIMEOUT_S + WEB_METRICS_SLACK_S
-    web_metrics_pause_lower = max(
-        0.0,
-        min(FLEET_QUERY_TIMEOUT_S, connect_timeout_s) - PAUSE_LOWER_TOLERANCE_S,
-    )
-    web_metrics_pause_upper = (
-        FLEET_QUERY_TIMEOUT_S
-        + cancel_bound_s
-        + CANCEL_GRACE_S
-        + (FLEET_QUERY_COUNT - 1) * FLEET_QUERY_TIMEOUT_S
-        + WEB_METRICS_SLACK_S
-    )
-    cold_recovery_wait = refuse_request_upper
-    collector_refuse_wait = FLEET_COLLECT_INTERVAL_S + FLEET_QUERY_TIMEOUT_S + COLLECTOR_TICK_SLACK_S
-    collector_pause_wait = (
-        FLEET_COLLECT_INTERVAL_S + web_metrics_pause_upper + COLLECTOR_TICK_SLACK_S
-    )
-    collector_recovery_wait = (
-        FLEET_COLLECT_INTERVAL_S + FLEET_QUERY_TIMEOUT_S + COLLECTOR_TICK_SLACK_S
-    )
+    """Derive the L15 time bounds from named product constants. Pure.
+
+    A paused server answers no connect, so an answer of the web UI before the connect timeout is a refusal and not a
+    pause: ``pause_lower_bound_s``.
+    """
+    request_upper_bound_s = READ_UNIT_END_S + HTTP_HANDLING_SLACK_S
     return L15DerivedBounds(
-        pool_timeout_s=pool_timeout_s,
-        connect_timeout_s=connect_timeout_s,
-        cancel_bound_s=cancel_bound_s,
-        refuse_request_upper_bound_s=refuse_request_upper,
-        pause_request_lower_bound_s=pause_request_lower,
-        pause_request_upper_bound_s=pause_request_upper,
-        web_metrics_refuse_upper_bound_s=web_metrics_refuse_upper,
-        web_metrics_pause_lower_bound_s=web_metrics_pause_lower,
-        web_metrics_pause_upper_bound_s=web_metrics_pause_upper,
-        cold_recovery_wait_s=cold_recovery_wait,
-        collector_refuse_wait_s=collector_refuse_wait,
-        collector_pause_wait_s=collector_pause_wait,
-        collector_recovery_wait_s=collector_recovery_wait,
+        request_upper_bound_s=request_upper_bound_s,
+        pause_lower_bound_s=timing.effective_connect_timeout_s - PAUSE_LOWER_TOLERANCE_S,
+        fleet_recovery_wait_s=FLEET_COLLECT_INTERVAL_S + request_upper_bound_s + FLEET_RECOVERY_SLACK_S,
     )
 
 
@@ -216,15 +171,12 @@ class L15ClientSpec:
     display_name: str
     web_service: str
     web_base_url: str
-    metrics_service: str
-    metrics_base_url: str
     worker_service: str
     client_ctl_service: str | None
     ctl_command_prefix: tuple[str, ...]
     direct_db_url: str
     db_name: str
     web_app_name: str
-    metrics_app_name: str
     worker_app_name: str
 
 
@@ -236,15 +188,12 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             display_name='Python',
             web_service='web-python',
             web_base_url='http://web-python:8080',
-            metrics_service='web-python',
-            metrics_base_url='http://web-python:8080/monitoring',
             worker_service='worker',
             client_ctl_service=None,
             ctl_command_prefix=(),
             direct_db_url=env.direct_db_url,
             db_name='perennial_faults',
             web_app_name='fault_web_python',
-            metrics_app_name='fault_web_python',
             worker_app_name='fault_worker',
         )
     if client_key == 'rust':
@@ -254,15 +203,12 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             display_name='Rust',
             web_service='web-rust',
             web_base_url='http://web-rust:8081',
-            metrics_service='metrics-rust',
-            metrics_base_url='http://metrics-rust:9102',
             worker_service='worker-rust',
             client_ctl_service='client-rust',
             ctl_command_prefix=('perennial-fault-rust', 'ctl'),
             direct_db_url=os.environ.get('FAULT_RUST_DIRECT_DB_URL', DEFAULT_RUST_DIRECT_DB_URL),
             db_name='perennial_faults_rust',
             web_app_name='fault_web_rust',
-            metrics_app_name='fault_metrics_rust',
             worker_app_name='fault_worker_rust',
         )
     if client_key == 'typescript':
@@ -272,15 +218,12 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             display_name='TypeScript',
             web_service='web-ts',
             web_base_url='http://web-ts:8082',
-            metrics_service='metrics-ts',
-            metrics_base_url='http://metrics-ts:9103',
             worker_service='worker-ts',
             client_ctl_service='client-ts',
             ctl_command_prefix=('node', '/workspace/faults/tier1/clients/typescript/main.ts', 'ctl'),
             direct_db_url=os.environ.get('FAULT_TS_DIRECT_DB_URL', DEFAULT_TS_DIRECT_DB_URL),
             db_name='perennial_faults_ts',
             web_app_name='fault_web_ts',
-            metrics_app_name='fault_metrics_ts',
             worker_app_name='fault_worker_ts',
         )
     raise ValueError(f'Unknown L15 client_key: {client_key!r}')
@@ -488,58 +431,29 @@ async def _wait_for_app_backends_zero(
     return False
 
 
-async def _wait_for_collector_healthy(
-    metrics_url: str,
-    *,
-    timeout_s: float,
-) -> FleetMetricsSnapshot:
-    """Poll standalone fleet collector until all 7 fleet queries succeed."""
+async def _wait_for_healthy_fleet_metrics(web_base_url: str, *, timeout_s: float) -> FleetMetricsSnapshot:
+    """Read the fleet metrics of the web UI until every query answered and their state gauges are there.
+
+    Raises ``RuntimeError`` with the last status and reading when that does not come within ``timeout_s``.
+    """
     deadline = time.monotonic() + timeout_s
-    last_snap: FleetMetricsSnapshot | None = None
     last_status: int | None = None
+    last_snap: FleetMetricsSnapshot | None = None
     while time.monotonic() < deadline:
-        resp = await _http_request(f'{metrics_url}/metrics', timeout_s=HTTP_PROBE_TIMEOUT_S)
+        resp = await _http_request(f'{web_base_url}{MOUNT_PATH}/metrics', timeout_s=HTTP_PROBE_TIMEOUT_S)
         last_status = resp.status_code
         if resp.status_code == 200:
-            snap = parse_fleet_metrics(resp.body)
-            last_snap = snap
+            last_snap = parse_fleet_metrics(resp.body)
             if (
-                all(q in snap.failed_by_query for q in FLEET_QUERY_NAMES)
-                and all(snap.failed_by_query.get(q) == 0 for q in FLEET_QUERY_NAMES)
+                all(last_snap.failed_by_query.get(q) == 0 for q in FLEET_QUERY_NAMES)
+                and FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= last_snap.state_gauges
             ):
-                return snap
+                return last_snap
         await asyncio.sleep(METRICS_POLL_S)
     raise RuntimeError(
-        f'Fleet collector {metrics_url}/metrics did not report healthy within {timeout_s}s '
+        f'{web_base_url}{MOUNT_PATH}/metrics showed no healthy fleet reading within {timeout_s}s '
         f'(status={last_status}, last={last_snap})',
     )
-
-
-async def _wait_for_collector_failed_tick(
-    metrics_url: str,
-    *,
-    errors_before_by_query: dict[str, int],
-    timeout_s: float,
-) -> tuple[int | None, FleetMetricsSnapshot | None]:
-    """Poll standalone fleet collector until EVERY one of the 7 fleet queries fails and increments."""
-    deadline = time.monotonic() + timeout_s
-    last_status: int | None = None
-    last_snap: FleetMetricsSnapshot | None = None
-    while time.monotonic() < deadline:
-        resp = await _http_request(f'{metrics_url}/metrics', timeout_s=HTTP_PROBE_TIMEOUT_S)
-        last_status = resp.status_code
-        if resp.status_code == 200:
-            snap = parse_fleet_metrics(resp.body)
-            last_snap = snap
-            all_failed = all(snap.failed_by_query.get(q) == 1 for q in FLEET_QUERY_NAMES)
-            all_incremented = all(
-                (snap.errors_by_query.get(q, 0) - errors_before_by_query.get(q, 0)) >= 1
-                for q in FLEET_QUERY_NAMES
-            )
-            if all_failed and all_incremented and not snap.schema_version_present:
-                return last_status, snap
-        await asyncio.sleep(METRICS_POLL_S)
-    return last_status, last_snap
 
 
 def _ensure_database_exists(admin_db_url: str, db_name: str) -> None:
@@ -709,7 +623,7 @@ def _cleanup_l15_services(
             cleanup_errors.append(f'{WEB_PROXY_NAME} remained disabled after restore')
     except Exception as exc:
         cleanup_errors.append(f'restore {WEB_PROXY_NAME}: {exc}')
-    for svc in (spec.web_service, spec.metrics_service, spec.worker_service):
+    for svc in (spec.web_service, spec.worker_service):
         try:
             if env.docker.has_service(svc):
                 state = env.docker.inspect(svc)
@@ -739,12 +653,12 @@ def _cleanup_l15_services(
                 cleanup_errors.append('fault_l15_ddl_guard remained installed after cleanup')
         leftover = terminate_app_backends_and_wait(
             spec.direct_db_url,
-            application_names=(spec.web_app_name, spec.metrics_app_name),
+            application_names=(spec.web_app_name,),
             timeout_s=BACKEND_DRAIN_WAIT_S,
         )
         if leftover:
             cleanup_errors.append(
-                f'leftover web/metrics backends in pg_stat_activity: {sorted(leftover)}',
+                f'leftover web backends in pg_stat_activity: {sorted(leftover)}',
             )
     except Exception as exc:
         cleanup_errors.append(f'verify backends/ddl_guard cleared: {exc}')
@@ -823,8 +737,6 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
     try:
         if not missing:
             env.docker.ensure_stopped(spec.web_service)
-            if env.docker.has_service(spec.metrics_service):
-                env.docker.ensure_stopped(spec.metrics_service)
             env.toxiproxy.set_enabled(WEB_PROXY_NAME, True)
             seed_task_id, expected_uuids = await _seed_client_db_and_task(env, spec)
             ddl_trigger_installed = install_ddl_guard(spec.direct_db_url)
@@ -837,24 +749,24 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
             cold_meta_raw = await _wait_for_http_ready(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/meta',
                 timeout_s=WEB_BOOT_TIMEOUT_S,
-                request_timeout_s=bounds.refuse_request_upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
+                request_timeout_s=bounds.request_upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
             )
             cold_meta_json = _parse_json_object(cold_meta_raw.body)
             cold_read_raw = await _http_request(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/tasks',
                 method='GET',
-                timeout_s=bounds.refuse_request_upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
+                timeout_s=bounds.request_upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
             )
 
             env.toxiproxy.set_enabled(WEB_PROXY_NAME, True)
             rec_meta_raw, rec_meta_json = await _wait_for_meta_match(
                 spec.web_base_url,
-                timeout_s=bounds.cold_recovery_wait_s,
+                timeout_s=bounds.request_upper_bound_s,
             )
             rec_read_raw = await _http_request(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/tasks',
                 method='GET',
-                timeout_s=bounds.refuse_request_upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
+                timeout_s=bounds.request_upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
             )
             web_running_after = env.docker.inspect(spec.web_service).running
             ddl_events = read_ddl_events(spec.direct_db_url)
@@ -888,7 +800,7 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
         meta_base_path=str(cold_meta_json['base_path']) if 'base_path' in cold_meta_json else None,
         read_status_code=cold_read_raw.status_code if cold_read_raw is not None else None,
         read_elapsed_s=cold_read_raw.elapsed_s if cold_read_raw is not None else None,
-        read_upper_bound_s=bounds.refuse_request_upper_bound_s,
+        read_upper_bound_s=bounds.request_upper_bound_s,
         recovered_meta_status_code=rec_meta_raw.status_code if rec_meta_raw is not None else None,
         recovered_meta_schema_state=_meta_schema_state(rec_meta_json),
         recovered_meta_actions=(
@@ -902,10 +814,10 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
     decision = decide_l15_cold_boot_verdict(obs)
 
     summary_parts = [
-        f'profile={env.timing.name} (pool_timeout={bounds.pool_timeout_s}s)',
+        f'profile={env.timing.name}',
         f'ddl_events={len(ddl_events)}',
         f'cold_meta={obs.meta_status_code}/{obs.meta_schema_state}/{obs.meta_actions}/{obs.meta_disabled_reason}',
-        f'cold_read={obs.read_status_code}@{obs.read_elapsed_s}s<={bounds.refuse_request_upper_bound_s:g}s',
+        f'cold_read={obs.read_status_code}@{obs.read_elapsed_s}s<={bounds.request_upper_bound_s:g}s',
         f'recovered_meta={obs.recovered_meta_status_code}/{obs.recovered_meta_schema_state}/{obs.recovered_meta_actions}',
         f'recovered_read={obs.recovered_read_status_code}',
         f'web_alive={obs.web_running_after}',
@@ -930,7 +842,7 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
         precondition=(
             f'Linux Docker Compose stack with observe-only {spec.web_service} routed through '
             f'{WEB_PROXY_NAME}; profile={env.timing.name} '
-            f'(pool_timeout={bounds.pool_timeout_s}s, connect_timeout={bounds.connect_timeout_s:g}s)'
+            f'(read unit end {READ_UNIT_END_S:g}s, connect_timeout={env.timing.effective_connect_timeout_s:g}s)'
         ),
         verdict=decision.verdict,
         calibrated=False,
@@ -943,8 +855,7 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
             'client': spec.client_key,
             'subcase': 'cold',
             'profile': env.timing.name,
-            'pool_timeout_s': bounds.pool_timeout_s,
-            'read_upper_bound_s': bounds.refuse_request_upper_bound_s,
+            'read_upper_bound_s': bounds.request_upper_bound_s,
             'seed_task_id': seed_task_id,
             'ddl_trigger_installed': ddl_trigger_installed,
             'ddl_events': ddl_events,
@@ -973,19 +884,8 @@ async def _run_l15_warm_row(
     bounds = derive_l15_bounds(env.timing)
 
     is_pause = mechanism is L15FaultMechanism.PAUSE
-    req_lower_bound = bounds.pause_request_lower_bound_s if is_pause else 0.0
-    req_upper_bound = (
-        bounds.pause_request_upper_bound_s if is_pause else bounds.refuse_request_upper_bound_s
-    )
-    wm_lower_bound = bounds.web_metrics_pause_lower_bound_s if is_pause else 0.0
-    wm_upper_bound = (
-        bounds.web_metrics_pause_upper_bound_s
-        if is_pause
-        else bounds.web_metrics_refuse_upper_bound_s
-    )
-    collector_wait = (
-        bounds.collector_pause_wait_s if is_pause else bounds.collector_refuse_wait_s
-    )
+    lower_bound_s = bounds.pause_lower_bound_s if is_pause else 0.0
+    upper_bound_s = bounds.request_upper_bound_s
 
     expected_uuids: list[UUID] = []
     setup_errors: list[str] = []
@@ -1000,18 +900,16 @@ async def _run_l15_warm_row(
     meta_json: dict[str, Any] = {}
     wm_raw: _HttpRawResponse | None = None
     wm_snap: FleetMetricsSnapshot | None = None
-    coll_status: int | None = None
-    coll_snap: FleetMetricsSnapshot | None = None
-    coll_running_during = False
+    fleet_before: FleetMetricsSnapshot | None = None
+    web_running_during = False
     web_running_after = False
-    coll_running_after = False
     rec_read_raw: _HttpRawResponse | None = None
     rec_meta_json: dict[str, Any] = {}
-    rec_coll_snap: FleetMetricsSnapshot | None = None
+    rec_fleet: FleetMetricsSnapshot | None = None
     per_query_deltas: tuple[tuple[str, int], ...] = tuple((q, 0) for q in FLEET_QUERY_NAMES)
     setup_failed = False
 
-    required_services = [spec.web_service, spec.metrics_service, spec.worker_service]
+    required_services = [spec.web_service, spec.worker_service]
     if spec.client_ctl_service is not None:
         required_services.append(spec.client_ctl_service)
     missing = [svc for svc in required_services if not env.docker.has_service(svc)]
@@ -1022,13 +920,11 @@ async def _run_l15_warm_row(
     try:
         if not missing:
             env.docker.ensure_stopped(spec.web_service)
-            if env.docker.has_service(spec.metrics_service):
-                env.docker.ensure_stopped(spec.metrics_service)
             env.toxiproxy.set_enabled(WEB_PROXY_NAME, True)
             seed_task_id, expected_uuids = await _seed_client_db_and_task(env, spec)
             ddl_trigger_installed = install_ddl_guard(spec.direct_db_url)
 
-            # Start observe-only web mount and standalone fleet collector and warm both.
+            # Start the web mount and warm it.
             env.docker.start(spec.web_service)
             await _wait_for_http_ready(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/meta',
@@ -1036,7 +932,7 @@ async def _run_l15_warm_row(
             )
             warm_meta_raw, warm_meta_json = await _wait_for_meta_match(
                 spec.web_base_url,
-                timeout_s=bounds.cold_recovery_wait_s,
+                timeout_s=bounds.request_upper_bound_s,
             )
             if warm_meta_raw.status_code != 200 or _meta_schema_state(warm_meta_json) != 'MATCH':
                 raise RuntimeError(
@@ -1044,26 +940,15 @@ async def _run_l15_warm_row(
                 )
             warm_tasks = await _http_request(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/tasks',
-                timeout_s=bounds.refuse_request_upper_bound_s,
+                timeout_s=bounds.request_upper_bound_s,
             )
             if warm_tasks.status_code != 200:
                 raise RuntimeError(f'warm GET /monitoring/api/tasks returned {warm_tasks.status_code}')
-            warm_wm = await _http_request(
-                f'{spec.web_base_url}{MOUNT_PATH}/metrics',
-                timeout_s=bounds.web_metrics_refuse_upper_bound_s,
-            )
-            web_metrics_last_scrape_t = time.monotonic()
-            if warm_wm.status_code != 200:
-                raise RuntimeError(f'warm GET /monitoring/metrics returned {warm_wm.status_code}')
-
-            env.docker.start(spec.metrics_service)
-            collector_baseline = await _wait_for_collector_healthy(
-                spec.metrics_base_url,
+            fleet_before = await _wait_for_healthy_fleet_metrics(
+                spec.web_base_url,
                 timeout_s=METRICS_READY_TIMEOUT_S,
             )
-            errors_before_by_query = {
-                q: collector_baseline.errors_by_query.get(q, 0) for q in FLEET_QUERY_NAMES
-            }
+            fleet_read_before_mono = time.monotonic()
 
             # Refresh /api/meta right before fault injection so cached MATCH is fresh within 60s TTL.
             await _http_request(
@@ -1074,11 +959,7 @@ async def _run_l15_warm_row(
                 spec.direct_db_url,
                 application_name=spec.web_app_name,
             )
-            metrics_pids_before = list_app_backend_pids(
-                spec.direct_db_url,
-                application_name=spec.metrics_app_name,
-            )
-            pre_connected = bool(web_pids_before) and bool(metrics_pids_before)
+            pre_connected = bool(web_pids_before)
 
             try:
                 if is_pause:
@@ -1096,7 +977,7 @@ async def _run_l15_warm_row(
                     proxy_off = not _proxy_enabled(env, WEB_PROXY_NAME)
                     backends_dropped = await _wait_for_app_backends_zero(
                         spec.direct_db_url,
-                        app_names=(spec.web_app_name, spec.metrics_app_name),
+                        app_names=(spec.web_app_name,),
                         timeout_s=BACKEND_DRAIN_WAIT_S,
                     )
                     fault_proven_at_source = proxy_off and backends_dropped
@@ -1105,13 +986,14 @@ async def _run_l15_warm_row(
                 reqs, meta_raw = await _fire_web_fault_burst(
                     spec.web_base_url,
                     seed_task_id=seed_task_id,
-                    http_timeout_s=req_upper_bound + HTTP_CLIENT_OVERHEAD_S,
+                    http_timeout_s=upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
                 )
                 meta_json = _parse_json_object(meta_raw.body)
 
-                # Wait until mounted /monitoring/metrics due read triggers during the fault.
+                # The web UI keeps a reading for FLEET_COLLECT_INTERVAL_S. A scrape after that time reads the database
+                # itself, so this one reads it in the fault.
                 due_wait_s = (
-                    web_metrics_last_scrape_t
+                    fleet_read_before_mono
                     + FLEET_COLLECT_INTERVAL_S
                     + FLEET_INTERVAL_EXTRA_S
                     - time.monotonic()
@@ -1120,19 +1002,14 @@ async def _run_l15_warm_row(
                     await asyncio.sleep(due_wait_s)
                 wm_raw = await _http_request(
                     f'{spec.web_base_url}{MOUNT_PATH}/metrics',
-                    timeout_s=wm_upper_bound + HTTP_CLIENT_OVERHEAD_S,
+                    timeout_s=upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
                 )
                 wm_snap = parse_fleet_metrics(wm_raw.body) if wm_raw.status_code == 200 else None
 
-                coll_status = wm_raw.status_code
-                coll_running_during = env.docker.inspect(spec.web_service).running
-                coll_snap = wm_snap
-                if coll_snap is not None:
+                web_running_during = env.docker.inspect(spec.web_service).running
+                if wm_snap is not None:
                     per_query_deltas = tuple(
-                        (
-                            q,
-                            coll_snap.errors_by_query.get(q, 0) - errors_before_by_query.get(q, 0),
-                        )
+                        (q, wm_snap.errors_by_query.get(q, 0) - fleet_before.errors_by_query.get(q, 0))
                         for q in FLEET_QUERY_NAMES
                     )
                 if is_pause:
@@ -1155,15 +1032,10 @@ async def _run_l15_warm_row(
                         spec.direct_db_url,
                         application_name=spec.web_app_name,
                     )
-                    metrics_pids_end = list_app_backend_pids(
-                        spec.direct_db_url,
-                        application_name=spec.metrics_app_name,
-                    )
                     fault_proven_at_source = (
                         fault_proven_at_source
                         and proxy_still_off
                         and not web_pids_end
-                        and not metrics_pids_end
                     )
             finally:
                 try:
@@ -1179,30 +1051,30 @@ async def _run_l15_warm_row(
             if is_pause:
                 wait_postgres(spec.direct_db_url)
 
-            # Post-fault recovery without restarting web or collector.
+            # Post-fault recovery without restarting the web process.
             web_running_after = env.docker.inspect(spec.web_service).running
-            coll_running_after = env.docker.inspect(spec.metrics_service).running
             rec_read_raw = await _http_request(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/tasks',
-                timeout_s=req_upper_bound + HTTP_CLIENT_OVERHEAD_S,
+                timeout_s=upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
             )
             rec_meta_raw = await _http_request(
                 f'{spec.web_base_url}{MOUNT_PATH}/api/meta',
-                timeout_s=req_upper_bound + HTTP_CLIENT_OVERHEAD_S,
+                timeout_s=upper_bound_s + HTTP_CLIENT_OVERHEAD_S,
             )
             rec_meta_json = _parse_json_object(rec_meta_raw.body)
             try:
-                rec_coll_snap = await _wait_for_collector_healthy(
-                    spec.metrics_base_url,
-                    timeout_s=bounds.collector_recovery_wait_s,
+                rec_fleet = await _wait_for_healthy_fleet_metrics(
+                    spec.web_base_url,
+                    timeout_s=bounds.fleet_recovery_wait_s,
                 )
-            except Exception:
+            except RuntimeError:
+                # Not recovered in time: the last reading goes to the verdict, which turns red on it.
                 last_raw = await _http_request(
-                    f'{spec.metrics_base_url}/metrics',
+                    f'{spec.web_base_url}{MOUNT_PATH}/metrics',
                     timeout_s=HTTP_PROBE_TIMEOUT_S,
                 )
                 if last_raw.status_code == 200:
-                    rec_coll_snap = parse_fleet_metrics(last_raw.body)
+                    rec_fleet = parse_fleet_metrics(last_raw.body)
             ddl_events = read_ddl_events(spec.direct_db_url)
     except AssertionError:
         raise
@@ -1226,39 +1098,29 @@ async def _run_l15_warm_row(
         ddl_trigger_installed=ddl_trigger_installed,
         ddl_events_count=len(ddl_events),
         web_requests=reqs,
-        request_lower_bound_s=req_lower_bound,
-        request_upper_bound_s=req_upper_bound,
+        request_lower_bound_s=lower_bound_s,
+        request_upper_bound_s=upper_bound_s,
         meta_status_during_fault=meta_raw.status_code if meta_raw is not None else None,
         meta_schema_state_during_fault=_meta_schema_state(meta_json),
         web_metrics_status=wm_raw.status_code if wm_raw is not None else None,
         web_metrics_elapsed_s=wm_raw.elapsed_s if wm_raw is not None else None,
-        web_metrics_lower_bound_s=wm_lower_bound,
-        web_metrics_upper_bound_s=wm_upper_bound,
+        web_metrics_lower_bound_s=lower_bound_s,
+        web_metrics_upper_bound_s=upper_bound_s,
         web_metrics_failed_queries_count=(
             wm_snap.failed_queries_count if wm_snap is not None else 0
         ),
         expected_fleet_queries=FLEET_QUERY_NAMES,
-        collector_running_during_fault=coll_running_during,
-        collector_status_during_fault=coll_status,
-        collector_failed_queries_during_fault=(
-            coll_snap.failed_queries_count if coll_snap is not None else 0
-        ),
-        collector_per_query_errors_delta=per_query_deltas,
-        collector_stale_gauge_absent=True,
+        per_query_errors_delta=per_query_deltas,
+        state_gauges_before_fault=fleet_before.state_gauges if fleet_before is not None else frozenset(),
+        state_gauges_during_fault=wm_snap.state_gauges if wm_snap is not None else frozenset(),
+        web_running_during_fault=web_running_during,
         web_running_after_fault=web_running_after,
-        collector_running_after_fault=coll_running_after,
         post_recovery_read_status=rec_read_raw.status_code if rec_read_raw is not None else None,
         post_recovery_meta_schema_state=_meta_schema_state(rec_meta_json),
-        post_recovery_collector_failed_queries=(
-            rec_coll_snap.failed_queries_count
-            if rec_coll_snap is not None
-            else FLEET_QUERY_COUNT
+        post_recovery_failed_queries=(
+            rec_fleet.failed_queries_count if rec_fleet is not None else FLEET_QUERY_COUNT
         ),
-        post_recovery_collector_schema_gauge_present=(
-            rec_coll_snap is not None
-            and all(q in rec_coll_snap.failed_by_query for q in FLEET_QUERY_NAMES)
-            and all(rec_coll_snap.failed_by_query.get(q) == 0 for q in FLEET_QUERY_NAMES)
-        ),
+        post_recovery_state_gauges=rec_fleet.state_gauges if rec_fleet is not None else frozenset(),
         setup_failed=setup_failed,
         cleanup_failed=bool(cleanup_errors),
     )
@@ -1267,20 +1129,21 @@ async def _run_l15_warm_row(
     statuses = [r.status_code for r in reqs]
     min_s = round(min((r.elapsed_s for r in reqs), default=0.0), 3)
     max_s = round(max((r.elapsed_s for r in reqs), default=0.0), 3)
-    min_q_delta = min((d for _, d in per_query_deltas), default=0)
+    # class_coverage runs no query of its own, so its error counter stays 0.
+    min_q_delta = min((d for q, d in per_query_deltas if q != 'class_coverage'), default=0)
     sum_q_delta = sum(d for _, d in per_query_deltas)
     summary_parts = [
-        f'profile={env.timing.name} (pool_timeout={bounds.pool_timeout_s}s)',
+        f'profile={env.timing.name}',
         f'ddl_events={len(ddl_events)}',
-        f'statuses={statuses} req_s=[{min_s},{max_s}]in[{req_lower_bound:g},{req_upper_bound:g}]',
+        f'statuses={statuses} req_s=[{min_s},{max_s}]in[{lower_bound_s:g},{upper_bound_s:g}]',
         f'meta={obs.meta_status_during_fault}/{obs.meta_schema_state_during_fault}',
         f'web_metrics={obs.web_metrics_status}@{obs.web_metrics_elapsed_s}s'
-        f'in[{wm_lower_bound:g},{wm_upper_bound:g}]'
+        f'in[{lower_bound_s:g},{upper_bound_s:g}]'
         f'(failed={obs.web_metrics_failed_queries_count}/{FLEET_QUERY_COUNT})',
-        f'collector_failed={obs.collector_failed_queries_during_fault}/{FLEET_QUERY_COUNT}'
-        f'(per_query_err_min={min_q_delta},sum={sum_q_delta})',
+        f'per_query_err_min={min_q_delta},sum={sum_q_delta}',
+        f'state_gauges_in_fault={sorted(obs.state_gauges_during_fault)}',
         f'recovered_read={obs.post_recovery_read_status}',
-        f'recovered_collector_failed={obs.post_recovery_collector_failed_queries}',
+        f'recovered_failed={obs.post_recovery_failed_queries}',
     ]
     if setup_errors:
         summary_parts.append(f'setup_errors={setup_errors}')
@@ -1288,29 +1151,26 @@ async def _run_l15_warm_row(
         summary_parts.append(f'cleanup_errors={cleanup_errors}')
 
     fault_desc = (
-        f'{spec.display_name} observe-only mounted web UI ({MOUNT_PATH}) and standalone '
-        'Perennial metrics collector under db.pause (docker pause postgres + unresponsive '
-        'SELECT 1 source probe)'
+        f'{spec.display_name} mounted web UI ({MOUNT_PATH}) and its fleet metrics under db.pause '
+        '(docker pause postgres + unresponsive SELECT 1 source probe)'
         if is_pause
-        else f'{spec.display_name} observe-only mounted web UI ({MOUNT_PATH}) and standalone '
-        f'Perennial metrics collector under warm db.refuse ({WEB_PROXY_NAME} disabled + 0 '
-        'pg_stat_activity backends)'
+        else f'{spec.display_name} mounted web UI ({MOUNT_PATH}) and its fleet metrics under warm '
+        f'db.refuse ({WEB_PROXY_NAME} disabled + 0 pg_stat_activity backends)'
     )
     record = RowRecord(
         row=row_id,
         fault=fault_desc,
         invariant=(
             'Concurrent read and action routes return HTTP 503 within derived bounds; '
-            'warm /api/meta retains MATCH (never ABSENT); mounted /metrics and standalone '
-            'fleet collector stay alive, mark all 7 queries failed with per-query error '
-            'increment >= 1, omit stale schema gauge, execute zero DDL, and recover with '
-            'zero restarts'
+            'warm /api/meta retains MATCH (never ABSENT); the fleet metrics of the same process mark '
+            'every query failed with an error increment >= 1 each, show no state gauge of the reading '
+            'before the fault, and come back; zero DDL and zero restarts'
         ),
         clients=spec.display_name,
         precondition=(
-            f'Linux Docker Compose stack with observe-only {spec.web_service} and '
-            f'{spec.metrics_service} routed through {WEB_PROXY_NAME}; profile={env.timing.name} '
-            f'(pool_timeout={bounds.pool_timeout_s}s, connect_timeout={bounds.connect_timeout_s:g}s)'
+            f'Linux Docker Compose stack with {spec.web_service} routed through {WEB_PROXY_NAME}; '
+            f'profile={env.timing.name} (read unit end {READ_UNIT_END_S:g}s, '
+            f'connect_timeout={env.timing.effective_connect_timeout_s:g}s)'
         ),
         verdict=decision.verdict,
         calibrated=False,
@@ -1323,11 +1183,8 @@ async def _run_l15_warm_row(
             'client': spec.client_key,
             'subcase': mechanism.value,
             'profile': env.timing.name,
-            'pool_timeout_s': bounds.pool_timeout_s,
-            'request_lower_bound_s': req_lower_bound,
-            'request_upper_bound_s': req_upper_bound,
-            'web_metrics_lower_bound_s': wm_lower_bound,
-            'web_metrics_upper_bound_s': wm_upper_bound,
+            'request_lower_bound_s': lower_bound_s,
+            'request_upper_bound_s': upper_bound_s,
             'seed_task_id': seed_task_id,
             'ddl_trigger_installed': ddl_trigger_installed,
             'ddl_events': ddl_events,
@@ -1342,7 +1199,10 @@ async def _run_l15_warm_row(
                 }
                 for r in reqs
             ],
-            'collector_per_query_errors_delta': dict(per_query_deltas),
+            'per_query_errors_delta': dict(per_query_deltas),
+            'state_gauges_before_fault': sorted(obs.state_gauges_before_fault),
+            'state_gauges_during_fault': sorted(obs.state_gauges_during_fault),
+            'post_recovery_state_gauges': sorted(obs.post_recovery_state_gauges),
             'setup_errors': setup_errors,
             'cleanup_errors': cleanup_errors,
         },

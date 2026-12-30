@@ -18,6 +18,7 @@ from typing import Final, assert_never
 from faults.tier1.app.config import ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
+from faults.tier1.harness.metrics import FLEET_STATE_GAUGES_ALWAYS_WRITTEN
 from faults.tier1.harness.report import Verdict
 
 
@@ -3068,7 +3069,7 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L15: Mounted monitoring web UI & fleet collector under db.refuse and db.pause
+# L15: Mounted monitoring web UI and its fleet metrics under db.refuse and db.pause
 # --------------------------------------------------------------------------- #
 
 
@@ -3118,7 +3119,11 @@ class L15ColdBootObservation:
 
 @dataclass(frozen=True, slots=True)
 class L15FaultSubcaseObservation:
-    """Warm observe-only mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
+    """Warm mounted web UI and its fleet metrics route under ``db.refuse`` or ``db.pause``.
+
+    Each reading of the fleet metrics comes from the same route of the same process: the last one before the fault, the
+    one in the fault, and the one after it.
+    """
 
     client: str
     mechanism: L15FaultMechanism
@@ -3137,17 +3142,15 @@ class L15FaultSubcaseObservation:
     web_metrics_upper_bound_s: float
     web_metrics_failed_queries_count: int
     expected_fleet_queries: tuple[str, ...]
-    collector_running_during_fault: bool
-    collector_status_during_fault: int | None
-    collector_failed_queries_during_fault: int
-    collector_per_query_errors_delta: tuple[tuple[str, int], ...]
-    collector_stale_gauge_absent: bool
+    per_query_errors_delta: tuple[tuple[str, int], ...]
+    state_gauges_before_fault: frozenset[str]
+    state_gauges_during_fault: frozenset[str]
+    web_running_during_fault: bool
     web_running_after_fault: bool
-    collector_running_after_fault: bool
     post_recovery_read_status: int | None
     post_recovery_meta_schema_state: str | None
-    post_recovery_collector_failed_queries: int
-    post_recovery_collector_schema_gauge_present: bool
+    post_recovery_failed_queries: int
+    post_recovery_state_gauges: frozenset[str]
     setup_failed: bool = False
     cleanup_failed: bool = False
 
@@ -3210,8 +3213,9 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
     - no DB leak (200/409) during the fault;
     - for ``db.pause``, lower-bound latency check so an instant refusal cannot masquerade
       as a frozen server;
-    - per-query collector error counter growth (>= 1 on every expected fleet query),
-      strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
+    - state gauges of the fleet before the fault, else their absence in the fault proves nothing;
+    - growth of the error counter of every query (>= 1), no state gauge of an earlier reading in
+      the fault, strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
       and clean zero-restart recovery. Cleanup errors never hide a proven RED.
     """
     if obs.setup_failed:
@@ -3223,6 +3227,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         or not obs.ddl_trigger_installed
         or not obs.web_requests
         or not obs.expected_fleet_queries
+        or not FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= obs.state_gauges_before_fault
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     # If any read/action request succeeded (HTTP 200) or returned 409 (DB answered
@@ -3245,7 +3250,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     expected_count = len(obs.expected_fleet_queries)
-    delta_map = dict(obs.collector_per_query_errors_delta)
+    delta_map = dict(obs.per_query_errors_delta)
     error_queries = tuple(q for q in obs.expected_fleet_queries if q != 'class_coverage')
     min_query_err_delta = min(
         (delta_map.get(q, 0) for q in error_queries),
@@ -3264,11 +3269,12 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         f'web_metrics={obs.web_metrics_status}@{obs.web_metrics_elapsed_s}s'
         f'in[{obs.web_metrics_lower_bound_s:g},{obs.web_metrics_upper_bound_s:g}]'
         f'(failed={obs.web_metrics_failed_queries_count}/{expected_count}),'
-        f'collector_alive={obs.collector_running_during_fault}/{obs.collector_running_after_fault},'
-        f'collector_failed={obs.collector_failed_queries_during_fault}/{expected_count},'
-        f'collector_per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'web_alive={obs.web_running_during_fault}/{obs.web_running_after_fault},'
+        f'per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'state_gauges={len(obs.state_gauges_before_fault)}->{len(obs.state_gauges_during_fault)}'
+        f'->{len(obs.post_recovery_state_gauges)},'
         f'recovered_read={obs.post_recovery_read_status},'
-        f'recovered_collector_failed={obs.post_recovery_collector_failed_queries}'
+        f'recovered_failed={obs.post_recovery_failed_queries}'
     )
 
     requests_ok = all(
@@ -3290,27 +3296,24 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         <= obs.web_metrics_upper_bound_s
         and obs.web_metrics_failed_queries_count == expected_count
     )
-    collector_fault_ok = (
-        obs.collector_running_during_fault
-        and obs.collector_status_during_fault == 200
-        and obs.collector_failed_queries_during_fault == expected_count
+    fleet_metrics_fault_ok = (
+        obs.web_running_during_fault
         and all(delta_map.get(q, 0) >= 1 for q in error_queries)
-        and obs.collector_stale_gauge_absent
+        and not obs.state_gauges_during_fault
     )
     recovery_ok = (
         obs.web_running_after_fault
-        and obs.collector_running_after_fault
         and obs.post_recovery_read_status == 200
         and obs.post_recovery_meta_schema_state == 'MATCH'
-        and obs.post_recovery_collector_failed_queries == 0
-        and obs.post_recovery_collector_schema_gauge_present
+        and obs.post_recovery_failed_queries == 0
+        and FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= obs.post_recovery_state_gauges
     )
     ok = (
         obs.ddl_events_count == 0
         and requests_ok
         and meta_ok
         and web_metrics_ok
-        and collector_fault_ok
+        and fleet_metrics_fault_ok
         and recovery_ok
     )
     if not ok:
