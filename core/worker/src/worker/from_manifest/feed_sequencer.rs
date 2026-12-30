@@ -28,7 +28,11 @@
 //!   that started no run.
 //! - A pass that fails leaves every group pending (after
 //!   `SequencerError::OutcomeUnknown`, maybe moved): the next turn runs
-//!   again.
+//!   again, with half the batch. A batch that is too large for the deadline of
+//!   a pass so becomes small enough, and it doubles after each pass that ends.
+//! - A pass looks from the place that the last one left on. The first pass of
+//!   the loop, and one each [`FEED_WHOLE_TABLE_INTERVAL_SECS`], looks at every
+//!   row (`SequenceScope::WholeTable`).
 //! - The loop never waits for the database longer than the worker parent
 //!   deadline of its statements, and returns at the stop between two turns.
 
@@ -54,7 +58,9 @@ use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use perennial_core_model::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_INTERVAL_MS};
+use perennial_core_model::core::defaults::{
+    FEED_SEQUENCE_INTERVAL_MS, FEED_WHOLE_TABLE_INTERVAL_SECS,
+};
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_store::broker::core_rows::{column, count_column, read_on, StatementLog};
 use perennial_core_store::broker::owed_notices::PumpPool;
@@ -62,7 +68,9 @@ use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::feed::health::{
     decide_sequencer_stall, read_pending, PendingSnapshot, SequencerStall,
 };
-use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::feed::sequencer::{
+    sequence_once, GroupsLeft, SequenceBatch, SequenceScope, SequencerOutcome,
+};
 
 /// The most sequencer transactions of one turn. A turn that reaches it
 /// starts the next turn at once, so the loop sees its stop between turns.
@@ -239,6 +247,57 @@ pub(super) struct FeedSequencerLoop {
     pub telemetry: WorkerTelemetry,
 }
 
+/// What the passes of a loop remember from one to the next.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PassPlan {
+    batch: SequenceBatch,
+    whole_table_due: Instant,
+}
+
+impl PassPlan {
+    /// The plan of the first pass: the batch of the design, over the whole table.
+    pub fn first(now: Instant) -> Self {
+        Self {
+            batch: SequenceBatch::DESIGN,
+            whole_table_due: now,
+        }
+    }
+
+    pub fn batch(&self) -> SequenceBatch {
+        self.batch
+    }
+
+    /// Where a pass at `now` looks. Pure.
+    pub fn scope(&self, now: Instant) -> SequenceScope {
+        match now >= self.whole_table_due {
+            true => SequenceScope::WholeTable,
+            false => SequenceScope::FromTheLastPass,
+        }
+    }
+
+    /// The plan after a pass of `scope` at `now` that committed. Pure.
+    pub fn after_a_commit(self, scope: SequenceScope, now: Instant) -> Self {
+        Self {
+            batch: self.batch.doubled(),
+            whole_table_due: match scope {
+                SequenceScope::WholeTable => {
+                    now + Duration::from_secs(FEED_WHOLE_TABLE_INTERVAL_SECS)
+                }
+                SequenceScope::FromTheLastPass => self.whole_table_due,
+            },
+        }
+    }
+
+    /// The plan after a pass of `scope` at `now` that failed: half the batch. A failed look at the
+    /// whole table waits for its next time, so the other passes go on. Pure.
+    pub fn after_a_failure(self, scope: SequenceScope, now: Instant) -> Self {
+        Self {
+            batch: self.batch.halved(),
+            ..self.after_a_commit(scope, now)
+        }
+    }
+}
+
 /// How a turn of the loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TurnEnd {
@@ -273,10 +332,12 @@ impl FeedSequencerLoop {
     /// never adds the frames of the serve chain to its stack.
     pub(super) async fn run_turns(self, stop: CancellationToken) {
         let mut clock: Option<StallClock> = None;
+        let mut plan = PassPlan::first(Instant::now());
         while !stop.is_cancelled() {
-            let turn = match self.look(&mut clock).await {
-                Look::NothingPending => TurnEnd::MovedNothing,
-                Look::GroupsPending | Look::Failed => self.turn().await,
+            let turn = match (self.look(&mut clock).await, plan.scope(Instant::now())) {
+                (Look::NothingPending, SequenceScope::FromTheLastPass) => TurnEnd::MovedNothing,
+                (Look::NothingPending, SequenceScope::WholeTable)
+                | (Look::GroupsPending | Look::Failed, _) => self.turn(&mut plan).await,
             };
             tokio::select! {
                 () = stop.cancelled() => {}
@@ -301,29 +362,30 @@ impl FeedSequencerLoop {
         }
     }
 
-    /// Up to [`PASSES_PER_TURN`] sequencer transactions, each counted. A
-    /// transaction takes at most [`FEED_SEQUENCE_BATCH`] writing
-    /// transactions, each with one group or more: one that moved fewer groups
-    /// than that took every group it saw, and the turn ends with it.
-    async fn turn(&self) -> TurnEnd {
+    /// Up to [`PASSES_PER_TURN`] sequencer transactions, each counted. The turn
+    /// ends with a transaction that took every group of its snapshot.
+    async fn turn(&self, plan: &mut PassPlan) -> TurnEnd {
         for _ in 0..PASSES_PER_TURN {
-            let pass = sequence_once(
-                &self.pool,
-                self.log,
-                SequenceBatch::DESIGN,
-                Some(&self.pump),
-            )
-            .await;
+            let scope = plan.scope(Instant::now());
+            let pass =
+                sequence_once(&self.pool, self.log, plan.batch(), scope, Some(&self.pump)).await;
+            *plan = match pass {
+                Ok(_) => plan.after_a_commit(scope, Instant::now()),
+                Err(_) => plan.after_a_failure(scope, Instant::now()),
+            };
             match pass {
                 Ok(SequencerOutcome::Moved {
                     groups,
                     last_position,
+                    left,
                 }) => {
                     self.count_moved(groups, last_position).await;
-                    if (groups as usize) < FEED_SEQUENCE_BATCH {
-                        return TurnEnd::MovedAll;
+                    match left {
+                        GroupsLeft::None => return TurnEnd::MovedAll,
+                        GroupsLeft::Possible => {}
                     }
                 }
+                Ok(SequencerOutcome::NothingInThisPart) => {}
                 Ok(SequencerOutcome::CounterRowMissing) => {
                     tracing::warn!(
                         "the feed counter row does not exist; pending feed groups stay pending \
@@ -346,8 +408,13 @@ impl FeedSequencerLoop {
         TurnEnd::PassBoundReached
     }
 
-    /// Counts the groups of one moved pass, and their kinds.
+    /// Counts the groups of one moved pass, and their kinds. Without telemetry
+    /// nobody takes the counts, so it reads nothing.
     async fn count_moved(&self, groups: u32, last_position: i64) {
+        match &self.telemetry {
+            WorkerTelemetry::Off => return,
+            WorkerTelemetry::On(_) => {}
+        }
         let counts = match count_heads(&self.pool, self.log, groups, last_position).await {
             Ok(counts) => counts,
             Err(error) => {
@@ -370,6 +437,8 @@ impl FeedSequencerLoop {
         match read_pending(&self.pool, self.log).await {
             Ok(snapshot) => {
                 let now = Instant::now();
+                let groups = snapshot.groups;
+                let oldest = snapshot.oldest_pending_xact_id;
                 let stalled_for = match clock {
                     Some(clock) => clock.read(snapshot, now),
                     None => {
@@ -377,9 +446,8 @@ impl FeedSequencerLoop {
                         Duration::ZERO
                     }
                 };
-                self.telemetry
-                    .feed_pending_read(snapshot.groups, stalled_for);
-                match snapshot.oldest_pending_xact_id {
+                self.telemetry.feed_pending_read(groups, stalled_for);
+                match oldest {
                     Some(_) => Look::GroupsPending,
                     None => Look::NothingPending,
                 }

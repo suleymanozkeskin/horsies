@@ -50,6 +50,10 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
+  slow.** It fails when an event group has waited for 10 seconds or longer. Before,
+  it failed only when the same group stayed the oldest for that time, so a
+  sequencer that moved groups more slowly than they were written passed.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest `stored_value_limit_bytes` of the cluster settings; the default stays
   8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`

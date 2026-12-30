@@ -2647,12 +2647,13 @@ CREATE TABLE perennial_feed_readers (
 -- perennial_feed_event(...) and decoded by the client (-41% feed WAL at batch 1 and 2.5x faster 1,000-event polls
 -- against parallel arrays). The sequencer, one engine transaction at a time, moves whole writing transactions of
 -- pending rows into perennial_feed_events and gives each moved row the next dense position from the one-row counter. A
--- reader reads by position, read only. No read depends on pg_snapshot_xmin, so no unrelated transaction stops the
+-- reader reads by position, read only. No reader depends on pg_snapshot_xmin, so no unrelated transaction stops the
 -- feed; a read touches the leaves of one small table; a poll writes nothing. The fact tables are no longer feed
 -- sources: their feed indexes, the BRIN summary pass and the xact_id columns that only the feed read are gone, and a
 -- range of a retention class drops by its period alone. Named constants: FEED_GROUP_EVENTS_MAXIMUM 1,000 events in
 -- one group row, FEED_EVENT_DATA_MAXIMUM 1,024 bytes per event data element, FEED_REASON_MAXIMUM 1,024 bytes,
--- FEED_SEQUENCE_BATCH 1,000 writing transactions per sequencer transaction, FEED_SEQUENCE_INTERVAL 100 ms,
+-- FEED_SEQUENCE_BATCH 100,000 writing transactions and FEED_SEQUENCE_BYTES 32 MiB of packed events per sequencer
+-- transaction, FEED_SEQUENCE_INTERVAL 100 ms,
 -- FEED_LEAF_POSITIONS 67,108,864, FEED_LEAVES_AHEAD 2, FEED_PAGE_ROWS 1,000, FEED_POSITION_SAVE_INTERVAL 10 s,
 -- FEED_KEEP 7 days.
 ------------------------------------------------------------------------------------------------------------------------
@@ -2715,21 +2716,27 @@ CREATE TABLE perennial_feed_pending (
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000,
         autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_insert_scale_factor = 0,
         autovacuum_vacuum_insert_threshold = 10000);
--- No index: the sequencer reads the whole table (it holds only what the writers wrote since the last sequencer
--- transaction), so a writer pays one heap tuple per writing statement and no index entry.
+-- A summary of the pages and no B-tree: a writer pays one heap tuple per writing statement and no index entry, and the
+-- sequencer skips the pages whose rows are all moved, also while an old snapshot keeps vacuum from removing them. Vacuum
+-- summarises new pages; a page with no summary yet is read. A B-tree costs each writer an entry, and a scan of it walks
+-- over the entries of every moved row that vacuum cannot remove.
+CREATE INDEX perennial_feed_pending_pages ON perennial_feed_pending USING brin (xact_id) WITH (pages_per_range = 8);
 
 -- One row, written by the first registration: next_position is the position that the next sequenced group gets
 -- (dense: every moved group takes exactly one); dropped_below: every position below it may be gone (a reader whose
--- next position is below it gets FEED_GAP); raised by the leaf drop decision, never lowered.
+-- next position is below it gets FEED_GAP); raised by the leaf drop decision, never lowered; pending_from: every row of
+-- perennial_feed_pending with a lower xact_id is moved (perennial_feed_sequence says when it can stand too high).
 CREATE TABLE perennial_feed_counter (
     next_position bigint NOT NULL,
     dropped_below bigint NOT NULL,
+    pending_from bigint NOT NULL,
     CONSTRAINT perennial_feed_counter_positions CHECK (next_position >= 1 AND dropped_below BETWEEN 1 AND next_position)
 ) WITH (fillfactor = 50);
 CREATE UNIQUE INDEX perennial_feed_counter_one_row ON perennial_feed_counter ((true));
 -- The install writes the one row: the first group takes position 1, and no group written before a registration is
--- lost to a missing row.
-INSERT INTO perennial_feed_counter (next_position, dropped_below) VALUES (1, 1);
+-- lost to a missing row. No group has a lower transaction id than the install.
+INSERT INTO perennial_feed_counter (next_position, dropped_below, pending_from)
+VALUES (1, 1, pg_current_xact_id()::text::bigint);
 
 -- One sequenced group: the pending row with its position. Partitioned by RANGE (position); the partition manager
 -- keeps FEED_LEAVES_AHEAD empty leaves ahead of the counter (plain tables with their range CHECK, then attached, as
@@ -3360,38 +3367,73 @@ EXCEPTION WHEN undefined_table THEN
 END $$;
 
 -- one sequencer transaction. The caller runs it alone in its transaction with synchronous_commit on and commits.
--- Returns -1 when another sequencer holds the lock (nothing written), -2 when the counter row does not exist yet
+-- moved: -1 when another sequencer holds the lock (nothing written), -2 when the counter row does not exist yet
 -- (nothing written: every group stays pending until the first registration seeds the row), else the count of moved
--- group rows (0: none pending). It takes whole writing transactions (all pending rows of an xact_id commit together, so one snapshot
--- holds all or none of them), at most p_batch of them (FEED_SEQUENCE_BATCH), oldest xact_id first; deletes them: every
--- row of the snapshot up to the newest xact_id that it took, so it reads the table two times for a batch of any size (a
--- join of the taken ids with the table, which has no index, reads it one time for each of them); adds
--- their count to the counter; and inserts them with the positions base.. base + n - 1 in (xact_id, seq) order. If an
--- insert finds no leaf, the statement fails, the transaction rolls back, and every row stays pending. Locks: the
--- tried feed sequencer lock (no writer takes it); the counter row (no writer takes it; it is the serializer of two
--- sequencers); pending rows that no writer locks (writers only insert). So a sequencer never makes a writer wait, and
--- a writer never makes it wait.
-CREATE FUNCTION perennial_feed_sequence(p_batch integer) RETURNS integer
+-- group rows. rows_left: a group that this snapshot saw can still be pending, so the caller runs the next one at once.
+--
+-- It takes whole writing transactions (all pending rows of an xact_id commit together, so one snapshot holds all or none
+-- of them), oldest xact_id first: at most p_batch of them (FEED_SEQUENCE_BATCH), and none more after the packed events
+-- of the taken ones have p_bytes (FEED_SEQUENCE_BYTES), but always one.
+--
+-- Where it looks: from pending_from on, over 100,000 transaction ids. The rows below pending_from are gone, so the dead
+-- versions of moved rows cost nothing here, and a long backlog is read in parts. The next pending_from is the end of what
+-- it took, or the next waiting row when it found none, but never above the xmin of its snapshot: a transaction that is
+-- still open has an id at or above that xmin, and its rows can appear later. With p_whole_table it looks at every row. The caller does that from time to time, because
+-- transaction ids belong to one server: in a database that was restored on another server, a new row can stand below
+-- pending_from. Such a row comes with the next pass over the whole table, and is not lost.
+--
+-- It deletes the rows, adds their count to the counter, and inserts them with the positions base.. base + n - 1 in
+-- (xact_id, seq) order. If an insert finds no leaf, the statement fails, the transaction rolls back, and every row stays
+-- pending. Locks: the tried feed sequencer lock (no writer takes it); the counter row (no writer takes it; it is the
+-- serializer of two sequencers); pending rows that no writer locks (writers only insert). So a sequencer never makes a
+-- writer wait, and a writer never makes it wait.
+CREATE FUNCTION perennial_feed_sequence(
+    p_batch integer, p_bytes bigint, p_whole_table boolean, OUT moved integer, OUT rows_left boolean)
     LANGUAGE plpgsql VOLATILE STRICT
     SET search_path = perennial, pg_temp
+    -- The sessions of the engine turn bitmap scans off, and a BRIN index has no other scan.
+    SET enable_bitmapscan = on
     AS $$
 DECLARE
-    v_moved integer;
+    v_low bigint;
+    v_end bigint;
 BEGIN
+    rows_left := false;
     IF NOT pg_try_advisory_xact_lock(1213354831, 0) THEN
-        RETURN -1;
+        moved := -1;
+        RETURN;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM perennial_feed_counter) THEN
-        RETURN -2;
+    SELECT CASE WHEN p_whole_table THEN 0 ELSE pending_from END,
+           CASE WHEN p_whole_table THEN 9223372036854775807 ELSE pending_from + 100000 END
+    INTO v_low, v_end FROM perennial_feed_counter;
+    IF NOT FOUND THEN
+        moved := -2;
+        RETURN;
     END IF;
-    WITH x AS MATERIALIZED (
-        SELECT xact_id FROM perennial_feed_pending GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
+    WITH w AS MATERIALIZED (
+        SELECT xact_id, sum(octet_length(events)::bigint) AS bytes FROM perennial_feed_pending
+        WHERE xact_id >= v_low AND xact_id < v_end GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
+    x AS MATERIALIZED (
+        SELECT s.xact_id FROM (SELECT w.xact_id, sum(w.bytes) OVER (ORDER BY w.xact_id) - w.bytes AS before FROM w) s
+        WHERE s.before < p_bytes),
+    t AS MATERIALIZED (
+        SELECT (SELECT max(x.xact_id) FROM x) AS last,
+               (SELECT count(*) FROM w) = p_batch OR (SELECT count(*) FROM x) < (SELECT count(*) FROM w) AS is_full,
+               pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS open_from),
+    f AS MATERIALIZED (
+        SELECT t.last, t.open_from, least(t.open_from,
+            CASE WHEN t.is_full THEN t.last + 1
+                 WHEN t.last IS NULL THEN (SELECT min(r.xact_id) FROM perennial_feed_pending r WHERE r.xact_id >= v_end)
+                 ELSE v_end END) AS next_from
+        FROM t),
     m AS MATERIALIZED (
-        DELETE FROM perennial_feed_pending p WHERE p.xact_id <= (SELECT max(x.xact_id) FROM x)
+        DELETE FROM perennial_feed_pending p WHERE p.xact_id >= v_low AND p.xact_id <= (SELECT f.last FROM f)
         RETURNING p.xact_id, p.seq, p.event_count, p.events),
     n AS MATERIALIZED (SELECT count(*)::bigint AS n FROM m),
     c AS MATERIALIZED (
-        UPDATE perennial_feed_counter SET next_position = next_position + n.n FROM n WHERE n.n > 0
+        -- A pass that moves nothing writes only when the next one must begin at another place.
+        UPDATE perennial_feed_counter SET next_position = next_position + n.n, pending_from = f.next_from FROM n, f
+        WHERE n.n > 0 OR f.next_from < f.open_from OR f.next_from < pending_from OR f.next_from > pending_from + 100000
         RETURNING next_position - n.n AS base),
     i AS (
         INSERT INTO perennial_feed_events (position, xact_id, sequenced_at, event_count, events)
@@ -3399,8 +3441,32 @@ BEGIN
             m.event_count, m.events
         FROM m, c
         RETURNING 1)
-    SELECT count(*) INTO v_moved FROM i;
-    RETURN v_moved;
+    SELECT (SELECT count(*) FROM i), f.next_from < f.open_from INTO moved, rows_left FROM f;
+END $$;
+
+-- What waits for the sequencer: groups, at most p_count_cap of them; oldest_xact_id, the oldest writing transaction with
+-- a waiting group, NULL when none waits; next_xact_id, an id above every transaction that wrote before this read;
+-- open_xact_ids, the ids below it whose transactions were still open. A group with another id below next_xact_id waits
+-- since this read or longer. It looks from
+-- pending_from on, as a pass does. The oldest id is exact while a group stands in the first p_count_cap ids from there;
+-- after a longer pause it is the id of one waiting group. Writes nothing and takes no lock.
+CREATE FUNCTION perennial_feed_waiting(
+    p_count_cap integer, OUT groups bigint, OUT oldest_xact_id bigint, OUT next_xact_id bigint,
+    OUT open_xact_ids bigint[])
+    LANGUAGE plpgsql STABLE STRICT
+    SET search_path = perennial, pg_temp
+    SET enable_bitmapscan = on
+    AS $$
+DECLARE
+    v_from bigint := coalesce((SELECT pending_from FROM perennial_feed_counter), 0);
+BEGIN
+    SELECT (SELECT count(*) FROM (SELECT 1 FROM perennial_feed_pending WHERE xact_id >= v_from LIMIT p_count_cap) g),
+           coalesce(
+               (SELECT min(xact_id) FROM perennial_feed_pending WHERE xact_id >= v_from AND xact_id < v_from + p_count_cap),
+               (SELECT xact_id FROM perennial_feed_pending WHERE xact_id >= v_from LIMIT 1)),
+           pg_snapshot_xmax(pg_current_snapshot())::text::bigint,
+           ARRAY(SELECT x::text::bigint FROM pg_snapshot_xip(pg_current_snapshot()) x)
+    INTO groups, oldest_xact_id, next_xact_id, open_xact_ids;
 END $$;
 
 -- the partition manager's feed pass makes one leaf per call (the caller commits each leaf in its own transaction)

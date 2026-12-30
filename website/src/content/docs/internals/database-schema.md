@@ -1657,9 +1657,13 @@ Fillfactor: 100. CHECK constraints: 1.
 | `event_count` | `smallint` | no | 1 to FEED_GROUP_EVENTS_MAXIMUM |
 | `events` | `bytea` | no | packed events in the writing statement's order (58..2,106 bytes each) |
 
+Indexes:
+
+- `perennial_feed_pending_pages`: BRIN `(xact_id)` with `pages_per_range = 8`. The sequencer skips the pages whose rows are all moved
+
 #### `perennial_feed_counter`
 
-One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone.
+One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone. `pending_from` is the transaction id from which the next sequencer transaction looks for pending groups.
 
 Fillfactor: 50. CHECK constraints: 1.
 
@@ -1667,6 +1671,7 @@ Fillfactor: 50. CHECK constraints: 1.
 |---|---|---|---|
 | `next_position` | `bigint` | no |  |
 | `dropped_below` | `bigint` | no |  |
+| `pending_from` | `bigint` | no |  |
 
 Indexes:
 
@@ -1821,6 +1826,7 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_feed_event`
 - `perennial_feed_make_leaf`
 - `perennial_feed_sequence`
+- `perennial_feed_waiting`
 - `perennial_feed_workflow_event_data`
 - `perennial_give_back_unbegun_wake_up`
 - `perennial_hold_claim_of_attempt`

@@ -1645,8 +1645,8 @@ async fn release_ddl_lock(holder: tokio_postgres::Client, relation: &str) {
 
 async fn init_feed_counter(fx: &TaskSendFixture) {
     sql::query(
-        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
-         VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
+        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from) \
+         VALUES (1, 1, 0) ON CONFLICT ((true)) DO NOTHING",
     )
     .execute(&fx.pool)
     .await

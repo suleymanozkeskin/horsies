@@ -35,7 +35,7 @@ use super::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
     FeedReadRequest, FeedReaderName, FeedStart,
 };
-use super::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use super::sequencer::{sequence_once, SequenceBatch, SequenceScope, SequencerOutcome};
 use super::support::{event_of, send_plain_on, write_group};
 use crate::broker::core_rows::StatementLog;
 use perennial_core_db::db::CorePool;
@@ -166,7 +166,15 @@ pub async fn run_writers(core: &CorePool, class: i16, url: &str, plan: LoadPlan)
 pub async fn sequencer_loop(core: &CorePool, done: &AtomicBool, pause: Duration) -> u64 {
     let mut moved = 0_u64;
     while !done.load(Ordering::Acquire) {
-        match sequence_once(core, StatementLog::Off, SequenceBatch::DESIGN, None).await {
+        match sequence_once(
+            core,
+            StatementLog::Off,
+            SequenceBatch::DESIGN,
+            SequenceScope::FromTheLastPass,
+            None,
+        )
+        .await
+        {
             Ok(SequencerOutcome::Moved { groups, .. }) => moved += u64::from(groups),
             Ok(
                 SequencerOutcome::NothingPending

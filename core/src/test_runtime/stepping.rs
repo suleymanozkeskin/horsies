@@ -55,7 +55,9 @@ use perennial_core_model::refusal::RegisteredName;
 use perennial_core_operations::client_calls::connect_stage::value_codec_of;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
-use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::feed::sequencer::{
+    sequence_once, SequenceBatch, SequenceScope, SequencerOutcome,
+};
 use perennial_core_store::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use perennial_core_store::workflow_engine::hooks::HookTargetCache;
 use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
@@ -278,6 +280,7 @@ impl Stepper<'_> {
             &self.worker.pool,
             StatementLog::Off,
             SequenceBatch::DESIGN,
+            SequenceScope::FromTheLastPass,
             Some(&self.worker.pools),
         )
         .await
@@ -287,7 +290,7 @@ impl Stepper<'_> {
             retryable: false,
         })?;
         Ok(match outcome {
-            SequencerOutcome::Moved { .. } => StepWork::Ran,
+            SequencerOutcome::Moved { .. } | SequencerOutcome::NothingInThisPart => StepWork::Ran,
             SequencerOutcome::NothingPending
             | SequencerOutcome::AnotherSequencerRuns
             | SequencerOutcome::CounterRowMissing => StepWork::NothingDue,

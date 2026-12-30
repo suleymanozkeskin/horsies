@@ -9,9 +9,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::feed_sequencer::{count_heads, FeedSequencerLoop, StallClock};
+use super::feed_sequencer::{count_heads, FeedSequencerLoop, PassPlan, StallClock};
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowOrigin};
+use perennial_core_model::core::defaults::FEED_WHOLE_TABLE_INTERVAL_SECS;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -21,7 +23,9 @@ use perennial_core_store::broker::pools::{
 };
 use perennial_core_store::feed::health::{PendingGroups, PendingSnapshot};
 use perennial_core_store::feed::packed::PackedEvent;
-use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::feed::sequencer::{
+    sequence_once, GroupsLeft, SequenceBatch, SequenceScope, SequencerOutcome,
+};
 use perennial_core_store::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, write_group,
 };
@@ -37,6 +41,8 @@ fn pending(oldest: Option<i64>) -> PendingSnapshot {
             None => PendingGroups::Exactly(0),
         },
         oldest_pending_xact_id: oldest,
+        next_xact_id: 1_000,
+        open_xact_ids: Vec::new(),
     }
 }
 
@@ -133,6 +139,7 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         &fx.core,
         StatementLog::Off,
         SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
         Some(&pump),
     )
     .await
@@ -142,7 +149,8 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         pass,
         SequencerOutcome::Moved {
             groups: 3,
-            last_position: 3
+            last_position: 3,
+            left: GroupsLeft::None
         }
     );
     assert_eq!(counter_next_position(&observer).await, Some(4));
@@ -170,6 +178,7 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         &fx.core,
         StatementLog::Off,
         SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
         Some(&pump),
     )
     .await
@@ -206,9 +215,15 @@ async fn the_heads_of_a_pass_name_the_started_end_hooks_and_the_signals() {
         ],
     )
     .await;
-    let pass = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the sequencer");
+    let pass = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the sequencer");
     assert_eq!(
         pass,
         SequencerOutcome::Moved {
@@ -253,6 +268,7 @@ async fn a_pass_that_finds_the_sequencer_lock_held_moves_nothing_and_says_so() {
         &fx.core,
         StatementLog::Off,
         SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
         Some(&pump),
     )
     .await
@@ -354,11 +370,12 @@ const LOOK: &str = "feed_health_read_pending";
 /// The statement of one sequencer transaction.
 const SEQUENCE: &str = "feed_sequencer_sequence";
 
-/// With nothing pending, the loop only looks: it makes no sequencer
-/// transaction, also after a poke. A group that no poke follows still moves,
-/// and one transaction moves it: none follows to find nothing.
+/// The first turn makes one transaction, over the whole table. After it, with
+/// nothing pending, the loop only looks: it makes no sequencer transaction,
+/// also after a poke. A group that no poke follows still moves, and one
+/// transaction moves it: none follows to find nothing.
 #[tokio::test]
-async fn an_idle_loop_makes_no_transaction_and_a_group_without_a_poke_moves_in_one() {
+async fn an_idle_loop_only_looks_after_its_first_pass_and_a_group_without_a_poke_moves_in_one() {
     let fx = feed_fixture().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let capture = LogCapture::new();
@@ -390,7 +407,7 @@ async fn an_idle_loop_makes_no_transaction_and_a_group_without_a_poke_moves_in_o
             times_run(&capture, LOOK) > looks
         })
         .await;
-        assert_eq!(times_run(&capture, SEQUENCE), 0);
+        assert_eq!(times_run(&capture, SEQUENCE), 1);
 
         write_group(
             &observer,
@@ -410,8 +427,70 @@ async fn an_idle_loop_makes_no_transaction_and_a_group_without_a_poke_moves_in_o
             times_run(&capture, LOOK) >= looks + 2
         })
         .await;
-        assert_eq!(times_run(&capture, SEQUENCE), 1);
+        assert_eq!(times_run(&capture, SEQUENCE), 2);
         stop.cancel();
     };
     tokio::join!(turns, watched);
+}
+
+#[test]
+fn a_plan_looks_at_the_whole_table_first_and_again_after_its_interval() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(FEED_WHOLE_TABLE_INTERVAL_SECS);
+    let first = PassPlan::first(start);
+    assert_eq!(first.scope(start), SequenceScope::WholeTable);
+    let next = first.after_a_commit(SequenceScope::WholeTable, start);
+    assert_eq!(next.scope(start), SequenceScope::FromTheLastPass);
+    let later = next.after_a_commit(SequenceScope::FromTheLastPass, start + interval / 2);
+    assert_eq!(
+        later.scope(start + interval),
+        SequenceScope::WholeTable,
+        "a pass from the last place does not move the time of the next whole look"
+    );
+}
+
+#[test]
+fn a_plan_halves_its_batch_after_a_failure_and_doubles_it_after_a_commit() {
+    let start = Instant::now();
+    let failed = PassPlan::first(start).after_a_failure(SequenceScope::WholeTable, start);
+    assert_eq!(failed.batch(), SequenceBatch::DESIGN.halved());
+    assert_eq!(
+        failed.scope(start),
+        SequenceScope::FromTheLastPass,
+        "a failed whole look waits for its next time"
+    );
+    let ended = failed.after_a_commit(SequenceScope::FromTheLastPass, start);
+    assert_eq!(ended.batch(), SequenceBatch::DESIGN);
+}
+
+/// Without telemetry nobody takes the counts of a pass, so the loop does not
+/// read the moved groups again.
+#[tokio::test]
+async fn a_loop_without_telemetry_moves_the_groups_and_reads_no_counts() {
+    let fx = feed_fixture().await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    let event = event_of(FeedEventKind::TaskRunSent, Uuid::new_v4(), Utc::now());
+    write_group(&observer, &[event]).await;
+    let capture = LogCapture::new();
+    let _installed = capture.set_default();
+    let sequencer = FeedSequencerLoop {
+        pool: Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
+        log: StatementLog::Info,
+        pump: open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        telemetry: WorkerTelemetry::Off,
+    };
+    let stop = CancellationToken::new();
+    let turns = sequencer.run_turns(stop.clone());
+    let watched = async {
+        let bound = Instant::now() + Duration::from_secs(30);
+        // The look after the move ends the turn that would have read the counts.
+        while pending_groups(&observer).await > 0 || times_run(&capture, LOOK) < 3 {
+            assert!(Instant::now() < bound, "the group did not move");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop.cancel();
+    };
+    tokio::join!(turns, watched);
+    assert_eq!(times_run(&capture, SEQUENCE), 1);
+    assert_eq!(times_run(&capture, "feed_loop_count_heads"), 0);
 }

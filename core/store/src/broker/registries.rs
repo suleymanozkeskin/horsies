@@ -1817,8 +1817,8 @@ async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), Regi
     )
     .await?;
     tx.execute(
-        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
-         VALUES (1, 1) \
+        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from) \
+         VALUES (1, 1, pg_current_xact_id()::text::bigint) \
          ON CONFLICT ((true)) DO NOTHING",
         &[],
     )

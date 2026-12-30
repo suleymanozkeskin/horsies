@@ -30,7 +30,7 @@ use perennial_core_db::db::{
 };
 
 /// The most pending groups that a health read counts.
-pub(crate) const PENDING_COUNT_CAP: i64 = 100_000;
+pub(crate) const PENDING_COUNT_CAP: i32 = 100_000;
 
 /// The most readers that a health read lists.
 pub(crate) const READER_LIST_CAP: i64 = 1_000;
@@ -44,11 +44,23 @@ pub enum PendingGroups {
 }
 
 /// The pending state of the feed at one read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSnapshot {
     pub groups: PendingGroups,
     /// The oldest writing transaction that has a pending group.
     pub oldest_pending_xact_id: Option<i64>,
+    /// An id above every transaction that wrote before the read.
+    pub next_xact_id: i64,
+    /// The ids below `next_xact_id` whose transactions were open at the read.
+    pub open_xact_ids: Vec<i64>,
+}
+
+impl PendingSnapshot {
+    /// Whether the transaction `xact_id` had ended at this read. A group of it that a later read
+    /// finds pending has waited since this read. Pure.
+    pub(crate) fn had_ended(&self, xact_id: i64) -> bool {
+        xact_id < self.next_xact_id && !self.open_xact_ids.contains(&xact_id)
+    }
 }
 
 /// One registered reader and how far it lags.
@@ -118,9 +130,8 @@ pub enum FeedHealthError {
 
 static READ_PENDING: TypedStatement = TypedStatement::new(
     "feed_health_read_pending",
-    "SELECT (SELECT count(*) FROM (SELECT 1 FROM perennial.perennial_feed_pending LIMIT $1) p) AS groups, \
-            (SELECT min(xact_id) FROM perennial.perennial_feed_pending) AS oldest_xact_id",
-    &[ParameterType::Int8],
+    "SELECT groups, oldest_xact_id, next_xact_id, open_xact_ids FROM perennial.perennial_feed_waiting($1)",
+    &[ParameterType::Int4],
 );
 
 static READ_COUNTER_FACTS: TypedStatement = TypedStatement::new(
@@ -182,11 +193,13 @@ pub async fn read_pending(
     let counted: u64 = count_column(READ_PENDING.name(), "groups", groups)?;
     let oldest_pending_xact_id: Option<i64> = column(&row, &READ_PENDING, "oldest_xact_id")?;
     Ok(PendingSnapshot {
-        groups: match groups >= PENDING_COUNT_CAP {
-            true => PendingGroups::AtLeast(PENDING_COUNT_CAP.unsigned_abs()),
+        groups: match groups >= i64::from(PENDING_COUNT_CAP) {
+            true => PendingGroups::AtLeast(u64::from(PENDING_COUNT_CAP.unsigned_abs())),
             false => PendingGroups::Exactly(counted),
         },
         oldest_pending_xact_id,
+        next_xact_id: column(&row, &READ_PENDING, "next_xact_id")?,
+        open_xact_ids: column(&row, &READ_PENDING, "open_xact_ids")?,
     })
 }
 

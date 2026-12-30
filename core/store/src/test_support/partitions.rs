@@ -58,8 +58,8 @@ pub struct CoveredFeedLeaf {
 
 static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
     "test_init_feed_counter",
-    "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
-     VALUES (1, 1) \
+    "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from) \
+     VALUES (1, 1, 0) \
      ON CONFLICT ((true)) DO NOTHING",
     &[],
 );
