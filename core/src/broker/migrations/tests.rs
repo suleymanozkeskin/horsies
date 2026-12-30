@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
 
+use super::stored_chain::{stored_chain_in_test, StoredMigration};
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::test_support::TestDatabase;
@@ -199,11 +200,43 @@ fn a_lock_wait_with_a_part_below_one_millisecond_is_sent_rounded_up() {
     }
 }
 
-/// The bookkeeping of `rows`, recorded by `family`.
+#[test]
+fn stored_versions_name_the_lowest_and_the_newest_above_the_build() {
+    let text = |lowest: &[i64], above_build| {
+        StoredVersions {
+            lowest: lowest.to_vec(),
+            above_build,
+        }
+        .to_string()
+    };
+    assert_eq!(text(&[], NewestAboveBuild::NoVersion), "no version");
+    assert_eq!(
+        text(&[1, 2], NewestAboveBuild::NoVersion),
+        "the lowest versions 1, 2"
+    );
+    assert_eq!(
+        text(&[], NewestAboveBuild::Version(70)),
+        "the newest version 70"
+    );
+    assert_eq!(
+        text(&[1], NewestAboveBuild::Version(70)),
+        "the lowest versions 1 and the newest version 70"
+    );
+}
+
+/// The bookkeeping of `rows`, recorded by `family`, as this build reads it.
 fn bookkeeping(rows: Vec<StoredMigration>, family: RecordedFamily) -> Bookkeeping {
     Bookkeeping {
-        applied: rows,
+        applied: stored_chain_in_test(&rows, &shipped_chain()),
         family,
+    }
+}
+
+/// The stored versions `lowest`, with none above the newest of the build.
+fn within_build(lowest: Vec<i64>) -> StoredVersions {
+    StoredVersions {
+        lowest,
+        above_build: NewestAboveBuild::NoVersion,
     }
 }
 
@@ -238,14 +271,16 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
         (
             bookkeeping(vec![], RecordedFamily::NotRecorded),
             DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::OtherVersions { versions: vec![] },
+                content: SchemaContent::OtherVersions {
+                    versions: within_build(vec![]),
+                },
             }),
         ),
         (
             bookkeeping(vec![row(own - 1, &own_checksum)], rust),
             DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions {
-                    versions: vec![own - 1],
+                    versions: within_build(vec![own - 1]),
                 },
             }),
         ),
@@ -296,9 +331,10 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
             },
         ),
     ];
+    let shipped = shipped_chain();
     for (stored, state) in cases {
         let text = format!("{stored:?}");
-        assert_eq!(classify_bookkeeping(stored, baseline), state, "{text}");
+        assert_eq!(classify_bookkeeping(stored, &shipped), state, "{text}");
     }
 }
 
@@ -387,7 +423,7 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
         (
             SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions {
-                    versions: vec![own - 1],
+                    versions: within_build(vec![own - 1]),
                 },
             }),
             Some(DeployCode::DatabaseSchemaNotOwnChain),
@@ -1029,7 +1065,7 @@ async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_w
             &error,
             SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions { versions }
-            }) if versions.is_empty()
+            }) if *versions == within_build(vec![])
         ),
         "expected NotOwnChain with no version, got {error:?}"
     );
@@ -2176,18 +2212,23 @@ fn each_refusal_names_what_the_database_holds() {
         (
             SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions {
-                    versions: vec![2, 5],
+                    versions: StoredVersions {
+                        lowest: vec![1, 2],
+                        above_build: NewestAboveBuild::Version(5),
+                    },
                 },
             },
-            "perennial_migrations holds the versions 2, 5; this build ships 1".to_owned(),
+            "perennial_migrations holds the lowest versions 1, 2 and the newest version 5; this \
+             build ships 1"
+                .to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions {
-                    versions: Vec::new(),
+                    versions: within_build(Vec::new()),
                 },
             },
-            "perennial_migrations holds the versions none; this build ships 1".to_owned(),
+            "perennial_migrations holds no version; this build ships 1".to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {

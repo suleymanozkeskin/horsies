@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::error::InstallLockFailure;
+use crate::broker::migrations::stored_chain::store_versions_up_to;
 use crate::broker::migrations::{
-    install_lock_key, LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal,
-    BASELINE_MIGRATION_VERSION,
+    install_lock_key, LiveWorkerBelow, LiveWorkersBelow, NewestAboveBuild, SchemaContent,
+    SchemaRefusal, BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
 use crate::catalog::DeployCode;
@@ -1047,7 +1048,7 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
             &refused,
             ProcessConnectError::SchemaNotOwnChain {
                 content: SchemaContent::OtherVersions { versions }
-            } if versions == &[0]
+            } if versions.lowest == [0] && versions.above_build == NewestAboveBuild::NoVersion
         ),
         "{refused:?}"
     );
@@ -1106,6 +1107,35 @@ async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_olde
         Some(DeployCode::DatabaseSchemaOlderThanClient)
     );
     let _closed = connection.close().await;
+    database.drop().await;
+}
+
+/// The admission sees the minimum of the newest row of a chain with many rows.
+#[tokio::test]
+async fn an_app_connects_on_sixty_nine_versions_and_the_seventieth_refuses_it() {
+    let database = TestDatabase::create().await;
+    store_versions_up_to(database.client(), 69, 1).await;
+    let connection = connect_app(database.url())
+        .await
+        .expect("every newer version admits the app");
+    let _closed = connection.close().await;
+
+    store_versions_up_to(database.client(), 70, 70).await;
+    let refused = connect_app(database.url())
+        .await
+        .err()
+        .expect("the newest version refuses the app");
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SchemaNewer {
+                stored: 70,
+                own: BASELINE_MIGRATION_VERSION,
+                minimum: 70,
+            }
+        ),
+        "{refused:?}"
+    );
     database.drop().await;
 }
 

@@ -127,7 +127,6 @@ core/src/broker/history_reads/step_values.rs	OUTCOME_KIND_FAILED	i16	2	no
 core/src/broker/history_reads/step_values.rs	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
-core/src/broker/migrations.rs	CATALOG_ROW_LIMIT	i64	64	yes
 core/src/broker/migrations.rs	CHECKSUM_BYTES	usize	48	yes
 core/src/broker/migrations.rs	INSTALL_LOCK_POLL	Duration	Duration::from_millis(25)	yes
 core/src/broker/migrations.rs	INSTALL_LOCK_WAIT	Duration	Duration::from_secs(300)	yes

@@ -46,17 +46,7 @@
 )]
 
 use super::schema_refusal::SchemaContent;
-use std::cmp::Ordering;
-
-/// One bookkeeping row of a database: a version whose text committed, and
-/// the checksum of that text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StoredMigration {
-    pub(crate) version: i64,
-    pub(crate) checksum: Vec<u8>,
-    /// The oldest build version that works on a database with this row.
-    pub(crate) min_compatible_version: i64,
-}
+use super::stored_chain::{ChainReadBounds, RowsAboveBuild, StoredChain};
 
 /// One migration that a build ships: its version, the checksum of its text
 /// and the oldest build version that works after it.
@@ -126,31 +116,13 @@ impl ShippedChain {
     fn len(&self) -> usize {
         1 + self.later.len()
     }
-}
 
-/// Where the newest stored version stands against the newest shipped
-/// version. The only place that compares two chain versions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChainPosition {
-    /// The bookkeeping holds no version row.
-    NoVersion,
-    /// The newest stored version is the newest shipped version.
-    Same,
-    /// The newest stored version is above the newest shipped version.
-    Above,
-    /// The newest stored version is below the newest shipped version.
-    Below,
-}
-
-/// The position of `stored_newest` against `shipped_newest`. Pure.
-pub(crate) fn chain_position(stored_newest: Option<i64>, shipped_newest: i64) -> ChainPosition {
-    match stored_newest {
-        None => ChainPosition::NoVersion,
-        Some(stored) => match stored.cmp(&shipped_newest) {
-            Ordering::Equal => ChainPosition::Same,
-            Ordering::Greater => ChainPosition::Above,
-            Ordering::Less => ChainPosition::Below,
-        },
+    /// What a read of a stored chain takes for this build.
+    pub(crate) fn read_bounds(&self) -> ChainReadBounds {
+        ChainReadBounds {
+            newest_shipped: self.newest().version,
+            rows_within_build: i64::try_from(self.len() + 1).unwrap_or(i64::MAX),
+        }
     }
 }
 
@@ -197,38 +169,27 @@ pub(crate) enum ChainState {
     Refused(ChainRefusal),
 }
 
-/// The state of the `stored` chain against the `shipped` chain. The checks
-/// run in this order:
+/// The state of the `stored` chain against the `shipped` chain. `stored` is the read for
+/// `shipped` ([`super::stored_chain`]). The checks run in this order:
 ///
-/// 0. no stored row: `NotOwnChain` with no version;
 /// 1. the stored rows up to the newest shipped version (the prefix) are not
-///    the first versions of the shipped chain (no row, a gap, or a version
-///    that the build does not ship): `NotOwnChain`;
+///    the first versions of the shipped chain (a gap, or a version that the
+///    build does not ship): `NotOwnChain`;
 /// 2. a prefix checksum that differs from the shipped checksum of its
 ///    version: `Edited` with the lowest such version;
-/// 3. no row above the newest shipped version: fewer stored rows than
+/// 3. no stored row at all: `NotOwnChain` with no version;
+/// 4. no row above the newest shipped version: fewer stored rows than
 ///    shipped migrations is `Older`; otherwise `Current`;
-/// 4. rows above the newest shipped version, and the prefix is not the whole
+/// 5. rows above the newest shipped version, and the prefix is not the whole
 ///    shipped chain (a shipped version is missing below them): `NotOwnChain`;
-/// 5. rows above the newest shipped version: `CompatibleNewer` when the
+/// 6. rows above the newest shipped version: `CompatibleNewer` when the
 ///    highest `min_compatible_version` of those rows is at most the newest
 ///    shipped version, else `Newer` with that minimum.
 ///
-/// Pure. `stored` is ascending by version.
-pub(crate) fn classify_chain(stored: &[StoredMigration], shipped: &ShippedChain) -> ChainState {
+/// Pure.
+pub(crate) fn classify_chain(stored: &StoredChain, shipped: &ShippedChain) -> ChainState {
     let own = shipped.newest().version;
-    let Some(newest) = stored.last() else {
-        return ChainState::Refused(ChainRefusal::NotOwnChain {
-            content: SchemaContent::OtherVersions {
-                versions: Vec::new(),
-            },
-        });
-    };
-    let prefix_len = stored
-        .iter()
-        .take_while(|row| chain_position(Some(row.version), own) != ChainPosition::Above)
-        .count();
-    let (prefix, newer) = stored.split_at(prefix_len);
+    let prefix = &stored.within_build;
     let matching = prefix
         .iter()
         .zip(shipped.migrations())
@@ -249,34 +210,39 @@ pub(crate) fn classify_chain(stored: &[StoredMigration], shipped: &ShippedChain)
         });
     }
     let whole_prefix = prefix.len() == shipped.len();
-    match (
-        newer.iter().map(|row| row.min_compatible_version).max(),
-        whole_prefix,
-    ) {
-        (None, true) => ChainState::Current,
-        (None, false) => ChainState::Refused(ChainRefusal::Older {
+    match (stored.above_build, prefix.last(), whole_prefix) {
+        (RowsAboveBuild::NoRow, None, _) | (RowsAboveBuild::Rows { .. }, _, false) => {
+            not_own_chain(stored)
+        }
+        (RowsAboveBuild::NoRow, Some(_), true) => ChainState::Current,
+        (RowsAboveBuild::NoRow, Some(newest), false) => ChainState::Refused(ChainRefusal::Older {
             stored: newest.version,
             own,
         }),
-        (Some(_), false) => not_own_chain(stored),
-        (Some(minimum), true) => match minimum_admits_build(minimum, own) {
-            true => ChainState::CompatibleNewer {
-                stored: newest.version,
+        (
+            RowsAboveBuild::Rows {
+                newest,
+                highest_minimum,
             },
+            _,
+            true,
+        ) => match minimum_admits_build(highest_minimum, own) {
+            true => ChainState::CompatibleNewer { stored: newest },
             false => ChainState::Refused(ChainRefusal::Newer {
-                stored: newest.version,
+                stored: newest,
                 own,
-                minimum,
+                minimum: highest_minimum,
             }),
         },
     }
 }
 
-/// `NotOwnChain` with the versions of every stored row. Pure.
-fn not_own_chain(stored: &[StoredMigration]) -> ChainState {
-    let versions = stored.iter().map(|row| row.version).collect();
+/// `NotOwnChain` with the versions that the read gave. Pure.
+fn not_own_chain(stored: &StoredChain) -> ChainState {
     ChainState::Refused(ChainRefusal::NotOwnChain {
-        content: SchemaContent::OtherVersions { versions },
+        content: SchemaContent::OtherVersions {
+            versions: stored.versions(),
+        },
     })
 }
 

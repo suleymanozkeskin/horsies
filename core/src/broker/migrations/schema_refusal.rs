@@ -9,16 +9,52 @@ fn shipped_versions() -> Vec<i64> {
     vec![BASELINE_MIGRATION_VERSION]
 }
 
+/// The versions of a stored chain, as one build reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredVersions {
+    /// The lowest stored versions up to the newest that the build ships, ascending: at
+    /// most one more than the build ships.
+    pub lowest: Vec<i64>,
+    /// The newest stored version above the newest that the build ships.
+    pub above_build: NewestAboveBuild,
+}
+
+/// Whether a stored chain goes above the newest version that a build ships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewestAboveBuild {
+    /// It does not.
+    NoVersion,
+    /// It goes up to this version.
+    Version(i64),
+}
+
+impl std::fmt::Display for StoredVersions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.lowest.is_empty(), self.above_build) {
+            (true, NewestAboveBuild::NoVersion) => write!(f, "no version"),
+            (true, NewestAboveBuild::Version(newest)) => write!(f, "the newest version {newest}"),
+            (false, NewestAboveBuild::NoVersion) => {
+                write!(f, "the lowest versions {}", listed(&self.lowest))
+            }
+            (false, NewestAboveBuild::Version(newest)) => write!(
+                f,
+                "the lowest versions {} and the newest version {newest}",
+                listed(&self.lowest)
+            ),
+        }
+    }
+}
+
 /// What a schema `perennial` that does not hold this build's chain holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SchemaContent {
     /// No `perennial_migrations` table: the schema is empty or holds objects
     /// that no chain recorded.
     NoChainTable,
-    /// `perennial_migrations` holds `versions` (ascending; empty: no row),
-    /// which are not this build's chain: no row, a gap, or a version below
-    /// this build's newest that this build does not ship.
-    OtherVersions { versions: Vec<i64> },
+    /// `perennial_migrations` holds `versions`, which are not this build's
+    /// chain: no row, a gap, or a version below this build's newest that
+    /// this build does not ship.
+    OtherVersions { versions: StoredVersions },
     /// The schema records no client family: `perennial_client_family` holds
     /// no row, or the schema has no such table. The install writes the
     /// family row in the transaction that writes the chain, so no install
@@ -32,8 +68,7 @@ impl std::fmt::Display for SchemaContent {
             Self::NoChainTable => write!(f, "it holds no perennial_migrations table"),
             Self::OtherVersions { versions } => write!(
                 f,
-                "perennial_migrations holds the versions {}; this build ships {}",
-                listed(versions),
+                "perennial_migrations holds {versions}; this build ships {}",
                 listed(&shipped_versions())
             ),
             Self::NoClientFamily => write!(
