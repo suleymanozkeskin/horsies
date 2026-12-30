@@ -898,6 +898,12 @@ jobs:
       - name: Lint the workspace with clippy, core web and metrics endpoint features
         run: cargo clippy --workspace --all-targets --features perennial-core/web,perennial-core/metrics-endpoint -- -D warnings
 
+      # The packages as they ship. The steps above turn on the test features of
+      # every crate, so they do not see code that only compiles with them. One
+      # command: the three packages turn on the same features of the core crates.
+      - name: Lint the shipped packages with clippy, without the test features
+        run: cargo clippy -p perennial-python -p perennial-typescript -p perennial-engine -- -D warnings
+
       - name: Lint the Rust client with both database drivers
         run: cargo clippy -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- -D warnings
 

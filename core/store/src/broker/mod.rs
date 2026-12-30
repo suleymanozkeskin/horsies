@@ -52,6 +52,7 @@ pub mod result_types;
 #[cfg(any(test, feature = "test-support"))]
 pub mod round_trip_ceilings;
 pub mod row;
+pub mod run_counters;
 pub mod run_limits;
 pub mod schedules;
 pub mod schema_admission;

@@ -654,8 +654,14 @@ def _graph(builder_name: str, builder: Callable[[GraphBuilder, int], GraphEnd[in
 
 _DECORATED_BUILDER = '''
 import time as t
+from datetime import timedelta
+
 import perennial
 from scan_decorators import logged_builder
+
+@perennial.task('scan_decorated_builder_step', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=5))
+async def step(attempt: perennial.AsyncAttempt, x: int) -> perennial.TaskResult[int]:
+    return perennial.Ok(x)
 
 @logged_builder
 def build(g: perennial.GraphBuilder, x: int) -> perennial.GraphEnd[int]:
@@ -667,7 +673,6 @@ def build(g: perennial.GraphBuilder, x: int) -> perennial.GraphEnd[int]:
 def test_a_decorated_builder_is_scanned_with_the_names_of_its_own_module(tmp_path: Path) -> None:
     _ = _load(tmp_path, 'scan_decorators', _DECORATORS)
     module = _load(tmp_path, 'scan_decorated_builder', _DECORATED_BUILDER)
-    module.step = _step
     _blueprints, problems = check_graph_workflow(_graph('d5_decorated', module.build), {})
     assert [str(problem['code']) for problem in problems] == ['GRAPH_BUILDER_READS_CLOCK']
 

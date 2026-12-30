@@ -69,6 +69,7 @@ use FirstRows
 use Followed
 use FollowerEnd
 use FromSql
+use Growth
 use HomeDirectory
 use HostAddress
 use HostOrder
@@ -79,6 +80,7 @@ use IdlePing
 use InstallLockHeld
 use InstallLockTry
 use InstallLockTryFailure
+use IntervalShare
 use IsolationLevel
 use KEPT_OPEN_CHECK_INTERVAL
 use KEPT_SESSION_SETUP_SQL
@@ -100,6 +102,7 @@ use MAX_HOSTS
 use MAX_IDENTIFIER_BYTES
 use MAX_SUBSCRIPTIONS
 use MaskedUrl
+use NeedRule
 use NotSentCause
 use OtherSetting
 use OversizedEvictions
