@@ -1,8 +1,10 @@
 //! The ends that one transaction of a durable wake-up gives to open steps, as a
-//! set: one statement writes the rows of all of them, and one statement for each
+//! set: one statement writes the rows of all of them (more than one only for errors
+//! above [`STATEMENT_VALUES_BYTES_MAXIMUM`]), and one statement for each
 //! feed group writes the events of those that have one of their own
 //! ([`step_change_has_own_event`]). Phase 1, `stop_steps` and the drain of an
-//! ending write the ends of their steps here.
+//! ending write the ends of their steps here. A slice of a graph run writes the row of
+//! each child step that ends here too.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,11 +20,13 @@ use uuid::Uuid;
 
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, WorkDeadline};
+use perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{
     first_row, query_leaf_in, query_unnamed_in, StatementLog,
 };
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::workflow_engine::args_merge::encode_plain_null_bytes;
 use perennial_core_store::workflow_engine::step_events::{
     record_step_changes_in, step_change_has_own_event, StepEventScope, StepStateChange,
@@ -30,6 +34,13 @@ use perennial_core_store::workflow_engine::step_events::{
 use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
 use crate::durable::frontier::get_col;
+
+/// The most bytes of stored values that one statement of a wake-up sends, but for a
+/// single larger value: one value of the default limit. The bytes of a statement must stay
+/// below the 1 GiB that a message to the server holds, whatever number of values it has.
+/// Engine tuning below that: a larger bound sends fewer statements and holds more values
+/// in the memory of the worker. No result depends on it.
+pub(super) const STATEMENT_VALUES_BYTES_MAXIMUM: usize = DEFAULT_STORED_VALUE_LIMIT_BYTES as usize;
 
 /// The statement that writes the rows of a set of step ends.
 pub(super) const END_STEP_ROWS: &str = "durable_end_step_rows";
@@ -60,6 +71,16 @@ pub enum StepEndValue {
     /// The output of this completed child run, which the statement copies inside the
     /// database. A run with no output gives the stored null.
     OutputOfChild(Uuid),
+}
+
+impl StepEndValue {
+    /// The bytes of the value that go to the database with the end. Pure.
+    fn sent_bytes(&self) -> usize {
+        match self {
+            Self::NotOnTheStepRow | Self::OutputOfChild(_) => 0,
+            Self::Error { envelope, .. } => envelope.len(),
+        }
+    }
 }
 
 /// The end of one started step.
@@ -156,7 +177,8 @@ pub(super) fn end_child_step_rows_sql(leaves: StepEndLeaves<'_>) -> String {
 /// the run locked and lock X of the run.
 ///
 /// Effects: updates step rows, with one statement for the ends that name the output of a
-/// child run and one for the others, and inserts events with their feed groups; nothing
+/// child run and one for the others (more only for errors above
+/// [`STATEMENT_VALUES_BYTES_MAXIMUM`]), and inserts events with their feed groups; nothing
 /// when `ends` is empty. It writes no counter of the run, starts no end hook and
 /// does not commit.
 ///
@@ -179,11 +201,13 @@ pub(super) async fn write_step_ends_in(
     }
     let at = EndsOfRun {
         leaves,
-        scope,
+        run: WorkflowRunLocation {
+            workflow_run_id: scope.workflow_run_id,
+            retention_class_id: scope.retention_class_id,
+        },
         ended_at,
     };
-    write_child_step_rows_in(tx, log, &at, ends, deadline).await?;
-    write_step_rows_in(tx, log, &at, ends, deadline).await?;
+    write_step_end_rows_in(tx, log, at, ends, deadline).await?;
     let changes: Vec<StepStateChange> = ends
         .iter()
         .filter(|end| step_change_has_own_event(end.kind, end.task_run_id, end.state))
@@ -197,10 +221,48 @@ pub(super) async fn write_step_ends_in(
 }
 
 /// The run whose steps end, its leaves and the time of the ends.
-struct EndsOfRun<'a> {
-    leaves: StepEndLeaves<'a>,
-    scope: StepEventScope<'a>,
-    ended_at: DateTime<Utc>,
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EndsOfRun<'a> {
+    pub leaves: StepEndLeaves<'a>,
+    pub run: WorkflowRunLocation,
+    pub ended_at: DateTime<Utc>,
+}
+
+/// Writes the rows of `ends` and no event: the caller writes the events of these steps.
+///
+/// Errors: as [`write_step_ends_in`].
+pub(super) async fn write_step_end_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    at: EndsOfRun<'_>,
+    ends: &[StepEnd],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    write_child_step_rows_in(tx, log, &at, ends, deadline).await?;
+    for batch in batches_of_statements(ends, |end| end.value.sent_bytes()) {
+        write_step_rows_in(tx, log, &at, batch, deadline).await?;
+    }
+    Ok(())
+}
+
+/// The parts of `items` that one statement each sends, in their order: a part ends before
+/// the item that takes it above [`STATEMENT_VALUES_BYTES_MAXIMUM`], so only a part of one
+/// item is larger. `bytes` gives the bytes that an item sends. Pure.
+pub(super) fn batches_of_statements<T>(
+    items: &[T],
+    bytes: impl Fn(&T) -> usize,
+) -> impl Iterator<Item = &[T]> {
+    let mut rest = items;
+    std::iter::from_fn(move || {
+        let mut sent = bytes(rest.first()?);
+        let more = rest[1..].iter().take_while(|item| {
+            sent = sent.saturating_add(bytes(item));
+            sent <= STATEMENT_VALUES_BYTES_MAXIMUM
+        });
+        let (batch, after) = rest.split_at(1 + more.count());
+        rest = after;
+        Some(batch)
+    })
 }
 
 /// Writes the rows of the `ends` that name the output of a child run. Runs no statement
@@ -242,8 +304,8 @@ async fn write_child_step_rows_in(
             ParameterType::Bytea,
         ],
         &[
-            &at.scope.workflow_run_id,
-            &at.scope.retention_class_id,
+            &at.run.workflow_run_id,
+            &at.run.retention_class_id,
             &at.ended_at,
             &step_seqs,
             &children,
@@ -256,7 +318,7 @@ async fn write_child_step_rows_in(
     let row = the_row(first_row(rows), END_CHILD_STEP_ROWS)?;
     let without_row: Option<Uuid> = get_col(&row, END_CHILD_STEP_ROWS, "child_without_row")?;
     if let Some(child_run_id) = without_row {
-        return Err(ended_child_without_row(at.scope.workflow_run_id, child_run_id).into());
+        return Err(ended_child_without_row(at.run.workflow_run_id, child_run_id).into());
     }
     let ended = get_col(&row, END_CHILD_STEP_ROWS, "ended")?;
     all_steps_ended(at, &step_seqs, ended)
@@ -312,8 +374,8 @@ async fn write_step_rows_in(
             ParameterType::ByteaArray,
         ],
         &[
-            &at.scope.workflow_run_id,
-            &at.scope.retention_class_id,
+            &at.run.workflow_run_id,
+            &at.run.retention_class_id,
             &at.ended_at,
             &step_seqs,
             &states,
@@ -338,7 +400,7 @@ fn all_steps_ended(at: &EndsOfRun<'_>, step_seqs: &[i32], ended: i64) -> Result<
     Err(ContractBreach::impossible(
         format!(
             "the end of the steps {step_seqs:?} of durable run {}",
-            at.scope.workflow_run_id
+            at.run.workflow_run_id
         ),
         format!(
             "it found {ended} started step rows for {} steps",
@@ -362,6 +424,41 @@ pub(super) fn ended_child_without_row(parent_run_id: Uuid, child_run_id: Uuid) -
 /// Errors: no row.
 fn the_row(row: Option<Row>, statement: &'static str) -> Result<Row, BrokerError> {
     row.ok_or_else(|| BrokerError::from(RowDecodeError::NoRow { statement }))
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    const MIB: usize = 1 << 20;
+    /// The bytes that one message to the server holds.
+    const MESSAGE_BYTES_MAXIMUM: usize = 1 << 30;
+
+    /// The bytes of each statement that sends values of `sizes` bytes.
+    fn statements_of(sizes: &[usize]) -> Vec<usize> {
+        batches_of_statements(sizes, |size| *size)
+            .map(|batch| batch.iter().sum())
+            .collect()
+    }
+
+    /// 64 errors of 17 MiB are 1,088 MiB: one statement cannot send them.
+    #[test]
+    fn values_above_one_message_go_out_in_more_than_one_statement() {
+        let errors = [17 * MIB; 64];
+        assert!(errors.iter().sum::<usize>() > MESSAGE_BYTES_MAXIMUM);
+        assert_eq!(statements_of(&errors), [17 * MIB; 64]);
+    }
+
+    #[test]
+    fn a_statement_holds_the_values_up_to_its_maximum_and_a_larger_value_goes_alone() {
+        assert_eq!(statements_of(&[]), Vec::<usize>::new());
+        assert_eq!(statements_of(&[0; 300]), [0]);
+        assert_eq!(statements_of(&[16 * MIB; 3]), [32 * MIB, 16 * MIB]);
+        assert_eq!(
+            statements_of(&[MIB, 255 * MIB, 0, MIB]),
+            [MIB, 255 * MIB, MIB]
+        );
+    }
 }
 
 #[cfg(test)]

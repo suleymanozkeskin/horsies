@@ -30,7 +30,8 @@ use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::test_support::{CapturedEvent, LogCapture};
 use perennial_core_store::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeKind, GraphNodeSpec,
+    GraphTaskNodeSpec,
 };
 use perennial_core_store::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
 
@@ -47,6 +48,7 @@ const MANY_ROOTS: &str = "wf.roots_many";
 const ONE_BY_ONE: &str = "wf.roots_one_by_one";
 const AT_ONCE: &str = "wf.roots_at_once";
 const PAST_A_GROUP: &str = "wf.roots_past_a_group";
+const LARGE_INPUTS: &str = "wf.roots_large_inputs";
 
 const FEW: RootCounts = RootCounts {
     tasks: 2,
@@ -120,7 +122,14 @@ fn blueprint(counts: RootCounts) -> GraphBlueprint {
 
 async fn harness() -> GraphTestHarness {
     let mut cfg = HarnessConfig::default();
-    for name in [FEW_ROOTS, MANY_ROOTS, ONE_BY_ONE, AT_ONCE, PAST_A_GROUP] {
+    for name in [
+        FEW_ROOTS,
+        MANY_ROOTS,
+        ONE_BY_ONE,
+        AT_ONCE,
+        PAST_A_GROUP,
+        LARGE_INPUTS,
+    ] {
         cfg = cfg.with_workflow(WorkflowSpecConfig::graph(name));
     }
     let mut h = GraphTestHarness::new(cfg).await;
@@ -294,6 +303,39 @@ async fn a_graph_start_runs_a_second_group_statement_for_the_roots_past_one_feed
         vec![FEED_GROUP_EVENTS_MAXIMUM, 1],
         "the events of the roots fill a group, then the next"
     );
+    h.teardown().await;
+}
+
+/// The bytes of one input of [`LARGE_INPUTS`]: one statement holds two of them.
+const LARGE_INPUT_BYTES: usize = 12 << 20;
+
+/// Three task roots and three child roots, each with an input of [`LARGE_INPUT_BYTES`].
+fn roots_with_large_inputs() -> GraphBlueprint {
+    let mut graph = blueprint(RootCounts {
+        tasks: 3,
+        children: 3,
+    });
+    let input = plain_stored(format!("\"{}\"", "x".repeat(LARGE_INPUT_BYTES)).as_bytes());
+    for node in &mut graph.nodes {
+        match &mut node.kind {
+            GraphNodeKind::Task(task) => task.static_input = Some(input.clone()),
+            GraphNodeKind::ChildWorkflow(child) => child.static_input = Some(input.clone()),
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {}
+        }
+    }
+    graph
+}
+
+/// The message of one statement holds 1 GiB at most, and the inputs of the nodes that one
+/// slice starts can be more than that together.
+#[tokio::test]
+async fn the_inputs_of_the_started_roots_go_out_in_statements_of_bounded_bytes() {
+    let mut h = harness().await;
+    h.register_builder(LARGE_INPUTS, 1, |_| Ok(roots_with_large_inputs()));
+    let _run = h.start_graph(LARGE_INPUTS, 1, b"{}").await;
+    let events = logged_wake_up(&h, LARGE_INPUTS).await;
+    assert_eq!(runs_of(&events, ROOT_TASK_RUNS_INSERT), 2);
+    assert_eq!(runs_of(&events, ROOT_CHILD_RUNS_INSERT), 2);
     h.teardown().await;
 }
 

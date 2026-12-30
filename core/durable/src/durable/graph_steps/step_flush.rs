@@ -424,7 +424,9 @@ async fn insert_every_step_row_in(
 /// The update of the changed step rows of one run in `steps_leaf`: an index
 /// probe per element of the arrays `$3` to `$17`, then the update of each
 /// probed row by its row id. A step to which the slice gave no value keeps the value of
-/// its row. It answers the count of updated rows.
+/// its row: a child step has the output or the error of its child there already. So the
+/// values of `$17` are the stored null of a timer and the errors that the engine itself
+/// makes, which are short. It answers the count of updated rows.
 pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
     format!(
         "WITH updated AS ( \
