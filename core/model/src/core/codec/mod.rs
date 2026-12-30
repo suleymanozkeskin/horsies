@@ -17,7 +17,8 @@ pub use json_text::{JsonText, JsonTextRefused};
 pub use object_members::array_items;
 pub use object_members::object_members;
 pub use strict::{
-    format_stored_float, BoundedTextRefused, FloatNotFinite, WriteBound, STORED_FLOAT_TEXT_MAXIMUM,
+    format_stored_float, is_number_map, BoundedTextRefused, FloatNotFinite, WriteBound,
+    STORED_FLOAT_TEXT_MAXIMUM,
 };
 pub use strict_read::text_shape;
 pub use strict_read::{

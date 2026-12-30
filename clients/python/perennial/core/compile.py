@@ -1091,7 +1091,7 @@ def _idle_close(idle_close: IdleClose) -> BridgeDict:
     match idle_close._wait:
         case None:
             return {'kind': 'NEVER'}
-        case wait:
+        case timedelta() as wait:
             return {'kind': 'AFTER', 'wait_us': td_us(wait)}
 
 

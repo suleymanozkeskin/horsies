@@ -170,7 +170,7 @@ mod tests {
     /// The module and the database tag of each [`CALL`] in the source files of
     /// the core, without this file.
     fn modules_and_tags() -> Vec<(String, String)> {
-        let this_file = Path::new("test_support").join("own_process.rs");
+        let this_file = Path::new("db_test_support").join("own_process.rs");
         let mut found = Vec::new();
         for file in rust_files_of_the_core() {
             if file.ends_with(&this_file) {

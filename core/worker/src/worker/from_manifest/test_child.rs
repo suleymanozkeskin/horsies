@@ -1,12 +1,14 @@
-//! The core test child: the test binary of this crate started again in
-//! child mode, as a Rust worker binary starts itself. Its app registers the
-//! task bodies, the durable function bodies and the graph builder of the
-//! wake-up tests, written in Rust, by name and version.
+//! The core test child: the running test binary started again in child mode,
+//! as a Rust worker binary starts itself. Its app registers the task bodies,
+//! the durable function bodies and the graph builder of the wake-up tests,
+//! written in Rust, by name and version.
 //!
-//! The worker of a test runs [`core_test_child_command`]: the test binary
-//! with the exact name of [`the_core_test_child_serves_its_worker_in_child_mode`]
-//! as its filter, then `--`, the directory where each child records its
-//! pid, and the child mode argument, after which the spawner appends the
+//! Each crate whose tests start such a child has a child test of its own: a
+//! test with the name [`CHILD_TEST_FUNCTION`], in any module, that calls
+//! [`serve_as_core_test_child`]. The worker of a test runs
+//! [`core_test_child_command`]: the test binary with the exact name of its
+//! child test as its filter, then `--`, the directory where each child records
+//! its pid, and the child mode argument, after which the spawner appends the
 //! socket descriptor and the worker pid. The test harness takes every
 //! argument after `--` as one more filter, which names no test. In a run of
 //! the test suite, the test finds no child mode argument and ends at once.
@@ -26,7 +28,7 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -73,9 +75,8 @@ pub(super) mod step_bodies;
 pub(super) mod timer_bodies;
 pub(super) mod walk_bodies;
 
-/// The exact name of the test that serves as the core test child.
-const CHILD_TEST: &str =
-    "worker::from_manifest::test_child::the_core_test_child_serves_its_worker_in_child_mode";
+/// The function name of the child test of each test binary.
+const CHILD_TEST_FUNCTION: &str = "the_core_test_child_serves_its_worker_in_child_mode";
 /// The argument before the directory where each child records its pid.
 const PID_DIRECTORY_ARGUMENT: &str = "--perennial-test-child-pids";
 
@@ -122,17 +123,68 @@ pub const LEAF_FLOW: &str = "app.flows.leaf";
 /// node of [`LEAF_FLOW`] after the join; its output is the child's output.
 pub(super) const GRAPH_FLOW: &str = "app.graphs.fan_in";
 
+/// The full name of the child test of the running test binary `program`, asked
+/// once in a process.
+///
+/// # Panics
+///
+/// When `program` does not list its tests, or does not have exactly one child
+/// test. A child started with a name that no test has would run nothing and end
+/// with success, and the worker would wait for it until the end of its time.
+fn child_test_of(program: &Path) -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let listed = std::process::Command::new(program)
+            .args([CHILD_TEST_FUNCTION, "--list", "--format=terse"])
+            .output()
+            .unwrap_or_else(|error| panic!("{} lists its tests: {error}", program.display()));
+        assert!(
+            listed.status.success(),
+            "{} does not list its tests: {:?}: {}",
+            program.display(),
+            listed.status,
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        match child_tests_in(&String::from_utf8_lossy(&listed.stdout)).as_slice() {
+            [name] => name.clone(),
+            found => panic!(
+                "{} has {} tests with the name {CHILD_TEST_FUNCTION}, not one: {found:?}. The \
+                 crate of a test that starts a core test child needs one test with this name, \
+                 which calls serve_as_core_test_child",
+                program.display(),
+                found.len()
+            ),
+        }
+    })
+}
+
+/// The full names of the child tests in `listing`, the terse list of a test
+/// binary (`<name>: test` in each line). Pure.
+fn child_tests_in(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| line.strip_suffix(": test"))
+        .filter(|name| name.rsplit("::").next() == Some(CHILD_TEST_FUNCTION))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The command of a core test child whose processes record their pids in
 /// `pid_directory`.
+///
+/// # Panics
+///
+/// When the running test binary has no child test ([`child_test_of`]).
 pub fn core_test_child_command(pid_directory: &Path) -> ChildCommand {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => panic!("the test binary path is read: {error}"),
     };
+    let child_test = child_test_of(&program);
     ChildCommand {
         program,
         args: vec![
-            CHILD_TEST.into(),
+            child_test.into(),
             "--exact".into(),
             "--nocapture".into(),
             "--test-threads=1".into(),
@@ -236,11 +288,29 @@ fn host_core() -> HostCoreWatch {
     }))
 }
 
-/// In child mode: serves the worker that started this process with the
-/// test app, then exits with the code of the child host. In a run of the
-/// test suite: does nothing.
+/// The child test of this crate.
 #[test]
 fn the_core_test_child_serves_its_worker_in_child_mode() {
+    serve_as_core_test_child();
+}
+
+#[test]
+fn a_test_binary_tells_its_child_test_by_the_name_of_the_function() {
+    let listing = format!(
+        "a::tests::first: test\nclient::{CHILD_TEST_FUNCTION}: test\n\
+         a::not_{CHILD_TEST_FUNCTION}: test\na::{CHILD_TEST_FUNCTION}: benchmark\n"
+    );
+    assert_eq!(
+        child_tests_in(&listing),
+        [format!("client::{CHILD_TEST_FUNCTION}")]
+    );
+    assert_eq!(child_tests_in(""), Vec::<String>::new());
+}
+
+/// The body of the child test of each crate. In child mode: serves the worker
+/// that started this process with the test app, then exits with the code of the
+/// child host. In a run of the test suite: does nothing.
+pub fn serve_as_core_test_child() {
     let arguments: Vec<OsString> = std::env::args_os().collect();
     let Some(at) = arguments
         .iter()
