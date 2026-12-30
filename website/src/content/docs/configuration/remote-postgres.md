@@ -51,7 +51,7 @@ The command exits with 8 when it prints a problem, with 7 when it prints finding
 |------|-------|
 | `IDLE_TRANSACTION_TIMEOUT_OFF` | `idle_in_transaction_session_timeout`: 0 means a frozen client holds its locks. |
 | `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | `idle_in_transaction_session_timeout` against the `wake_up_time_limit` of the workers. |
-| `SYNCHRONOUS_REPLICATION_OFF` | `synchronous_standby_names` and `synchronous_commit`: no standby is named, or a commit does not wait for it. |
+| `SYNCHRONOUS_REPLICATION_OFF` | `synchronous_standby_names` and `synchronous_commit`: no standby is named, or a commit does not wait for it. For the effect of a failover, see [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby). |
 | `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | `default_transaction_isolation` of a new session: it is not `read committed`. It is the level of your transaction when it names none, and the calls of `tx.now` and `tx.after_commit` take it. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/#isolation-level). |
 | `VALUE_COMPRESSION_WITHOUT_LZ4` | The server is built without lz4, or a value column of the Perennial schema has no lz4 setting. Long stored values are then compressed with pglz, which writes and reads them slower. |
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | `max_connections`, less the reserved slots, against the connections of one worker of this build. The other workers are not added: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
