@@ -469,3 +469,93 @@ async fn a_session_limits_the_statements_that_run_alone() {
     }
     held.database.drop().await;
 }
+
+/// The time between two looks of these tests.
+const SHORT_LOOK: Duration = Duration::from_millis(100);
+
+/// A pool of one connection that looks at its server each [`SHORT_LOOK`], after a commit
+/// with no answer on a connection to `server`.
+async fn pool_with_a_waiting_commit(held: &HeldCommits, server: OpenedTo) -> CorePool {
+    let mut pool = held.pool(1);
+    pool.kept_commits =
+        kept_commits::KeptCommits::with_look_interval(Arc::clone(&pool.connect), SHORT_LOOK);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    match server {
+        OpenedTo::TheServerOfTheUrl => {}
+        OpenedTo::AnotherServer => connection.pooled_mut().server = ServerSeen::of_read(Some(0)),
+        OpenedTo::AStandby => connection.pooled_mut().server = ServerSeen::of_read(None),
+    }
+    assert_commit_not_answered(insert_and_commit(&mut connection, 1).await);
+    drop(connection);
+    pool
+}
+
+/// The server of the waiting connection. A test has one server, so the other one is a
+/// connection that carries the start of another server.
+enum OpenedTo {
+    TheServerOfTheUrl,
+    AnotherServer,
+    /// The set-up read met a server in recovery.
+    AStandby,
+}
+
+/// The URL leads to another server than the one of the waiting commit: the connection
+/// closes, and the next checkout opens a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_commit_gives_its_place_back_when_the_url_leads_to_another_server() {
+    let held = HeldCommits::new().await;
+    let pool = pool_with_a_waiting_commit(&held, OpenedTo::AnotherServer).await;
+    let mut next = pool
+        .checkout_within(CheckoutClass::Reserved, LONG_WAIT)
+        .await
+        .expect("the place is free after a look");
+    assert!(server_process(&mut next).await > 0);
+    drop(next);
+    held.release().await;
+    pool.close();
+    held.database.drop().await;
+}
+
+/// The looks change nothing while the URL leads to the server of the waiting commit, and
+/// for a connection that did not learn its primary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_commit_keeps_its_place_when_no_other_primary_is_seen() {
+    for opened_to in [OpenedTo::TheServerOfTheUrl, OpenedTo::AStandby] {
+        let held = HeldCommits::new().await;
+        let pool = pool_with_a_waiting_commit(&held, opened_to).await;
+        tokio::time::sleep(SHORT_LOOK * 5).await;
+        assert_no_free_place(&pool).await;
+        assert_eq!(held.held_sessions().await, 1);
+        held.release().await;
+        drop(
+            pool.checkout(CheckoutClass::Reserved)
+                .await
+                .expect("the place is free after the answer"),
+        );
+        assert_eq!(held.rows().await, 1);
+        pool.close();
+        held.database.drop().await;
+    }
+}
+
+/// Commits that wait at the same time share one look, and a look that began before a
+/// commit waited does not count for it.
+#[tokio::test]
+async fn waiting_commits_share_one_look() {
+    let held = HeldCommits::new().await;
+    held.release().await;
+    let pool = held.pool(1);
+    let look = server_look::ServerLook::new(Arc::clone(&pool.connect));
+    let looks = || look.looks.load(std::sync::atomic::Ordering::Relaxed);
+    let since = Instant::now();
+    let (first, second) = tokio::join!(look.reached_since(since), look.reached_since(since));
+    assert!(matches!(first, server_look::Reached::Primary(_)));
+    assert_eq!((first, looks()), (second, 1));
+    assert_eq!(look.reached_since(Instant::now()).await, first);
+    assert_eq!(looks(), 2);
+    pool.close();
+    held.database.drop().await;
+}

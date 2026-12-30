@@ -636,43 +636,6 @@ pub(crate) async fn tree_root_in(
     }
 }
 
-/// The codec root of the task run `task_run_id` of the retention class
-/// `class_id`, from its own row (see [`tree_root_in`]). The row must exist: the
-/// caller read an end row of the same task run in the same snapshot.
-async fn read_task_run_tree_root_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    task_run_id: Uuid,
-    class_id: i16,
-    meta: RetentionClassMeta,
-    deadline: WorkDeadline,
-) -> Result<CodecRoot, BrokerError> {
-    let leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
-    let sql = task_run_tree_facts_sql(&leaf);
-    match probe_leaf_with_savepoint(
-        tx,
-        log,
-        TASK_RUN_TREE_FACTS_STATEMENT,
-        &sql,
-        task_run_id,
-        class_id,
-        deadline,
-    )
-    .await?
-    {
-        LeafQueryOutcome::Rows(rows) => {
-            let Some(row) = rows.first() else {
-                return Err(ContractBreach::row_missing(ended_run(task_run_id), &leaf).into());
-            };
-            let facts = tree_facts_of_row(row)?;
-            tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await
-        }
-        LeafQueryOutcome::MissingLeaf => {
-            Err(ContractBreach::partition_missing(ended_run(task_run_id), &leaf).into())
-        }
-    }
-}
-
 /// The subject of a breach of a task run whose end row was read. Pure.
 fn ended_run(task_run_id: Uuid) -> String {
     format!("task run {task_run_id}, which has an end row,")

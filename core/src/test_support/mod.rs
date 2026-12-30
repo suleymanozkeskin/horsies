@@ -1,5 +1,5 @@
-//! Test support of the library's tests: the test databases
-//! ([`database`]), the statements of the tests ([`sql`]), the stored rows that
+//! Test support of the library's tests: the test databases with no schema
+//! ([`database`]) and with the installed schema ([`installed_database`]), the statements of the tests ([`sql`]), the stored rows that
 //! break their contract ([`broken_rows`]), the rules of a table where the
 //! schema keeps them ([`schema_rules`]), the prepared database with its
 //! partitions ([`classes_database`]), the core handle on
@@ -20,6 +20,7 @@ pub(crate) mod commit_waits;
 mod database;
 mod database_drop_tests;
 pub(crate) mod gated_server;
+mod installed_database;
 pub(crate) mod isolation;
 pub(crate) mod listening;
 pub(crate) mod lock_waits;
@@ -41,11 +42,13 @@ pub(crate) mod telemetry;
 pub(crate) mod wire_recorder;
 
 pub(crate) use database::{
-    close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
-    drop_database_now, is_generated_name, is_valid_prefix, proxied_url, resolve_server_url,
-    server_address, server_url, set_death_spans, set_settle_spans, with_database, PreparedDatabase,
-    TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
-    TERMINATE_WAIT_MS,
+    close_sessions_of, connect, copy_database, database_name_prefix, drop_database_now,
+    is_generated_name, is_valid_prefix, proxied_url, resolve_server_url, server_address,
+    server_url, with_database, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
+    SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
+};
+pub(crate) use installed_database::{
+    database_of_this_test, set_death_spans, set_settle_spans, PreparedDatabase,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
@@ -244,20 +247,17 @@ pub(crate) async fn raised_server_error(
     message: &str,
 ) -> tokio_postgres::error::DbError {
     let database = TestDatabase::create_empty().await;
-    let pool = sql::TestPool::connect(database.url())
+    let refused = database
+        .client()
+        .batch_execute(&format!(
+            "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
+        ))
         .await
-        .expect("connect the empty test database");
-    let refused = sql::raw_sql(&format!(
-        "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
-    ))
-    .execute(&pool)
-    .await
-    .expect_err("the server raises the SQLSTATE");
+        .expect_err("the server raises the SQLSTATE");
     let error = refused
-        .as_database_error()
+        .as_db_error()
         .expect("the refusal is a server error")
         .clone();
-    pool.close().await;
     database.drop().await;
     error
 }

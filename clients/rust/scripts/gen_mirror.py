@@ -82,12 +82,17 @@ def core_source_files() -> list[Path]:
 
 def core_variants(core_path: str) -> list[str]:
     """The members of the core enum at `core_path` (`perennial_core::catalog::TransientCode`), read from the core source."""
-    name = core_path.rsplit("::", 1)[1]
-    for path in core_source_files():
-        text = path.read_text()
-        if re.search(r"pub enum %s \{" % name, text):
-            return variants_in(text, name)
-    raise SystemExit(f"no core enum {name}")
+    module, name = core_path.split("::")[1], core_path.rsplit("::", 1)[1]
+    found = {path: text for path in core_source_files() if re.search(r"pub enum %s \{" % name, text := path.read_text())}
+    # Two modules can each have an enum of this name: the one below the named module is meant.
+    below = [path for path in found if f"/src/{module}/" in path.as_posix() or path.as_posix().endswith(f"/src/{module}.rs")]
+    match below or list(found):
+        case [one]:
+            return variants_in(found[one], name)
+        case []:
+            raise SystemExit(f"no core enum {name}")
+        case several:
+            raise SystemExit(f"{core_path}: more than one core enum {name}: {[path.as_posix() for path in several]}")
 
 
 def core_code_set(name: str) -> list[str]:

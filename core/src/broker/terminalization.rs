@@ -566,17 +566,6 @@ impl EndTaskRunItemOutcome {
     pub const fn is_applied_or_already(&self) -> bool {
         matches!(self, Self::Applied { .. } | Self::AlreadyApplied { .. })
     }
-
-    /// Timestamp of the ended/superseded attempt when reported by PostgreSQL.
-    pub const fn ended_at(&self) -> Option<DateTime<Utc>> {
-        match self {
-            Self::Applied { ended_at, .. } | Self::AlreadyApplied { ended_at, .. } => {
-                Some(*ended_at)
-            }
-            Self::LostClaim { ended_at } | Self::SourceStateConflict { ended_at } => *ended_at,
-            Self::TaskAbsent | Self::LeafNotMade { .. } | Self::LeafGone { .. } => None,
-        }
-    }
 }
 
 /// Batch outcome returned by [`end_task_run_batch`].
@@ -1759,6 +1748,25 @@ pub(crate) async fn end_direct_step_task_with_writes_unnamed_in_tx(
     direct_end_outcome(item.task_run_id, &rows)
 }
 
+/// Decodes a row returned directly by `SELECT * FROM perennial_end_task_run(...)`.
+pub(crate) fn attempt_end_of_row(
+    row: &tokio_postgres::Row,
+) -> Result<AttemptEndOutcome, AttemptEndDecodeError> {
+    let write_status: String = row
+        .try_get("write_status")
+        .map_err(|e| AttemptEndDecodeError(format!("column write_status: {e}")))?;
+    let ended_at: Option<DateTime<Utc>> = row
+        .try_get("ended_at")
+        .map_err(|e| AttemptEndDecodeError(format!("column ended_at: {e}")))?;
+    let next_attempt: Option<i16> = row
+        .try_get("next_attempt")
+        .map_err(|e| AttemptEndDecodeError(format!("column next_attempt: {e}")))?;
+    let retry_due_at: Option<DateTime<Utc>> = row
+        .try_get("retry_due_at")
+        .map_err(|e| AttemptEndDecodeError(format!("column retry_due_at: {e}")))?;
+    AttemptEndOutcome::from_raw(&write_status, ended_at, next_attempt, retry_due_at)
+}
+
 /// The outcome of the end of the direct step task run `task_run_id` from the
 /// rows that the end function answered. Pure.
 ///
@@ -1773,11 +1781,10 @@ fn direct_end_outcome(
             "perennial_end_task_run_batch answered no row",
         )
     })?;
-    let decoded =
-        AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
-            task_run_id,
-            source,
-        })?;
+    let decoded = attempt_end_of_row(row).map_err(|source| TerminalizationError::Decode {
+        task_run_id,
+        source,
+    })?;
 
     Ok(match decoded {
         AttemptEndOutcome::Applied {

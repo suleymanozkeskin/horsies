@@ -50,9 +50,6 @@ pub const OPERATOR_COMMAND_QUEUE_RESUME: i16 = 18;
 /// Operator command answer (`perennial_operator_commands.answer`) for applied pause/resume.
 pub const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
 
-/// Sweep mark record kind (`perennial_sweep_marks.record_kind`) for operator commands.
-pub const SWEEP_MARK_OPERATOR_COMMANDS: i16 = 2;
-
 /// Owed-notice channel emitted when a queue enters paused state.
 pub const QUEUE_PAUSE_NOTICE_CHANNEL: &str = "perennial_queue_pause";
 

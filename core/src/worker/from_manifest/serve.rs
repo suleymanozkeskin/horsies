@@ -111,6 +111,7 @@ use super::{WorkerRunEnd, WorkerStopped};
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
+use crate::own_frame::in_own_frame;
 use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
@@ -249,14 +250,16 @@ pub(super) async fn serve_until_stopped(
             OwnStopPolicy::LeaveToTheReaper
         }
     };
-    let stopped = stop_serving(
-        booted,
-        settle_tasks,
-        services,
-        &wake_ups,
-        ahead.as_ref(),
-        own_stop,
-    )
+    let stopped = in_own_frame(|| {
+        stop_serving(
+            booted,
+            settle_tasks,
+            services,
+            &wake_ups,
+            ahead.as_ref(),
+            own_stop,
+        )
+    })
     .await;
     // A settle task can panic while the worker stops.
     let death = deaths.first();
@@ -2233,14 +2236,17 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         held_command_relay: HeldCommandRelayEnd::NotRun,
         linger_wakes: LingerWakeEnd::NotRun,
     };
-    stop_serving(
-        booted,
-        SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
-        services,
-        &WakeUpService::NotServed,
-        &ClaimedAhead::default(),
-        OwnStopPolicy::WriteWhenHoldingNothing,
-    )
+    let (wake_ups, ahead) = (WakeUpService::NotServed, ClaimedAhead::default());
+    in_own_frame(|| {
+        stop_serving(
+            booted,
+            SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
+            services,
+            &wake_ups,
+            &ahead,
+            OwnStopPolicy::WriteWhenHoldingNothing,
+        )
+    })
     .await
 }
 

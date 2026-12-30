@@ -15,21 +15,14 @@
     clippy::unused_result_ok
 )]
 
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 use crate::broker::good_reads::GoodReads;
 use crate::client::Connected;
+use crate::core::operation_form::{sealed, OperationFuture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallCopy, CallMode, CallName, LostCallRecord, LostReplyRepair};
-use crate::refusal::{Failure, Refusal, RefusalCode, SubjectTarget};
-
-/// The seal of the operation traits: only the core implements them.
-pub(crate) mod sealed {
-    /// A type that the core made into an operation.
-    pub trait Sealed {}
-}
+use crate::refusal::{Refusal, RefusalCode, SubjectTarget};
 
 /// Whether the request of a call names an earlier call that may have written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +62,6 @@ impl WaitTry {
         }
     }
 }
-
-/// The future of an operation: its answer, or the failure that ended it.
-pub type OperationFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Failure>> + Send + 'a>>;
 
 /// What one try of an operation gave to a call that can build its operation again
 /// ([`CoreOperation::apply_or_build_again`]).

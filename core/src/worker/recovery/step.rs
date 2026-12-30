@@ -133,14 +133,6 @@ impl<T, E> StepOutcome<T, E> {
         }
     }
 
-    /// The typed error when the step ran and failed.
-    pub fn error(&self) -> Option<&E> {
-        match self {
-            Self::Failed(error) => Some(error),
-            Self::Off | Self::NotDue | Self::NotReached | Self::Done(_) => None,
-        }
-    }
-
     /// Whether the step ran and succeeded.
     pub fn is_done(&self) -> bool {
         matches!(self, Self::Done(_))
