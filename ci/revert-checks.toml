@@ -3291,9 +3291,9 @@ timeout_minutes = 45
 
 [[check]]
 id = "the-values-of-one-statement-have-a-bound-in-bytes"
-file = "core/durable/src/durable/step_ends.rs"
-find = "            sent <= STATEMENT_VALUES_BYTES_MAXIMUM"
-replace = "            sent <= usize::MAX"
+file = "core/durable/src/durable/value_batches.rs"
+find = "    parts_of_bytes(items, STATEMENT_VALUES_BYTES_MAXIMUM, bytes)"
+replace = "    parts_of_bytes(items, usize::MAX, bytes)"
 command = 'cargo test -p perennial-core-durable --lib -- of_bounded_bytes'
 expect = "fail"
 timeout_minutes = 45

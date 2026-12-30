@@ -31,7 +31,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::durable::journal_state::{StoredChangeAnswer, FRAME_HEADER_BYTES};
-use crate::durable::step_ends::STATEMENT_VALUES_BYTES_MAXIMUM;
+use crate::durable::value_batches::STATEMENT_VALUES_BYTES_MAXIMUM;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline,

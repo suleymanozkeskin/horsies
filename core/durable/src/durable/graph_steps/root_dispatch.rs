@@ -47,7 +47,7 @@ use crate::durable::step_deadline::{
     child_timing, resolve_child_deadline, resolve_step_deadline, step_timing, NoTimeToBegin,
     ResolvedStepDeadline,
 };
-use crate::durable::step_ends::batches_of_statements;
+use crate::durable::value_batches::batches_of_statements;
 use crate::durable::InvalidDurableCall;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};

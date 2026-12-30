@@ -23,6 +23,7 @@ use super::root_dispatch::{
     ROOT_ATTEMPT_QUEUE_INSERT, ROOT_CHILD_RUNS_INSERT, ROOT_LIMIT_ARRIVE_BATCH,
     ROOT_ROUTE_PRIORITIES_UPSERT, ROOT_TASK_RUNS_INSERT, ROOT_WAKE_UP_QUEUE_INSERT,
 };
+use super::step_flush::BUILT_STEPS_INSERT;
 use crate::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -327,15 +328,16 @@ fn roots_with_large_inputs() -> GraphBlueprint {
 }
 
 /// The message of one statement holds 1 GiB at most, and the inputs of the nodes that one
-/// slice starts can be more than that together.
+/// build writes, or that one slice starts, can be more than that together.
 #[tokio::test]
-async fn the_inputs_of_the_started_roots_go_out_in_statements_of_bounded_bytes() {
+async fn the_inputs_of_the_built_and_started_roots_go_out_in_statements_of_bounded_bytes() {
     let mut h = harness().await;
     h.register_builder(LARGE_INPUTS, 1, |_| Ok(roots_with_large_inputs()));
     let _run = h.start_graph(LARGE_INPUTS, 1, b"{}").await;
     let events = logged_wake_up(&h, LARGE_INPUTS).await;
     assert_eq!(runs_of(&events, ROOT_TASK_RUNS_INSERT), 2);
     assert_eq!(runs_of(&events, ROOT_CHILD_RUNS_INSERT), 2);
+    assert_eq!(runs_of(&events, BUILT_STEPS_INSERT), 3);
     h.teardown().await;
 }
 
