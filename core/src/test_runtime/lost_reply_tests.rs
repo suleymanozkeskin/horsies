@@ -181,8 +181,8 @@ impl Fx {
         database
             .client()
             .batch_execute(
-                "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from) \
-                 VALUES (1, 1, 0) ON CONFLICT ((true)) DO NOTHING",
+                "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) \
+                 VALUES (1, 1, 0, '{}') ON CONFLICT ((true)) DO NOTHING",
             )
             .await
             .expect("seed the feed counter");

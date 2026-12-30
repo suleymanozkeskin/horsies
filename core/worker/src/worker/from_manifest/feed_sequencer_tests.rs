@@ -228,7 +228,8 @@ async fn the_heads_of_a_pass_name_the_started_end_hooks_and_the_signals() {
         pass,
         SequencerOutcome::Moved {
             groups: 1,
-            last_position: 1
+            last_position: 1,
+            left: GroupsLeft::None
         }
     );
 

@@ -190,7 +190,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     assert!(sequenced_groups(&observer).await.is_empty());
     observer
         .batch_execute(
-            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from) VALUES (1, 1, 0)",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, 0, '{}')",
         )
         .await
         .expect("seed the counter row");
@@ -574,6 +574,52 @@ async fn the_groups_of_a_transaction_that_commits_late_still_move() {
         .expect("sequence the late one");
     assert_eq!(second.groups_moved, 1);
     assert_eq!(pending_groups(&observer).await, 0);
+}
+
+/// A transaction that stays open does not hold the later groups back, however many ids pass.
+#[tokio::test]
+async fn an_open_transaction_does_not_hold_back_groups_far_above_its_id() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let mut old = crate::test_support::connect(fx.pool.url()).await;
+    let open = old.transaction().await.expect("begin");
+    let event = event_of(FeedEventKind::TaskRunSent, Uuid::new_v4(), Utc::now());
+    write_group(&open, &[event]).await;
+    // The first window of the pass ends below the open transaction: it holds no group.
+    observer
+        .batch_execute(
+            "UPDATE perennial.perennial_feed_counter SET pending_from = pending_from - 150000",
+        )
+        .await
+        .expect("a place more than one window below");
+    for round in 1..=2 {
+        write_n_groups(&observer, 1).await;
+        let moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+            .await
+            .expect("sequence beside the open transaction");
+        assert_eq!(moved.groups_moved, 1, "round {round}");
+    }
+    let place = observer
+        .query_one(
+            "SELECT pending_from > $1, $1 = ANY (open_xact_ids) FROM perennial.perennial_feed_counter",
+            &[&open
+                .query_one("SELECT pg_current_xact_id()::text::bigint", &[])
+                .await
+                .expect("the open id")
+                .get::<_, i64>(0)],
+        )
+        .await
+        .expect("the place");
+    assert_eq!(
+        (place.get(0), place.get(1)),
+        (true, true),
+        "the place is above the open id"
+    );
+    open.commit().await.expect("commit");
+    let late = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+        .await
+        .expect("sequence the late group");
+    assert_eq!(late.groups_moved, 1);
 }
 
 /// The bytes end a pass between two transactions, and one transaction moves with any bound.

@@ -217,7 +217,7 @@ fn the_sequencer_stall_rule_fails_at_the_limit_with_groups_pending() {
     );
     let detail = decide_feed_sequencer_lag(&pending(limit)).detail;
     assert!(
-        detail.contains("this process has seen the same oldest group for 10000 ms"),
+        detail.contains("a group has waited for 10000 ms or longer"),
         "{detail}"
     );
 }
@@ -484,7 +484,7 @@ fn the_check_fails_when_the_sequencer_moves_groups_more_slowly_than_they_are_wri
 #[test]
 fn a_reader_is_behind_by_the_groups_from_its_saved_position_to_the_last_group() {
     let lag = |last: i64, saved: i64| FeedLagFacts {
-        pending: pending_group(None, 0),
+        pending: pending_group(None, 1, 0),
         current_position: FeedPosition::end_of_group(last).expect("a position"),
         newest_sequenced_at: None,
         readers: vec![ReaderLagFact {

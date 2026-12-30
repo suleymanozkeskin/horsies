@@ -1663,7 +1663,7 @@ Indexes:
 
 #### `perennial_feed_counter`
 
-One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone. `pending_from` is the transaction id from which the next sequencer transaction looks for pending groups.
+One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone. `pending_from` is the transaction id from which the next sequencer transaction looks for pending groups. `open_xact_ids` are the lower ids whose transactions were still open at the last one: it looks at their groups too.
 
 Fillfactor: 50. CHECK constraints: 1.
 
@@ -1672,6 +1672,7 @@ Fillfactor: 50. CHECK constraints: 1.
 | `next_position` | `bigint` | no |  |
 | `dropped_below` | `bigint` | no |  |
 | `pending_from` | `bigint` | no |  |
+| `open_xact_ids` | `bigint[]` | no |  |
 
 Indexes:
 
