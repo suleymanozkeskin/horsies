@@ -338,7 +338,10 @@ fn home_of_row(row: &Row, statement: &'static str) -> Result<StepValueHome, Brok
     let kind_code: i16 = read(row, statement, "value_step_kind")?;
     let kind = WorkflowStepKind::from_db_code(kind_code)
         .ok_or_else(|| shape(statement, format!("unknown workflow step kind {kind_code}")))?;
-    Ok(StepValueHome::of(kind, read(row, statement, "value_task_run_id")?))
+    Ok(StepValueHome::of(
+        kind,
+        read(row, statement, "value_task_run_id")?,
+    ))
 }
 
 fn value_of_the_end_row<'row>(

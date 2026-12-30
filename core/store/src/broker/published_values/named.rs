@@ -18,7 +18,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::workflow_run::{publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE, PUBLISHED_WORK_WITHOUT_END};
+use super::workflow_run::{
+    publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE, PUBLISHED_WORK_WITHOUT_END,
+};
 use super::{decode_col, resolve_leaf_on, PUBLISHED_CHECKOUT_TAG};
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;

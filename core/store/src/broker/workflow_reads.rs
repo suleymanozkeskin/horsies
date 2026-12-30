@@ -2217,7 +2217,8 @@ pub async fn read_workflow_step(
         });
     };
 
-    let signal_seq_opt: Option<i64> = row_col(&row, "workflow_reads_step_by_seq", "value_signal_seq")?;
+    let signal_seq_opt: Option<i64> =
+        row_col(&row, "workflow_reads_step_by_seq", "value_signal_seq")?;
     let signal_payload_raw = match signal_seq_opt {
         Some(sseq) => {
             load_signal_payload_in_snapshot(
@@ -2435,7 +2436,8 @@ pub async fn read_workflow_steps_in_range(
     let mut signal_seqs: Vec<i64> = Vec::new();
     let mut row_signal_seqs: Vec<Option<i64>> = Vec::with_capacity(step_rows.len());
     for row in &step_rows {
-        let sseq_opt: Option<i64> = row_col(row, "workflow_reads_steps_by_run", "value_signal_seq")?;
+        let sseq_opt: Option<i64> =
+            row_col(row, "workflow_reads_steps_by_run", "value_signal_seq")?;
         if let Some(sseq) = sseq_opt {
             signal_seqs.push(sseq);
         }
@@ -2468,11 +2470,7 @@ pub async fn read_workflow_steps_in_range(
     roll_back(tx, deadline).await?;
 
     let mut out = Vec::with_capacity(step_rows.len());
-    for ((row, sseq_opt), work) in step_rows
-        .iter()
-        .zip(row_signal_seqs.iter())
-        .zip(&work_read)
-    {
+    for ((row, sseq_opt), work) in step_rows.iter().zip(row_signal_seqs.iter()).zip(&work_read) {
         let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
         let sig_raw = sseq_opt.and_then(|sseq| signal_payloads.get(&sseq).map(Vec::as_slice));
         out.push(decode_workflow_step_row(
@@ -3583,7 +3581,11 @@ fn decode_workflow_step_row(
             }
             Some(StepWorkRead::NoWork | StepWorkRead::Ended(_) | StepWorkRead::ChildRun) | None => {
                 let end = format!("the end of task run {task_run_id}, the work of a step,");
-                return Err(ContractBreach::impossible(end, "is gone, and nobody asked who removed it").into());
+                return Err(ContractBreach::impossible(
+                    end,
+                    "is gone, and nobody asked who removed it",
+                )
+                .into());
             }
         },
         StepValueRead::Stored(stored) => {

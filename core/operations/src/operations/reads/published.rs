@@ -161,7 +161,10 @@ async fn read_workflow_published(
             let reason = absence_without_leaf(ctx.pool(), ctx.log(), work)
                 .await
                 .map_err(|error| read_failure(call, error))?;
-            Err(workflow_absent_failure(reason.into(), &task_run_id.to_string()))
+            Err(workflow_absent_failure(
+                reason.into(),
+                &task_run_id.to_string(),
+            ))
         }
         ReadWorkflowPublishedValueOutcome::MissingLeaf { .. } => {
             let run = (location.workflow_run_id, location.retention_class_id);

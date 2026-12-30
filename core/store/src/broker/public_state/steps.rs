@@ -167,10 +167,9 @@ impl PublicWorkflowStep {
     /// step ended.
     pub fn listed(step: &WorkflowStepRecord) -> Result<Self, RemovedTaskRunEnd> {
         match (step.state, &step.outcome) {
-            (
-                WorkflowStepState::Succeeded,
-                Some(WorkflowStepOutcomeRead::WorkEndRemoved(_)),
-            ) => Ok(Self::with_outcome(step, None)),
+            (WorkflowStepState::Succeeded, Some(WorkflowStepOutcomeRead::WorkEndRemoved(_))) => {
+                Ok(Self::with_outcome(step, None))
+            }
             _ => Self::try_from(step),
         }
     }
