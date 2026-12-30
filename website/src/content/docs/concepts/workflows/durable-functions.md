@@ -304,6 +304,37 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 The body scan reads the source of the body, and of each plain function that the body gives its context. It finds a call by the function that the name means, so renamed imports of the module do not hide it. It cannot see a call through other helpers, through type aliases or through a name that the body binds itself (an import inside the body too), and it cannot see a body whose source it cannot read. The scan runs no code of the app, so it does not see an object that a property or the `__getattr__` of a module gives. A side effect in a helper that reaches no recorded context call can repeat on every replay.
 
+### The Rules Hold for Every Helper
+
+The rules hold for the body **and for every function that the body calls**, at every depth. A helper gets the time, an id or a random value as an argument, from `await ctx.now()`, `await ctx.new_id()` or `await ctx.record(compute)`. A helper does no I/O: a task does it.
+
+<!-- check: skip partial -- shows one helper in the wrong and in the right form -->
+```python
+# Wrong: the helper reads the clock. Each replay makes another invoice.
+def make_invoice(order: Order) -> Invoice:
+    return Invoice(order_id=order.order_id, issued_at=datetime.now(UTC))
+
+# Right: the helper gets the time, and the record of the run holds it.
+def make_invoice(order: Order, issued_at: datetime) -> Invoice:
+    return Invoice(order_id=order.order_id, issued_at=issued_at)
+
+# In the body:
+invoice = make_invoice(order, await ctx.now())
+sent = await ctx.run_step(send_invoice, invoice)
+```
+
+**What the check reads.** `perennial check` reads the body, and each plain function that the body gives its `ctx`. It reads a body under a decorator with `functools.wraps` like a plain one. It reads no other helper: `make_invoice` with the clock read passes the check. So this rule is yours to keep.
+
+**What happens when a helper breaks the rule:**
+
+- The value goes into the input of a step: the next replay finds another input, and the run is quarantined with `STEP_INPUT_CHANGED`.
+- The value decides which `ctx` call comes next: the run is quarantined with `JOURNAL_MISMATCH` at the first call that differs.
+- In both cases the run does not fail, and a step that the record holds does not run again. The run waits until you repair the code and unblock it.
+- A request, a file or a row that the helper itself writes is in no record. It happens again on each replay, and nothing reports it.
+- A value that reaches no `ctx` call is not compared either.
+
+**How to find it before a deploy.** `app.ops.replay_test(max_runs=1_000)` replays the open runs on this build and gives `ReplayFoundProblems` with the runs that would be quarantined. It needs open runs with a recorded call after the helper. A repair that adds a `ctx` call changes the order of the calls of open runs: put it behind a patch, see [Versions and Patches](#versions-and-patches).
+
 ## Declare Wait Targets
 
 A version of a durable function lists the tasks and child workflows that its runs can start. These are its wait edges. The list holds:
