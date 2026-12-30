@@ -37,10 +37,6 @@ static RESET_SESSION_TIMEOUTS: SqlScript = SqlScript::new(
     "RESET lock_timeout; RESET statement_timeout",
 );
 
-/// The name of the script of the session in errors and logs, when it runs again
-/// after [`RESET_SESSION_TIMEOUTS`].
-const SET_UP_SESSION_AGAIN: &str = "partition_set_up_session_again";
-
 /// The two timeouts of one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StatementTimeouts {
@@ -100,19 +96,21 @@ pub(crate) async fn reset_session_timeouts_on(
     timeouts: StatementTimeouts,
 ) {
     log.log_script(&RESET_SESSION_TIMEOUTS);
-    let reset = connection
-        .run_script(&RESET_SESSION_TIMEOUTS, timeouts.settings_deadline())
-        .await;
-    let set_up = match (reset, connection.session_setup().clone()) {
-        (Ok(()), SessionSetup::Ran(script)) => {
+    let deadline = timeouts.settings_deadline();
+    // One command for both: a boot runs this after each of its partition statements.
+    let with_the_session = match connection.session_setup() {
+        SessionSetup::Ran(script) => Some(format!("{}; {script}", RESET_SESSION_TIMEOUTS.sql())),
+        SessionSetup::SharedSession => None,
+    };
+    let reset = match with_the_session {
+        Some(text) => {
             connection
-                .run_script_text(SET_UP_SESSION_AGAIN, &script, timeouts.settings_deadline())
+                .run_script_text(RESET_SESSION_TIMEOUTS.name(), &text, deadline)
                 .await
         }
-        (Ok(()), SessionSetup::SharedSession) => Ok(()),
-        (Err(failure), _) => Err(failure),
+        None => connection.run_script(&RESET_SESSION_TIMEOUTS, deadline).await,
     };
-    if set_up.is_err() {
+    if reset.is_err() {
         connection.discard();
     }
 }

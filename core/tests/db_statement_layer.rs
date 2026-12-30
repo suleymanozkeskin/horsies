@@ -964,7 +964,7 @@ async fn a_statement_not_sent_in_a_transaction_discards_the_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_whose_future_is_dropped_discards_its_connection() {
+async fn a_read_whose_future_is_dropped_discards_its_connection() {
     let database = TestDatabase::create().await;
     let pool = database.pool(
         PoolRole::Main,
@@ -981,7 +981,7 @@ async fn a_run_whose_future_is_dropped_discards_its_connection() {
     let caller_bound = Duration::from_millis(200);
     let dropped = tokio::time::timeout(
         caller_bound,
-        connection.query(&SLEEP.bind().value(&seconds).finish(), test_deadline()),
+        connection.read(&SLEEP.bind().value(&seconds).finish(), test_deadline()),
     )
     .await;
     assert!(dropped.is_err(), "the caller's timeout drops the run");
