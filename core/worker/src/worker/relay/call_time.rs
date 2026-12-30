@@ -38,7 +38,7 @@ fn after_call(run_id: Uuid, after: Duration) -> Option<DateTime<Utc>> {
 }
 
 /// Makes each time of `item` that counts from the call the time that it names.
-fn fix_send(item: &mut PreparedTaskSend) {
+pub(super) fn fix_send(item: &mut PreparedTaskSend) {
     match (item.due, item.deadline) {
         (TaskSendDue::Immediate, Some(TaskSendDeadline::AfterDue { duration, scope })) => {
             if let Some(instant) = after_call(item.task_run_id, duration) {

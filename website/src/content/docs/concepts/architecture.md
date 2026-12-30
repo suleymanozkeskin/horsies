@@ -84,7 +84,7 @@ A send, a start or a signal can join the transaction of the caller.
 - Every other call is held (`tx.after_commit`). On the Perennial database, the command is held in `perennial_caller_commands`, in the caller's transaction.
 - When the caller's database is another database (`AppDatabase`), every call is written to an outbox table in that database, in the caller's transaction.
 
-A relay in a worker applies each held command to the Perennial database after the commit. For a separate outbox, one relay at a time applies the rows, oldest first.
+A relay in a worker applies each held command to the Perennial database after the commit. For a separate outbox, one relay at a time applies the rows, oldest first. It applies neighbouring task sends in one transaction.
 
 A relay pass ends after 64 answered commands. A relay wake (a notice, a safety pass or a poll interval) starts the next pass.
 

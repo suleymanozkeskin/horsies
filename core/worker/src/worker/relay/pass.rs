@@ -26,8 +26,13 @@
 //! whatever its failure. Each walk tries and reports each queued command again,
 //! so a command never waits unseen.
 //!
+//! Neighbouring task sends of an outbox page are applied as a group in one
+//! transaction (the `send_group` module). A group that does not commit leaves its
+//! commands to the rule above, one by one.
+//!
 //! A pass tries at most [`RELAY_BATCH`] commands, and it reads the stop of its
-//! relay before each of them. So the stop waits for one command at most.
+//! relay before each command or group. So the stop waits for one transaction at
+//! most.
 //!
 //! The held commands of one caller's transaction are applied in the order of
 //! their calls, also with several relays. A pass passes over a transaction
@@ -67,13 +72,14 @@ use uuid::Uuid;
 
 use super::refused_call::{refused_call_event, REFUSE_CALLER_COMMAND};
 use super::run_ranges::{apply_in_open_ranges, CommandToApply, RunsWithoutRange};
+use super::send_group::{GroupAnswer, GroupEnd, SendGroup};
 use super::start_of_run::StartQueues;
 use super::walk::{PassCursor, PassPosition, QueueKey, RelayWalk, TriedCommand, WalkPassEnd};
 use super::{
-    delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult, OutboxApplyOutcome, RefusedCall,
-    RelayError, RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT,
-    COMPLETE_CALLER_COMMAND, LOCK_FIRST_QUEUED_CALLER_COMMAND, LOCK_NEXT_QUEUED_CALLER_COMMAND,
-    READ_EXISTING_COMMAND_STATE,
+    delete_app_outbox_row, delete_app_outbox_rows, AppOutboxRow, InnerTxApplyResult,
+    OutboxApplyOutcome, RefusedCall, RelayError, RelayLockMeeting, RelayPassReport,
+    CLAIM_OUTBOX_COMMAND_SLOT, COMPLETE_CALLER_COMMAND, LOCK_FIRST_QUEUED_CALLER_COMMAND,
+    LOCK_NEXT_QUEUED_CALLER_COMMAND, READ_EXISTING_COMMAND_STATE,
 };
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
@@ -834,7 +840,7 @@ impl AnsweredCommand<'_> {
 /// failure of the transaction, or by a failed `ROLLBACK`) and the server
 /// rolls it back when the socket closes. Each command has its own checkout,
 /// so a discarded connection ends with this command.
-async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
+pub(super) async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
     match tx.rollback(deadline).await {
         RollbackOutcome::RolledBack
         | RollbackOutcome::ConnectionDiscarded(
@@ -950,36 +956,171 @@ impl OutboxPageRelay<'_> {
         walk: &mut RelayWalk,
         report: &mut RelayPassReport,
     ) -> WalkPassEnd {
-        for row in rows {
-            let last_read = QueueKey {
-                queued_at: row.queued_at,
-                command_id: row.command_id,
-            };
-            if walk.passes_over(last_read) {
+        let mut index = 0_usize;
+        let mut next = NextRows::Grouped { before: rows.len() };
+        while let Some(row) = rows.get(index) {
+            if walk.passes_over(key_of(row)) {
+                index += 1;
                 continue;
             }
             if self.limits.stop.is_cancelled() {
                 return WalkPassEnd::Cut;
             }
-            let end = Box::pin(relay_outbox_row(
-                self.perennial_pool,
-                self.source,
-                self.inputs,
-                row,
-            ))
-            .await;
-            let read = PassCursor {
-                began_at: cursor.began_at,
-                last_read,
+            next = next.at(index, rows.len());
+            let ends = match next {
+                NextRows::Alone { before: _ } => vec![Box::pin(self.relay_alone(row)).await],
+                NextRows::Grouped { before } => {
+                    match Box::pin(self.relay_group(&rows[index..before])).await {
+                        GroupTry::Ended(ends) => ends,
+                        GroupTry::StopsAt(position) => {
+                            next = NextRows::around(index, position);
+                            continue;
+                        }
+                        GroupTry::OneByOne { commands } => {
+                            next = NextRows::Alone {
+                                before: index + commands,
+                            };
+                            continue;
+                        }
+                    }
+                }
             };
-            if let ControlFlow::Break(cut) = walk_on(walk, read, report.record(end)) {
-                return cut;
+            for (row, end) in rows[index..].iter().zip(ends) {
+                let read = PassCursor {
+                    began_at: cursor.began_at,
+                    last_read: key_of(row),
+                };
+                if let ControlFlow::Break(cut) = walk_on(walk, read, report.record(end)) {
+                    return cut;
+                }
+                index += 1;
             }
         }
         match rows.len() < self.page_rows {
             true => WalkPassEnd::AtTheLastCommand,
             false => WalkPassEnd::AtItsBound,
         }
+    }
+
+    /// Relays `row` in a transaction of its own.
+    async fn relay_alone(&self, row: &AppOutboxRow) -> CommandEnd {
+        relay_outbox_row(self.perennial_pool, self.source, self.inputs, row).await
+    }
+
+    /// Relays the group of task sends at the start of `rows` in one transaction,
+    /// then deletes its outbox rows.
+    ///
+    /// A failure is logged and gives [`GroupTry::OneByOne`]: the path of one
+    /// command then finds what is left to do, also after a lost answer of the commit
+    /// or a failed delete, and it reports what fails again.
+    async fn relay_group(&self, rows: &[AppOutboxRow]) -> GroupTry {
+        let Some(group) = SendGroup::at_the_start_of(rows) else {
+            return GroupTry::OneByOne { commands: 1 };
+        };
+        let (app_pool, outbox) = self.source;
+        let commands = group.len();
+        let ids = group.command_ids();
+        let one_by_one = |cause: &dyn fmt::Display| {
+            let database = outbox.database();
+            tracing::info!(
+                %database,
+                commands,
+                %cause,
+                "the relay of {database} applies {commands} calls one by one: their common \
+                 transaction failed: {cause}"
+            );
+            GroupTry::OneByOne { commands }
+        };
+        let ends = match group.apply(self.perennial_pool, outbox, self.inputs).await {
+            Ok(GroupEnd::Answered(answer)) => ends_of_group(answer, commands),
+            Ok(GroupEnd::StopsAt(position)) => return GroupTry::StopsAt(position),
+            Ok(GroupEnd::RelayLockHeld) => {
+                let first = ids.first().copied();
+                return GroupTry::Ended(
+                    first
+                        .map(|command_id| CommandEnd::RelayLockHeld { command_id })
+                        .into_iter()
+                        .collect(),
+                );
+            }
+            Err(failure) => return one_by_one(&failure),
+        };
+        match delete_app_outbox_rows(app_pool, outbox, self.inputs.log, &ids).await {
+            Ok(()) => GroupTry::Ended(ends),
+            Err(failure) => one_by_one(&failure),
+        }
+    }
+}
+
+/// How the page relays its rows from the present one on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextRows {
+    /// In groups of the rows before the position `before`.
+    Grouped { before: usize },
+    /// Each row before the position `before` in a transaction of its own.
+    Alone { before: usize },
+}
+
+impl NextRows {
+    /// After a group from the row `index` on that stopped at its command `position`:
+    /// the commands before it are a group, and it goes alone behind them. One command
+    /// before it is no group. Pure.
+    const fn around(index: usize, position: usize) -> Self {
+        let stopped_at = index + position;
+        match position {
+            0 | 1 => Self::Alone {
+                before: stopped_at + 1,
+            },
+            _ => Self::Grouped { before: stopped_at },
+        }
+    }
+
+    /// What holds at the row `index` of a page of `rows` rows: the row behind a
+    /// group that ended before a stop goes alone, and groups begin again behind the
+    /// rows that went alone. Pure.
+    const fn at(self, index: usize, rows: usize) -> Self {
+        match self {
+            Self::Grouped { before } if index >= before => Self::Alone { before: index + 1 },
+            Self::Alone { before } if index >= before => Self::Grouped { before: rows },
+            Self::Grouped { .. } | Self::Alone { .. } => self,
+        }
+    }
+}
+
+/// What the relay of a group came to.
+enum GroupTry {
+    /// The end of each command from the first one on.
+    Ended(Vec<CommandEnd>),
+    /// Nothing committed: the commands before this position can be a group.
+    StopsAt(usize),
+    /// The next `commands` rows go one by one.
+    OneByOne { commands: usize },
+}
+
+/// The end of each of the `commands` commands of an answered group. Pure.
+///
+/// Panics (a defect of the group): the answer of an applied command is a refusal.
+fn ends_of_group(answer: GroupAnswer, commands: usize) -> Vec<CommandEnd> {
+    match answer {
+        GroupAnswer::AlreadyApplied => (0..commands).map(|_| CommandEnd::AlreadyApplied).collect(),
+        GroupAnswer::Applied(codes) => codes
+            .into_iter()
+            .map(|code| match code {
+                CallerCommandAnswerCode::Applied => CommandEnd::Applied,
+                CallerCommandAnswerCode::KeyReplayed => CommandEnd::KeyReplayed,
+                CallerCommandAnswerCode::Refused => {
+                    panic!("a group that applied its commands has the answer code of a refused one")
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The place of `row` in the queue. Pure.
+fn key_of(row: &AppOutboxRow) -> QueueKey {
+    QueueKey {
+        queued_at: row.queued_at,
+        command_id: row.command_id,
     }
 }
 

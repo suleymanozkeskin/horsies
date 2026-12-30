@@ -104,6 +104,8 @@ pub struct AppOutboxStatements {
     /// Whether a row that can make one workflow run is queued.
     pub start_is_queued: TypedStatement,
     pub delete_row: TypedStatement,
+    /// Deletes the rows of the commands `$1` of one group.
+    pub delete_rows: TypedStatement,
 }
 
 /// The outbox of one separate app database: its name, the schema of its
@@ -273,6 +275,11 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
             "relay_delete_app_outbox_row",
             format!("DELETE FROM {table} WHERE command_id = $1"),
             &[ParameterType::Uuid],
+        ),
+        delete_rows: TypedStatement::with_text(
+            "relay_delete_app_outbox_rows",
+            format!("DELETE FROM {table} WHERE command_id = ANY($1)"),
+            &[ParameterType::UuidArray],
         ),
     }
 }

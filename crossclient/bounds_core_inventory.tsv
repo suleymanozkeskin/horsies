@@ -1246,6 +1246,7 @@ core/worker/src/worker/recovery/owner_gone.rs	DEFAULT_REAP_WORKERS_PER_READ	i64	
 core/worker/src/worker/recovery/owner_gone.rs	MAX_TRACKED_WORKERS	usize	100_000	no
 core/worker/src/worker/recovery/step.rs	RECOVERY_STEP_COUNT	usize	17	no
 core/worker/src/worker/relay/pass.rs	RELAY_LOCK_WAIT	Duration	Duration::from_secs(2)	no
+core/worker/src/worker/relay/send_group.rs	GROUP_LOCK_WAIT	Duration	Duration::from_millis(250)	no
 core/worker/src/worker/relay/start_of_run.rs	START_BATCHES_SEARCHED	i64	64	no
 core/worker/src/worker/runner_beats.rs	BEAT_FAILURE_LOG_INTERVAL	Duration	Duration::from_secs(60)	no
 core/worker/src/worker/runner_beats.rs	BEAT_RETRY_DOUBLINGS_MAX	u32	5	no

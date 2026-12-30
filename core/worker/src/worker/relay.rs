@@ -5,9 +5,11 @@
 //! `wake` module): at a notice and at a safety pass, or at a poll interval.
 //!
 //! Operating invariants:
-//! - One command per synchronous `READ COMMITTED` engine transaction; a pass
-//!   tries at most `RELAY_BATCH` (64) commands, reads the stop of its relay
-//!   before each, and passes over the commands that stay queued. The next pass
+//! - One command per synchronous `READ COMMITTED` engine transaction, and for
+//!   the outbox rows of an app database one group of neighbouring task sends (the
+//!   `send_group` module). A pass tries at most `RELAY_BATCH` (64) commands, reads
+//!   the stop of its relay before each transaction, and passes over the commands
+//!   that stay queued. The next pass
 //!   goes on behind the last tried command (the `walk` module).
 //! - Lock order: the caller command row in `perennial_caller_commands` is locked
 //!   FIRST (via `FOR UPDATE SKIP LOCKED` for same-DB held rows, or via the
@@ -132,6 +134,9 @@ mod relay_lock_tests;
 #[cfg(test)]
 mod run_range_tests;
 mod run_ranges;
+mod send_group;
+#[cfg(test)]
+mod send_group_tests;
 mod signal_apply;
 mod start_of_run;
 mod value_failure;
@@ -570,6 +575,27 @@ pub(crate) async fn delete_app_outbox_row(
         .await
         .map_err(BrokerError::from)?;
     Ok(deleted > 0)
+}
+
+/// Deletes the outbox rows of the commands `command_ids` of one group. Must only be
+/// called after their command rows are committed in state 2.
+///
+/// Errors: the checkout or the statement failed. The rows are all deleted or all
+/// left.
+pub(crate) async fn delete_app_outbox_rows(
+    app_pool: &CorePool,
+    outbox: &AppOutbox,
+    log: StatementLog,
+    command_ids: &[Uuid],
+) -> Result<(), BrokerError> {
+    let delete = &outbox.statements().delete_rows;
+    let deadline = app_pool.worker_parent_work_deadline();
+    let mut app_conn = checkout_batch(app_pool, delete, deadline).await?;
+    let bound = delete.bind().value(&command_ids).finish();
+    log.log(delete);
+    // Fewer rows than commands: another relay deleted them first.
+    let _deleted: u64 = app_conn.execute(&bound, deadline).await?;
+    Ok(())
 }
 
 /// The apply path of a caller command kind.

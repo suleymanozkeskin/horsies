@@ -220,13 +220,14 @@ async fn relayed_runs(w: &World) -> i64 {
 
 /// The command rows of `ids` in the order of the transactions that applied
 /// them (each row's `xmin` is the id of its apply transaction, assigned by
-/// the claim's insert under the relay lock).
+/// the claim's insert under the relay lock). The commands of one group have one
+/// transaction: its list has them in the order of their ids.
 async fn commands_in_apply_order(w: &World, ids: &[Uuid]) -> Vec<Uuid> {
     perennial_core_store::test_support::connect(w.fx.pool.url())
         .await
         .query(
             "SELECT command_id FROM perennial.perennial_caller_commands \
-             WHERE command_id = ANY($1) AND state = 2 ORDER BY xmin::text::bigint",
+             WHERE command_id = ANY($1) AND state = 2 ORDER BY xmin::text::bigint, command_id",
             &[&ids],
         )
         .await

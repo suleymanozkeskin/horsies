@@ -185,7 +185,7 @@ fn priority_of(
 ///
 /// Errors: the refusal of a name that is not registered, or a failure of the
 /// codec on the input.
-fn resolve_task_item(
+pub(super) fn resolve_task_item(
     codec: Option<&dyn ValueCodec>,
     names: &SendNames,
     item: OutboxTaskItem,

@@ -48,6 +48,10 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **The relay of a separate app database applies neighbouring task sends in one
+  transaction**, up to 64 calls. A group needs as many database statements as one
+  send. The order of the calls, their answers and the promise that a call is
+  applied once do not change.
 - **Breaking: an inline step in this state ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
   0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy

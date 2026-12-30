@@ -64,11 +64,11 @@ const SHORT_DEADLINE_SECONDS: u32 = 3;
 
 /// A Perennial database, and a separate app database with an outbox. The test
 /// runs each relay pass.
-struct World {
-    h: GraphTestHarness,
-    app_db: TestDatabase,
-    app_pool: CorePool,
-    outbox: AppOutbox,
+pub(super) struct World {
+    pub(super) h: GraphTestHarness,
+    pub(super) app_db: TestDatabase,
+    pub(super) app_pool: CorePool,
+    pub(super) outbox: AppOutbox,
 }
 
 fn config() -> HarnessConfig {
@@ -94,7 +94,7 @@ fn config() -> HarnessConfig {
 }
 
 impl World {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let h = GraphTestHarness::new(config()).await;
         let app_db = TestDatabase::create_empty().await;
         let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
@@ -112,7 +112,7 @@ impl World {
     }
 
     /// Queues one row of `kind` in a caller's transaction of its own.
-    async fn queue(&self, command_id: Uuid, kind: CallerCommandKind, payload: Vec<u8>) {
+    pub(super) async fn queue(&self, command_id: Uuid, kind: CallerCommandKind, payload: Vec<u8>) {
         let kind = kind.to_db_code();
         let queued = self
             .app_db
@@ -128,7 +128,7 @@ impl World {
     }
 
     /// Queues the send of `order`; gives its command id.
-    async fn queue_send(&self, order: usize) -> Uuid {
+    pub(super) async fn queue_send(&self, order: usize) -> Uuid {
         let send = send_of(&self.h, order);
         let payload = encode_outbox_task_send(&send).expect("a payload");
         let kind = CallerCommandKind::TaskSend;
@@ -138,7 +138,7 @@ impl World {
 
     /// Queues one send batch of `orders`; gives the runs of its items. The
     /// first run is the command id.
-    async fn queue_send_batch(&self, orders: Range<usize>) -> Vec<Uuid> {
+    pub(super) async fn queue_send_batch(&self, orders: Range<usize>) -> Vec<Uuid> {
         let sends: Vec<OutboxTaskItem> = orders.map(|order| send_of(&self.h, order)).collect();
         let payload = encode_outbox_task_send_batch(&sends).expect("a payload");
         let runs: Vec<Uuid> = sends.iter().map(|send| send.task_run_id).collect();
@@ -148,7 +148,7 @@ impl World {
     }
 
     /// Queues one start batch of `orders`.
-    async fn queue_start_batch(&self, orders: Range<usize>) {
+    pub(super) async fn queue_start_batch(&self, orders: Range<usize>) {
         let starts: Vec<OutboxStartItem> = orders.map(|order| start_of(&self.h, order)).collect();
         let payload = encode_outbox_start_batch(&starts).expect("a payload");
         let kind = CallerCommandKind::WorkflowStartBatch;
@@ -156,7 +156,7 @@ impl World {
     }
 
     /// The first pass of a new walk, with the connections of `perennial`.
-    async fn pass(&self, perennial: &CorePool) -> RelayPassReport {
+    pub(super) async fn pass(&self, perennial: &CorePool) -> RelayPassReport {
         let (app, outbox, log) = (&self.app_pool, &self.outbox, StatementLog::Off);
         relay_app_outbox(perennial, app, outbox, log, None, None, RELAY_BATCH)
             .await
@@ -164,7 +164,7 @@ impl World {
     }
 
     /// The next pass of `walk`.
-    async fn pass_of(&self, walk: &mut RelayWalk) -> RelayPassReport {
+    pub(super) async fn pass_of(&self, walk: &mut RelayWalk) -> RelayPassReport {
         let inputs = RelayInputs {
             log: StatementLog::Off,
             notice_pump: None,
@@ -181,7 +181,7 @@ impl World {
     }
 
     /// The commands in the outbox, oldest first.
-    async fn queued(&self) -> Vec<Uuid> {
+    pub(super) async fn queued(&self) -> Vec<Uuid> {
         self.app_db
             .client()
             .query(
@@ -196,7 +196,7 @@ impl World {
     }
 
     /// How many of `runs` exist.
-    async fn runs_that_exist(&self, runs: &[Uuid]) -> usize {
+    pub(super) async fn runs_that_exist(&self, runs: &[Uuid]) -> usize {
         let found: i64 = self
             .h
             .db
@@ -212,7 +212,7 @@ impl World {
     }
 
     /// Runs `body` (PL/pgSQL) before the insert of the queue entry of `run`.
-    async fn before_the_entry_of(&self, run: Uuid, body: &str) {
+    pub(super) async fn before_the_entry_of(&self, run: Uuid, body: &str) {
         let sql = format!(
             "CREATE FUNCTION pass_bound_test_entry() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN {body}; RETURN NEW; END $$; \
@@ -228,7 +228,7 @@ impl World {
             .expect("the trigger of the test");
     }
 
-    async fn let_the_entries_through(&self) {
+    pub(super) async fn let_the_entries_through(&self) {
         self.h
             .db
             .client()
@@ -237,7 +237,7 @@ impl World {
             .expect("drop the trigger of the test");
     }
 
-    async fn teardown(self) {
+    pub(super) async fn teardown(self) {
         self.app_pool.close();
         self.h.teardown().await;
         self.app_db.drop().await;
@@ -254,7 +254,7 @@ fn limit_of(order: usize) -> DeclaredRunLimitBinding {
 
 /// The send of `order`, which names its queue and its retention, and no
 /// priority.
-fn send_of(h: &GraphTestHarness, order: usize) -> OutboxTaskItem {
+pub(super) fn send_of(h: &GraphTestHarness, order: usize) -> OutboxTaskItem {
     let item = TaskSendItem::new(TASK, h.task_class_id, input_of(order));
     let send = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send");
     OutboxTaskItem {
@@ -287,7 +287,7 @@ fn start_of(h: &GraphTestHarness, order: usize) -> OutboxStartItem {
 }
 
 /// The commands of `failures`, in pass order.
-fn commands(failures: &[RelayFailure]) -> Vec<Uuid> {
+pub(super) fn commands(failures: &[RelayFailure]) -> Vec<Uuid> {
     failures.iter().map(|failed| failed.command_id).collect()
 }
 
