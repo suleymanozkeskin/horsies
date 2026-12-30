@@ -222,8 +222,7 @@ impl CountedPlaces {
             permit.forget();
             return Ok(HeldPlace(Arc::clone(self)));
         }
-        // On the heap: each checkout holds this future, and few of them wait.
-        Box::pin(self.take_in_line()).await
+        self.take_in_line().await
     }
 
     async fn take_in_line(self: &Arc<Self>) -> Result<HeldPlace, PlacesClosed> {

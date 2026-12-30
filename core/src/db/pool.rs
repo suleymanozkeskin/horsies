@@ -670,12 +670,9 @@ pub(crate) struct CoreManager {
     places: Arc<Places>,
 }
 
-impl Manager for CoreManager {
-    type Type = CoreConnection;
-    type Error = ConnectError;
-
-    async fn create(&self) -> Result<CoreConnection, ConnectError> {
-        let _opening = self.places.opening();
+impl CoreManager {
+    /// Opens a connection and sets its session up.
+    async fn open(&self) -> Result<CoreConnection, ConnectError> {
         let notices = ConnectionNotices::new();
         let (client, driver) = match self.home {
             ConnectionHome::ProcessRuntime => {
@@ -705,6 +702,17 @@ impl Manager for CoreManager {
             idle_bound_at_begin,
             session_setup,
         })
+    }
+}
+
+impl Manager for CoreManager {
+    type Type = CoreConnection;
+    type Error = ConnectError;
+
+    async fn create(&self) -> Result<CoreConnection, ConnectError> {
+        let _opening = self.places.opening();
+        // On the heap: each checkout holds this future, and few of them open a connection.
+        Box::pin(self.open()).await
     }
 
     async fn recycle(
