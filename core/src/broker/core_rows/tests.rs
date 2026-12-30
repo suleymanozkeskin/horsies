@@ -2,8 +2,8 @@
 //! `perennial.sql` with `echo` on, no event with `echo` off.
 
 use super::*;
-use crate::db::{ParameterType, SqlIdentifier};
 use crate::test_support::{CapturedEvent, LogCapture};
+use perennial_core_db::db::{ParameterType, SqlIdentifier};
 
 const STATEMENT_LOG_TARGET: &str = "perennial.sql";
 
@@ -96,7 +96,7 @@ static REFUSED_STATEMENT: TypedStatement = TypedStatement::new(
 /// every error branch of a broker unit of work expects, and does not panic.
 #[tokio::test]
 async fn a_rollback_after_a_statement_that_was_not_sent_answers_ok_and_commits_nothing() {
-    use crate::db::{IsolationLevel, WorkDeadline};
+    use perennial_core_db::db::{IsolationLevel, WorkDeadline};
     let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
     let deadline = fixture.core.caller_work_deadline();
     let mut conn = checkout_batch(&fixture.core, &ROLLBACK_PROBE, deadline)
@@ -126,7 +126,7 @@ async fn a_rollback_after_a_statement_that_was_not_sent_answers_ok_and_commits_n
 /// ends it with a `ROLLBACK`, and the connection serves the next unit of work.
 #[tokio::test]
 async fn a_rollback_after_a_statement_that_the_server_refused_keeps_the_connection() {
-    use crate::db::IsolationLevel;
+    use perennial_core_db::db::IsolationLevel;
     let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
     let deadline = fixture.core.caller_work_deadline();
     let mut conn = checkout_batch(&fixture.core, &REFUSED_STATEMENT, deadline)

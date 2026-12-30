@@ -17,10 +17,10 @@ use super::{
     create_data_schedule, list_fires, CreateDataScheduleRequest, ScheduleError,
     ScheduleFiresPageRequest, ScheduleTarget, StatementLog,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 
 /// Creates the schedule `name` that sends `plain_task` each minute.
 async fn create_schedule(fx: &TaskSendFixture, name: &str) {

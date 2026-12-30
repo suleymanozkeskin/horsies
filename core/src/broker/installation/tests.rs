@@ -100,7 +100,7 @@ fn a_reset_row_outside_the_contract_is_refused() {
 fn only_a_failed_statement_can_clear() {
     let lost = InstallationQueryFailure::Statement(StatementFailure::NotSent {
         statement: "read_installation",
-        cause: crate::db::NotSentCause::ConnectionClosed,
+        cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
     });
     assert_eq!(lost.transience(), Transience::Transient);
     let undecodable = InstallationQueryFailure::RowUndecodable(RowDecodeError::NoRow {
@@ -113,11 +113,11 @@ fn only_a_failed_statement_can_clear() {
 fn each_failure_of_a_reset_says_whether_the_id_may_have_changed() {
     use std::time::Duration;
 
-    use crate::db::{CancelRequestOutcome, UnknownOutcomeCause};
+    use perennial_core_db::db::{CancelRequestOutcome, UnknownOutcomeCause};
 
     let not_sent = InstallationQueryFailure::Statement(StatementFailure::NotSent {
         statement: "reset_installation",
-        cause: crate::db::NotSentCause::ConnectionClosed,
+        cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
     });
     assert_eq!(not_sent.reset_state(), ResetAfterFailure::NothingChanged);
     let unknown = InstallationQueryFailure::Statement(StatementFailure::OutcomeUnknown {

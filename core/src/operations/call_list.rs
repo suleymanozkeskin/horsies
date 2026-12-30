@@ -23,7 +23,7 @@ use crate::operations::wire::families::{
 use crate::operations::wire::operation::{WireAnswer, WireCallKind};
 use crate::operations::wire::run::WireRequest;
 use crate::operations::wire::schema::{OperationSchema, WireEntry};
-use crate::refusal::Refusal;
+use perennial_core_model::refusal::Refusal;
 
 /// An operation of the client, by its family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

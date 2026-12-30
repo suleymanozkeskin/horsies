@@ -24,15 +24,15 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::core::task::error::ErrorCodeText;
+use perennial_core_model::core::task::error::ErrorCodeText;
 
-use crate::catalog::{
+use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowStateChangeCause,
 };
-use crate::events::{HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice};
-use crate::refusal::RunId;
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice};
+use perennial_core_model::refusal::RunId;
 
 /// An event of the feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +251,7 @@ pub(crate) enum WorkflowRunEvent {
         run: Uuid,
         event_seq: i64,
         cause: WorkflowStateChangeCause,
-        state: crate::catalog::WorkflowRunStateCode,
+        state: perennial_core_model::catalog::WorkflowRunStateCode,
         command: Option<CommandFacts>,
         reason: Option<String>,
     },

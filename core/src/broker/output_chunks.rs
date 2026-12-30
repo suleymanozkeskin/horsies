@@ -30,22 +30,23 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
-use crate::core::defaults::{
-    OUTPUT_CHUNK_BYTES_MAXIMUM, OUTPUT_READ_BYTES_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM,
-};
-use crate::core::lifecycle::{AttemptFence, MAX_TASK_ATTEMPTS};
-use crate::core::task::{OutputLimit, OUTPUT_CHUNK_ROW_BYTES};
-use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, ValueErased,
-};
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::core::defaults::{
+    OUTPUT_CHUNK_BYTES_MAXIMUM, OUTPUT_READ_BYTES_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM,
+};
+use perennial_core_model::core::lifecycle::{AttemptFence, MAX_TASK_ATTEMPTS};
+use perennial_core_model::core::task::{OutputLimit, OUTPUT_CHUNK_ROW_BYTES};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 
 pub(crate) mod cut_outputs;
@@ -87,7 +88,7 @@ pub struct AppendOutputChunkRequest {
     /// Plain chunk bytes prior to [`ValueCodec`] framing (must be non-empty).
     pub data: Vec<u8>,
     /// Codec root passed to [`ValueCodec`]: the codec root of the task run's
-    /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
+    /// tree ([`perennial_core_model::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the append reads no statement for it.
     pub codec_root: CodecRoot,
     /// The output limit of the task of the attempt.
@@ -130,7 +131,7 @@ pub struct ReadOutputChunksRequest {
     /// Maximum total decoded+stored payload bytes returned in one call (`1..=OUTPUT_READ_BYTES_MAXIMUM`).
     pub max_bytes: usize,
     /// Codec root passed to [`ValueCodec`]. `None` reads the task run's codec root
-    /// ([`crate::core::value_codec::value_tree_root`]) from its rows.
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]) from its rows.
     pub codec_root: Option<CodecRoot>,
 }
 
@@ -770,7 +771,7 @@ fn parse_kind(code: i16, statement: &'static str) -> Result<OutputChunkKind, Bro
 }
 
 fn decode_col<'a, T>(
-    row: &'a crate::db::Row,
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<T, BrokerError>
@@ -813,8 +814,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 

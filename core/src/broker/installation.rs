@@ -20,9 +20,12 @@ use std::fmt;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, RowDecodeError};
+use crate::broker::core_rows::column;
 use crate::broker::pools::PoolSettingsError;
-use crate::db::{CorePool, ParameterType, StatementFailure, Transience, TypedStatement};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, ParameterType, StatementFailure, Transience, TypedStatement,
+};
 
 #[cfg(test)]
 mod tests;
@@ -215,7 +218,7 @@ pub(crate) async fn read_installation_on(
     let bound = statement.bind().finish();
     let rows = match pool
         .read(
-            crate::db::CheckoutClass::Batch,
+            perennial_core_db::db::CheckoutClass::Batch,
             &bound,
             pool.caller_work_deadline(),
         )
@@ -252,7 +255,7 @@ pub(crate) async fn reset_installation_on(
     let bound = statement.bind().value(&stored_id).finish();
     let rows = match pool
         .query(
-            crate::db::CheckoutClass::Batch,
+            perennial_core_db::db::CheckoutClass::Batch,
             &bound,
             pool.caller_work_deadline(),
         )

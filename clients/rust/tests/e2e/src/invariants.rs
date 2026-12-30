@@ -521,7 +521,7 @@ pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
 
 /// The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up
 /// writes such a code as the end of a lost inline attempt (`lost_inline_end` in
-/// core/src/workflow_engine/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
+/// core/src/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
 /// lease expires when the worker no longer renews it, so `AttemptLostSeatLeaseExpired` is not here.
 pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptCrashedItsChildProcess,

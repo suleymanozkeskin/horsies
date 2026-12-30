@@ -27,12 +27,12 @@ use super::tests::{
     try_start_once, workflow_target,
 };
 use crate::broker::core_rows::{roll_back, StatementLog};
-use crate::catalog::{EndingTaskPolicy, WorkflowStateChangeCause};
-use crate::db::{CheckoutClass, IsolationLevel};
+use crate::durable::DurableBodyResult;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
-use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowStateChangeCause};
 
 /// The refusal of the read of the hook target `id`.
 async fn refused_target(h: &GraphTestHarness, id: HookTargetId) -> String {

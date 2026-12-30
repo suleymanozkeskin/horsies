@@ -1,7 +1,7 @@
 //! The stored-form readers fed arbitrary text as a corrupted row: no panic,
 //! a typed refusal or a value that reads back to the same value.
 
-use perennial_core::events::{decode_event, encode_event, WireValue};
+use perennial_core_model::events::{decode_event, encode_event, WireValue};
 use perennial_core::host::{SubWorkflowSummary, TaskError};
 use perennial_core::text_forms::signal::OutcomeUnknownSignal;
 use perennial_core::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;

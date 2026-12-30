@@ -18,20 +18,20 @@
 
 use serde_json::{Map, Value};
 
-use crate::catalog::InvalidCallCode;
-use crate::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
-use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
     ReadPublishedFromAttempt, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
     PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
 };
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::RawBytes;
-use crate::operations::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{CallField, TaskRunId};
-use crate::{wire_request, wire_union};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
+use perennial_core_model::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use perennial_core_model::refusal::{CallField, TaskRunId};
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::RawBytes;
+use perennial_core_model::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_request, wire_union};
 
 /// The largest retention class id: the stored column is a signed 16-bit
 /// number.
@@ -180,24 +180,6 @@ wire_request!(ReadPublishedFromAttempt {
     run: AttemptRun => CallField::Run,
     name: PublishedValueName => CallField::Published,
 });
-
-impl WireShape for () {
-    const SHAPE: WireType = WireType::Record(&[]);
-}
-
-impl WriteWire for () {
-    /// The answer of a call that answers nothing but its success: `{}`.
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::Object(Map::new())
-    }
-}
-
-impl ReadWire for () {
-    /// The answer of a call that answers nothing but its success: `{}`.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.only_members(&[])
-    }
-}
 
 impl ReadWire for PublishedRead {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {

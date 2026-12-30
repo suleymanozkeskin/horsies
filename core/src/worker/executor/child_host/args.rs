@@ -11,10 +11,10 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 use super::link::write_frame;
-use crate::process_exit::EXIT_DRAIN_BOUND;
 use crate::worker::executor::protocol::{
     BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ProcessId, ReportedBootCause,
 };
+use perennial_core_model::process_exit::EXIT_DRAIN_BOUND;
 
 /// The first argument that starts the app program again in child mode.
 pub const CHILD_MODE_ARGUMENT: &str = "--perennial-child";

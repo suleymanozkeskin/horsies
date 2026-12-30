@@ -15,11 +15,9 @@ use uuid::Uuid;
 
 use super::support::{connect_plain, refusal_of, run};
 use super::workflow_world::{name_of, run_id};
-use crate::catalog::{BuiltInCode, CancelCause, EndingTaskPolicy, InvalidCallCode};
-use crate::operations::reads::public_state::PublicStepOutcome;
+use crate::broker::public_state::PublicStepOutcome;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
-use crate::refusal::{CallField, RefusalKind};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTimerTarget,
@@ -29,6 +27,8 @@ use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{BuiltInCode, CancelCause, EndingTaskPolicy, InvalidCallCode};
+use perennial_core_model::refusal::{CallField, RefusalKind};
 
 /// One hour: the time limit of each wait.
 const WAIT_LIMIT: Duration = Duration::from_secs(3_600);
@@ -37,7 +37,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(3_600);
 fn wait_for(step_seq: i32, signal: &str) -> GraphNodeSpec {
     let spec = GraphSignalWaitNodeSpec {
         signal_name: signal.to_owned(),
-        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(WAIT_LIMIT),
         publish_as: None,

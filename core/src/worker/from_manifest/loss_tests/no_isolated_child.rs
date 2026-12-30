@@ -16,10 +16,12 @@ use std::time::Duration;
 use super::{
     app_definitions, assert_nothing_left, assert_stopped_clean, confirmation_worker, ended_run,
     ended_workflow_run, json, registered_class, send_attempts_when_open,
-    session_core_pool_for_test_url, start_when_open, workflow_class, Children, ExecutionMode,
-    RunEndKind, TaskOptionsSpec, TestDatabase, TestDir, TestWorker, WorkflowRunState,
-    ABORT_ONCE_TASK, CRASH_ONCE_FLOW,
+    session_core_pool_for_test_url, start_when_open, workflow_class, Children, RunEndKind,
+    TestDatabase, TestWorker, WorkflowRunState, ABORT_ONCE_TASK, CRASH_ONCE_FLOW,
 };
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The children of a worker that has no isolated one.
 const ONE_SHARED_CHILD: Children = Children {

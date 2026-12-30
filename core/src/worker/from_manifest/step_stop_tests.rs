@@ -26,22 +26,25 @@ use super::loss_tests::{crash_count_and_placement, DRAIN_PAST_THE_CANCEL_GRACE_M
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::step_bodies::{LOCK_STEP, LOCK_STEP_FLOW};
 use super::test_child::{core_test_child_command, recorded_child_pids, FLOW_OUTPUT};
-use super::tests::{parsed, until, END_WAIT};
+use super::tests::{until, END_WAIT};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
-use super::AppDefinitions;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ExecutionMode, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowForm,
-};
-use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+use crate::history::reads::detail::DecodedValue;
+use crate::test_support::fault_proxy::{CancelRequestRule, TaskFaultProxy};
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{process_ended, TestDir};
-use crate::worker::task_path_fault_tests::{CancelRequestRule, TaskFaultProxy};
-use crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+use crate::worker::executor::slots::scripted::process_ended;
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
+    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The advisory lock that a test holds while the steps wait for it.
 pub(super) const STEP_LOCK: i64 = 88_143;

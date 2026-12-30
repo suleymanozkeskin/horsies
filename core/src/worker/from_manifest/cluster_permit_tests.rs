@@ -21,18 +21,20 @@ use super::serve_tests::{assert_stopped_clean, send_owed_notices, RunningWorker}
 use super::test_child::lingering_wait_bodies::{SIGNAL_WAIT_FLOW, WAITED_SIGNAL};
 use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::{core_test_child_command, PAUSE_TASK};
-use super::tests::{ended_run, parsed, registered_class, BOOT_WAIT, POLL};
+use super::tests::{ended_run, registered_class, BOOT_WAIT, POLL};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::start_when_open;
-use super::AppDefinitions;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ClusterCapDeclaration, ExecutionMode, SignalDeclaration, TaskPlacement, WorkflowForm,
-};
-use crate::catalog::RunEndKind;
-use crate::db::CorePool;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
+use perennial_core_db::db::CorePool;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
+    ClusterCapDeclaration, SignalDeclaration, TaskPlacement, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The holder of the one permit is on the async route, the task that waits on the thread route.
 const TASKS: [(&str, ExecutionMode); 2] = [
@@ -101,7 +103,7 @@ impl Capped {
             workflow.signals = vec![SignalDeclaration {
                 name: WAITED_SIGNAL.to_owned(),
                 buffer_limit: 1,
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             }];
         }
         for version in &mut definitions.workflow_versions {

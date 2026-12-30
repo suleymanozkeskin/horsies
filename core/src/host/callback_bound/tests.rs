@@ -5,11 +5,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::caught_future::{caught, Panicked};
-use crate::core::value_codec::{
+use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
-use crate::refusal::{DefectCause, PerennialDefect};
+use perennial_core_model::refusal::{DefectCause, PerennialDefect};
 
 const SHORT_BOUND: Duration = Duration::from_millis(150);
 

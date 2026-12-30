@@ -14,15 +14,18 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    decode_text_form, encode_text_form, read_prepared_workflow_start, read_workflow_form,
-    write_prepared_workflow_start, write_workflow_form, BinaryReader, TextFormError, TextFormKind,
+    read_prepared_workflow_start, read_workflow_form, write_prepared_workflow_start,
+    write_workflow_form,
 };
 use crate::text_forms::signal::{read_prepared_signal, write_prepared_signal};
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::signals::PreparedSignal;
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::{
+    decode_text_form, encode_text_form, BinaryReader, TextFormError, TextFormKind,
+};
 
 /// The text form of a lost signal-or-start.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -41,8 +41,9 @@ use super::link::{frame_lease, FrameLease, ReadEnd};
 use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use crate::worker::executor::protocol::{
     decode_parent_frame, ChildKind, FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal,
-    RawFrame, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
+    RawFrame,
 };
+use perennial_core_model::core::child_start::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
 
 const HOST_LINK_THREAD_NAME: &str = "perennial-child-link";
 

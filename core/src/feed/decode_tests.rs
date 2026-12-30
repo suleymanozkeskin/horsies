@@ -20,7 +20,7 @@ use super::held_call_refused::{
     DEFINITION_NOT_REGISTERED, DEFINITION_TASK, DEFINITION_VERSIONED_WORKFLOW,
     DEFINITION_WORKFLOW_NAME, NO_ITEM,
 };
-use super::packed::{FeedEventKind, PackedEvent};
+use super::packed::PackedEvent;
 use super::position::FeedPosition;
 use super::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
@@ -32,16 +32,17 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepKind;
-use crate::catalog::{
+use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WakeUpEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::events::{
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_model::events::{
     HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice,
     RunRefNotice,
 };
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 fn at() -> DateTime<Utc> {
     Utc.timestamp_micros(1_796_000_000_123_456)
@@ -142,7 +143,9 @@ fn a_task_run_sent_names_its_task_and_refuses_an_origin_missing_required_packed_
             run: run(1),
             task_name: "jobs.send_mail".to_owned(),
             origin: RunOrigin::SentByRun {
-                run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(run(2))),
+                run: perennial_core_model::refusal::RunId::Workflow(
+                    perennial_core_model::refusal::WorkflowRunId::new(run(2))
+                ),
                 step: Some(2),
             },
         })
@@ -313,7 +316,7 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
             run: run(1),
             event_seq: 100,
             cause: WorkflowStateChangeCause::PausedByOperator,
-            state: crate::catalog::WorkflowRunStateCode::Paused,
+            state: perennial_core_model::catalog::WorkflowRunStateCode::Paused,
             command: Some(CommandFacts {
                 command_id,
                 issued_by: CommandIssuerFacts::Operator
@@ -441,7 +444,7 @@ fn a_refused_fire_has_no_detail_text_in_the_feed_or_in_the_fire_history() {
         skipped_before: _,
     } = in_feed;
     let in_history = crate::broker::schedules::ScheduleFireEntryKind::Refused {
-        cause: crate::broker::schedules::ScheduleRefusalCause::RunLimitFull,
+        cause: perennial_core_model::events::feed_codes::ScheduleRefusalCause::RunLimitFull,
         refused_at: at(),
         skipped_before: 0,
     };
@@ -957,7 +960,7 @@ fn layout_facts() -> DecodeFacts {
     let mut facts = facts();
     facts.signal_names.insert(
         52,
-        crate::broker::registries::RESERVED_END_REQUEST_SIGNAL.to_owned(),
+        perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL.to_owned(),
     );
     facts
 }
@@ -981,7 +984,7 @@ fn the_data_of_a_sent_event_gives_the_step_the_rerun_source_and_the_fire_of_its_
         FeedEvent::TaskRun(TaskRunEvent::Sent {
             origin: RunOrigin::RerunOf { source },
             ..
-        }) if source == crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(run(9)))
+        }) if source == perennial_core_model::refusal::RunId::Task(perennial_core_model::refusal::TaskRunId::new(run(9)))
     ));
     let mut from_task = event(FeedEventKind::TaskRunSent, 8, 1, 11);
     from_task.other = Some(run(12));
@@ -991,7 +994,9 @@ fn the_data_of_a_sent_event_gives_the_step_the_rerun_source_and_the_fire_of_its_
             run: run(1),
             task_name: "jobs.send_mail".to_owned(),
             origin: RunOrigin::SentByRun {
-                run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(run(12))),
+                run: perennial_core_model::refusal::RunId::Task(
+                    perennial_core_model::refusal::TaskRunId::new(run(12))
+                ),
                 step: None,
             },
         })
@@ -1005,7 +1010,9 @@ fn the_data_of_a_sent_event_gives_the_step_the_rerun_source_and_the_fire_of_its_
             workflow_name: "billing".to_owned(),
             workflow_version: 3,
             origin: RunOrigin::SentByRun {
-                run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(run(13))),
+                run: perennial_core_model::refusal::RunId::Task(
+                    perennial_core_model::refusal::TaskRunId::new(run(13))
+                ),
                 step: None,
             },
         })
@@ -1110,7 +1117,7 @@ fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_data_shor
     assert!(matches!(
         decoded(&state),
         FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
-            state: crate::catalog::WorkflowRunStateCode::Paused,
+            state: perennial_core_model::catalog::WorkflowRunStateCode::Paused,
             command: None,
             ..
         })
@@ -1120,7 +1127,7 @@ fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_data_shor
     assert!(matches!(
         decoded(&command),
         FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
-            state: crate::catalog::WorkflowRunStateCode::Active,
+            state: perennial_core_model::catalog::WorkflowRunStateCode::Active,
             command: Some(_),
             ..
         })
@@ -1167,7 +1174,7 @@ fn the_causes_of_a_quarantine_lifted_by_a_cancel_decode_as_state_changes_into_en
             run: run(1),
             event_seq: 200,
             cause: WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel,
-            state: crate::catalog::WorkflowRunStateCode::Ending,
+            state: perennial_core_model::catalog::WorkflowRunStateCode::Ending,
             command: Some(CommandFacts {
                 command_id,
                 issued_by: CommandIssuerFacts::Operator
@@ -1193,7 +1200,7 @@ fn the_causes_of_a_quarantine_lifted_by_a_cancel_decode_as_state_changes_into_en
             run: run(1),
             event_seq: 200,
             cause: WorkflowStateChangeCause::QuarantineLiftedByRunCancel,
-            state: crate::catalog::WorkflowRunStateCode::Ending,
+            state: perennial_core_model::catalog::WorkflowRunStateCode::Ending,
             command: Some(CommandFacts {
                 command_id,
                 issued_by: CommandIssuerFacts::DurableRun {

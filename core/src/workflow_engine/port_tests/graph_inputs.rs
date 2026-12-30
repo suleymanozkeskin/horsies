@@ -15,8 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
-use crate::catalog::{WorkflowOrigin, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -24,6 +23,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{WorkflowOrigin, WorkflowRunState};
 
 /// A child node whose input is bound to the value of an upstream node gets
 /// that value as its input field: the upstream task returns 7, the child
@@ -92,8 +92,8 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
     let seen: Arc<
         Mutex<
             Vec<(
-                crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
-                crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+                crate::workflow_engine::run_origin::WorkflowRunOrigin,
+                crate::workflow_engine::run_origin::WorkflowRunOrigin,
             )>,
         >,
     > = Arc::default();
@@ -135,11 +135,13 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
     assert_eq!(
         seen.lock().expect("seen").as_slice(),
         [(
-            crate::workflow_engine::graph_runtime::WorkflowRunOrigin::SentByRun {
-                run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(run)),
+            crate::workflow_engine::run_origin::WorkflowRunOrigin::SentByRun {
+                run: perennial_core_model::refusal::RunId::Workflow(
+                    perennial_core_model::refusal::WorkflowRunId::new(run)
+                ),
                 step: Some(1),
             },
-            crate::workflow_engine::graph_runtime::WorkflowRunOrigin::SentByCaller,
+            crate::workflow_engine::run_origin::WorkflowRunOrigin::SentByCaller,
         )]
     );
     h.teardown().await;
@@ -338,9 +340,11 @@ async fn a_child_node_with_no_version_pins_the_version_of_its_build() {
 async fn start_at(h: &GraphTestHarness, started_at: chrono::DateTime<chrono::Utc>) -> uuid::Uuid {
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::NoticeDrain;
-    use crate::broker::workflow_start::{
-        prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-        StartWorkflowItemOutcome, WorkflowStartItem,
+    use crate::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    };
+    use crate::workflow_engine::start_statement::{
+        start_workflow, StartMode, StartWorkflowItemOutcome,
     };
 
     let mut item =
@@ -372,11 +376,11 @@ async fn task_run_of_step(
     h: &GraphTestHarness,
     run: uuid::Uuid,
     node: &str,
-) -> crate::core::history::reads::TaskRunRecord {
+) -> crate::history::reads::TaskRunRecord {
     use crate::broker::core_rows::StatementLog;
     use crate::broker::history_reads::read_task_run_detail;
     use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-    use crate::core::history::reads::TaskReadOutcome;
+    use crate::history::reads::TaskReadOutcome;
 
     let step = match h
         .read_step(run, &StepSelector::ByNodeId(node.to_owned()), None)
@@ -405,7 +409,7 @@ async fn task_run_of_step(
 /// the priority of the task (or its override).
 #[tokio::test]
 async fn a_root_step_task_run_stores_its_queue_and_its_priority() {
-    use crate::core::history::reads::RunQueue;
+    use crate::history::reads::RunQueue;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::LeaveRunning);

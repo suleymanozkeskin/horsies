@@ -11,9 +11,9 @@
 //! drain.
 
 use super::board::PoolBoard;
-use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::{ChildLost, EndWithoutTask, LossCause};
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 /// The child of the current generation of a slot, as the slot task knows
 /// it.

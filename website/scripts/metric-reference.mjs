@@ -3,7 +3,7 @@
  * The metric reference page of the docs, generated from the metric catalog
  * of the core.
  *
- * Source: `core/src/telemetry/catalog_snapshot.txt`, the text of the catalog.
+ * Source: `core/telemetry/src/telemetry/catalog_snapshot.txt`, the text of the catalog.
  * The core test `the_catalog_is_its_snapshot` fails when the catalog and the
  * snapshot differ, so the page follows the catalog through the snapshot.
  * One block per metric:
@@ -45,7 +45,7 @@ export const MAX_SNAPSHOT_BYTES = 1_000_000;
 const WEBSITE_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The committed catalog text of the core. */
-export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core/src/telemetry/catalog_snapshot.txt');
+export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core/telemetry/src/telemetry/catalog_snapshot.txt');
 
 /** The page that the generator writes. */
 export const PAGE_PATH = join(WEBSITE_DIRECTORY, 'src', 'content', 'docs', 'observability', 'metric-reference.md');

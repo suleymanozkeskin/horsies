@@ -10,17 +10,17 @@ use tokio_util::sync::CancellationToken;
 
 use super::board::{DownState, PoolBoard, PoolFailure, ReadyChild, SlotPhase};
 use crate::worker::executor::placement::{place_process, ChildCpus, ProcessPlaced};
-use crate::worker::executor::protocol::{
-    ChildFrame, ChildKind, InitFrame, ParentFrame, RssReading,
-};
+use crate::worker::executor::protocol::{ChildFrame, ChildKind, InitFrame, ParentFrame};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
     boot_end_of, wait_for_exit, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
-    BootReply, ChildChannel, ChildCommand, ChildLost, ChildSource, FrameWait, LastRecord,
-    LossCause, MailboxBound, SendFailure, SpawnError, SpawnedChild, SpawnerHandle,
-    CHILD_BOOT_ATTEMPTS, CHILD_READY_TIMEOUT,
+    BootReply, ChildChannel, ChildLost, ChildSource, FrameWait, LastRecord, LossCause,
+    MailboxBound, SendFailure, SpawnError, SpawnedChild, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
+    CHILD_READY_TIMEOUT,
 };
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::reported_work::RssReading;
 
 /// What a booting slot needs.
 pub(super) struct BootSlot<'a> {

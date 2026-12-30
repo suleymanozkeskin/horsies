@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use super::vector_file;
-use crate::telemetry::trace_carrier::{
+use perennial_core_model::core::trace_carrier::{
     carrier_text, check_carrier, CarrierCheck, CarrierRefusal, PropagatedTrace,
 };
 

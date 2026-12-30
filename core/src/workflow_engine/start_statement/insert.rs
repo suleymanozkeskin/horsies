@@ -28,14 +28,18 @@ use uuid::Uuid;
 use super::resolve::{PreparedInsertRow, ResolvedWorkflowItem};
 use super::{StartLineage, StartWorkflowItemOutcome};
 use crate::broker::core_rows::{execute_in, StatementLog};
-use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
-use crate::core::history::rerun::caller::RunsToArrive;
-use crate::core::history::rerun::{
+use crate::broker::doorbells::route_doorbell_channel;
+use crate::history::rerun::caller::RunsToArrive;
+use crate::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerType, RowShape, StatementValue,
 };
-use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
-use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_db::db::{
+    ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::core::defaults::{
+    RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+};
 
 /// Inserts the runs, their wake-up entries and their feed event, in one
 /// statement: a caller that drops the call (a timeout) and then commits its
@@ -912,7 +916,7 @@ pub(super) async fn execute_insert_in(
 /// declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     let build = |statement: &TypedStatement, columns: &'static [CallerColumn], shape: RowShape| {
-        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+        crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![
@@ -972,11 +976,11 @@ pub(super) fn owe_notices_statement(
 #[cfg(test)]
 mod borrowed_insert_tests {
     use super::*;
-    use crate::broker::registries::WorkflowForm;
-    use crate::core::SendOnce;
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem, WorkflowStartTrace,
     };
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_model::core::SendOnce;
 
     #[test]
     fn engine_insert_columns_borrow_payload_key_and_trace_without_copying() {

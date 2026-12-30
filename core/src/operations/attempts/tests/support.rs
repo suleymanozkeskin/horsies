@@ -18,22 +18,27 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::FutureExt;
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::open_pools_for_test_url;
-use crate::client::{
-    AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture,
-    TestFaultHooks,
-};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{CodecContext, CodecRoot, NoValueCodec, ValueCodec};
+use crate::client_calls::attempt::AttemptHandle;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::attempts::{AttemptRun, RetentionClassId};
-use crate::operations::{sealed, CallName, CallOrigin, InlineStepFence, OperationFuture};
-use crate::refusal::{CoreComponent, DefectSubject, PerennialDefect, TaskRunId, WorkflowRunId};
+use crate::operations::{CallName, CallOrigin, InlineStepFence, OperationFuture};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::quarantine::WakeUpFence;
+use perennial_core_model::core::fault_seam::{
+    CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, NoValueCodec, ValueCodec};
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_model::refusal::{
+    CoreComponent, DefectSubject, PerennialDefect, TaskRunId, WorkflowRunId,
+};
 
 /// A value codec that flips every byte with `key`; the root `erased_root` reads as erased.
 pub(super) struct XorCodec {
@@ -87,7 +92,7 @@ impl LostReplies {
     }
 }
 
-impl sealed::Sealed for LostReplies {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for LostReplies {}
 
 impl TestFaultHooks for LostReplies {
     fn guard_crash<'a>(
@@ -109,7 +114,10 @@ impl TestFaultHooks for LostReplies {
         }
     }
 
-    fn recover_after_crash(&self, _point: crate::test_runtime::CrashPoint) -> RecoveryFuture<'_> {
+    fn recover_after_crash(
+        &self,
+        _point: perennial_core_model::core::crash_points::CrashPoint,
+    ) -> RecoveryFuture<'_> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -271,7 +279,10 @@ pub(super) async fn raised_defect<T>(call: impl Future<Output = T>) -> Perennial
     let Err(payload) = outcome else {
         panic!("the call should have raised a defect");
     };
-    crate::refusal::defect_of_panic(payload, DefectSubject::Component(CoreComponent::Dispatch))
+    perennial_core_model::refusal::defect_of_panic(
+        payload,
+        DefectSubject::Component(CoreComponent::Dispatch),
+    )
 }
 
 /// A plain codec for the tests that need none.

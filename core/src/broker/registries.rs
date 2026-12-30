@@ -18,15 +18,10 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
-use crate::check::CheckProblemCode;
-use crate::core::value_codec::ValueCodec;
-use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
-use crate::worker::scheduler::calculator::{canonical_pattern_text, parse_timezone};
 use crate::workflow_engine::hooks::target_ids::{
     HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
     READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
-use crate::workflow_engine::signals::MatchKeyRule;
 use code_schedules::{lock_code_schedules_in_tx, write_code_schedules_in_tx};
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
@@ -34,6 +29,13 @@ use conflicts::{
     refuse_hook_target_rows_above_maximum, RunLimitDefinition, TaskRunLimitBinding,
     VersionDefinition,
 };
+use perennial_core_db::db::{
+    error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause,
+};
+use perennial_core_model::check_words::problem_code::CheckProblemCode;
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_model::core::schedule_times::{canonical_pattern_text, parse_timezone};
+use perennial_core_model::core::value_codec::ValueCodec;
 use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
 use worker_configuration::ConfigurationColumns;
 pub use worker_configuration::{
@@ -41,22 +43,21 @@ pub use worker_configuration::{
     TurnsConfiguration, WorkerConfiguration,
 };
 
-pub(crate) use crate::core::declarations::{stored_length_micros, wait_edges_of};
+use perennial_core_model::core::declarations::wait_edges_of;
 #[cfg(test)]
-pub(crate) use crate::core::declarations::{test_durable_body, TEST_DURABLE_SEGMENT_STEPS};
+use perennial_core_model::core::declarations::{test_durable_body, TEST_DURABLE_SEGMENT_STEPS};
 /// The declarations that a registration reads.
-pub use crate::core::declarations::{
+use perennial_core_model::core::declarations::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
     EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, QueueDeclaration,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RetentionPeriodOutOfRange,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
-    ScheduleTargetSpec, SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration,
-    StoredDeadlineError, StoredLengthError, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, UnknownStoredCode, WaitEdgeKind, WaitEdgeSpec, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-    BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY,
-    MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RESERVED_END_REQUEST_SIGNAL,
-    RETENTION_LEAVES_PER_PERIOD, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
+    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, TaskDeclaration, TaskKind,
+    TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM,
+    MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY,
+    RESERVED_END_REQUEST_SIGNAL, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
     STORED_VALUE_MIN_BYTES,
 };
 
@@ -88,16 +89,17 @@ pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 
 /// Upper bound on `perennial_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
-pub use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Maximum number of counter stripes in one queue or cluster permit pool.
 pub const MAX_PERMIT_STRIPES: i16 = 64;
 
-pub use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
+use perennial_core_model::core::defaults::QUEUE_NAME_MAX_BYTES;
 
 /// Maximum UTF-8 byte length of general registry names: the bound of a
 /// definition name.
-pub const REGISTRY_NAME_MAX_BYTES: usize = crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
+pub const REGISTRY_NAME_MAX_BYTES: usize =
+    perennial_core_model::core::defaults::DEFINITION_NAME_MAX_BYTES;
 
 /// Period of the registry refresh of a serving worker ([`refresh`],
 /// `worker::from_manifest::registry_refresh`).
@@ -109,7 +111,7 @@ pub const REGISTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The execution mode declared on tasks, workflow versions and claim routes
 /// (`execution_mode`): the one execution mode type of the core.
-pub use crate::core::task::ExecutionMode;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// The execution mode of a stored `execution_mode` code of a registry row.
 ///
@@ -459,7 +461,7 @@ pub enum RegistrationError {
     /// The registry refused a declaration that a rule of the client check
     /// refuses first: a client that passed the check never writes it. At
     /// `serve` it is the defect `WorkerSettingsRefusedAfterCheck`.
-    #[error("the check rule {} refuses this declaration first: {detail}", crate::catalog::CodeEnum::wire_value(.rule))]
+    #[error("the check rule {} refuses this declaration first: {detail}", perennial_core_model::catalog::CodeEnum::wire_value(.rule))]
     RefusedByCheckRule {
         rule: CheckProblemCode,
         detail: String,
@@ -738,7 +740,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     }
 
     for code in &req.error_codes {
-        if let Err(refusal) = crate::core::task::error::ErrorCodeText::parse(code) {
+        if let Err(refusal) = perennial_core_model::core::task::error::ErrorCodeText::parse(code) {
             return Err(RegistrationError::InvalidDeclaration(format!(
                 "error code {code:?}: {refusal}"
             )));
@@ -957,7 +959,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         validate_non_empty_text(
             "schedule time_zone",
             &sched.time_zone,
-            crate::worker::scheduler::calculator::SCHEDULE_TIMEZONE_MAX_BYTES,
+            perennial_core_model::core::schedule_times::SCHEDULE_TIMEZONE_MAX_BYTES,
         )?;
         parse_timezone(&sched.time_zone).map_err(|err| {
             RegistrationError::InvalidDeclaration(format!(
@@ -1042,7 +1044,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
 async fn acquire_schema_registration_lock_shared(
     tx: &Transaction<'_>,
 ) -> Result<(), RegistrationError> {
-    let lock_ns = crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    let lock_ns = perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
     tx.execute(
         "SELECT pg_advisory_xact_lock_shared($1::integer, 0)",
         &[&lock_ns],

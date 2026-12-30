@@ -17,10 +17,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 use crate::workflow_engine::graph_runtime::{
     GraphEdge, GraphJoinRule, GraphNodeKind, GraphNodeSpec, GraphValidationProblem, JoinPlace,
 };
+use perennial_core_model::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 
 /// A single member inside a [`GraphJoinTree`]: either a leaf dependency on a
 /// graph step or a nested sub-join.

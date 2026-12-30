@@ -20,20 +20,15 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
-use crate::core::history::identity::key_text::canonical_key_text;
-use crate::host::hosted_steps::CodeAccess;
-use crate::test_support::{pass_time, LogCapture};
-use crate::workflow_engine::durable::frontier::dry_replay::{
-    dry_replay_run, DryReplayEnd, DryReplayInputs,
-};
-use crate::workflow_engine::durable::waits::{WaitFirstAnswer, WaitMember, WaitUntil};
-use crate::workflow_engine::durable::{
+use crate::durable::frontier::dry_replay::{dry_replay_run, DryReplayEnd, DryReplayInputs};
+use crate::durable::waits::{WaitFirstAnswer, WaitMember, WaitUntil};
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableSleepRequest, DurableTaskRequest, DurableTurnOutcome, InlineStepBodyError,
     InlineStepConfig, StepRetry,
 };
+use crate::host::hosted_steps::CodeAccess;
+use crate::test_support::{pass_time, LogCapture};
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::gated_wake_ups::{
@@ -48,7 +43,10 @@ use crate::workflow_engine::port_tests::support::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
 use crate::workflow_engine::slice_work::PIECES_WITH_STATEMENTS_MAXIMUM;
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
+use perennial_core_model::core::keys::key_text::canonical_key_text;
 
 /// The durable function of these tests, and the durable function that it starts as a
 /// child.

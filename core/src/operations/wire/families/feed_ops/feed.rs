@@ -11,54 +11,27 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::kit::raise_unwritable;
-use crate::broker::repeat::FeedPositionText;
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::{
-    FEED_PAGE_EVENTS_MAXIMUM, FEED_READER_MIN_LAG_SECS, TEXT_FORM_MAX_FEED_POSITION,
-};
-use crate::events::{decode_event, encode_event, AnyEvent, FeedNotice};
-use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, READER_NAME_MAX_BYTES};
+use perennial_core_model::wire::forms::feed_ops_kit::raise_unwritable;
+
+use crate::feed::reader::{FeedMaxLag, FeedReaderName};
 use crate::operations::feed::{
     FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt,
     FeedWindow, ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
 use crate::operations::wire::families::reads::MaxWait;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Items, Text};
-use crate::operations::wire::shape::{
-    WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
-};
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::CallField;
-use crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES;
-use crate::{wire_answer_rw, wire_request, wire_union_rw};
-
-impl WireShape for FeedReaderName {
-    const SHAPE: WireType = WireType::Text {
-        max_bytes: READER_NAME_MAX_BYTES,
-    };
-}
-
-impl ReadWire for FeedReaderName {
-    /// Errors: `NAME_INVALID` for an empty name or a name above
-    /// [`READER_NAME_MAX_BYTES`] bytes; `TEXT_HAS_NUL` for a NUL character.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        FeedReaderName::parse(from.text()?)
-            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
-    }
-}
-
-impl WriteWire for FeedReaderName {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::String(self.as_str().to_owned())
-    }
-}
+use perennial_core_model::core::defaults::{FEED_PAGE_EVENTS_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION};
+use perennial_core_model::core::frame_bounds::MAX_EVENT_WIRE_BYTES;
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::events::{decode_event, encode_event, AnyEvent, FeedNotice};
+use perennial_core_model::refusal::CallField;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{Items, Text};
+use perennial_core_model::wire::shape::{WireField, WireShape, WireType, WireVariant};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_answer_rw, wire_request, wire_union_rw};
 
 /// The tag of a start after a position.
 const START_AFTER: &str = "after";
@@ -115,38 +88,6 @@ impl WriteWire for FeedStartAt {
             object.insert("position".to_owned(), position.write(out));
         }
         Value::Object(object)
-    }
-}
-
-/// The microseconds of one second.
-const MICROS_PER_SECOND: i64 = 1_000_000;
-
-impl WireShape for FeedMaxLag {
-    const SHAPE: WireType = WireType::Micros {
-        min: FEED_READER_MIN_LAG_SECS as i64 * MICROS_PER_SECOND,
-        max: JSON_INTEGER_MAXIMUM,
-    };
-}
-
-impl ReadWire for FeedMaxLag {
-    /// A lag in microseconds. Errors: `DURATION_OUT_OF_RANGE` for a lag
-    /// below one minute or a negative number.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let refused = |detail: String| from.refuse(InvalidCallCode::DurationOutOfRange, detail);
-        let micros = from
-            .length_micros()?
-            .map_err(|below| refused(format!("{below} microseconds are below zero")))?;
-        FeedMaxLag::new(Duration::from_micros(micros)).map_err(|error| match error {
-            FeedMaxLagError::BelowMinimum { .. }
-            | FeedMaxLagError::OverStorageLimit { .. }
-            | FeedMaxLagError::NotWholeMicroseconds { .. } => refused(error.to_string()),
-        })
-    }
-}
-
-impl WriteWire for FeedMaxLag {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::try_from(self.get().as_micros()).unwrap_or(i64::MAX))
     }
 }
 

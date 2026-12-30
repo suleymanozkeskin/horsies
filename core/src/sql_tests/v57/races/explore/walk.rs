@@ -24,7 +24,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::db::step_gate::SessionIndex;
+use perennial_core_db::db::step_gate::SessionIndex;
 
 /// What the explorer does at a choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

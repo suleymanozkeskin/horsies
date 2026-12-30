@@ -27,20 +27,21 @@ use crate::broker::workflow_history::{
     StoredEventRow, WakeUpRow,
 };
 use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind};
-use crate::catalog::{
-    RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
-};
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
 use crate::feed::decode::{failed_end_cause_of_code, workflow_end_cause_of_stored};
 use crate::feed::event::{
     EndRequestReason, RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause,
     WorkflowRunEvent,
 };
-use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::feed::packed::PackedEvent;
 use crate::workflow_engine::hooks::end_cause::ending_event_cause;
 use crate::workflow_engine::signals::decode_end_request_payload;
+use perennial_core_model::catalog::{
+    RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+};
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// Why the events of a history could not be built. Each is a defect of the
 /// stored rows or of this module, never a state of the run.
@@ -301,30 +302,38 @@ fn started_event(
             fire_time: run.fire_time.ok_or_else(|| shape("fire time"))?,
         },
         WorkflowOrigin::ChildStart => RunOrigin::SentByRun {
-            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
-                run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?,
-            )),
+            run: perennial_core_model::refusal::RunId::Workflow(
+                perennial_core_model::refusal::WorkflowRunId::new(
+                    run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?,
+                ),
+            ),
             step: known_step(run.parent_step_seq)?,
         },
         WorkflowOrigin::DurableStart => RunOrigin::SentByRun {
-            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
-                run.started_by_workflow_run_id
-                    .ok_or_else(|| shape("starting run"))?,
-            )),
+            run: perennial_core_model::refusal::RunId::Workflow(
+                perennial_core_model::refusal::WorkflowRunId::new(
+                    run.started_by_workflow_run_id
+                        .ok_or_else(|| shape("starting run"))?,
+                ),
+            ),
             step: known_step(run.started_by_step_seq)?,
         },
         WorkflowOrigin::StartedByTaskRun => RunOrigin::SentByRun {
-            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
-                run.started_by_workflow_run_id
-                    .ok_or_else(|| shape("starting run"))?,
-            )),
+            run: perennial_core_model::refusal::RunId::Task(
+                perennial_core_model::refusal::TaskRunId::new(
+                    run.started_by_workflow_run_id
+                        .ok_or_else(|| shape("starting run"))?,
+                ),
+            ),
             step: None,
         },
         WorkflowOrigin::Rerun => RunOrigin::RerunOf {
-            source: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
-                run.rerun_of_workflow_run_id
-                    .ok_or_else(|| shape("rerun source"))?,
-            )),
+            source: perennial_core_model::refusal::RunId::Workflow(
+                perennial_core_model::refusal::WorkflowRunId::new(
+                    run.rerun_of_workflow_run_id
+                        .ok_or_else(|| shape("rerun source"))?,
+                ),
+            ),
         },
         WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
             run: run
@@ -460,7 +469,7 @@ fn signal_event(
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = detail.run.workflow_run_id;
-    if row.name == crate::broker::registries::RESERVED_END_REQUEST_SIGNAL {
+    if row.name == perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL {
         return end_request_event(detail, row, codec);
     }
     let delivery = match row.accept_answer {

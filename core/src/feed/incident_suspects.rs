@@ -20,12 +20,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::broker::core_rows::{column, read_on, StatementLog};
-use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
-};
+use crate::broker::incident_suspects::IncidentSuspectsPayload;
 use crate::feed::decode::FactsReadError;
 use crate::feed::event::SuspectGroup;
-use crate::worker::probation::IncidentSuspectsPayload;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
+};
 
 /// Why the suspect list of an incident cannot be read. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -148,7 +148,7 @@ mod incident_suspects_perf_tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::worker::probation::{IncidentSuspectGroup, WakeUpIncidentSuspectGroup};
+    use crate::broker::incident_suspects::{IncidentSuspectGroup, WakeUpIncidentSuspectGroup};
 
     #[test]
     fn suspect_groups_from_owned_moves_names_and_run_vecs_without_cloning() {

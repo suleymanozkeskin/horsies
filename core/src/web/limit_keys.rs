@@ -29,9 +29,9 @@ use crate::broker::ops::limit_keys::{
     read_busiest_keys, BusiestKeys, BusyKey, KeyScope, MemberInput,
 };
 use crate::broker::run_limits::read_run_limit_facts;
-use crate::core::history::identity::key_text::canonical_key_text_of_value;
-use crate::core::history::identity::keys::input_field_limit_key_digest;
-use crate::core::value_codec::{
+use crate::history::identity::keys::input_field_limit_key_digest;
+use perennial_core_model::core::keys::key_text::canonical_key_text_of_value;
+use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 

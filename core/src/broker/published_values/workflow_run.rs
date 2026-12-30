@@ -29,13 +29,13 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
-use crate::core::history::partitions::drop_order::leaves_in_drop_order;
-use crate::core::value_codec::{
+use crate::history::partitions::drop_order::leaves_in_drop_order;
+use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
-use crate::db::{CorePool, ParameterType, Row, TypedStatement};
-use crate::workflow_engine::durable::DurableStepKind;
 
 /// The latest published value of one name of a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,7 +366,7 @@ fn column<'r, T: tokio_postgres::types::FromSql<'r>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement: READ_WORKFLOW_PUBLISHED,
             column: name,
             cause,

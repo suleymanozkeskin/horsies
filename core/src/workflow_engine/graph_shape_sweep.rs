@@ -23,10 +23,10 @@ use crate::broker::core_rows::{
     checkout_reserved, column, execute_in, query_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, LOCK_NS_SHAPE};
-use crate::db::{
+use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
+use perennial_core_model::core::defaults::{FRONTIER_TARGETS_MAXIMUM, LOCK_NS_SHAPE};
 
 /// The most shapes that one transaction of the sweep looks at, and so the most
 /// locks that it takes: as many as one frontier transaction.

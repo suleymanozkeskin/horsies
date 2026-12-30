@@ -30,13 +30,14 @@
 
 use serde_json::Value;
 
-use crate::broker::client_family::ClientFamily;
-use crate::client::client_calls::app_call::{BuildOfCall, CallTerms, OperationSource};
-use crate::client::client_calls::ClientCalls;
-use crate::client::{
-    AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ConnectWait,
-    Connected, GiveUpAfter,
-};
+use crate::broker::connected::Connected;
+use crate::client_calls::attempt::{AttemptAppFacts, AttemptHandle};
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::calls::app_call::{BuildOfCall, CallTerms, OperationSource};
+use crate::client_calls::calls::ClientCalls;
+use crate::client_calls::connect_stage::ConnectWait;
+use crate::client_calls::give_up::{CallGiveUp, GiveUpAfter};
+use crate::history::rerun::caller::CallerTransaction;
 use crate::operations::call_list::{app_operation_of, AppOperation};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::step_call::StepCall;
@@ -47,19 +48,20 @@ use crate::operations::wire::operation::{
     BuildContext, BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
     WireCallerOperation, WireOperation,
 };
-use crate::operations::wire::read::{
-    ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea, ValueRefused,
-};
 use crate::operations::wire::refusal_read::call_name_at;
 use crate::operations::wire::refusal_record::refusal_record;
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use crate::operations::{CallCopy, CallName};
-use crate::refusal::{
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause,
     DefectSubject, Failure, PerennialDefect, Refusal, RefusalKind, SubjectTarget, WirePath,
 };
-use crate::values::STORED_VALUE_MAXIMUM;
+use perennial_core_model::wire::read::{
+    ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea, ValueRefused,
+};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// Who makes a wire call, and so how it connects, builds and runs.
 #[derive(Clone, Copy)]
@@ -141,7 +143,7 @@ pub(crate) fn read_request<R: ReadWire>(
     target: SubjectTarget,
     args: &Value,
     area: ValueArea<'_>,
-    allowed: &[crate::refusal::RefusalCode],
+    allowed: &[perennial_core_model::refusal::RefusalCode],
 ) -> Result<R, Refusal> {
     let reader = Reader::root(args, area);
     match R::read(&reader) {
@@ -196,7 +198,7 @@ pub(crate) fn refusal_of_build(
     call: CallName,
     target: SubjectTarget,
     failure: BuildFailure,
-    allowed: &[crate::refusal::RefusalCode],
+    allowed: &[perennial_core_model::refusal::RefusalCode],
 ) -> Refusal {
     match failure {
         BuildFailure::Refused(refusal) => refusal,
@@ -244,7 +246,7 @@ pub(crate) fn refuse_large_values<O: WireOperation>(args: &Value, values: &[u8])
                 values.len()
             );
             let failure = Failure::refused(
-                RefusalKind::Deploy(crate::catalog::DeployCode::BatchTooLarge),
+                RefusalKind::Deploy(perennial_core_model::catalog::DeployCode::BatchTooLarge),
                 &detail,
             );
             refusal_at_prepare(O::CALL, target, failure, O::REFUSALS)
@@ -431,7 +433,7 @@ impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
 
 /// The request `request` after the reader of the wire: it is written to its
 /// wire form and read back, so every bound of a wire call applies to a typed
-/// call too. A user value was checked when it was made ([`super::scalars::UserJson`]):
+/// call too. A user value was checked when it was made ([`perennial_core_model::wire::scalars::UserJson`]):
 /// the request shares its bytes, and they are not read again.
 ///
 /// Errors: `InvalidCall` with the argument of the first value outside its
@@ -439,7 +441,7 @@ impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
 pub(crate) fn read_back<R: ReadWire + WriteWire>(
     call: CallName,
     target: SubjectTarget,
-    allowed: &[crate::refusal::RefusalCode],
+    allowed: &[perennial_core_model::refusal::RefusalCode],
     request: &R,
 ) -> Result<R, Refusal> {
     let mut out = WireOut::read_back();

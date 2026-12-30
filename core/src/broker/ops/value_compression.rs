@@ -14,7 +14,7 @@ use std::fmt;
 
 use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CorePool, TypedStatement};
+use perennial_core_db::db::{CorePool, TypedStatement};
 
 /// What the server can do, and the `bytea` columns whose new long values it
 /// does not compress with lz4. A column with no method of its own takes the
@@ -87,7 +87,7 @@ fn compression_of(server_has_lz4: bool, columns_without_lz4: u64) -> ValueCompre
 /// Reads how the schema compresses its long stored values.
 ///
 /// Errors: [`BrokerError`] for a failed read or a row outside the statement.
-pub(super) async fn read_value_compression(
+pub(crate) async fn read_value_compression(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<ValueCompression, BrokerError> {

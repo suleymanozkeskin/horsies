@@ -16,10 +16,11 @@
 
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::{SendMode, SendTaskError};
-use crate::client::Connected;
-use crate::core::history::identity::uuid7::{is_client_uuid7, mint_task_id};
-use crate::core::history::rerun::{
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id};
+use crate::history::rerun::{
     rerun_send_config, rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunError,
     TaskRerunRequest,
 };
@@ -29,13 +30,14 @@ use crate::operations::sends::task_send::convert::rerun_refusal_failure;
 use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::send::lost_call_record;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::refusal::{
-    CallField, Failure, Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, TaskRunId,
-};
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    CallField, Failure, Refusal, RefusalCode, RunId, SubjectTarget, TaskRunId,
+};
 
 /// One rerun of a task run (v9 `rerun` and `rerun_keyed`, call `RERUN`).
 #[derive(Debug, Clone)]
@@ -131,9 +133,9 @@ impl RerunTaskRun {
 /// new ones. The run id is the command id when the request names neither.
 pub(crate) fn assigned_ids(
     request: &TaskRerunRequest,
-) -> Result<(Uuid, Uuid), crate::core::history::rerun::TaskRerunError> {
-    use crate::core::history::enqueue::SendValidationError;
-    use crate::core::history::rerun::TaskRerunError;
+) -> Result<(Uuid, Uuid), crate::history::rerun::TaskRerunError> {
+    use crate::history::enqueue::SendValidationError;
+    use crate::history::rerun::TaskRerunError;
     validate_operator_reason(&request.operator_reason)?;
     let command_id = match request.command_id {
         Some(id) if is_client_uuid7(id) => id,
@@ -148,7 +150,7 @@ pub(crate) fn assigned_ids(
     Ok((command_id, new_run_id))
 }
 
-impl sealed::Sealed for RerunTaskRun {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RerunTaskRun {}
 
 impl CoreOperation for RerunTaskRun {
     const CALL: CallName = CallName::Rerun;

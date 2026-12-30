@@ -13,12 +13,16 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::client::{Connected, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks};
+use crate::broker::connected::Connected;
 use crate::operations::{
-    dispatch, sealed, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
+    dispatch, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
 };
-use crate::refusal::{Failure, PerennialDefect, Refusal};
-use crate::test_runtime::CrashPoint;
+use perennial_core_model::core::crash_points::CrashPoint;
+use perennial_core_model::core::fault_seam::{
+    CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{Failure, PerennialDefect, Refusal};
 
 /// A client scope on the migrated test database at `url`.
 pub(crate) async fn app_on(url: &str) -> Connected {
@@ -126,7 +130,7 @@ impl LostReplyHooks {
     }
 }
 
-impl sealed::Sealed for LostReplyHooks {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for LostReplyHooks {}
 
 impl TestFaultHooks for LostReplyHooks {
     fn guard_crash<'a>(
@@ -183,8 +187,10 @@ pub(crate) async fn run_under<O: CoreOperation>(
 
 /// The defect that a panic payload holds.
 pub(crate) fn defect_of(payload: Box<dyn std::any::Any + Send>) -> PerennialDefect {
-    crate::refusal::defect_of_panic(
+    perennial_core_model::refusal::defect_of_panic(
         payload,
-        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+        perennial_core_model::refusal::DefectSubject::Component(
+            perennial_core_model::refusal::CoreComponent::Dispatch,
+        ),
     )
 }

@@ -32,12 +32,12 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
-use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::db::{
+use crate::history::identity::uuid7::is_client_uuid7;
+use perennial_core_db::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use perennial_core_model::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
 
 /// Operator command kind (`perennial_operator_commands.kind`) of a worker
 /// drain request.
@@ -354,7 +354,7 @@ async fn probe_in(
 
 /// A recorded command of the same id: a repeat, or a reuse of the id.
 fn recorded_command(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     request: &DrainWorkerRequest,
 ) -> Result<Probe, DrainError> {
     let kind: i16 = column(row, &PROBE_COMMAND, "kind").map_err(BrokerError::from)?;

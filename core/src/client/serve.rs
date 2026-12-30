@@ -16,24 +16,25 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::InvalidCallCode;
 use crate::check::{format_warning_line, CheckProblem};
-use crate::client::config::CheckedWorker;
-use crate::client::guarded_call::raise_defect;
-use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, ClientCore};
+use crate::client_calls::config::CheckedWorker;
+use crate::client_calls::guarded_call::raise_defect;
+use crate::client_calls::guards::{check_call_guards, GuardFacts};
+use crate::client_calls::refusal_of::connect::schema_stop_failure;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::own_frame::EntryFuture;
-use crate::refusal::convert::connect::schema_stop_failure;
-use crate::refusal::{
-    CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
-    RefusalCode, RefusalKind, RefusalOf, SubjectTarget,
-};
 use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
-use crate::worker_manifest::EventHandlers;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
+    RefusalCode, RefusalKind, SubjectTarget,
+};
+use perennial_core_model::worker_manifest::EventHandlers;
 
 /// What asked the worker to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +176,7 @@ impl ClientCore {
     /// (`WORKER_CONFIG_MISSING`, nothing is written), `DeployError` or
     /// `TransientError`. A start refusal with no v9 code, a value that the
     /// check of the client passed, and a service loop that died are
-    /// defects ([`crate::refusal::convert::worker_start`]).
+    /// defects ([`crate::worker::start_refusals`]).
     pub fn serve(&self, stop: CancellationToken) -> EntryFuture<'_, Result<ServeStopped, Refusal>> {
         Box::pin(self.serve_until_stopped(stop))
     }

@@ -17,12 +17,14 @@ use std::path::Path;
 use serde_json::json;
 
 use super::serve_tests::{assert_nothing_left, RunningWorker};
-use super::tests::{definitions, parsed, until, worker_document_on, BOOT_WAIT};
+use super::tests::{definitions, until, worker_document_on, BOOT_WAIT};
 use super::*;
-use crate::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The manifest of a worker that beats at the shortest interval: only a beat
 /// reads the schema chain of a serving worker.

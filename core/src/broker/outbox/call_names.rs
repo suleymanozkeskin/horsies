@@ -25,26 +25,26 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::caller_transaction::runner::CallerRun;
 use crate::broker::outbox::held_signal_calls::{read_values, write_values, HeldSignalValues};
 use crate::broker::outbox::{
     write_outbox_row_in_caller, AppOutbox, CallerCommandKind, DeferredCallRecord, DeferredRunEntry,
     DeferredVerb, HeldWrite, HeldWriteError, OutboxError, RunDefinition,
     CALLER_COMMAND_PAYLOAD_MAXIMUM,
 };
-use crate::broker::registries::{RetentionKind, WorkflowForm};
 use crate::broker::repeat::{
-    read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed,
-    write_trace, BinaryReader, TextFormKind,
+    read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed, write_trace,
 };
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PreparedOnceKey, RunLimitKeying, TaskSendDeadline, TaskSendDue,
-    TaskSendTrace,
+use crate::history::enqueue::{
+    DeclaredRunLimitBinding, RunLimitKeying, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
-use crate::core::history::rerun::CallerTransaction;
-use crate::db::WorkDeadline;
-use crate::operations::caller::runner::CallerRun;
+use crate::history::rerun::CallerTransaction;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace};
+use perennial_core_db::db::WorkDeadline;
+use perennial_core_model::core::declarations::{RetentionKind, WorkflowForm};
+use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
+use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
+use perennial_core_model::core::keys::PreparedOnceKey;
 
 /// The first byte of a names-form outbox payload. The relay reads the first
 /// byte to choose the decoder, so it differs from the prepared form's
@@ -412,21 +412,24 @@ fn read_opt_limit(
             let scope = reader
                 .read_i16()
                 .map_err(|_| malformed("bad limit scope"))?;
-            let keying = match crate::broker::registries::RunLimitScope::from_i16(scope)
-                .map_err(|_| malformed("bad limit scope"))?
-            {
-                crate::broker::registries::RunLimitScope::WholeLimit => RunLimitKeying::WholeLimit,
-                crate::broker::registries::RunLimitScope::InputField => {
-                    RunLimitKeying::InputField {
-                        key_field: reader
-                            .read_string()
-                            .map_err(|_| malformed("bad limit key field"))?,
+            let keying =
+                match perennial_core_model::core::declarations::RunLimitScope::from_i16(scope)
+                    .map_err(|_| malformed("bad limit scope"))?
+                {
+                    perennial_core_model::core::declarations::RunLimitScope::WholeLimit => {
+                        RunLimitKeying::WholeLimit
                     }
-                }
-                crate::broker::registries::RunLimitScope::CreatingRun => {
-                    RunLimitKeying::CreatingRun
-                }
-            };
+                    perennial_core_model::core::declarations::RunLimitScope::InputField => {
+                        RunLimitKeying::InputField {
+                            key_field: reader
+                                .read_string()
+                                .map_err(|_| malformed("bad limit key field"))?,
+                        }
+                    }
+                    perennial_core_model::core::declarations::RunLimitScope::CreatingRun => {
+                        RunLimitKeying::CreatingRun
+                    }
+                };
             let digest = reader
                 .read_uuid()
                 .map_err(|_| malformed("bad limit digest"))?;
@@ -1018,8 +1021,8 @@ mod call_names_alloc_tests {
 
     use super::*;
     use crate::broker::outbox::held_signal_calls::HeldMatchKey;
-    use crate::core::history::enqueue::TaskSendDue;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::history::enqueue::TaskSendDue;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn outbox_encode_64kib_payloads_make_one_buffer_alloc() {

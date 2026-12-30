@@ -14,23 +14,23 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::super::cancel_tests::{begun_attempt, WORKER_ID};
-use super::super::end_path::BlockingLatch;
 use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
 use super::super::run::{run_blocking_body, RunFacts, RunLog};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
 use super::super::seats::isolated_body;
 use super::*;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::fencing::TaskAttempt;
-use crate::core::task::fn_trait::{
+use crate::host::running_body::end_path::BlockingLatch;
+use crate::worker::executor::protocol::{IsolatedWork, RunEnd, RunFrame, TaskInputText};
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::error::{OperationalCode, TaskError};
+use perennial_core_model::core::task::fencing::TaskAttempt;
+use perennial_core_model::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RegisteredTask, TaskMetadata, TaskModule,
 };
-use crate::core::task::ResultBlocks;
-use crate::events::{MaxRetries, QueueName, TraceCarrierText};
-use crate::telemetry::logged_step::LoggedStep;
-use crate::worker::executor::protocol::{IsolatedWork, RunEnd, RunFrame, TaskInputText};
+use perennial_core_model::core::task::ResultBlocks;
+use perennial_core_model::events::{MaxRetries, QueueName, TraceCarrierText};
 
 /// The task name of the row that `seed_claimed` writes.
 const SEEDED_TASK_NAME: &str = "app.tasks.start";
@@ -293,7 +293,8 @@ const SCOPE_QUEUE: &str = "scope-queue";
 fn scope_workflow() -> RunWorkflow {
     RunWorkflow::InWorkflow {
         workflow_id: Uuid::from_u128(0xf004),
-        step_seq: crate::events::StepNumber::try_from(4).expect("4 is a step number"),
+        step_seq: perennial_core_model::events::StepNumber::try_from(4)
+            .expect("4 is a step number"),
         root_workflow_id: Uuid::from_u128(0xf001),
     }
 }
@@ -316,7 +317,7 @@ fn facts(task_id: Uuid) -> RunFacts {
     RunFacts {
         task_id,
         operation_chain_root: task_id,
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scoped".to_owned(),
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
@@ -746,19 +747,19 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         task_name: SEEDED_TASK_NAME.to_owned(),
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
-        max_retries: crate::events::MaxRetries::SMALLEST,
+        max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
         worker_id: WORKER_ID,
         claim_generation: 1,
         begun_at,
         retention_class_id: 1,
         tree_root: uuid::Uuid::from_u128(0x7007),
         operation_chain_root: uuid::Uuid::from_u128(0x7007),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         workflow: RunWorkflow::NotInWorkflow,
         work: IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
@@ -803,8 +804,10 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
 
 /// A relayed attempt whose link answers nothing: for a body that makes no
 /// attempt call.
-fn no_relay_attempt() -> crate::client::AttemptHandle {
-    use crate::client::{AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+fn no_relay_attempt() -> crate::client_calls::attempt::AttemptHandle {
+    use crate::client_calls::attempt::{
+        AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome,
+    };
     use crate::operations::wire::WireCall;
     struct NoCalls;
     impl RelayCalls for NoCalls {

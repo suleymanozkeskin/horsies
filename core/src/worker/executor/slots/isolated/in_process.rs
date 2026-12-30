@@ -28,14 +28,15 @@ use super::{
     timeout_stop_frame, AfterStoppedRun, AtBound, CancelBound, CancelSent, EndAtLoss,
     HostSeatOutOfTurn, IsolatedOccupant, ProgressNotGrowing, RunClock, EXIT_OF_THE_CHILD,
 };
-use crate::events::LostClaimEnd;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::child_host::FromChild;
 use crate::worker::executor::protocol::{
-    BodyReturnedFrame, CancelGraceMicros, CancelTarget, ChildAfterFrame, ChildFrame, IsolatedWork,
-    ParentFrame, RunCancelledFrame, RunFrame, RunLease,
+    BodyReturnedFrame, CancelGraceMicros, CancelTarget, ChildFrame, IsolatedWork, ParentFrame,
+    RunCancelledFrame, RunFrame, RunLease,
 };
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
+use perennial_core_model::events::LostClaimEnd;
 
 /// The run on the child, as the slot knows it.
 struct RunOnChild {

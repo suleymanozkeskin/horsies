@@ -18,7 +18,7 @@ pub mod call_error;
 #[cfg(test)]
 mod clock;
 pub mod failure;
-pub mod rollback_only;
+pub use crate::broker::caller_transaction::rollback_only;
 pub mod signals;
 pub(crate) mod step_call;
 pub mod task_send;
@@ -33,25 +33,30 @@ pub use crate::broker::outbox::{
     CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
     DeferredRunEntry, DeferredVerb, RunDefinition,
 };
-pub use crate::core::history::rerun::{
+pub use crate::history::rerun::{
     BoundedRows, CallerColumn, CallerCommit, CallerRerunOutcome, CallerResult, CallerRow,
     CallerStatement, CallerTransaction, CallerType, CallerWorkflowRerunOutcome, RowBound, RowShape,
-    SqlStateCode, SqlStateOf, StatementValue,
+    StatementValue,
 };
+pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 
+use crate::broker::connected::Connected;
 use crate::broker::owed_notices::WatchStart;
-use crate::client::{Connected, CrashOr, FaultSeam};
-use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::history::rerun::caller::OwedAtCommit;
 use crate::operations::caller::failure::lift_perennial_database_fault;
 use crate::operations::dispatch::{
     lost_caller_reply_kind, raise_try_not_run, settle, AllowedRefusals, Applied, ReadySettleMeta,
 };
-use crate::operations::{sealed, CallName, OperationFuture};
-use crate::refusal::{Refusal, RefusalCode, RefusalSubject, SubjectTarget};
+use crate::operations::{CallName, OperationFuture};
+use perennial_core_model::core::fault_seam::{CrashOr, FaultSeam};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalSubject, SubjectTarget};
 
 /// A call inside the caller's transaction. Sealed: only the core implements
 /// it.
-pub trait CallerOperation: sealed::Sealed + Send + Sized + 'static {
+pub trait CallerOperation:
+    perennial_core_model::core::operation_form::sealed::Sealed + Send + Sized + 'static
+{
     /// The call name.
     const CALL: CallName;
 

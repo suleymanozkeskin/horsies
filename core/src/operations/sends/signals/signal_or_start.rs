@@ -14,26 +14,28 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::registries::WorkflowForm;
+use crate::broker::connected::Connected;
 use crate::broker::repeat_signal::repeat_signal_or_start;
-use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::signal_or_start_convert::SignalOrStartCallError;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
-};
-use crate::refusal::{
-    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
-    SubjectTarget, WorkflowRunId,
 };
 use crate::refusal_set;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use crate::workflow_engine::signals::{
     prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalDedupOrigin,
     SignalOrStartAnswer, SignalOrStartRequest, SignalSender,
+};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget,
+    WorkflowRunId,
 };
 
 /// One signal-or-start: a keyed start and a signal aimed at the new run.
@@ -169,7 +171,7 @@ pub(crate) fn lost_call_of(
     ))
 }
 
-impl sealed::Sealed for SignalOrStartWorkflow {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for SignalOrStartWorkflow {}
 
 impl NoWaitOperation for SignalOrStartWorkflow {}
 

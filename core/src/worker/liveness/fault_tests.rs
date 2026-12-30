@@ -20,18 +20,9 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
-    StatementProtocol, TypedStatement, WorkDeadline,
-};
-use crate::test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
 use crate::worker::reconnect_flush::LastRegain;
 use crate::worker::recovery::owner_gone::{
@@ -42,6 +33,18 @@ use crate::worker::runner_beats::{
     FnLeaseSink, FnSelfStopHook, SelfStopReason, SelfStopTrigger, WorkerBeatRuntime,
     WorkerBeatRuntimeConfig,
 };
+use perennial_core_db::db::{
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    StatementProtocol, TypedStatement, WorkDeadline,
+};
+use perennial_core_db::db_test_support::silent_server::LostHost;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The self-stop time of the workers of these tests. A machine that stands still
 /// for this long stops the worker before the fault of the test. Engine tuning: a
@@ -299,7 +302,7 @@ fn direct_pool_for(url: &str) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -309,7 +312,7 @@ fn direct_pool_for(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(5),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -335,7 +338,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -343,7 +346,8 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             incident_record_days: 7,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -418,24 +422,27 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             wake_up_priority: 50,
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
-            run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 14 }),
         }],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
-            cluster_cap: Some(crate::broker::registries::ClusterCapDeclaration {
-                limit: 6,
-                stripes: Some(2),
-            }),
+            cluster_cap: Some(
+                perennial_core_model::core::declarations::ClusterCapDeclaration {
+                    limit: 6,
+                    stripes: Some(2),
+                },
+            ),
             worker_snapshot_days: 7,
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -596,7 +603,7 @@ async fn wait_for_db_beat_count(
 /// `perennial_worker_workflow_versions`, and marks `reaped_at`.
 #[tokio::test]
 async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -866,7 +873,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 /// `reaped_at`.
 #[tokio::test]
 async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1116,7 +1123,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 /// after self-stop even if connectivity returns.
 #[tokio::test]
 async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackholed() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-split-pool"))
         .await
@@ -1240,7 +1247,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
 /// `T_dead`), and clean peer reaping afterward.
 #[tokio::test]
 async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1443,7 +1450,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 /// or closing the claim gate.
 #[tokio::test]
 async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-short-outage"))
         .await
@@ -1530,7 +1537,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
 /// end batcher ramps. A beat that commits after a committed one notes none.
 #[tokio::test]
 async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-regain"))
         .await
@@ -1559,7 +1566,7 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
                 ids.worker_id,
                 timing,
                 StatementLog::Off,
-                crate::process_exit::ProcessExit::Standard,
+                perennial_core_model::process_exit::ProcessExit::Standard,
             )
         },
     )
@@ -1596,7 +1603,7 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
 /// clock on `beat_count`) to declare the live worker dead.
 #[tokio::test]
 async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let direct_pool = direct_pool_for(db.url());
 
@@ -1756,7 +1763,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
 async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time() {
     const CONNECT_TIMEOUT_SECONDS: u32 = 4;
     let connect_time = Duration::from_secs(u64::from(CONNECT_TIMEOUT_SECONDS));
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(
         &mut client,
@@ -1765,10 +1772,10 @@ async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time(
     .await
     .expect("register worker");
     let (main_lost, session_lost) = (LostHost::start().await, LostHost::start().await);
-    let mut config = crate::core::PostgresConfig::from_database_url(
+    let mut config = perennial_core_model::core::PostgresConfig::from_database_url(
         main_lost.before_the_host_of(db.url(), CONNECT_TIMEOUT_SECONDS),
     );
-    config.session_database = crate::core::config::SessionDatabase::Separate {
+    config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
         url: session_lost.before_the_host_of(db.url(), CONNECT_TIMEOUT_SECONDS),
     };
     let environment = ConnectionEnvironment::isolated();
@@ -1830,7 +1837,7 @@ async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time(
 /// until the session path answers too. The short outage does not self-stop.
 #[tokio::test]
 async fn fault_a_beat_commits_only_when_the_main_and_session_paths_answer() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let ids = register_worker(&mut client, &minimal_worker_request("fault-session-path"))
         .await
@@ -1838,9 +1845,10 @@ async fn fault_a_beat_commits_only_when_the_main_and_session_paths_answer() {
     let upstream = resolve_pg_addr(db.url()).await;
     let main_proxy = TcpFaultProxy::start(upstream).await;
     let session_proxy = TcpFaultProxy::start(upstream).await;
-    let mut config =
-        crate::core::PostgresConfig::from_database_url(main_proxy.proxy_url_for(db.url()));
-    config.session_database = crate::core::config::SessionDatabase::Separate {
+    let mut config = perennial_core_model::core::PostgresConfig::from_database_url(
+        main_proxy.proxy_url_for(db.url()),
+    );
+    config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
         url: session_proxy.proxy_url_for(db.url()),
     };
     let environment = ConnectionEnvironment::isolated();

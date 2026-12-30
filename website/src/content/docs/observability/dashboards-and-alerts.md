@@ -16,7 +16,7 @@ The repository holds a Grafana dashboard and a set of Prometheus alert rules for
 | `deploy/prometheus/perennial-alerts.yaml` | The alert rules, group `perennial` |
 | `deploy/prometheus/perennial-alerts.test.yaml` | The unit tests of the rules |
 
-A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/perennial/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
+A test of the repository (`core/telemetry/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/perennial/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
 
 ## The Dashboard
 

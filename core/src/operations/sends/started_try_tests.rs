@@ -16,16 +16,18 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::SendItemOutcome;
-use crate::client::give_up::RepairCounts;
-use crate::client::{Connected, FaultSeam, GiveUpAfter};
-use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
-use crate::db::CheckoutClass;
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_calls::give_up::RepairCounts;
+use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::repair::{dispatch_within_bound, CallBound};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::CallMode;
-use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::CheckoutClass;
+use perennial_core_db::db_test_support::lock_waits::wait_for_a_lock_wait_on;
+use perennial_core_model::core::fault_seam::FaultSeam;
 
 /// The bound of the call of each test.
 const BOUND: GiveUpAfter = GiveUpAfter::from_micros(200_000);

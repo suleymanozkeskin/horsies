@@ -18,7 +18,7 @@ use super::limits::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -377,8 +377,8 @@ fn a_limit_member_role_other_than_holder_or_waiter_is_refused_and_never_a_waiter
 
 #[test]
 fn a_cursor_of_a_newer_version_is_not_a_malformed_cursor() {
-    use crate::broker::repeat::PageCursorText;
-    use crate::catalog::InvalidCallCode;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::core::id_texts::PageCursorText;
 
     let code_of = |version: u8| {
         let text = PageCursorText(vec![version, 1, 0, 0])

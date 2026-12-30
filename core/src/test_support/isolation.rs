@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::test_deadline;
 use crate::broker::pools::transaction_mode_core_pool_for_test_url;
-use crate::db::{CheckoutClass, CorePool, TypedStatement};
+use perennial_core_db::db::{CheckoutClass, CorePool, TypedStatement};
+use perennial_core_db::db_test_support::errors::test_deadline;
 
 /// The levels at which a query after a lock wait does not get a new snapshot.
 pub(crate) const LEVELS_WITH_ONE_SNAPSHOT: [&str; 2] = ["repeatable read", "serializable"];

@@ -13,12 +13,12 @@
 )]
 
 use crate::broker::outbox::OutboxError;
-use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::CallSite;
-use crate::refusal::convert::database::defect;
-use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf,
-    StoredWhat,
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat,
 };
 
 /// The defect of a stored record of the kind `what` that does not read.
@@ -53,7 +53,7 @@ impl RefusalOf for OutboxError {
             OutboxError::Installation(error) => error.failure(site),
             OutboxError::StatementBuild(_) => defect(
                 DefectCause::ContractBroken {
-                    what: crate::refusal::ContractDefect::CallerStatementRefusedByTheCore,
+                    what: perennial_core_model::refusal::ContractDefect::CallerStatementRefusedByTheCore,
                 },
                 CoreComponent::Conversion,
             ),

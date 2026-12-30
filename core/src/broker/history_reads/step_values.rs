@@ -23,17 +23,18 @@ use super::{
     decode_col, decode_value_with_codec, probe_with_savepoint, row_shape, LeafQueryOutcome,
     TaskReadError,
 };
-use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::claims::{is_undefined_table, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
-use crate::catalog::RunEndKind;
-use crate::core::history::reads::{DecodedValue, TaskRunEndRecord};
-use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodec};
-use crate::db::{ParameterType, PooledConnection, Transaction, WorkDeadline};
+use crate::history::reads::{DecodedValue, TaskRunEndRecord};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::{ParameterType, PooledConnection, Transaction, WorkDeadline};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueCodec};
 
 /// The name of the statement that reads the outcome row of a step.
 pub(super) const STEP_OUTCOME_STATEMENT: &str = "history_reads_step_outcome_of_task_run";
@@ -143,7 +144,7 @@ const STEP_OUTCOME_TYPES: [ParameterType; 3] = [
     ParameterType::Int2,
 ];
 
-fn outcome_row_of(row: &crate::db::Row) -> Result<StepOutcomeRow, BrokerError> {
+fn outcome_row_of(row: &perennial_core_db::db::Row) -> Result<StepOutcomeRow, BrokerError> {
     Ok(StepOutcomeRow {
         outcome_kind: decode_col(row, STEP_OUTCOME_STATEMENT, "outcome_kind")?,
         envelope: decode_col(row, STEP_OUTCOME_STATEMENT, "envelope")?,

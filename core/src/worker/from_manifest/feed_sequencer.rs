@@ -48,18 +48,19 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
-use crate::broker::core_rows::{column, count_column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, count_column, read_on, StatementLog};
 use crate::broker::owed_notices::PumpPool;
 use crate::broker::pools::OpenPools;
-use crate::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_INTERVAL_MS};
-use crate::db::{
+use crate::feed::health::{decide_sequencer_stall, read_pending, PendingSnapshot, SequencerStall};
+use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use crate::worker::executor::supervisor::notice_route::FeedBell;
+use crate::worker::telemetry::{FeedHeadRow, FeedHeaderCounts, WorkerTelemetry};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use crate::feed::health::{decide_sequencer_stall, read_pending, PendingSnapshot, SequencerStall};
-use crate::feed::packed::FeedEventKind;
-use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
-use crate::telemetry::worker::{FeedHeadRow, FeedHeaderCounts, WorkerTelemetry};
-use crate::worker::executor::supervisor::notice_route::FeedBell;
+use perennial_core_model::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_INTERVAL_MS};
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// The most sequencer transactions of one turn. A turn that reaches it
 /// starts the next turn at once, so the loop sees its stop between turns.

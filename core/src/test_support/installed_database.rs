@@ -1,7 +1,7 @@
 //! Test databases with the installed schema (the whole migration chain, Rust family), on top of
 //! the module `database`.
 //!
-//! - [`TestDatabase::create`] copies the template of this process. [`database_of_this_test`]
+//! - [`installed_database()`] copies the template of this process. [`database_of_this_test`]
 //!   gives the tests of the shared-pool helpers one copied database per test runtime.
 //! - The template is built once per process, by `super::install_template`,
 //!   which the including module supplies: the library's tests install on the
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
-use super::database::{
+use perennial_core_db::db_test_support::databases::{
     close_sessions_of, connect, copy_database, copy_for_this_test, create_empty_template,
     server_url, with_database, RuntimeDatabase, TestDatabase,
 };
@@ -37,11 +37,9 @@ async fn build_template() -> String {
     name
 }
 
-impl TestDatabase {
-    /// A copy of the template: the installed schema, Rust family.
-    pub(crate) async fn create() -> TestDatabase {
-        TestDatabase::copy_of(template_name().await).await
-    }
+/// A copy of the template: the installed schema, Rust family.
+pub(crate) async fn installed_database() -> TestDatabase {
+    TestDatabase::copy_of(template_name().await).await
 }
 
 /// A database that a fixture sets up once per process, with no session on

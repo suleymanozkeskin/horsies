@@ -93,7 +93,7 @@ def read_core_held_end_byte_bounds(repo_root: Path | None = None) -> CoreHeldEnd
     """Parse ``HELD_ENDS_BYTE_BOUND``, ``STORED_VALUE_MAXIMUM``, and ``STORED_VALUE_WRAPPER_MARGIN`` from ``core/src``."""
     root = repo_root if repo_root is not None else Path(__file__).resolve().parents[3]
     held_ends_rs = root / 'core/src/worker/held_ends.rs'
-    defaults_rs = root / 'core/src/core/defaults.rs'
+    defaults_rs = root / 'core/model/src/core/defaults.rs'
 
     held_mib = _parse_rust_int(
         _HELD_ENDS_MIB_RE,

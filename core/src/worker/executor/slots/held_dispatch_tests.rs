@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use super::scripted::{
     act_on_runs, answer_of, boot, fail_boot, isolated_config, isolated_init, serving_pid, shell,
-    short_of_descriptors, submit_isolated, task, ticket, until, Shown, TestDir, SPAWNER_STOP_WAIT,
+    short_of_descriptors, submit_isolated, task, ticket, until, Shown, SPAWNER_STOP_WAIT,
     STATE_WAIT,
 };
 use super::*;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// Python `test_a_slot_that_goes_down_holds_no_task`: the child of one slot
 /// dies in its task, and its replacement cannot boot for a cause that can

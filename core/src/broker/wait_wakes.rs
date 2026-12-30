@@ -25,7 +25,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
-use crate::db::{PayloadFilter, WakeEvent, WakeSubscription};
+use perennial_core_db::db::{PayloadFilter, WakeEvent, WakeSubscription};
 
 /// What a wait does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,9 +200,10 @@ async fn any_asks_for_a_read(channels: &mut [ChannelWake<'_>]) {
 mod tests {
     use super::*;
     use crate::broker::process_listener::{RUN_CHANGE_CHANNEL, RUN_DONE_CHANNEL};
-    use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
-    use crate::test_support::silent_server::SilentServer;
     use crate::test_support::TestDatabase;
+    use perennial_core_db::db::ConnectPurpose;
+    use perennial_core_db::db_test_support::silent_server::SilentServer;
+    use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
     /// A slice that never ends within a test.
     const LONG_SLICE: Duration = Duration::from_secs(3_600);

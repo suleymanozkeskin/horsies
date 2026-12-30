@@ -4,7 +4,7 @@
 //! - [`TestRuntime`] and its types are the engine of
 //!   [`crate::test_runtime`], re-exported here.
 //! - [`refusal`] gives each failure of a test runtime operation its v9
-//!   answer: a [`Refusal`](crate::refusal::Refusal) with the subject
+//!   answer: a [`Refusal`](perennial_core_model::refusal::Refusal) with the subject
 //!   `TEST_RUNTIME`, or a defect.
 //! - [`wire`] is the wire form of the operations that a binding calls
 //!   (`TestRuntime::run_wire`).

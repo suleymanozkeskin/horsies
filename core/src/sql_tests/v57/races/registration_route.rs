@@ -24,15 +24,18 @@ use crate::broker::enqueue_task::{
     apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendMode,
 };
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
-use crate::core::task::SendOnce;
-use crate::db::{IsolationLevel, RollbackOutcome};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::{IsolationLevel, RollbackOutcome};
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::SendOnce;
 
 /// The key of the two keyed sends.
 const KEY: &str = "route-race";
@@ -79,7 +82,7 @@ fn moving_deploy() -> RegistrationRequest {
         }],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -87,7 +90,8 @@ fn moving_deploy() -> RegistrationRequest {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

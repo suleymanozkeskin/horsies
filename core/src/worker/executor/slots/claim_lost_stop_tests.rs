@@ -18,14 +18,13 @@ use super::scripted::{
     send_later, shared_async_init, shared_cancelled, shared_config, shared_result,
     shared_thread_init, shell, start_isolated_with_live, start_shared_with_live, started_at,
     submit_isolated, submit_isolated_with_cancel_stop, submit_shared, task, ticket, tickets,
-    timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    timeout_micros, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     BodyClock, CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport,
     RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
 };
 use super::*;
-use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, NoLeftWork, ProcessId,
@@ -33,6 +32,8 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
+use perennial_core_model::events::{AttemptStart, LostClaimEnd};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.

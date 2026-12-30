@@ -30,13 +30,13 @@ use crate::broker::outbox::{
     decode_outbox_signal_payload, decode_workflow_rerun_payload, CallRefusedAtApply,
     CallerCommandKind, DecodedCallerCommand, HeldSignalCommand, HeldSignalKind, HeldWorkflowKind,
 };
-use crate::db::{ParameterType, TypedStatement};
 use crate::feed::held_call_refused::{
     code_text_of, definition_name_bytes, DEFINITION_NOT_NAMED, DEFINITION_NOT_READABLE,
     DEFINITION_NOT_REGISTERED, DEFINITION_WORKFLOW_NAME, NO_ITEM,
 };
-use crate::workflow_engine::durable::expected_run::RefDefinition;
+use crate::workflow_engine::expected_run::RefDefinition;
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_db::db::{ParameterType, TypedStatement};
 
 /// Moves the command row `$1` to state 2 with the refusal (`$2` answer code,
 /// `$3` answer detail) and writes its feed event of kind 11.

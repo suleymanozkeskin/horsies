@@ -29,16 +29,18 @@ use uuid::Uuid;
 
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker, ANSWER};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, send_when_open, until,
+    definitions, ended_run, registered_class, send_item_when_open, send_when_open, until,
     worker_document_on, BOOT_WAIT, TASK_NAME,
 };
 use super::{BootStep, WorkerManifest, WORKER_BOOT};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::RunEndKind;
-use crate::core::history::enqueue::{TaskSendDue, TaskSendItem};
-use crate::test_support::task_send_fixture::INSTALL_TEST_CLOCK_SQL;
+use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
+use crate::history::enqueue::{TaskSendDue, TaskSendItem};
 use crate::test_support::{LogCapture, TestDatabase};
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The recovery turn of the worker under test, in milliseconds (the least
 /// that the manifest accepts).
@@ -130,7 +132,7 @@ async fn leaf_detach_pending(database: &TestDatabase, leaf_name: &str) -> bool {
 /// turn finishes it), drops them and writes `state = 4`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_passes_its_period() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(INSTALL_TEST_CLOCK_SQL)
@@ -249,7 +251,7 @@ impl WaitingPurge {
     /// worker that starts then purges the range at once, and the build of its
     /// index waits for a transaction that the test holds open.
     async fn start(dir: &TestDir) -> WaitingPurge {
-        let database = TestDatabase::create().await;
+        let database = crate::test_support::installed_database().await;
         database
             .client()
             .batch_execute(INSTALL_TEST_CLOCK_SQL)
@@ -396,7 +398,7 @@ async fn the_stop_of_a_worker_ends_a_purge_that_waits_and_its_index_build() {
 async fn a_worker_logs_each_unit_that_its_first_coverage_pass_could_not_make() {
     let capture = LogCapture::new();
     let _guard = capture.set_default();
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(

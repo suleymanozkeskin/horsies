@@ -19,23 +19,23 @@ use futures::FutureExt;
 
 use uuid::Uuid;
 
-use super::link::{FrameWriter, QueuedFrames};
 use super::relay::ChildRelay;
-use crate::broker::client_family::ClientFamily;
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::client::AttemptHandle;
+use crate::client_calls::attempt::AttemptHandle;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
 };
 use crate::operations::wire::refusal_read::read_refusal;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallName;
-use crate::refusal::{
-    CallField, ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind, TaskRunId,
-};
+use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
     AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind, TaskRunId,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -459,7 +459,7 @@ async fn a_typed_published_read_on_a_relayed_attempt_reads_the_published_value()
 #[tokio::test]
 async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the_parent() {
     use crate::operations::CallName;
-    use crate::refusal::{
+    use perennial_core_model::refusal::{
         Refusal, RefusalDetail, RefusalKind, RefusalSubject, RunId, SubjectTarget,
     };
     let (relay, _queued) = relay();
@@ -497,7 +497,7 @@ async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the
 #[tokio::test]
 async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_reads_its_answer() {
     use crate::operations::reads::{ExpectedDefinition, ReadTaskPublished};
-    use crate::refusal::RegisteredName;
+    use perennial_core_model::refusal::RegisteredName;
     let (relay, mut queued) = relay();
     let handle = relay.attempt_of(occupant());
     let request = ReadTaskPublished {
@@ -539,7 +539,7 @@ async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_re
 async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_parent() {
     use crate::operations::reads::{ExpectedDefinition, ReadTaskPublished};
     use crate::operations::CallName;
-    use crate::refusal::{
+    use perennial_core_model::refusal::{
         Refusal, RefusalDetail, RefusalKind, RefusalSubject, RegisteredName, RunId, SubjectTarget,
     };
     let (relay, _queued) = relay();
@@ -580,7 +580,7 @@ async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_par
 /// that the parent wrote: the value of a direct attempt.
 #[tokio::test]
 async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_parent_wrote() {
-    use crate::operations::reads::public_state::tests::{
+    use crate::broker::public_state::tests::{
         task_facts_with_every_fact, task_state_live_with_every_fact,
     };
     use crate::operations::reads::{ExpectedDefinition, ReadTaskState};

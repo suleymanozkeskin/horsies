@@ -23,11 +23,24 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::HookTargetSpec;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::enqueue::TaskSendItem;
+use crate::durable::recorded_calls::{
+    DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
+    RecordedReadTargetRequest, RecordedReadWhat, RecordedSend, RecordedSignal,
+    RecordedSignalOrStart, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    SignalTargetRequest, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef,
+};
+use crate::durable::waits::{
+    OtherMembers, ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
+    WaitMemberRequest, WaitUntil,
+};
+use crate::durable::{
+    DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskBatch, DurableTaskRequest, InlineStepBodyError,
+    InlineStepConfig, InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
+};
+use crate::history::enqueue::TaskSendItem;
 use crate::host::call_name::ContextCallName;
 use crate::host::context_handle::{CallError, CallFuture, DurableContextHandle};
 use crate::host::hosted_steps::{
@@ -36,27 +49,14 @@ use crate::host::hosted_steps::{
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
 use crate::operations::wire::WireCall;
-use crate::own_frame::in_own_frame;
-use crate::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::durable::recorded_calls::{
-    DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
-    RecordedReadTargetRequest, RecordedReadWhat, RecordedSend, RecordedSignal,
-    RecordedSignalOrStart, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
-    SignalTargetRequest, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef,
-};
-use crate::workflow_engine::durable::waits::{
-    OtherMembers, ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
-    WaitMemberRequest, WaitUntil,
-};
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskBatch, DurableTaskRequest, InlineStepBodyError,
-    InlineStepConfig, InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
-};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalSendRequest;
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::HookTargetSpec;
+use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_model::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 
 /// The asynchronous calls of a durable body: a closed set. A synchronous read
 /// (`segment_steps_left`, `new_segment`) is not in it.

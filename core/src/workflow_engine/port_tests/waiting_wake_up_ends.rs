@@ -15,11 +15,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::registries::WaitTarget;
-use crate::catalog::SeatEndCode;
-use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest,
-};
+use crate::durable::{DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
@@ -27,6 +23,8 @@ use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::declarations::WaitTarget;
 
 const GRAPH: &str = "wf.main";
 const DURABLE: &str = "dur.main";

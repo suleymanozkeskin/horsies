@@ -22,9 +22,9 @@ use super::resolve::{
 };
 use crate::broker::ops::list_runs::RunForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
-use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind};
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 
 /// A codec that adds 1 to each byte, and erases the values of the output role.
 struct ShiftCodec;

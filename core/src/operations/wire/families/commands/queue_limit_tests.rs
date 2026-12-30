@@ -18,15 +18,15 @@ use uuid::Uuid;
 use super::test_support::{call, client_on, invalid_call_of, REASON};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::client::IdClock;
-use crate::core::defaults::RUN_LIMIT_MAXIMUM;
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::test_support::sql;
+use perennial_core_model::core::defaults::RUN_LIMIT_MAXIMUM;
+use perennial_core_model::core::fault_seam::IdClock;
 
 /// Sends `count` runs of `wait_whole_task` to the limit `wait_whole` (two
 /// places) and gives their ids in send order.
@@ -242,9 +242,11 @@ async fn a_first_command_from_a_clock_behind_the_swept_records_is_refused_for_it
     let reply = match raised {
         Ok(reply) => reply,
         Err(payload) => {
-            let defect = crate::refusal::defect_of_panic(
+            let defect = perennial_core_model::refusal::defect_of_panic(
                 payload,
-                crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+                perennial_core_model::refusal::DefectSubject::Component(
+                    perennial_core_model::refusal::CoreComponent::Dispatch,
+                ),
             );
             panic!("the call raised a defect: {defect}");
         }

@@ -98,7 +98,7 @@ A leaf partition of a fact table gets one of four profiles when the partition ma
 | Workflow run steps | `perennial_workflow_run_steps` | `fillfactor = 63`, `autovacuum_vacuum_insert_scale_factor = 0` |
 | Workflow run signals | `perennial_workflow_run_signals` | `fillfactor = 90`, `autovacuum_vacuum_insert_scale_factor = 0` |
 
-Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/).
+Source: `LeafStorageProfile` in `core/db/src/db/ddl.rs`. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/).
 
 ## Retention Cost
 
@@ -130,7 +130,7 @@ A drain commits with `synchronous_commit` off. It does not wait for a synchronou
 | Empty leaves created ahead of the counter | 2 |
 | Minimum retention of a feed leaf | 7 days |
 
-Source: `core/src/core/defaults.rs`.
+Source: `core/model/src/core/defaults.rs`.
 
 ## Prepared Statements of a Connection
 
@@ -173,7 +173,7 @@ This memory is private to the server process of the connection: it is not part o
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
-Source: `core/src/db/leaf_statements.rs`.
+Source: `core/db/src/db/leaf_statements.rs`.
 
 ## Deployment Consequences
 
