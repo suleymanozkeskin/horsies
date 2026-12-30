@@ -3,8 +3,9 @@
 //! that listens for the notices of a write drains on its own database
 //! before it reads them, and before it listens, so that it reads only the
 //! notices of the writes after its LISTEN. A send of one item by its
-//! statement on a pool that keeps its sessions owes none: its second
-//! statement rings the doorbell, and a listener hears it with no drain.
+//! statement, and a start of one workflow run by its statement, on a pool that
+//! keeps its sessions owe none: a second statement rings the doorbell, and a
+//! listener hears it with no drain.
 
 use std::time::Duration;
 

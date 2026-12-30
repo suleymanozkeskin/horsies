@@ -211,6 +211,7 @@ use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, EndCanWait,
     Phase1Input, Phase1Output, Phase1Result,
 };
+mod phase1_reads;
 pub(super) mod step_batch;
 mod step_batch_rows;
 mod step_task;
@@ -6108,7 +6109,7 @@ async fn read_claim_of_turn_in(
     begun: &BegunWakeUp,
     deadline: WorkDeadline,
 ) -> Result<Option<(DateTime<Utc>, EarlyLookCause)>, BrokerError> {
-    let targets_of_one_transaction = i64::try_from(FRONTIER_TARGETS_MAXIMUM).unwrap_or(i64::MAX);
+    let targets_of_one_transaction = phase1_reads::targets_of_one_transaction();
     let read = READ_WAKE_UP_CLAIMED_AT
         .bind()
         .value(&begun.workflow_run_id)
@@ -6535,6 +6536,7 @@ async fn run_and_write_end(
             .await
             .map_err(BrokerError::from)?;
         tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
+        phase1_reads::read_up_to_the_lock_in(&mut tx, begun, &leaves, deadline).await;
         let claim = match read_claim_of_turn_in(&mut tx, log, begun, deadline).await {
             Ok(claim) => claim,
             Err(err) => {
@@ -8034,8 +8036,36 @@ pub(super) async fn load_durable_run_row_in(
     for_update: bool,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Option<DurableRunRow>>, BrokerError> {
+    let sql = durable_run_row_sql(run_leaf, for_update);
+    let rows = match query_leaf_in(
+        tx,
+        log,
+        LOAD_DURABLE_RUN_ROW,
+        &sql,
+        &RUN_ROW_PARAMETERS,
+        &[&workflow_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
+        Err(err) => return Err(BrokerError::from(err)),
+    };
+    let Some(row) = rows.first() else {
+        return Ok(LeafAnswer::Answered(None));
+    };
+    durable_run_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
+}
+
+/// The parameters of [`durable_run_row_sql`]: the run and its retention class.
+const RUN_ROW_PARAMETERS: [ParameterType; 2] = [ParameterType::Uuid, ParameterType::Int2];
+
+/// The read of the row of the run `$1` of the class `$2` in `run_leaf`, with its row lock when
+/// `for_update` says so. Pure.
+fn durable_run_row_sql(run_leaf: &str, for_update: bool) -> String {
     let suffix = if for_update { " FOR UPDATE" } else { "" };
-    let sql = format!(
+    format!(
         "SELECT \
              id, root_workflow_run_id, parent_workflow_run_id, \
              workflow_version_id, pending_version_id, state, pause_reason, \
@@ -8050,26 +8080,7 @@ pub(super) async fn load_durable_run_row_in(
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM perennial.{run_leaf} r \
          WHERE id = $1 AND retention_class_id = $2{suffix}"
-    );
-    let rows = match query_leaf_in(
-        tx,
-        log,
-        LOAD_DURABLE_RUN_ROW,
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&workflow_run_id, &retention_class_id],
-        deadline,
     )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
-        Err(err) => return Err(BrokerError::from(err)),
-    };
-    let Some(row) = rows.first() else {
-        return Ok(LeafAnswer::Answered(None));
-    };
-    durable_run_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
 }
 
 /// Reads and locks the control columns of durable run `workflow_run_id` from
@@ -8344,6 +8355,33 @@ async fn durable_run_input(
     }
 }
 
+/// The parameters of [`active_segment_steps_sql`]: the run, its retention class, and the last
+/// step that the caller has.
+const SEGMENT_STEPS_PARAMETERS: [ParameterType; 3] = [
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Int4,
+];
+
+/// The read of the steps of the run `$1` of the class `$2` behind the step `$3` in
+/// `steps_leaf`. Pure.
+fn active_segment_steps_sql(steps_leaf: &str) -> String {
+    format!(
+        "SELECT \
+             step_seq, kind, state, segment, \
+             task_run_id, child_workflow_run_id, input_digest, \
+             due_at, started_at, ended_at, ended_rank, \
+             wait_member_step_seqs, remaining_members, \
+             inline_attempt_claimed_at, inline_attempt_began_at, \
+             inline_attempt_claim_generation, static_input \
+         FROM perennial.{steps_leaf} \
+         WHERE workflow_run_id = $1 \
+           AND retention_class_id = $2 \
+           AND step_seq > $3 \
+         ORDER BY step_seq ASC"
+    )
+}
+
 /// Loads the steps of the active segment after `after_seq`, in their order. A
 /// leaf that is gone is [`LeafAnswer::LeafGone`], never an empty list.
 ///
@@ -8357,30 +8395,13 @@ async fn load_active_segment_steps_in(
     after_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Vec<RecordedStepRow>>, BrokerError> {
-    let sql = format!(
-        "SELECT \
-             step_seq, kind, state, segment, \
-             task_run_id, child_workflow_run_id, input_digest, \
-             due_at, started_at, ended_at, ended_rank, \
-             wait_member_step_seqs, remaining_members, \
-             inline_attempt_claimed_at, inline_attempt_began_at, \
-             inline_attempt_claim_generation, static_input \
-         FROM perennial.{steps_leaf} \
-         WHERE workflow_run_id = $1 \
-           AND retention_class_id = $2 \
-           AND step_seq > $3 \
-         ORDER BY step_seq ASC"
-    );
+    let sql = active_segment_steps_sql(steps_leaf);
     let rows = match query_leaf_in(
         tx,
         log,
         LOAD_ACTIVE_SEGMENT_STEPS,
         &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-        ],
+        &SEGMENT_STEPS_PARAMETERS,
         &[&workflow_run_id, &retention_class_id, &after_seq],
         deadline,
     )

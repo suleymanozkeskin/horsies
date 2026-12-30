@@ -7,6 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::broker::error::BrokerError;
+use crate::db::read_ahead::AheadRead;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, Followed, FromSql, NotSentCause,
     ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue, SqlScript,
@@ -196,6 +197,17 @@ pub(crate) fn query_with_follower_on<'a>(
             .query_with_follower(statement, follower, deadline)
             .await
     })
+}
+
+/// Sends `reads` ahead of their calls in `transaction`, in one round trip
+/// ([`Transaction::read_ahead`]). The calls that follow take the answers, and each logs its
+/// statement.
+pub(crate) fn read_ahead_in<'a>(
+    transaction: &'a mut Transaction<'_>,
+    reads: Vec<AheadRead<'a>>,
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, ()> {
+    Box::pin(transaction.read_ahead(reads, deadline))
 }
 
 /// Runs one statement in a transaction and reads every row, within
