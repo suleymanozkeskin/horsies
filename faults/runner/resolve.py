@@ -226,7 +226,8 @@ def _run_pytest_collect(
 def _pytest_node_matches(target: str, collected: set[str]) -> bool:
     if target in collected:
         return True
-    prefix = f'{target}['
+    # A whole file matches each test of the file, and a test matches each of its parameters.
+    prefix = f'{target}::' if '::' not in target else f'{target}['
     return any(node.startswith(prefix) for node in collected)
 
 
@@ -454,7 +455,7 @@ def ts_title_pattern(title: str) -> str:
 def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
     """The titles that ``pattern`` finds in the TypeScript file ``path`` (comments stripped). A template title is kept
     as written (an entry may name it with its ``${...}`` holes) and also as its static text before the first hole,
-    without a trailing ` [` (a test made once per mode). Pure but for the read."""
+    without a trailing ` [` (a test made once per mode; the run looks for exactly this form). Pure but for the read."""
     text = strip_js_comments(path.read_text(encoding='utf-8'))
     titles: set[str] = set()
     for match in pattern.finditer(text):
@@ -464,7 +465,7 @@ def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
         title = _unescape_js_literal(raw)
         titles.add(title)
         if TS_TEMPLATE_MARK in title:
-            titles.add(title.split(TS_TEMPLATE_MARK, 1)[0].rstrip(' ['))
+            titles.add(title.split(TS_TEMPLATE_MARK, 1)[0].removesuffix(' ['))
     titles.discard('')
     return titles
 
