@@ -1091,19 +1091,25 @@ SELECT ddl_case('G', 'worker snapshot: child processes at the caps of API (measu
 -- the one registered row of cluster settings. Columns: registered_at, stored_value_limit,
 -- registered_by, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days.
 SELECT ddl_case('G', 'cluster settings: one row', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a second row', 'REFUSE perennial_cluster_settings_one_row',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 2, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 2, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a stored-value limit of 1,023 bytes', 'REFUSE perennial_cluster_settings_stored_value_limit_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1023, 1, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1023, 1, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a stored-value limit above STORED_VALUE_MAXIMUM', 'REFUSE perennial_cluster_settings_stored_value_limit_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 268435457, 1, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 268435457, 1, NULL, 30, 30, 30, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: at most, with no bytes', 'REFUSE perennial_cluster_settings_stored_value_limit_with_its_kind',
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, NULL, 1, NULL, 30, 30, 30, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: the largest storable value, with bytes', 'REFUSE perennial_cluster_settings_stored_value_limit_with_its_kind',
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 2, 1048576, 1, NULL, 30, 30, 30, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: a kind of the stored-value limit that no build knows', 'REFUSE perennial_cluster_settings_stored_value_limit_kind_known',
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 3, NULL, 1, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a request record window of 0 days', 'REFUSE perennial_cluster_settings_windows_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 30, 30, 0, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 0, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a request record window of 1,826 days', 'REFUSE perennial_cluster_settings_windows_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 30, 30, 1826, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 1826, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: no registrant', 'REFUSE not_null:registered_by',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, NULL, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, NULL, NULL, 30, 30, 30, 30)$q$);
 
 -- the one row of the caller command sweep mark
 SELECT ddl_case('G', 'sweep mark: one row (removed: the two sweep mark tables)', 'REFUSE undefined_table:perennial_caller_command_sweep_mark',
@@ -1667,11 +1673,11 @@ SELECT ddl_case('H', 'run: quarantined without its quarantine time', 'REFUSE per
 -- incident_record_days, request_record_days. The row of part G goes first (one row at most).
 DELETE FROM perennial_cluster_settings;
 SELECT ddl_case('H', 'cluster settings: one request record window and a cluster cap of 50', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, 50, 7, 30, 7, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, 50, 7, 30, 7, 30)$q$);
 SELECT ddl_case('H', 'cluster settings: a cluster cap of 0', 'REFUSE perennial_cluster_settings_cluster_cap_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, 0, 7, 30, 7, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, 0, 7, 30, 7, 30)$q$);
 SELECT ddl_case('H', 'cluster settings: a request record window of 0 days #2', 'REFUSE perennial_cluster_settings_windows_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 7, 30, 0, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 7, 30, 0, 30)$q$);
 SELECT ddl_case('H', 'signal: with its request id and its first answer (1 delivered)', 'ACCEPT',
     ddl_signal53_sql('uuidv7()', '1'));
 SELECT ddl_case('H', 'signal: with no request id', 'REFUSE not_null:request_id',
@@ -2252,12 +2258,12 @@ SELECT ddl_case('I', 'removed: fire record: two records of one fire time', 'REFU
 SELECT ddl_case('I', 'cluster settings: batches_at_once 1,825 in the place of the removed fire record window (the one row replaced)', 'ACCEPT',
     $q$DO $d$ BEGIN
         DELETE FROM perennial_cluster_settings;
-        INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 1825);
+        INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 1825);
     END $d$$q$);
 SELECT ddl_case('I', 'removed: the fire record window: no column schedule_fire_record_days', 'REFUSE undefined_column:schedule_fire_record_days',
     $q$INSERT INTO perennial_cluster_settings (schedule_fire_record_days) VALUES (30)$q$);
 SELECT ddl_case('I', 'cluster settings: batches_at_once 10,001 (the bound is 10,000)', 'REFUSE perennial_cluster_settings_batches_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 10001)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 10001)$q$);
 SELECT ddl_case('I', '/schedule state: a resumed schedule (resumed_at) with 4 fire times skipped since its last fire', 'ACCEPT',
     $q$INSERT INTO perennial_schedule_state VALUES (1, now(), now(), now(), NULL, uuidv7(), NULL, 1, 4, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_case('I', 'schedule state: a negative skipped count', 'REFUSE perennial_schedule_state_skipped_nonnegative',
@@ -2756,7 +2762,7 @@ SELECT ddl_case('J', 'refused fire: cause 9 (unknown; 8 is TARGET_IS_NOT_A_QUEUE
 SELECT ddl_case('J', 'refused fire: a negative skipped count', 'REFUSE perennial_schedule_fire_refusals_shape',
     $q$INSERT INTO perennial_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, -1, 1)$q$);
 SELECT ddl_case('J', 'cluster settings: no batches_at_once', 'REFUSE not_null:batches_at_once',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, NULL)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, NULL)$q$);
 
 -- Part K of the DDL check of the CHECKs that
 -- adds or changes,
@@ -3936,7 +3942,7 @@ INSERT INTO perennial_task_names VALUES (601, 1, 7, NULL, 1, 1, 2, NULL, 'bench.
 SELECT CASE kind WHEN 1 THEN 'task name: a queued task, a 10-byte name (kind, queue, options, registrant)'
                  ELSE 'task name: a database step task, a 12-byte name' END AS row,
        pg_column_size(n.*) AS bytes FROM perennial_task_names n ORDER BY kind;
-INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 30);
+INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 30);
 SELECT 'cluster settings: the one row (request_record_days, no cluster cap)' AS row, pg_column_size(s.*) AS bytes FROM perennial_cluster_settings s;
 INSERT INTO perennial_task_runs (id, workflow_run_id, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, trace_id, sent_at, due_at, deadline, deadline_scope, task_name_id, route_id, options_id, step_seq, priority, max_attempts, retention_class_id, origin, invocation, input, trace_carrier, key_text, schedule_name_id, hook_index, sent_by_workflow_run_id, limit_key_digest, sent_by_step_seq, run_limit_id)
 VALUES (uuidv7(), NULL, uuidv7(), NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, 1, 1, 1, NULL, 50, 3, 1, 1, 1, decode(repeat('ab', 200), 'hex'), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
@@ -4026,10 +4032,10 @@ SELECT ddl_case('W', 'w25 signal with its request id and first answer, 100-byte 
 SELECT ddl_width('signal: dedup digest, request_id, accept_answer, 100-byte payload', 'perennial_workflow_run_signals');
 -- Cluster settings: the one row, with no cluster cap and with one
 SELECT ddl_case('W', 'w26 cluster settings, no cluster cap', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_width('cluster settings: the one row, no cluster cap', 'perennial_cluster_settings');
 SELECT ddl_case('W', 'w27 cluster settings with a cluster cap', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, 50, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, 50, 30, 30, 30, 30)$q$);
 SELECT ddl_width('cluster settings: the one row, a cluster cap', 'perennial_cluster_settings');
 -- the rows that the durable reach design and the operations design add or
 -- change, and the rows of the attack fixes. Each row is stored alone and printed as one

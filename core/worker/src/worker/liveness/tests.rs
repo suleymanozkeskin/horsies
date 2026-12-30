@@ -23,17 +23,19 @@ use perennial_core_model::core::defaults::{
     DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS,
 };
 use perennial_core_store::broker::core_rows::StatementLog;
-use perennial_core_store::broker::migrations::expected_schema_version;
+use perennial_core_store::broker::migrations::{
+    expected_schema_version, BASELINE_MIGRATION_VERSION, BASELINE_MIN_COMPATIBLE_VERSION,
+};
 use perennial_core_store::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
 use perennial_core_store::test_support::TestDatabase;
 
-/// What a beat reads of the baseline schema chain: version 1, minimum 1.
+/// What a beat reads of the baseline schema chain.
 const BASELINE_SCHEMA_READ: SchemaRead = SchemaRead {
-    newest_version: 1,
-    newest_minimum: 1,
+    newest_version: BASELINE_MIGRATION_VERSION,
+    newest_minimum: BASELINE_MIN_COMPATIBLE_VERSION,
 };
 
 fn registration_request(name: &str) -> RegistrationRequest {
@@ -59,7 +61,10 @@ fn registration_request(name: &str) -> RegistrationRequest {
         workflow_versions: vec![],
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 1_048_576,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    1_048_576,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 7,
@@ -866,14 +871,15 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
         .get(0);
     assert_eq!(recorded, expected_schema_version());
 
+    let (compatible, breaking) = (expected_schema_version() + 1, expected_schema_version() + 2);
     client
         .execute(
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
-                    (4, 'breaking later', now(), '\\x01'::bytea, 0, 4)",
-            &[],
+             VALUES ($1, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
+                    ($2, 'breaking later', now(), '\\x01'::bytea, 0, $2)",
+            &[&compatible, &breaking],
         )
         .await
         .expect("record two later versions");
@@ -887,8 +893,8 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
         BeatOutcome::Alive {
             drain_requested_at: None,
             schema: SchemaRead {
-                newest_version: 4,
-                newest_minimum: 4,
+                newest_version: breaking,
+                newest_minimum: breaking,
             },
         }
     );
@@ -970,13 +976,14 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
         "the claim gate is open before the migration"
     );
 
+    let newer = expected_schema_version() + 1;
     client
         .execute(
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'breaking later', now(), '\\x00'::bytea, 0, 3)",
-            &[],
+             VALUES ($1, 'breaking later', now(), '\\x00'::bytea, 0, $1)",
+            &[&newer],
         )
         .await
         .expect("record a breaking version");
@@ -990,9 +997,9 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
     .await
     .expect("recv task joins");
     let expected = SchemaStop {
-        newest_version: 3,
-        own_version: 2,
-        minimum_compatible: 3,
+        newest_version: newer,
+        own_version: expected_schema_version(),
+        minimum_compatible: newer,
     };
     assert_eq!(reason, SelfStopReason::SchemaMinimumAboveBuild(expected));
     tokio::time::timeout(

@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::core::config::broker::{BROKER_POOL_SIZE_DEFAULT, POOL_IDLE_CLOSE_DEFAULT_SECONDS};
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
+use crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
 
 /// One day, in seconds.
 const DAY_SECONDS: u64 = 86_400;
@@ -112,7 +113,7 @@ pub const CLIENT_DEFAULTS: ClientDefaults = ClientDefaults {
         tcp_user_timeout: Duration::from_secs(30),
     },
     cluster: ClusterDefaults {
-        stored_value_limit_bytes: 8_388_608,
+        stored_value_limit_bytes: DEFAULT_STORED_VALUE_LIMIT_BYTES,
         repeat_records: Duration::from_secs(DAY_SECONDS),
         worker_snapshots: Duration::from_secs(7 * DAY_SECONDS),
         incident_records: Duration::from_secs(30 * DAY_SECONDS),

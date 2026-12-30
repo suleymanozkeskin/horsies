@@ -18,6 +18,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::broker::cluster_value_limit::{cluster_value_limit, ClusterValueLimit};
 use std::borrow::Cow;
 
 use uuid::Uuid;
@@ -74,7 +75,8 @@ use perennial_core_store::workflow_engine::start_fingerprint::compute_workflow_s
 
 static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_names_read_stored_limit",
-    "SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1",
+    "SELECT cs.stored_value_limit_kind, cs.stored_value_limit \
+     FROM perennial.perennial_cluster_settings cs LIMIT 1",
     &[],
 );
 
@@ -359,10 +361,14 @@ async fn stored_limit(
     let Some(row) = first_row(rows) else {
         return Err(deploy(0, DeployCode::ClusterSettingsNotRegistered));
     };
-    let limit: i64 = column(&row, &READ_STORED_LIMIT, "stored_value_limit")
+    let registered = cluster_value_limit(&row, &READ_STORED_LIMIT)
         .map_err(|error| ResolveError::Database(BrokerError::from(error)))?;
-    let maximum = STORED_VALUE_MAXIMUM;
-    Ok(usize::try_from(limit).unwrap_or(maximum).min(maximum))
+    match registered {
+        ClusterValueLimit::Registered { bytes } => Ok(bytes),
+        ClusterValueLimit::NoSettingsRow => {
+            Err(deploy(0, DeployCode::ClusterSettingsNotRegistered))
+        }
+    }
 }
 
 fn decode_key(

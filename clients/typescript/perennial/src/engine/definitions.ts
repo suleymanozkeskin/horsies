@@ -32,8 +32,10 @@ import type {
   IdleClose as IdleCloseType,
   IdleCloseApi,
   OutputLimit as OutputLimitType,
+  StoredValueLimit as StoredValueLimitType,
   CapApi,
   OutputLimitApi,
+  StoredValueLimitApi,
   PlaceReuseDelay as PlaceReuseDelayType,
   PlaceReuseDelayApi,
   defineDatabaseStepTaskApi,
@@ -104,6 +106,10 @@ import type {
 import { Instant, exactMicros, isTime, timeToMicros } from "./value_kinds.ts";
 
 // ---- Internal runtime metadata shapes ----
+
+export interface StoredValueLimitInternal extends StoredValueLimitType {
+  readonly _limit: { readonly kind: "AT_MOST_BYTES"; readonly bytes: number } | { readonly kind: "LARGEST_STORABLE" };
+}
 
 export interface OutputLimitInternal extends OutputLimitType {
   /** The most stored bytes of one attempt; `null`: no limit. */
@@ -361,11 +367,30 @@ export const IdleClose: IdleCloseApi = Object.freeze({
   },
 });
 
+// A limit in a unit names its unit (`atMostBytes`); a limit of a count does not (`Cap.atMost`).
+
+const LARGEST_STORABLE_VALUE: StoredValueLimitInternal = Object.freeze({
+  [brand]: "StoredValueLimit" as const,
+  _limit: Object.freeze({ kind: "LARGEST_STORABLE" as const }),
+});
+
+export const StoredValueLimit: StoredValueLimitApi = Object.freeze({
+  LARGEST_STORABLE: LARGEST_STORABLE_VALUE,
+  atMostBytes(limit: number): StoredValueLimitType {
+    const atMost: StoredValueLimitInternal = {
+      [brand]: "StoredValueLimit",
+      _limit: Object.freeze({ kind: "AT_MOST_BYTES", bytes: limit }),
+    };
+
+    return Object.freeze(atMost);
+  },
+});
+
 const UNLIMITED_OUTPUT: OutputLimitInternal = Object.freeze({ [brand]: "OutputLimit" as const, _limit: null });
 
 export const OutputLimit: OutputLimitApi = Object.freeze({
   UNLIMITED: UNLIMITED_OUTPUT,
-  atMost(limit: number): OutputLimitType {
+  atMostBytes(limit: number): OutputLimitType {
     const atMost: OutputLimitInternal = { [brand]: "OutputLimit", _limit: limit };
 
     return Object.freeze(atMost);
@@ -1650,6 +1675,7 @@ export type Cap = CapType;
 export type IdleClose = IdleCloseType;
 
 export type OutputLimit = OutputLimitType;
+export type StoredValueLimit = StoredValueLimitType;
 
 export type Definitions = DefinitionsType;
 

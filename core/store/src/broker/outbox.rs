@@ -41,6 +41,7 @@
 //!         [`CallAnswerOutcome::OutcomeUnknowable`], or
 //!         [`CallAnswerOutcome::NotCommitted`].
 
+use crate::broker::cluster_value_limit::value_limit_columns;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
@@ -226,11 +227,11 @@ const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = BATCH_ITEM_MAXIMUM;
 
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "outbox_read_clock_and_settings",
-    "SELECT \
-         perennial.perennial_now() AS db_now, \
-         cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe \
-     LEFT JOIN perennial.perennial_cluster_settings cs ON true",
+    concat!(
+        "SELECT perennial.perennial_now() AS db_now, ",
+        value_limit_columns!("cs"),
+        " FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[],
 );
 

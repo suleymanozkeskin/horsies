@@ -45,6 +45,9 @@ use super::{
 };
 use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
 use crate::broker::caller_transaction::values::{read, read_opt};
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::{read_prepared_workflow_start, write_prepared_workflow_start};
@@ -56,7 +59,6 @@ use crate::history::rerun::{
     CallerColumn, CallerRowRefused, CallerStatement, CallerTransaction, CallerType, RowBound,
     RowShape, StatementValue, CALLER_ROWS_MAXIMUM,
 };
-use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
@@ -102,9 +104,12 @@ impl StartClass {
 
 static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_held_start_read_clock",
-    "SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at, \
-            cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true",
+    concat!(
+        "SELECT perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS called_at, ",
+        value_limit_columns!("cs"),
+        " FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[],
 );
 
@@ -625,21 +630,12 @@ pub(super) async fn admit_and_hold_starts(
     }
 }
 
-/// The registered stored value limit, at the database clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StoredValueLimit {
-    /// The limit of `perennial_cluster_settings` (its CHECK bounds it).
-    Registered { limit_bytes: usize },
-    /// No cluster settings row: no value can be checked.
-    NotRegistered,
-}
-
 /// The database clock and the registered stored value limit, in one read.
 pub(super) async fn read_clock_and_limit(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<(CallClock, StoredValueLimit), OutboxError> {
+) -> Result<(CallClock, ClusterValueLimit), OutboxError> {
     let rows = query_in(tx, log, &READ_CLOCK_AND_LIMIT.bind().finish(), deadline)
         .await
         .map_err(BrokerError::from)?;
@@ -649,15 +645,7 @@ pub(super) async fn read_clock_and_limit(
             .map_err(BrokerError::from)?,
         called_at: column(&row, &READ_CLOCK_AND_LIMIT, "called_at").map_err(BrokerError::from)?,
     };
-    let limit: Option<i64> =
-        column(&row, &READ_CLOCK_AND_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
-    let limit = match limit {
-        Some(limit) => StoredValueLimit::Registered {
-            limit_bytes: stored_value_limit_bytes(READ_CLOCK_AND_LIMIT.name(), limit)
-                .map_err(BrokerError::from)?,
-        },
-        None => StoredValueLimit::NotRegistered,
-    };
+    let limit = cluster_value_limit(&row, &READ_CLOCK_AND_LIMIT).map_err(BrokerError::from)?;
     Ok((db_now, limit))
 }
 
@@ -671,8 +659,8 @@ pub(super) async fn check_items_at_clock(
 ) -> Result<usize, OutboxError> {
     let (db_now, limit) = read_clock_and_limit(tx, log, deadline).await?;
     let limit_bytes = match limit {
-        StoredValueLimit::Registered { limit_bytes } => limit_bytes,
-        StoredValueLimit::NotRegistered => {
+        ClusterValueLimit::Registered { bytes } => bytes,
+        ClusterValueLimit::NoSettingsRow => {
             return Err(StartWorkflowError::ClusterSettingsNotRegistered.into())
         }
     };

@@ -41,7 +41,7 @@ fn start_child_process() -> Result<(), ChildStartFailure> {
 pub fn cluster() -> Cluster {
     let day = Duration::from_secs(86_400);
     Cluster::new()
-        .stored_value_limit_bytes(1 << 20)
+        .stored_value_limit(StoredValueLimit::AtMostBytes(1 << 20))
         .repeat_records(day)
         .worker_snapshots(day)
         .incident_records(day)

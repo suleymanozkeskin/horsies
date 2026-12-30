@@ -504,7 +504,7 @@ pub(crate) struct WorkflowCallSpec {
 
 /// The stored value limit of the cluster as the bodies of an app and the graph builders read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StoredValueLimit {
+pub(crate) enum CallValueLimit {
     /// The declared limit, in bytes.
     Bytes(usize),
     /// The declared limit does not fit `usize` on this target, so it is above `STORED_VALUE_MAXIMUM`: the check
@@ -525,7 +525,7 @@ pub struct CallSpecs {
     task_index: std::collections::HashMap<&'static str, usize>,
     database_step_index: std::collections::HashMap<&'static str, usize>,
     workflow_index: std::collections::HashMap<(&'static str, u16), usize>,
-    pub(crate) stored_value_limit: StoredValueLimit,
+    pub(crate) stored_value_limit: CallValueLimit,
 }
 
 impl CallSpecs {
@@ -534,7 +534,7 @@ impl CallSpecs {
         tasks: Vec<TaskCallSpec>,
         database_steps: Vec<DatabaseStepCallSpec>,
         workflows: Vec<WorkflowCallSpec>,
-        stored_value_limit: StoredValueLimit,
+        stored_value_limit: CallValueLimit,
     ) -> CallSpecs {
         let mut task_index = std::collections::HashMap::with_capacity(tasks.len());
         for (idx, entry) in tasks.iter().enumerate() {
@@ -562,10 +562,10 @@ impl CallSpecs {
         }
     }
 
-    /// These specs for a graph builder that runs on a check input ([`StoredValueLimit::JudgedByTheCheck`]). Pure.
+    /// These specs for a graph builder that runs on a check input ([`CallValueLimit::JudgedByTheCheck`]). Pure.
     pub(crate) fn for_check_inputs(&self) -> CallSpecs {
         CallSpecs {
-            stored_value_limit: StoredValueLimit::JudgedByTheCheck,
+            stored_value_limit: CallValueLimit::JudgedByTheCheck,
             ..self.clone()
         }
     }
@@ -698,7 +698,7 @@ impl Registry {
 
     /// Lightweight, body-free call metadata for building sends, starts, and graph nodes, under the stored value limit
     /// `stored_value_limit` of the cluster; no stored options of the steps.
-    pub(crate) fn call_specs(&self, stored_value_limit: StoredValueLimit) -> Arc<CallSpecs> {
+    pub(crate) fn call_specs(&self, stored_value_limit: CallValueLimit) -> Arc<CallSpecs> {
         Arc::new(self.call_specs_with(
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
@@ -711,7 +711,7 @@ impl Registry {
         &self,
         task_options: &std::collections::HashMap<&'static str, String>,
         db_step_options: &std::collections::HashMap<&'static str, String>,
-        stored_value_limit: StoredValueLimit,
+        stored_value_limit: CallValueLimit,
     ) -> CallSpecs {
         let tasks = self
             .tasks

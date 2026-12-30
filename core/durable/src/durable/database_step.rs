@@ -1788,6 +1788,7 @@ fn classify_caller_statement_failure(error: &CallerTxError, bound: StepBound) ->
         | CallerTxError::Row(_)
         | CallerTxError::RowBound(_)
         | CallerTxError::NullInRequiredColumn { .. }
+        | CallerTxError::StoredRow(_)
         | CallerTxError::OtherInstallation { .. }
         | CallerTxError::InstallationNotRead(_) => CallerStatementEffect::BodyError,
     };
@@ -3320,9 +3321,10 @@ mod pure_tests {
             RELEASE_SAVEPOINT_SQL,
             "RELEASE SAVEPOINT perennial_db_step_body"
         );
-        assert_eq!(INSERT_STARTED_STEP_TYPES.len(), 11);
+        assert_eq!(INSERT_STARTED_STEP_TYPES.len(), 12);
         assert_eq!(INSERT_STARTED_STEP_TYPES[9], ParameterType::Timestamptz);
         assert_eq!(INSERT_STARTED_STEP_TYPES[10], ParameterType::Int8);
+        assert_eq!(INSERT_STARTED_STEP_TYPES[11], ParameterType::Int4);
         assert_eq!(INSERT_ENDED_STEP_TYPES.len(), 13);
         assert_eq!(INSERT_ENDED_STEP_TYPES[9], ParameterType::Int2);
         assert_eq!(INSERT_ENDED_STEP_TYPES[10], ParameterType::Timestamptz);

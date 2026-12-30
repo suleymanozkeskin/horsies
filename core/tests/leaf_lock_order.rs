@@ -48,7 +48,7 @@ const SHARED_PARTS: [(&str, &str); 2] = [
 ];
 
 /// The functions whose statement meets no drop: `(file, function, reason)`.
-const NO_DROP_BESIDE_IT: [(&str, &str, &str); 12] = [
+const NO_DROP_BESIDE_IT: [(&str, &str, &str); 11] = [
     ("durable/graph_steps.rs", "load_step_values_in", LIVE),
     (
         "durable/inline_step.rs",
@@ -58,7 +58,6 @@ const NO_DROP_BESIDE_IT: [(&str, &str, &str); 12] = [
     ("durable/inline_step.rs", "release_attempt_in", LIVE),
     ("durable/inline_step.rs", "read_committed_begin_in", LIVE),
     ("durable/inline_step.rs", "folded_end_success_sql", LIVE),
-    ("durable/inline_step.rs", "success_writes_sql", LIVE),
     ("durable/inline_step.rs", "failure_writes_sql", LIVE),
     ("durable/linger.rs", "read_linger_sql", LIVE),
     ("durable/database_step.rs", "insert_started_step_in", LIVE),
@@ -525,7 +524,7 @@ fn the_scan_refuses_the_statements_that_gave_a_deadlock() {
         "WITH old AS (SELECT 1 FROM perennial.{runs}) SELECT 1 FROM perennial.{steps} s, old",
         "INSERT INTO perennial.{steps} SELECT 1 FROM perennial.{runs}",
         "UPDATE perennial.{steps} s SET state = 1 FROM perennial.{runs} r WHERE true",
-        "DELETE FROM perennial.{outcomes} o USING perennial.{steps} s WHERE true",
+        "DELETE FROM perennial.{signals} g USING perennial.{steps} s WHERE true",
         "{in_drop_order}SELECT 1 FROM perennial.{steps} s JOIN perennial.{runs} r ON true",
     ] {
         assert!(fault_of(wrong, "").is_some(), "{wrong}");
@@ -533,7 +532,7 @@ fn the_scan_refuses_the_statements_that_gave_a_deadlock() {
     let call = "leaves_in_drop_order(&[(\"perennial_workflow_runs\", &r), (\"perennial_workflow_run_steps\", &s)])";
     for right in [
         "SELECT 1 FROM perennial.{runs_leaf} t LEFT JOIN perennial.{ends_leaf} e ON true",
-        "SELECT (SELECT 1 FROM perennial.{outcomes}) FROM perennial.{runs} r JOIN perennial.{steps} s ON true",
+        "SELECT (SELECT 1 FROM perennial.{signals}) FROM perennial.{runs} r JOIN perennial.{steps} s ON true",
         "{in_drop_order}SELECT 1 FROM perennial.{steps} s JOIN perennial.{runs} r ON true",
     ] {
         assert_eq!(fault_of(right, call), None, "{right}");

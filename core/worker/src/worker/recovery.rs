@@ -1887,7 +1887,8 @@ mod dead_worker_releaser_tests {
             family: RetentionFamily::Workflow,
             kind: RetentionKind::Period { days: 14 },
         };
-        let make_reg = |pid: i32, name: &str| RegistrationRequest {
+        let make_reg = |pid: i32, name: &str| {
+            RegistrationRequest {
             worker: WorkerIdentity {
                 pid,
                 hostname: "reap-wu-host".to_owned(),
@@ -1937,7 +1938,7 @@ mod dead_worker_releaser_tests {
             }],
             code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
-                stored_value_limit: 8_388_608,
+                stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8_388_608),
                 cluster_cap: None,
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
@@ -1946,6 +1947,7 @@ mod dead_worker_releaser_tests {
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
+        }
         };
 
         let dead = register_worker(&mut reg_client, &make_reg(9101, "dead-wu-worker"))

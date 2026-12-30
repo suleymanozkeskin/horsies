@@ -63,7 +63,7 @@ def _definitions(default_retention: Retention = Retention.days(7)) -> Definition
         retry=Retry.fixed(max_attempts=2, delay=2 * SECOND, on=(perennial.BuiltInCode.TASK_TIMEOUT,)),
         retention=Retention.days(30),
         cancel_grace=2 * SECOND,
-        output_limit=perennial.OutputLimit.at_most(1_000_000),
+        output_limit=perennial.OutputLimit.at_most_bytes(1_000_000),
     )
     async def named_task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
@@ -111,7 +111,7 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
         retry=Retry.none(),
         retention=Retention.days(7),
         cancel_grace=5 * SECOND,
-        output_limit=perennial.OutputLimit.at_most(1_073_741_824),
+        output_limit=perennial.OutputLimit.at_most_bytes(1_073_741_824),
     )
     async def explicit_defaults(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt

@@ -22,6 +22,7 @@ import {
   h,
   implement,
   ok,
+  StoredValueLimit,
 } from "../../perennial/src/index.ts";
 import type { Cluster } from "../../perennial/src/index.ts";
 
@@ -195,9 +196,9 @@ export function clusterCases(number: number): readonly RefusedDeclaration[] {
       detail: `\`batches_at_once\` is ${text};`,
     },
     {
-      label: `cluster storedValueLimitBytes ${text}`,
+      label: `cluster storedValueLimit ${text}`,
       code: "VALUE_OUT_OF_BOUND",
-      definitions: taskWith("wide_cluster", {}, { storedValueLimitBytes: number }),
+      definitions: taskWith("wide_cluster", {}, { storedValueLimit: StoredValueLimit.atMostBytes(number) }),
       subject: "cluster settings",
       detail: `\`stored_value_limit\` is ${text};`,
     },

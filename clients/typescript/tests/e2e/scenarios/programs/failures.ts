@@ -20,6 +20,7 @@ import {
   type DurableFunctionDefinition,
   type TaskDefinition,
   type TaskResult,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -474,7 +475,7 @@ export function program(mode: Mode): Program {
       blockedBody,
     ],
     workflows: [catalogueBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   const tasks: Record<string, TaskDefinition<any, any, any>> = {

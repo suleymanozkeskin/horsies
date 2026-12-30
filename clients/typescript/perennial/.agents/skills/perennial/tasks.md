@@ -67,7 +67,7 @@ Rules of a definition:
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s, `outputLimit` 1 GiB.
   Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.
-  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMost(bytes)` or `OutputLimit.UNLIMITED`.
+  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
   An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.

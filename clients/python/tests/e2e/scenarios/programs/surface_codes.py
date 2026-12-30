@@ -587,7 +587,7 @@ def program() -> Program:
             cancel_task_by_run_flow,
             ending_step_flow,
         ),
-        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES)),
     )
     return Program(
         definitions=definitions,
@@ -650,7 +650,7 @@ def alternate_limit_program() -> AlternateLimitProgram:
     definitions = perennial.Definitions(
         tasks=(limited_task,),
         workflows=(limited_flow,),
-        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES)),
     )
     return AlternateLimitProgram(
         definitions=definitions,
@@ -701,7 +701,7 @@ def _worker_app(
 
 def cluster_settings() -> perennial.Cluster:
     return perennial.Cluster(
-        stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES,
+        stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES),
         batches_at_once=7,
         lock_entries_for_other_apps=1_000_000,
     )

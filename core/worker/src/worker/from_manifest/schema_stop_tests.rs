@@ -24,6 +24,7 @@ use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_store::broker::migrations::expected_schema_version;
 use perennial_core_store::test_support::TestDatabase;
 
 /// The manifest of a worker that beats at the shortest interval: only a beat
@@ -97,15 +98,16 @@ async fn a_breaking_migration_while_the_worker_serves_stops_it_with_the_schema_s
     let worker = RunningWorker::start(manifest, definitions());
     wait_until_the_worker_serves(&database, Path::new(&pid_file)).await;
 
-    record_migration(&database, 3, 3).await;
+    let newer = expected_schema_version() + 1;
+    record_migration(&database, newer, newer).await;
     let end = worker.end_by_itself().await;
 
     let WorkerRunEnd::SchemaStopped { stop } = end else {
         panic!("the worker ends with the schema stop: {end:?}");
     };
-    assert_eq!(stop.newest_version, 3);
-    assert_eq!(stop.own_version, 2);
-    assert_eq!(stop.minimum_compatible, 3);
+    assert_eq!(stop.newest_version, newer);
+    assert_eq!(stop.own_version, expected_schema_version());
+    assert_eq!(stop.minimum_compatible, newer);
     assert_nothing_left(Path::new(&pid_file), &[&database]).await;
     database.drop().await;
 }
@@ -122,7 +124,7 @@ async fn a_compatible_migration_while_the_worker_serves_does_not_stop_it() {
     let worker = RunningWorker::start(manifest, definitions());
     wait_until_the_worker_serves(&database, Path::new(&pid_file)).await;
 
-    record_migration(&database, 3, 1).await;
+    record_migration(&database, expected_schema_version() + 1, 1).await;
     wait_for_a_later_beat(&database).await;
 
     let stopped = worker.stop().await;

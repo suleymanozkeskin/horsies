@@ -20,6 +20,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::{cluster_value_limit, ClusterValueLimit};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
@@ -221,7 +222,7 @@ impl EngineRun {
     async fn read_clock(
         &self,
         tx: &mut Transaction<'_>,
-    ) -> Result<(CallClock, Option<i64>), StartWorkflowError> {
+    ) -> Result<(CallClock, ClusterValueLimit), StartWorkflowError> {
         let statement = &READ_CLOCK_AND_SETTINGS;
         let rows = query_in(tx, self.log, &statement.bind().finish(), self.deadline)
             .await
@@ -231,7 +232,7 @@ impl EngineRun {
             transaction_start: column(&row, statement, "db_now").map_err(broker)?,
             called_at: column(&row, statement, "called_at").map_err(broker)?,
         };
-        let limit: Option<i64> = column(&row, statement, "stored_value_limit").map_err(broker)?;
+        let limit = cluster_value_limit(&row, statement).map_err(broker)?;
         Ok((db_now, limit))
     }
 
