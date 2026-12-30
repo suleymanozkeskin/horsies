@@ -92,6 +92,6 @@ export const DEFINITIONS_KEYS: OptionKeys<Parameters<DefinitionsApi>[0]> = {
 };
 
 export const CLUSTER_KEYS: OptionKeys<Cluster> = {
-  storedValueLimitBytes: true, repeatRecords: true, workerSnapshots: true, incidentRecords: true, batchesAtOnce: true,
+  storedValueLimit: true, repeatRecords: true, workerSnapshots: true, incidentRecords: true, batchesAtOnce: true,
   lockEntriesForOtherApps: true, suspectedTasks: true, clusterCap: true,
 };

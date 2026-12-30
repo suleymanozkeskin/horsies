@@ -59,6 +59,7 @@ use perennial_core_db::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::MONITORING_LIST_CAP;
@@ -1312,6 +1313,7 @@ pub fn is_undefined_table(failure: &StatementFailure) -> bool {
 /// read of the classes that it does not hold.
 ///
 /// Errors: the failed read, or a class row outside its contract.
+#[compiled_once]
 pub async fn load_retention_classes_on(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -1323,6 +1325,7 @@ pub async fn load_retention_classes_on(
 }
 
 /// As [`load_retention_classes_on`], inside `tx`.
+#[compiled_once]
 pub async fn load_retention_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2062,6 +2065,7 @@ struct ClassifyEffects {
 ///
 /// Errors: a failed statement or a row outside its contract. The caller rolls
 /// the transaction back.
+#[compiled_once]
 async fn classify_unbegun(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2583,6 +2587,7 @@ async fn finish_begin(
 
 /// Begins a group that locks first (Group B, or a group with run-limit keys)
 /// in one `READ COMMITTED` transaction.
+#[compiled_once]
 async fn begin_in_transaction(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -2770,6 +2775,7 @@ async fn update_group_b_in(
     Ok(())
 }
 
+#[compiled_once]
 async fn run_begin_group_tx(
     pool: &CorePool,
     log: StatementLog,

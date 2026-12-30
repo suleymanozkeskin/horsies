@@ -26,6 +26,7 @@ export {
   NOT_KNOWN,
   Once,
   OutputLimit,
+  StoredValueLimit,
   PROCESS_LOSS_CODES,
   PageCursor,
   Patch,

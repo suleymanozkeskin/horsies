@@ -42,6 +42,7 @@ import {
   type TaskDefinition,
   type Worker,
   type WorkflowContext,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -186,7 +187,7 @@ function sleepMs(ms: number): Promise<void> {
 }
 
 const OTHER_CLUSTER_SETTINGS: Cluster = {
-  storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
+  storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES),
   batchesAtOnce: 7,
   lockEntriesForOtherApps: 1_000_000,
 };
@@ -671,7 +672,7 @@ export function program(): Program {
     ],
   };
 
-  const definitions = scenarioDefinitions({ ...listed, cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES } });
+  const definitions = scenarioDefinitions({ ...listed, cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) } });
   const definitionsWithOtherClusterSettings = scenarioDefinitions({ ...listed, cluster: OTHER_CLUSTER_SETTINGS });
 
   cached = {
@@ -745,7 +746,7 @@ export function alternateProgram(): AlternateProgram {
     definitions: scenarioDefinitions({
       tasks: [limitedTaskBody, databaseStepAsTaskBody],
       workflows: [limitedFlowBody],
-      cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+      cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
     }),
     limitedTask,
     limitedFlow,

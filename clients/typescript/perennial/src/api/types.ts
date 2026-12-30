@@ -3877,7 +3877,7 @@ export type CapApi = {
 };
 
 
-/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+/** How much live output one attempt of a task stores: `OutputLimit.atMostBytes(limit)` or `OutputLimit.UNLIMITED`. The limit
  * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
  * the output is cut there, and the body goes on. */
 export interface OutputLimit {
@@ -3887,7 +3887,22 @@ export type OutputLimitApi = {
   /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
   readonly UNLIMITED: OutputLimit;
   /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
-  atMost(limit: number): OutputLimit;
+  atMostBytes(limit: number): OutputLimit;
+};
+
+/** The size limit of one stored value: an input, a result, a signal payload or a published value.
+ * `StoredValueLimit.atMostBytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+ * `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. */
+export interface StoredValueLimit {
+  readonly [brand]: "StoredValueLimit";
+}
+export type StoredValueLimitApi = {
+  /** The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+   * follows the release when a later one can store more. A large value costs memory: several copies of it exist at once
+   * in the worker, in the child process and in PostgreSQL. */
+  readonly LARGEST_STORABLE: StoredValueLimit;
+  /** At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value. */
+  atMostBytes(limit: number): StoredValueLimit;
 };
 
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
@@ -5319,7 +5334,7 @@ export type RelayWake =
  * suspected run runs alone; a new run of the same task shares a process. */
 export type SuspectedTasks = "TEST_ALONE" | "KEEP_SHARED";
 /** Settings of the whole database, given once in `Definitions`. Defaults:
- * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 255 MiB).
+ * - `storedValueLimit`: `StoredValueLimit.atMostBytes(8_388_608)` (8 MiB), max encoded size of one stored input, output, payload, or published value.
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
  * - `workerSnapshots`: 7 days, retention window for worker health snapshots (whole days, 1 to 1,825).
  * - `incidentRecords`: 30 days, retention window for child-process crash incident records (whole days, 1 to 1,825).
@@ -5329,7 +5344,7 @@ export type SuspectedTasks = "TEST_ALONE" | "KEEP_SHARED";
  * - `suspectedTasks`: `"TEST_ALONE"`.
  * - `clusterCap`: `Cap.UNLIMITED` (default; no cluster-wide cap on concurrently claimed/running task attempts). */
 export interface Cluster {
-  readonly storedValueLimitBytes?: number | undefined;
+  readonly storedValueLimit?: StoredValueLimit | undefined;
   readonly repeatRecords?: Duration | undefined;
   readonly workerSnapshots?: Duration | undefined;
   readonly incidentRecords?: Duration | undefined;

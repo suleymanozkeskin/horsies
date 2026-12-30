@@ -13,20 +13,25 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use perennial_core_db::db::read_ahead::AheadRead;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
-use perennial_core_model::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
+use perennial_core_model::compiled_once::compiled_once;
 
 /// The clock and the limit in one statement. The cluster settings table holds
 /// one row at most (its unique index on `true`).
 static READ_CLOCK_AND_STORED_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "engine_read_clock_and_stored_value_limit",
-    "SELECT \
-         perennial.perennial_clock_timestamp() AS db_now, \
-         (SELECT stored_value_limit FROM perennial.perennial_cluster_settings) AS stored_value_limit",
+    concat!(
+        "SELECT perennial.perennial_clock_timestamp() AS db_now, ",
+        value_limit_columns!("cs"),
+        " FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[],
 );
 
@@ -66,22 +71,13 @@ pub async fn read_engine_time(
     Ok(column(&row, &READ_ENGINE_CLOCK, "db_now")?)
 }
 
-/// The stored value limit of the cluster, as its settings row holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClusterValueLimit {
-    Registered {
-        bytes: usize,
-    },
-    /// The cluster has no settings row: no worker registered yet.
-    NoSettingsRow,
-}
-
 /// Reads the time of an operation on a workflow run in `tx`. The caller holds
 /// the run's lock, calls this once, and writes the time in every row of the
 /// operation. Reads only.
 ///
 /// Errors: [`BrokerError`] for a statement that failed or a row that does not
 /// decode.
+#[compiled_once]
 pub async fn read_run_locked_clock_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -98,7 +94,7 @@ pub async fn read_run_locked_clock_in(
 ///
 /// Errors: [`BrokerError`] for a statement that failed, and
 /// [`BrokerError::RowDecode`] for a limit outside its CHECK (see
-/// [`stored_value_limit_bytes`]).
+/// [`cluster_value_limit`]).
 pub(crate) async fn read_run_locked_clock_and_limit_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -106,17 +102,10 @@ pub(crate) async fn read_run_locked_clock_and_limit_in(
 ) -> Result<(DateTime<Utc>, ClusterValueLimit), BrokerError> {
     let statement = &READ_CLOCK_AND_STORED_VALUE_LIMIT;
     let rows = query_in(tx, log, &statement.bind().finish(), deadline).await?;
-    // A select with no `FROM`: one row always.
+    // A left join of one row to at most one: one row always.
     let row = one_row(rows, statement)?;
     let db_now: DateTime<Utc> = column(&row, statement, "db_now")?;
-    let stored: Option<i64> = column(&row, statement, "stored_value_limit")?;
-    let limit = match stored {
-        Some(stored) => ClusterValueLimit::Registered {
-            bytes: stored_value_limit_bytes(statement.name(), stored)?,
-        },
-        None => ClusterValueLimit::NoSettingsRow,
-    };
-    Ok((db_now, limit))
+    Ok((db_now, cluster_value_limit(&row, statement)?))
 }
 
 /// Reads the time of a wake-up's operation and the registered stored value
@@ -141,67 +130,5 @@ pub async fn read_clock_and_stored_value_limit_in(
                 .to_owned(),
         }
         .into()),
-    }
-}
-
-/// The stored value limit `stored` of the cluster settings row, read by
-/// `statement`, in bytes. Pure.
-///
-/// Errors: [`RowDecodeError::Shape`] naming the statement and the value for a
-/// limit outside `STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM` (CHECK
-/// `perennial_cluster_settings_stored_value_limit_range`).
-pub(crate) fn stored_value_limit_bytes(
-    statement: &'static str,
-    stored: i64,
-) -> Result<usize, RowDecodeError> {
-    let in_range = u64::try_from(stored)
-        .is_ok_and(|bytes| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as u64).contains(&bytes));
-    match (in_range, usize::try_from(stored)) {
-        (true, Ok(bytes)) => Ok(bytes),
-        (true, Err(_)) | (false, _) => Err(RowDecodeError::Shape {
-            statement,
-            reason: format!(
-                "the stored value limit of the cluster is {stored} bytes, outside \
-                 {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
-                 perennial_cluster_settings_stored_value_limit_range)"
-            ),
-        }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stored_value_limit_inside_its_check_reads_as_its_bytes() {
-        let minimum = i64::try_from(STORED_VALUE_MIN_BYTES).expect("the minimum is an i64");
-        let maximum = i64::try_from(STORED_VALUE_MAXIMUM).expect("the maximum is an i64");
-        assert!(matches!(
-            stored_value_limit_bytes("read", minimum),
-            Ok(1_024)
-        ));
-        assert!(matches!(
-            stored_value_limit_bytes("read", maximum),
-            Ok(267_386_880)
-        ));
-    }
-
-    #[test]
-    fn a_stored_value_limit_outside_its_check_is_a_shape_error_never_another_limit() {
-        let minimum = i64::try_from(STORED_VALUE_MIN_BYTES).expect("the minimum is an i64");
-        let maximum = i64::try_from(STORED_VALUE_MAXIMUM).expect("the maximum is an i64");
-        for stored in [i64::MIN, -1, 0, 1, minimum - 1, maximum + 1, i64::MAX] {
-            assert!(
-                matches!(
-                    stored_value_limit_bytes("read", stored),
-                    Err(RowDecodeError::Shape {
-                        statement: "read",
-                        ..
-                    })
-                ),
-                "{stored} must be refused"
-            );
-        }
     }
 }

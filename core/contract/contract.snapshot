@@ -66,7 +66,8 @@ column perennial_cluster_settings.incident_record_days smallint NOT NULL NO DEFA
 column perennial_cluster_settings.registered_at timestamp with time zone NOT NULL NO DEFAULT
 column perennial_cluster_settings.registered_by integer NOT NULL NO DEFAULT
 column perennial_cluster_settings.request_record_days smallint NOT NULL NO DEFAULT
-column perennial_cluster_settings.stored_value_limit bigint NOT NULL NO DEFAULT
+column perennial_cluster_settings.stored_value_limit bigint NULL NO DEFAULT
+column perennial_cluster_settings.stored_value_limit_kind smallint NOT NULL NO DEFAULT
 column perennial_cluster_settings.worker_snapshot_days smallint NOT NULL NO DEFAULT
 column perennial_error_codes.code text NOT NULL NO DEFAULT
 column perennial_error_codes.error_code_id integer NOT NULL NO DEFAULT
@@ -716,8 +717,10 @@ constraint perennial_client_family.perennial_client_family_pkey PRIMARY KEY (onl
 constraint perennial_cluster_settings.perennial_cluster_settings_batches_range CHECK (batches_at_once BETWEEN 0 AND 10000)
 constraint perennial_cluster_settings.perennial_cluster_settings_cluster_cap_range CHECK (cluster_cap IS NULL OR cluster_cap >= 1)
 constraint perennial_cluster_settings.perennial_cluster_settings_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES perennial_workers(worker_id)
-constraint perennial_cluster_settings.perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once))
+constraint perennial_cluster_settings.perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once))
+constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2))
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_range CHECK (stored_value_limit BETWEEN 1024 AND 267386880)
+constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_with_its_kind CHECK ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL))
 constraint perennial_cluster_settings.perennial_cluster_settings_windows_range CHECK (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825)
 constraint perennial_error_codes.perennial_error_codes_code_key UNIQUE (code)
 constraint perennial_error_codes.perennial_error_codes_code_shape CHECK (code ~ '^[A-Z0-9_]{1,64}$')
@@ -1153,8 +1156,8 @@ function perennial_child_process_incidents_row_rules(exit_value integer, executi
 function perennial_claim_routes_refuse_row(workflow_version_id integer, kind smallint, execution_mode smallint) -> boolean
 function perennial_claim_routes_row_rules(workflow_version_id integer, kind smallint, execution_mode smallint) -> boolean
 function perennial_clock_timestamp() -> timestamp with time zone
-function perennial_cluster_settings_refuse_row(stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
-function perennial_cluster_settings_row_rules(stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
+function perennial_cluster_settings_refuse_row(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
+function perennial_cluster_settings_row_rules(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
 function perennial_commit_waits_for_replication() -> void
 function perennial_count_failed_begin(p_task_run_id uuid, p_worker_id integer, p_generation bigint, p_schema_version bigint, p_ended_by smallint, p_error_code text, p_error_message text, p_delay interval) -> text
 function perennial_count_refused_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_worker_id integer, p_claim_generation bigint, p_crash_limit smallint) -> integer

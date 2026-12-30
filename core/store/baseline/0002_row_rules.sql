@@ -1212,8 +1212,9 @@ ALTER TABLE perennial_queue_permit_pools
 COMMENT ON CONSTRAINT perennial_queue_permit_pools_row_rules ON perennial_queue_permit_pools IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_cluster_settings: 5 rules
+-- perennial_cluster_settings: 7 rules
 CREATE FUNCTION perennial_cluster_settings_refuse_row(
+    "stored_value_limit_kind" smallint,
     "stored_value_limit" bigint,
     "cluster_cap" integer,
     "worker_snapshot_days" smallint,
@@ -1235,10 +1236,20 @@ BEGIN
             CONSTRAINT = 'perennial_cluster_settings_cluster_cap_range',
             MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_cluster_cap_range"';
     END IF;
+    IF NOT (stored_value_limit_kind IN (1, 2)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_stored_value_limit_kind_known',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_stored_value_limit_kind_known"';
+    END IF;
     IF NOT (stored_value_limit BETWEEN 1024 AND 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
             CONSTRAINT = 'perennial_cluster_settings_stored_value_limit_range',
             MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_stored_value_limit_range"';
+    END IF;
+    IF NOT ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_stored_value_limit_with_its_kind',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_stored_value_limit_with_its_kind"';
     END IF;
     IF NOT (suspected_tasks IN (1, 2)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
@@ -1255,6 +1266,7 @@ BEGIN
 END
 $rules$;
 CREATE FUNCTION perennial_cluster_settings_row_rules(
+    "stored_value_limit_kind" smallint,
     "stored_value_limit" bigint,
     "cluster_cap" integer,
     "worker_snapshot_days" smallint,
@@ -1268,24 +1280,28 @@ CREATE FUNCTION perennial_cluster_settings_row_rules(
 BEGIN
     IF (batches_at_once BETWEEN 0 AND 10000) IS NOT FALSE
        AND (cluster_cap IS NULL OR cluster_cap >= 1) IS NOT FALSE
+       AND (stored_value_limit_kind IN (1, 2)) IS NOT FALSE
        AND (stored_value_limit BETWEEN 1024 AND 267386880) IS NOT FALSE
+       AND ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL)) IS NOT FALSE
        AND (suspected_tasks IN (1, 2)) IS NOT FALSE
        AND (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_cluster_settings_refuse_row("stored_value_limit", "cluster_cap", "worker_snapshot_days", "incident_record_days", "request_record_days", "batches_at_once", "suspected_tasks");
+    RETURN perennial.perennial_cluster_settings_refuse_row("stored_value_limit_kind", "stored_value_limit", "cluster_cap", "worker_snapshot_days", "incident_record_days", "request_record_days", "batches_at_once", "suspected_tasks");
 END
 $rules$;
 ALTER TABLE perennial_cluster_settings
     DROP CONSTRAINT perennial_cluster_settings_batches_range,
     DROP CONSTRAINT perennial_cluster_settings_cluster_cap_range,
+    DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known,
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_range,
+    DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_with_its_kind,
     DROP CONSTRAINT perennial_cluster_settings_suspected_tasks_known,
     DROP CONSTRAINT perennial_cluster_settings_windows_range,
-    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, suspected_tasks));
+    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, suspected_tasks));
 COMMENT ON CONSTRAINT perennial_cluster_settings_row_rules ON perennial_cluster_settings IS
-    'the 5 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_sweep_marks: 2 rules
 CREATE FUNCTION perennial_sweep_marks_refuse_row(

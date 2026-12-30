@@ -681,12 +681,11 @@ fn distribute_permits(permit_limit: i32, stripe_count: i16) -> Vec<(i16, i32)> {
 fn validate_cluster_settings(
     settings: &ClusterSettingsDeclaration,
 ) -> Result<(), RegistrationError> {
-    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as i64)
-        .contains(&settings.stored_value_limit)
-    {
+    let limit_bytes = settings.stored_value_limit.bytes();
+    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as i64).contains(&limit_bytes) {
         return Err(RegistrationError::InvalidDeclaration(format!(
-            "stored_value_limit {} out of range {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM}",
-            settings.stored_value_limit
+            "stored_value_limit {limit_bytes} out of range \
+             {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM}"
         )));
     }
     if let Some(cap) = settings.cluster_cap {
@@ -2569,9 +2568,9 @@ async fn write_workflows_and_schedules_in_tx(
         "INSERT INTO perennial.perennial_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
              worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, \
-             suspected_tasks \
+             suspected_tasks, stored_value_limit_kind \
          ) VALUES ( \
-             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8 \
+             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8, $9 \
          ) \
          ON CONFLICT ((true)) DO UPDATE SET \
              registered_at = EXCLUDED.registered_at, \
@@ -2582,9 +2581,10 @@ async fn write_workflows_and_schedules_in_tx(
              incident_record_days = EXCLUDED.incident_record_days, \
              request_record_days = EXCLUDED.request_record_days, \
              batches_at_once = EXCLUDED.batches_at_once, \
-             suspected_tasks = EXCLUDED.suspected_tasks",
+             suspected_tasks = EXCLUDED.suspected_tasks, \
+             stored_value_limit_kind = EXCLUDED.stored_value_limit_kind",
         &[
-            &req.cluster_settings.stored_value_limit,
+            &req.cluster_settings.stored_value_limit.stored_bytes(),
             &worker_id,
             &req.cluster_settings.cluster_cap_limit(),
             &req.cluster_settings.worker_snapshot_days,
@@ -2592,6 +2592,7 @@ async fn write_workflows_and_schedules_in_tx(
             &req.cluster_settings.request_record_days,
             &req.cluster_settings.batches_at_once,
             &req.cluster_settings.suspected_tasks.to_db_code(),
+            &req.cluster_settings.stored_value_limit.stored_kind(),
         ],
     )
     .await?;

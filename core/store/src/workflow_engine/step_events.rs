@@ -36,6 +36,7 @@ use crate::workflow_engine::run_events::{insert_durable_workflow_event_in, Durab
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
 use perennial_core_model::catalog::WorkflowEventKind;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 
 /// The events leaf of the run leaf `run_leaf`.
@@ -150,6 +151,7 @@ fn events_with_feed_group_sql(insert_events: &str) -> String {
 /// `changes` is empty. Does not commit.
 ///
 /// Errors: a statement failed; the transaction is aborted then.
+#[compiled_once]
 pub async fn record_step_changes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

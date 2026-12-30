@@ -668,7 +668,7 @@ async def gives_large_inputs(ctx: perennial.AsyncWorkflowContext, ask: LargeAsk)
 LARGE_INPUTS = perennial.Definitions(
     tasks=(takes_texts, database_step_takes_texts),
     workflows=(child_takes_texts, gives_large_inputs),
-    cluster=perennial.Cluster(stored_value_limit_bytes=65_536),
+    cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(65_536)),
 )
 
 

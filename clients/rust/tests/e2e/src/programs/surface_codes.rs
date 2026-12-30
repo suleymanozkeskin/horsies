@@ -20,8 +20,8 @@ use perennial::{
     Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError,
     PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput,
     RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal,
-    StartBy, StepEndHookInput, StepError, StopCause, StopRequestAnswer, Task, TaskSpec, WhenFull,
-    Worker, WorkflowContext, WorkflowPolicy,
+    StartBy, StepEndHookInput, StepError, StopCause, StopRequestAnswer, StoredValueLimit, Task,
+    TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
     sets::{StepEndReason, TaskRunEndReason},
 };
 use serde::{Deserialize, Serialize};
@@ -935,7 +935,7 @@ pub fn alternate_definitions() -> Definitions {
 }
 
 fn cluster() -> Cluster {
-    Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES)
+    Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES))
 }
 
 /// The base profile: `isolated` isolated processes, six async and six thread seats.

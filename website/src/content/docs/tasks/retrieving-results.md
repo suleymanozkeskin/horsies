@@ -251,7 +251,7 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
 
-An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `output_limit=OutputLimit.at_most(bytes)`, or none with `OutputLimit.UNLIMITED`.
+An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `output_limit=OutputLimit.at_most_bytes(bytes)`, or none with `OutputLimit.UNLIMITED`.
 
 - The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and Perennial records the cut once with the code `OUTPUT_AFTER_LIMIT`.
 - The limit is for each attempt. A retry starts its own output from chunk 1.

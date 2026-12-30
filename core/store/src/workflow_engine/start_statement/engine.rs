@@ -20,6 +20,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::cluster_value_limit::{cluster_value_limit, ClusterValueLimit};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
@@ -58,6 +59,7 @@ use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidati
 use crate::workflow_engine::started_entries::first_wake_up_due;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::{
     StoredDeadlineError, WorkflowForm, WorkflowRunDeadline,
 };
@@ -104,6 +106,7 @@ pub struct LockedStarts<'items> {
 ///
 /// Errors: the refusal that the clock, the sizes, the id ranges or the
 /// registered versions give, or a failed statement. The caller rolls back.
+#[compiled_once]
 pub async fn lock_start_items_on_tx<'items>(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -136,6 +139,7 @@ pub async fn lock_start_items_on_tx<'items>(
 ///
 /// Errors: the refusal of a key or of a full run limit, or a failed
 /// statement. Rows of the starts can be written then: the caller rolls back.
+#[compiled_once]
 pub async fn apply_locked_start_items_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -221,7 +225,7 @@ impl EngineRun {
     async fn read_clock(
         &self,
         tx: &mut Transaction<'_>,
-    ) -> Result<(CallClock, Option<i64>), StartWorkflowError> {
+    ) -> Result<(CallClock, ClusterValueLimit), StartWorkflowError> {
         let statement = &READ_CLOCK_AND_SETTINGS;
         let rows = query_in(tx, self.log, &statement.bind().finish(), self.deadline)
             .await
@@ -231,7 +235,7 @@ impl EngineRun {
             transaction_start: column(&row, statement, "db_now").map_err(broker)?,
             called_at: column(&row, statement, "called_at").map_err(broker)?,
         };
-        let limit: Option<i64> = column(&row, statement, "stored_value_limit").map_err(broker)?;
+        let limit = cluster_value_limit(&row, statement).map_err(broker)?;
         Ok((db_now, limit))
     }
 
@@ -508,6 +512,7 @@ impl EngineRun {
     /// Claims or resolves the key rows of the keyed items, in ascending
     /// digest order: the replays of the items whose key names their own
     /// request, and the refusal of a key that names another.
+    #[compiled_once]
     async fn claim_keys(
         &self,
         tx: &mut Transaction<'_>,

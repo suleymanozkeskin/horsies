@@ -176,7 +176,7 @@ def program(mode: Mode) -> Program:
     definitions = perennial.Definitions(
         tasks=(price, hold),
         workflows=(seller, buyer, buyer_or_start),
-        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES)),
     )
     return Program(
         mode=mode,

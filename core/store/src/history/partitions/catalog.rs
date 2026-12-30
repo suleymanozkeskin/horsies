@@ -16,6 +16,7 @@ use perennial_core_db::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
     StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RetentionFamily;
 
 /// Maximum retry attempts when two concurrent coverage passes race on
@@ -157,6 +158,7 @@ static FEED_COUNTER_EXISTS: TypedStatement = TypedStatement::new(
 );
 
 /// Checks out a reserved connection for partition maintenance work.
+#[compiled_once]
 pub(crate) async fn checkout_maintenance(
     pool: &CorePool,
     statement: &'static str,

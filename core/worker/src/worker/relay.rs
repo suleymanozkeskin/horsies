@@ -94,7 +94,7 @@ use perennial_core_operations::client_calls::refusal_of::stored_code::{
 use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::claims::{is_undefined_table, retention_leaf_name};
 use perennial_core_store::broker::core_rows::{
-    checkout_batch, column, query_in, query_unnamed_in, StatementLog,
+    checkout_batch, column, query_in, query_unnamed_in, repeated_write_on, StatementLog,
 };
 use perennial_core_store::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, CallLock, RerunLineage, SendMode,
@@ -554,6 +554,12 @@ enum InnerTxApplyResult {
 /// Deletes one already-committed outbox row from the table of `outbox` on
 /// the separate app database. Must only be called AFTER
 /// [`apply_outbox_row_to_perennial`] committed on the Perennial database.
+///
+/// The delete is repeated until it holds: a row that stays, or that a failover of the app
+/// database brings back, meets its applied command at the next walk, and the relay deletes
+/// it again without a second apply. So the core cancels the delete at its deadline. The pool
+/// has one connection: a delete that waits for a lock, or in a trigger of the user, would
+/// keep every other call of the outbox waiting.
 pub(crate) async fn delete_app_outbox_row(
     app_pool: &CorePool,
     outbox: &AppOutbox,
@@ -564,9 +570,7 @@ pub(crate) async fn delete_app_outbox_row(
     let deadline = app_pool.worker_parent_work_deadline();
     let mut app_conn = checkout_batch(app_pool, delete, deadline).await?;
     let bound = delete.bind().value(&command_id).finish();
-    log.log(delete);
-    let deleted = app_conn
-        .execute(&bound, deadline)
+    let deleted = repeated_write_on(&mut app_conn, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     Ok(deleted > 0)

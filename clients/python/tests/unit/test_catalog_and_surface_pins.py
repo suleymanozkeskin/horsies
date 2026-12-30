@@ -209,7 +209,7 @@ def test_config_defaults_pinned_to_catalog(
             app_defs = compile_mod.compile_app_definitions(perennial.Definitions(cluster=obj))
             # SAFETY: `compile_app_definitions` gives the cluster settings as a bridge mapping that the core reads by key.
             settings = cast('dict[str, object]', app_defs['cluster_settings'])
-            assert settings['stored_value_limit'] == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
+            assert settings['stored_value_limit'] == {'kind': 'AT_MOST_BYTES', 'bytes': cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES}
             assert settings['request_record_days'] == cat_defaults.CLUSTER_REPEAT_RECORDS // days
             assert settings['worker_snapshot_days'] == cat_defaults.CLUSTER_WORKER_SNAPSHOTS // days
             assert settings['incident_record_days'] == cat_defaults.CLUSTER_INCIDENT_RECORDS // days

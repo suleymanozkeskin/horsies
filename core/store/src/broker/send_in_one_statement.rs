@@ -35,6 +35,7 @@
 
 mod one_item;
 
+use crate::broker::cluster_value_limit::{value_limit_columns, within_value_limit};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -132,7 +133,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
                      THEN perennial.perennial_clock_timestamp() END AS at \
      ), call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
-                s.stored_value_limit \
+                ", value_limit_columns!("s"), " \
          FROM (SELECT perennial.perennial_now() AS db_now, \
                       perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN perennial.perennial_cluster_settings s \
@@ -183,7 +184,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          FROM call c \
          CROSS JOIN held \
          WHERE ", runs_at_read_committed!(), " \
-           AND $25::bigint <= c.stored_value_limit \
+           AND ", within_value_limit!("$25::bigint", "c"), " \
            AND held.at IS NOT NULL \
            AND ($26::timestamptz IS NULL \
                 OR (held.at - $26::timestamptz <= $28::bigint * interval '1 microsecond' \

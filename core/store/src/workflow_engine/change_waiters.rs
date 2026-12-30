@@ -69,6 +69,7 @@ use perennial_core_db::db::{
 use perennial_core_model::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
 use perennial_core_model::core::lifecycle::MAX_TASK_ATTEMPTS;
 use perennial_core_model::core::value_codec::{CodecRole, CodecRoot};
@@ -386,6 +387,7 @@ pub enum MemberFactRead {
 /// holds S(target) for a workflow run, and every advisory lock of its
 /// transaction (a task run's entry is locked here, see [`EntryHold`]). With several
 /// task runs it called [`hold_watched_task_runs_in`] first.
+#[compiled_once]
 pub async fn read_change_fact_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

@@ -30,6 +30,7 @@
 //! 9. Owe one route notice per distinct route with a state-1 entry, commit
 //!    synchronously, and drain the owed notices as the caller's [`NoticeDrain`] says.
 
+use crate::broker::cluster_value_limit::value_limit_columns;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -51,17 +52,18 @@ use perennial_core_db::db::{
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
 
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "wf_start_read_clock_and_settings",
-    "SELECT \
-         perennial.perennial_now() AS db_now, \
-         perennial.perennial_clock_timestamp() AS called_at, \
-         cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe \
-     LEFT JOIN perennial.perennial_cluster_settings cs ON true",
+    concat!(
+        "SELECT perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS called_at, ",
+        value_limit_columns!("cs"),
+        " FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true"
+    ),
     &[],
 );
 
@@ -895,6 +897,7 @@ pub async fn apply_start_items_on_tx(
 
 /// Applies root starts inside an open engine transaction; `lineage` names
 /// who started them. The caller owns the commit.
+#[compiled_once]
 pub async fn apply_start_items_with_lineage_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

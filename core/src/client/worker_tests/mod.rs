@@ -11,6 +11,8 @@
 #[cfg(test)]
 pub(crate) mod child_host_stored_form_vector;
 #[cfg(test)]
+mod core_test_child;
+#[cfg(test)]
 pub(crate) mod late_call;
 #[cfg(test)]
 pub(crate) mod relay;

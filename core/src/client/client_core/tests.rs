@@ -31,6 +31,7 @@ use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, SubjectTa
 use perennial_core_operations::operations::{
     CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture,
 };
+use perennial_core_store::broker::migrations::expected_schema_version;
 use perennial_core_store::broker::migrations::install_lock_key;
 use perennial_core_store::broker::PoolProfile;
 use perennial_core_store::history::rerun::caller::OwedAtCommit;
@@ -71,7 +72,10 @@ pub(crate) fn empty_definitions() -> AppDefinitions {
         workflow_versions: Vec::new(),
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    8_388_608,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
@@ -729,8 +733,8 @@ async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'a later version', now(), '\\x00'::bytea, 0, 3)",
-            &[],
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a later version of the chain");
@@ -769,8 +773,8 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
-            &[],
+             VALUES ($1, 'breaking', now(), '\\x00'::bytea, 0, $1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a breaking version after the connect");
@@ -917,8 +921,8 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'compatible', now(), '\\x00'::bytea, 0, 1)",
-            &[],
+             VALUES ($1, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a compatible version after the connect");
@@ -944,8 +948,8 @@ async fn an_app_connects_to_a_compatible_newer_chain() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'compatible', now(), '\\x00'::bytea, 0, 1)",
-            &[],
+             VALUES ($1, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a compatible later version");

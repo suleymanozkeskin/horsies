@@ -16,6 +16,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_model::core::declarations::StoredValueLimitDeclaration;
 use std::time::Duration;
 
 use super::found::Found;
@@ -25,8 +26,9 @@ use perennial_core_model::check_words::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules,
     DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue,
     DeclaredQueueCap, DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit,
-    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredScheduleTarget, DeclaredSignal, DeclaredStoredValueLimit, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 use perennial_core_model::check_words::defaults::effective_default_retention;
 use perennial_core_model::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
@@ -863,13 +865,19 @@ pub(crate) fn checked_cluster_settings(
     found: &mut Found,
 ) -> Option<ClusterSettingsDeclaration> {
     let owner = "cluster settings";
-    let stored_value_limit = bounded(
-        found,
-        (owner, "stored_value_limit"),
-        &cluster.site,
-        &cluster.stored_value_limit,
-        (STORED_VALUE_MIN_BYTES, STORED_VALUE_MAXIMUM as i64),
-    );
+    let stored_value_limit = match &cluster.stored_value_limit {
+        DeclaredStoredValueLimit::AtMostBytes(bytes) => bounded(
+            found,
+            (owner, "stored_value_limit"),
+            &cluster.site,
+            bytes,
+            (STORED_VALUE_MIN_BYTES, STORED_VALUE_MAXIMUM as i64),
+        )
+        .map(StoredValueLimitDeclaration::AtMostBytes),
+        DeclaredStoredValueLimit::LargestStorable => {
+            Some(StoredValueLimitDeclaration::LargestStorable)
+        }
+    };
     let days = (1, i64::from(MAX_CLUSTER_WINDOW_DAYS));
     let window = |found: &mut Found, field: &str, number: &DeclaredNumber| {
         bounded_duration(

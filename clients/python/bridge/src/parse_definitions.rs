@@ -34,10 +34,11 @@ use perennial_core::check::{
     DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
     DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
     DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
-    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation, RecordLiteralField,
-    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
+    DeclaredStoredValueLimit, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation,
+    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
+    ScannedCall,
 };
 use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
@@ -1049,6 +1050,19 @@ fn parse_suspected_tasks(dict: &Bound<'_, PyDict>) -> PyResult<SuspectedTasks> {
         .ok_or_else(|| PyValueError::new_err(format!("unknown suspected_tasks {text:?}")))
 }
 
+/// The stored value limit that the client declares.
+fn parse_stored_value_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredStoredValueLimit> {
+    match req_str(dict, "kind")?.as_str() {
+        "AT_MOST_BYTES" => Ok(DeclaredStoredValueLimit::AtMostBytes(req_number(
+            dict, "bytes",
+        )?)),
+        "LARGEST_STORABLE" => Ok(DeclaredStoredValueLimit::LargestStorable),
+        other => Err(PyValueError::new_err(format!(
+            "unknown stored value limit kind {other:?}"
+        ))),
+    }
+}
+
 fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterSettings> {
     let cluster_cap = match opt_dict(dict, "cluster_cap")? {
         None => DeclaredClusterCap::Unlimited,
@@ -1058,7 +1072,7 @@ fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterS
         },
     };
     Ok(DeclaredClusterSettings {
-        stored_value_limit: req_number(dict, "stored_value_limit")?,
+        stored_value_limit: parse_stored_value_limit(&req_dict(dict, "stored_value_limit")?)?,
         cluster_cap,
         worker_snapshot_days: req_duration(dict, "worker_snapshot_days")?,
         incident_record_days: req_duration(dict, "incident_record_days")?,

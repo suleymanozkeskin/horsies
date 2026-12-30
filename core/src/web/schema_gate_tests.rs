@@ -19,6 +19,7 @@ use perennial_core_model::refusal::{
     RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
 use perennial_core_operations::operations::CallName;
+use perennial_core_store::broker::migrations::expected_schema_version;
 use perennial_core_store::test_support::TestDatabase;
 
 const GRANT: AccessGrant = AccessGrant {
@@ -351,14 +352,16 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
 /// this version works on the database.
 const NEWER_ROW: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
-    VALUES (3, 'later', now(), '\\x00'::bytea, 0, 3)";
+    SELECT max(version) + 1, 'later', now(), '\\x00'::bytea, 0, max(version) + 1 \
+    FROM perennial.perennial_migrations";
 
 /// A row above this build's version, with a minimum that this build meets: the
 /// later migration changed the schema in a way that every build of the line
 /// serves.
 const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
-    VALUES (3, 'later', now(), '\\x01'::bytea, 0, 1)";
+    SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 0, 1 \
+    FROM perennial.perennial_migrations";
 
 /// The baseline row, moved to a version that no release has (the range CHECK that
 /// keeps real rows at 1 or above is dropped first).
@@ -451,7 +454,11 @@ async fn a_database_of_another_client_family_answers_409_other_client_family() {
 #[tokio::test]
 async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
     for (edit, state, found) in [
-        (NEWER_ROW, "NEWER", serde_json::json!(3)),
+        (
+            NEWER_ROW,
+            "NEWER",
+            serde_json::json!(expected_schema_version() + 1),
+        ),
         (
             VERSION_BELOW_THE_BASELINE,
             "LEDGER_EMPTY",
@@ -476,7 +483,11 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
         assert_eq!(status, StatusCode::OK, "{meta}");
         assert_eq!(meta["schema"]["state"], state, "{meta}");
         assert_eq!(meta["schema"]["version"], found, "{meta}");
-        assert_eq!(meta["schema"]["expected_version"], 1, "{meta}");
+        assert_eq!(
+            meta["schema"]["expected_version"],
+            expected_schema_version(),
+            "{meta}"
+        );
         assert_eq!(meta["actions"], "DISABLED", "{meta}");
         assert_eq!(meta["actions_disabled_reason"], "SCHEMA_INCOMPATIBLE");
     }

@@ -87,7 +87,7 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 | Bound | Value |
 |-------|-------|
 | Stored value (input, output, signal payload, published value): schema ceiling | 267,386,880 bytes (255 MiB) |
-| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 255 MiB). A writer refuses a larger value |
+| Stored value: writer limit | The cluster setting `stored_value_limit`: 8,388,608 bytes (8 MiB) by default (1 KiB to 255 MiB), or the largest storable value. A writer refuses a larger value |
 | Engine wrapper columns (error data, envelopes, caller command payloads) | The value bound plus 1,048,576 bytes |
 | Idempotency key text, plain / stored | 255 / 1,024 bytes |
 | Signal match key text, plain / stored | 255 / 1,024 bytes |
@@ -601,12 +601,13 @@ Indexes:
 
 The settings that act on the whole cluster. One row. Each worker writes its declared values at registration, and the newest registration wins.
 
-CHECK constraints: 5.
+CHECK constraints: 7.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `registered_at` | `timestamp with time zone` | no |  |
-| `stored_value_limit` | `bigint` | no | bytes: the largest stored value that a writer accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only |
+| `stored_value_limit_kind` | `smallint` | no | 1 at most stored_value_limit bytes, 2 the largest storable value: STORED_VALUE_MAXIMUM of the build that reads the row |
+| `stored_value_limit` | `bigint` | yes | set exactly with kind 1; bytes: the largest stored value that a writer accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only |
 | `registered_by` | `integer` | no | the worker that wrote the registry last: each write of a whole declaration writes this row. When that worker is not live, the newest live worker writes its declaration again |
 | `cluster_cap` | `integer` | yes | the cluster cap in queue permits; NULL: no cluster cap |
 | `worker_snapshot_days` | `smallint` | no | the window of perennial_worker_states |

@@ -12,6 +12,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::broker::cluster_value_limit::declared_value_limit;
 use uuid::Uuid;
 
 use super::{bound, count_of, AloneBecause, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
@@ -41,7 +42,7 @@ static TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
 
 static CLUSTER_REGISTRATION: TypedStatement = TypedStatement::new(
     "check_live_cluster_registration",
-    "SELECT c.stored_value_limit, c.cluster_cap, c.worker_snapshot_days, c.incident_record_days, \
+    "SELECT c.stored_value_limit_kind, c.stored_value_limit, c.cluster_cap, c.worker_snapshot_days, c.incident_record_days, \
             c.request_record_days, c.batches_at_once, c.suspected_tasks, c.registered_by \
      FROM perennial.perennial_cluster_settings c \
      JOIN perennial.perennial_workers w ON w.worker_id = c.registered_by AND w.dead_at IS NULL AND w.stopped_at IS NULL",
@@ -225,7 +226,7 @@ pub(super) async fn registration_findings(
     for row in &rows {
         let registered = RegisteredCluster {
             settings: ClusterSettingsDeclaration {
-                stored_value_limit: column(row, &CLUSTER_REGISTRATION, "stored_value_limit")?,
+                stored_value_limit: declared_value_limit(row, &CLUSTER_REGISTRATION)?,
                 cluster_cap: registered_cap(
                     column(row, &CLUSTER_REGISTRATION, "cluster_cap")?,
                     cluster,

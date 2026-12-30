@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, SqlScript, StatementFailure, Transaction, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_telemetry::telemetry::hierarchy::id_attribute;
 use perennial_core_telemetry::telemetry::hierarchy::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
 use perennial_core_telemetry::telemetry::logs::{FieldForm, IdField};
@@ -142,6 +143,7 @@ pub(crate) struct CommitSpanRows {
     wait_signals: Vec<Row>,
 }
 
+#[compiled_once]
 async fn query_rows(
     tx: &mut Transaction<'_>,
     name: &'static str,

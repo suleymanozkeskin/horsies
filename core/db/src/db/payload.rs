@@ -37,19 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use perennial_core_model::core::ByteSize;
 
-/// The most bytes that one statement may send as parameters, and one row of
-/// a result may carry, on a connection that goes back to its pool. A payload of
-/// exactly the limit keeps the connection.
-///
-/// Engine tuning. A lower limit closes more connections, and the next large
-/// send pays for a new one; a higher limit lets the pool keep more memory.
-/// Correctness does not depend on it.
-///
-/// What a kept connection saves (PostgreSQL 18.7 on the same Linux x86_64 host,
-/// one `bytea` parameter, median): the first send of 5 MiB takes 10 to 11 ms and
-/// a later one 2 ms, of 7.5 MiB 13 to 19 ms and 3 ms. A new connection takes 5 ms
-/// more.
-pub const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
+pub use perennial_core_model::core::defaults::PAYLOAD_LIMIT;
 
 /// One payload that a run carried on its connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,11 +137,6 @@ mod tests {
 
     fn bytes(count: u64) -> ByteSize {
         ByteSize::from_bytes(count)
-    }
-
-    #[test]
-    fn the_limit_is_the_byte_cap_of_one_batched_write() {
-        assert_eq!(PAYLOAD_LIMIT.size_bytes(), 8 * 1_048_576);
     }
 
     /// A payload of exactly the limit, in either direction, keeps the

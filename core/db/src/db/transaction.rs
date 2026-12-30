@@ -55,6 +55,7 @@ use super::statement::{
     BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SchemaChangeText,
     SqlScript,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
@@ -437,6 +438,7 @@ impl PooledConnection {
     ///
     /// Errors: the three outcomes of the `BEGIN` statement. After an error
     /// no transaction is open; a discarded connection runs nothing more.
+    #[compiled_once]
     pub async fn begin(
         &mut self,
         isolation: IsolationLevel,
@@ -520,6 +522,7 @@ impl PooledConnection {
     /// Errors: as [`PooledConnection::begin`]. A refusal can come after the
     /// `BEGIN` of the command, so the connection is discarded then. A command
     /// that was not sent opened nothing, so it discards no connection.
+    #[compiled_once]
     pub async fn begin_owing_permit_returns(
         &mut self,
         isolation: IsolationLevel,
@@ -544,7 +547,7 @@ impl PooledConnection {
     }
 }
 
-impl Transaction<'_> {
+impl<'conn> Transaction<'conn> {
     /// Marks the workflow run whose run, wake-up, step or wait end facts this
     /// transaction writes. Before `COMMIT` the commit hook reads the end-fact
     /// rows that this transaction wrote; after the commit it builds and
@@ -626,6 +629,7 @@ impl Transaction<'_> {
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it
     /// (the connection was discarded); later statements are not sent.
+    #[compiled_once('conn)]
     pub async fn query(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -833,6 +837,7 @@ impl Transaction<'_> {
     /// Runs a script in the transaction (simple query protocol, no
     /// parameters). Failures as in [`Transaction::query`]: a server ERROR in
     /// any statement of the script aborts the transaction.
+    #[compiled_once('conn)]
     pub async fn run_script(
         &mut self,
         script: &SqlScript,
@@ -844,6 +849,7 @@ impl Transaction<'_> {
 
     /// [`Self::run_script`] of a text that is known only at run time. `name` names it in
     /// errors and logs. The text holds no transaction control, as a [`SqlScript`].
+    #[compiled_once('conn)]
     pub async fn run_script_text(
         &mut self,
         name: &'static str,
@@ -897,6 +903,7 @@ impl Transaction<'_> {
     ///
     /// A `Broken` or `Ended` transaction cannot recover and fails with
     /// [`NotSentCause::ConnectionDiscarded`].
+    #[compiled_once('conn)]
     pub async fn rollback_to_savepoint(
         &mut self,
         script: &SqlScript,
@@ -928,6 +935,7 @@ impl Transaction<'_> {
     /// setting `statement_timeout` to 0 for the rest of the transaction
     /// ([`PooledConnection::run_schema_change_in_transaction`]). Failures as
     /// in [`Transaction::query`].
+    #[compiled_once('conn)]
     pub async fn run_schema_change(
         &mut self,
         change: &SchemaChangeText,
@@ -956,6 +964,7 @@ impl Transaction<'_> {
     /// The commit command of a transaction that owes permit returns
     /// (`begin_owing_permit_returns`) makes them first, in the same round trip.
     /// A refused return is a refused commit: nothing committed.
+    #[compiled_once('conn)]
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = COMMIT_STATEMENT_NAME;
         if let Some(failure) = self.ahead.drop_all() {
@@ -1159,6 +1168,7 @@ impl Transaction<'_> {
     /// Rolls the transaction back within `deadline`. Nothing of it commits in
     /// any outcome. A `ROLLBACK` that was not sent or has no reply discards
     /// the connection.
+    #[compiled_once('conn)]
     pub async fn rollback(self, deadline: WorkDeadline) -> RollbackOutcome {
         self.rollback_with(SessionLocks::Kept, deadline).await
     }
