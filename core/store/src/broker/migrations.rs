@@ -74,6 +74,7 @@ use perennial_core_db::db::{
     Row, SchemaChangeText, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
     PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::length::postgres_millis_setting;
 
@@ -941,6 +942,7 @@ async fn read_bookkeeping(
     })
 }
 
+#[compiled_once]
 async fn read_state_on(
     connection: &mut PooledConnection,
     baseline: &EmbeddedBaseline,
@@ -1138,6 +1140,7 @@ fn retry_backoff(attempt: u32) -> Duration {
     Duration::from_millis(50_u64.saturating_add(jitter_ms))
 }
 
+#[compiled_once]
 async fn run_install_once(
     pool: &CorePool,
     baseline: &EmbeddedBaseline,
@@ -1337,6 +1340,7 @@ async fn apply_baseline_transaction(
 /// before it stay applied. A migration whose minimum is above the schema
 /// version of a live worker is refused with
 /// [`SchemaRefusal::LiveWorkersBelowMinimum`] and writes nothing.
+#[compiled_once]
 async fn apply_later_migrations(
     session: &mut LockSession,
     baseline: &EmbeddedBaseline,

@@ -27,6 +27,7 @@ use perennial_core_db::db::{
     FromSql, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_model::compiled_once::compiled_once;
 
 /// The widest policy of the cancels (command 3) that wait in the inbox of a
 /// run; NULL when none waits.
@@ -113,6 +114,7 @@ pub const fn policy_covers(stored: EndingTaskPolicy, asked: EndingTaskPolicy) ->
 /// else its own version. The entries are armed in ascending run id.
 ///
 /// Errors: a run whose version has no wake-up route.
+#[compiled_once]
 pub async fn wake_runs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -193,6 +195,7 @@ pub async fn wake_runs_in(
 ///
 /// Errors: a statement that failed, or a run whose version has no wake-up
 /// route.
+#[compiled_once]
 pub async fn enter_ending_by_waiting_cancel_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

@@ -1035,6 +1035,34 @@ jobs:
             --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
             "$PROMETHEUS_IMAGE" test rules /etc/prometheus/rules/perennial-alerts.test.yaml
 
+  # The one type of the core with unsafe code of its own for a future (`compiled_once`):
+  # its tests under Miri, which finds a wrong use of memory that a passing test hides.
+  # Miri needs a nightly compiler, which nothing else uses.
+  unsafe-future-under-miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MIRI_TOOLCHAIN: nightly-2026-12-28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly toolchain with Miri
+        run: |
+          rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
+          cargo "+$MIRI_TOOLCHAIN" miri setup
+
+      # A filter that finds no test passes, so the step asks for at least one.
+      - name: Run the tests of the type under Miri
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo "+$MIRI_TOOLCHAIN" miri test --locked -p perennial-core-model --lib compiled_once:: | tee miri.txt
+          grep -E '^test result: ok\. [1-9][0-9]* passed' miri.txt
+
   # The Rust tests that need a server, on the PostgreSQL majors after 16: the core
   # from outside its library, the Rust client and the test crates of the client.
   # The job `rust` of tests.yml, which `tests` calls, runs the same tests on
@@ -1324,4 +1352,7 @@ jobs:
         run: .github/scripts/add-swap.sh
 
       - name: Test the strict codec of the core with the flag on
-        run: .github/scripts/cargo-test.sh -p perennial-core-model --lib --features arbitrary-precision -- core::codec
+        run: .github/scripts/cargo-test.sh -p perennial-core-model --lib --features arbitrary-precision -- core::codec core::config
+
+      - name: Test the read of a limit key with the flag on
+        run: .github/scripts/cargo-test.sh -p perennial-core-operations --lib --features arbitrary-precision -- queues_limits

@@ -391,13 +391,13 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
 HOLD_OUTBOX_DELETE: Final = """
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
 FOR EACH ROW EXECUTE FUNCTION e2e_hold_outbox_delete();
 """
-"""Holds the delete of every outbox row after the relay committed its apply on the Perennial database."""
+"""Holds the delete of every outbox row after the relay committed its apply on the Perennial database, for longer than all waits of phase 1."""
 
 
 @dataclass(frozen=True)

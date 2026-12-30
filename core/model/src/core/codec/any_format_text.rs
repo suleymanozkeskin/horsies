@@ -7,7 +7,7 @@ use std::fmt;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 use super::json_text::JsonText;
-use super::strict::{format_stored_float, push_escaped, STORED_FLOAT_TEXT_MAXIMUM};
+use super::strict::{format_stored_float, is_number_map, push_escaped, STORED_FLOAT_TEXT_MAXIMUM};
 use super::strict_read::MAX_JSON_DEPTH;
 
 /// The value that `deserializer` gives, as its strict JSON text
@@ -33,7 +33,9 @@ pub(crate) fn optional_json_text_of_any_format<'de, D: Deserializer<'de>>(
 /// The text holds the value, not the spelling of the source: no whitespace,
 /// each number in the form of the strict writer. A format that gives an
 /// integer outside the `i64` and `u64` range as an `f64` (serde_json's
-/// untyped read) gives a float.
+/// untyped read) gives a float. With `arbitrary_precision`, serde_json gives
+/// such an integer and each float as a map ([`is_number_map`]); it is written
+/// as the same float.
 ///
 /// Errors (the format's error, with the cause): a non-finite float; a map
 /// key that is not a text; a value with no JSON form (bytes, an enum);
@@ -207,17 +209,20 @@ impl<'de> Visitor<'de> for ValueText<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let depth = nested_depth::<A::Error>(self.depth)?;
         let text = self.text;
+        let start = text.len();
         text.push('{');
         let mut before = "";
-        while map
-            .next_key_seed(KeyText {
-                text: &mut *text,
-                before,
-            })?
-            .is_some()
-        {
+        let mut member = map.next_key_seed(KeyText {
+            text: &mut *text,
+            before,
+        })?;
+        if member.is_some() && opens_a_number(&text[start..]) {
+            text.truncate(start);
+            return map.next_value_seed(NumberText { text });
+        }
+        let depth = nested_depth::<A::Error>(self.depth)?;
+        while member.is_some() {
             text.push(':');
             map.next_value_seed(ValueText {
                 text: &mut *text,
@@ -225,6 +230,10 @@ impl<'de> Visitor<'de> for ValueText<'_> {
                 before: "",
             })?;
             before = ",";
+            member = map.next_key_seed(KeyText {
+                text: &mut *text,
+                before,
+            })?;
         }
         text.push('}');
         Ok(())
@@ -276,6 +285,48 @@ fn nested_depth<E: Error>(depth: usize) -> Result<usize, E> {
         )));
     }
     Ok(nested)
+}
+
+/// Whether `opened` (the text of a map up to its first key) opens a number of
+/// serde_json with `arbitrary_precision`, and not an object. Pure.
+fn opens_a_number(opened: &str) -> bool {
+    opened
+        .strip_prefix("{\"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(is_number_map)
+}
+
+/// Appends the number of a number map ([`is_number_map`]) to the text, as a float.
+struct NumberText<'text> {
+    text: &'text mut String,
+}
+
+impl<'de> DeserializeSeed<'de> for NumberText<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for NumberText<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the text of a number")
+    }
+
+    fn visit_str<E: Error>(self, number: &str) -> Result<(), E> {
+        let value: f64 = number
+            .parse()
+            .map_err(|_| E::custom(format!("{number:?} is not the text of a number")))?;
+        ValueText {
+            text: self.text,
+            depth: 0,
+            before: "",
+        }
+        .visit_f64(value)
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +403,8 @@ mod tests {
     /// Exact-count test: writing 1,000 scalars through
     /// `json_text_of_any_format` streams directly into one `String` buffer
     /// (without allocating a per-scalar `String` or copying on `JsonText::parse`).
+    /// With `arbitrary-precision` the reader of the input, `serde_json`, allocates the text
+    /// of each of the 500 numbers.
     #[test]
     fn json_text_of_any_format_1000_items_makes_no_per_scalar_allocs() {
         use crate::model_test_support::allocator::alloc_count_of_this_thread;
@@ -374,9 +427,14 @@ mod tests {
         let before = alloc_count_of_this_thread();
         let text = json_text_of_any_format(&mut deserializer).expect("valid array");
         let allocs = alloc_count_of_this_thread() - before;
+        let of_the_reader = if cfg!(feature = "arbitrary-precision") {
+            500
+        } else {
+            0
+        };
         assert!(
-            allocs <= 20,
-            "1,000-element json_text_of_any_format must stream into 1 buffer (<= 20 growth/Arc allocs, was 1,000+), got {allocs}"
+            (of_the_reader..=of_the_reader + 20).contains(&allocs),
+            "1,000-element json_text_of_any_format must stream into 1 buffer (<= 20 growth/Arc allocs, was 1,000+) beside the {of_the_reader} of the reader, got {allocs}"
         );
         assert_eq!(text.get(), input);
     }
