@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::operations::wire::frame_bounds::MAX_META_BYTES;
-use crate::operations::wire::schema::OperationSchema;
-use crate::operations::wire::WIRE_META_MAXIMUM;
-use crate::operations::CallName;
 use perennial_core_model::wire::shape::{WireField, WireType};
+use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;
+use perennial_core_operations::operations::wire::schema::OperationSchema;
+use perennial_core_operations::operations::wire::WIRE_META_MAXIMUM;
+use perennial_core_operations::operations::CallName;
 
 /// The call names that no operation of the wire serves, each with its entry:
 /// `serve` is `ClientCore::serve`; `parse` is a pure text form entry;

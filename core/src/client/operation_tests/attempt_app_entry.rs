@@ -15,21 +15,23 @@ use std::sync::Arc;
 
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::ClientCore;
-use crate::client_calls::attempt::AttemptApp;
-use crate::client_calls::config::CheckedWorker;
-use crate::operations::attempts::tests::support::{
-    raised_defect, started_attempt, StartedAttempt, XorCodec,
-};
-use crate::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
-use crate::operations::reads::{
-    ExpectedDefinition, PublicTaskRunLifecycle, PublishedRead, ReadTaskPublished, ReadTaskState,
-};
-use crate::operations::wire::families::attempts::relayed::read_reply;
-use crate::operations::wire::run::encode_answer;
-use crate::operations::wire::WireReply;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::refusal::{ContractDefect, DefectCause, RefusalKind, RegisteredName};
+use perennial_core_operations::client_calls::attempt::AttemptApp;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::operations::attempts::tests::support::{
+    raised_defect, started_attempt, StartedAttempt, XorCodec,
+};
+use perennial_core_operations::operations::attempts::{
+    PublishFromAttempt, PublishedBytes, PublishedValueName,
+};
+use perennial_core_operations::operations::reads::{
+    ExpectedDefinition, PublicTaskRunLifecycle, PublishedRead, ReadTaskPublished, ReadTaskState,
+};
+use perennial_core_operations::operations::wire::families::attempts::relayed::read_reply;
+use perennial_core_operations::operations::wire::run::encode_answer;
+use perennial_core_operations::operations::wire::WireReply;
 
 fn codec() -> Arc<XorCodec> {
     Arc::new(XorCodec {
@@ -163,7 +165,8 @@ async fn a_state_read_gives_one_value_through_a_direct_attempt_and_a_relayed_att
         meta: serde_json::to_vec(&serde_json::json!({ "answer": written.json })).expect("writes"),
         values: written.values,
     };
-    let relayed = read_reply::<crate::operations::reads::PublicTaskRunState>(reply)
-        .expect("the relayed reply reads");
+    let relayed =
+        read_reply::<perennial_core_operations::operations::reads::PublicTaskRunState>(reply)
+            .expect("the relayed reply reads");
     assert_eq!(relayed, direct);
 }

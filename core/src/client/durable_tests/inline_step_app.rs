@@ -25,7 +25,6 @@ use uuid::Uuid;
 use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task, task_item, whole, workflow_item,
 };
-use crate::client_calls::attempt::{AttemptAppFacts, AttemptHandle, HeldFence};
 use crate::durable::hosted_step_tests::{
     app_with, caller_send_request, count_rows, INLINE_TASK, SENT_TASK,
 };
@@ -39,16 +38,6 @@ use crate::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode,
     InlineStepCall,
 };
-use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
-use crate::operations::reads::{
-    ExpectedDefinition, PublicRunOrigin, PublicTaskRunLifecycle, PublicTaskRunState, ReadTaskState,
-};
-use crate::operations::sends::task_send::SendTask;
-use crate::operations::wire::families::attempts::app::ATTEMPT_APP_NAMES;
-use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-use crate::operations::wire::operation::BuildFacts;
-use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::{CallName, CallOrigin};
 use perennial_core_db::db::{ConnectionEnvironment, CorePool, KeptOpen};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::client_family::ClientFamily;
@@ -58,6 +47,17 @@ use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use perennial_core_model::refusal::{RunId, TaskRunId};
+use perennial_core_operations::client_calls::attempt::{AttemptAppFacts, AttemptHandle, HeldFence};
+use perennial_core_operations::operations::commands::test_kit::{seam_of, LostReplyHooks};
+use perennial_core_operations::operations::reads::{
+    ExpectedDefinition, PublicRunOrigin, PublicTaskRunLifecycle, PublicTaskRunState, ReadTaskState,
+};
+use perennial_core_operations::operations::sends::task_send::SendTask;
+use perennial_core_operations::operations::wire::families::attempts::app::ATTEMPT_APP_NAMES;
+use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+use perennial_core_operations::operations::wire::operation::BuildFacts;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_operations::operations::{CallName, CallOrigin};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::SendItemOutcome;
 use perennial_core_store::broker::pools::{CoreHandle, PoolProfile};

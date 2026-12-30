@@ -20,14 +20,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::FutureExt;
 use serde_json::{json, Value};
 
-use crate::client_calls::attempt::AttemptHandle;
 use crate::host::current_attempt;
 use crate::host::running_body::run_work::run_task_attempt;
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
+use perennial_core_operations::client_calls::attempt::AttemptHandle;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 
 /// The task whose first attempt in a process leaves its handle there and fails
 /// with [`TRY_AGAIN`]. Its next attempt in that process writes an output chunk

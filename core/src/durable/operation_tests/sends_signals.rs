@@ -5,20 +5,9 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::operations::repeat::Repeat;
-use crate::operations::sends::signals::convert::{
-    signal_refusal_kind_of_stored, stored_answer_site, SignalWorkflowError,
-};
-use crate::operations::sends::signals::refused_run::read_refused_run_facts;
-use crate::operations::sends::signals::signal_workflow::SignalWorkflow;
-use crate::operations::{
-    dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
-    StatementAccess,
 };
 use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use perennial_core_model::catalog::{
@@ -31,6 +20,17 @@ use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, NonEmptyRunIds, Refusal,
     RefusalCode, RefusalKind, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
+};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::repeat::Repeat;
+use perennial_core_operations::operations::sends::signals::convert::{
+    signal_refusal_kind_of_stored, stored_answer_site, SignalWorkflowError,
+};
+use perennial_core_operations::operations::sends::signals::refused_run::read_refused_run_facts;
+use perennial_core_operations::operations::sends::signals::signal_workflow::SignalWorkflow;
+use perennial_core_operations::operations::{
+    dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
+    StatementAccess,
 };
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -609,11 +609,11 @@ fn the_refusals_of_the_call_are_the_expected_signal_union() {
 }
 
 fn write_site() -> CallSite {
-    let record = crate::operations::LostCallRecord::new(
+    let record = perennial_core_operations::operations::LostCallRecord::new(
         CallName::Signal,
         perennial_core_model::refusal::BoundedRunIds::new(Vec::new()).expect("none"),
-        crate::operations::LostCallText::new("text".to_owned()).expect("short"),
-        crate::operations::LostCallKeying::Unkeyed,
+        perennial_core_operations::operations::LostCallText::new("text".to_owned()).expect("short"),
+        perennial_core_operations::operations::LostCallKeying::Unkeyed,
     );
     CallSite {
         call: CallName::Signal,

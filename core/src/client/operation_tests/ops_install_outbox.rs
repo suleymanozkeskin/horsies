@@ -18,10 +18,10 @@ use serde_json::json;
 
 use crate::client::operation_tests::wire_sends_test_support::{call, client_with};
 use crate::client::operation_tests::wire_support::answered;
-use crate::operations::commands::test_kit::defect_of;
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseManifest, AppDatabasesManifest,
 };
+use perennial_core_operations::operations::commands::test_kit::defect_of;
 use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use perennial_core_store::test_support::TestDatabase;
 

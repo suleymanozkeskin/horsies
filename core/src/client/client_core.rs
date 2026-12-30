@@ -1,10 +1,10 @@
 //! The handle of one client: [`ClientCore`].
 //!
 //! It owns the process connection of the client and connects lazily, on the
-//! first call, on a task of its own ([`crate::client_calls::connect_stage`]). It
+//! first call, on a task of its own ([`perennial_core_operations::client_calls::connect_stage`]). It
 //! never installs the schema. Every call passes the guards, the check of
 //! turned-off sends and starts, the lazy connect, and then the one
-//! [`dispatch`](crate::operations::dispatch).
+//! [`dispatch`](perennial_core_operations::operations::dispatch).
 
 #![deny(
     clippy::too_many_lines,
@@ -21,20 +21,9 @@ use crate::check::{
     format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
 };
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock};
-use crate::client_calls::attempt::{AttemptApp, AttemptAppFacts};
-use crate::client_calls::calls::app_call::{BuiltOperation, CallTerms};
-use crate::client_calls::calls::ClientCalls;
-use crate::client_calls::checked_settings::CheckedSettings;
-use crate::client_calls::config::CheckedWorker;
-use crate::client_calls::connect_stage::{ClientStage, ConnectWait};
-use crate::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
-use crate::client_calls::guarded_call::raise_defect;
 use crate::live_check::findings::oldest_transaction::{
     oldest_transaction_line, read_oldest_transaction, OldestTransaction,
 };
-use crate::operations::caller::failure::lift_refusal;
-use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
 use perennial_core_model::core::client_family::ClientFamily;
@@ -45,6 +34,17 @@ use perennial_core_model::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
 };
 use perennial_core_model::worker_manifest::EventHandlers;
+use perennial_core_operations::client_calls::attempt::{AttemptApp, AttemptAppFacts};
+use perennial_core_operations::client_calls::calls::app_call::{BuiltOperation, CallTerms};
+use perennial_core_operations::client_calls::calls::ClientCalls;
+use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::connect_stage::{ClientStage, ConnectWait};
+use perennial_core_operations::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
+use perennial_core_operations::client_calls::guarded_call::raise_defect;
+use perennial_core_operations::operations::caller::failure::lift_refusal;
+use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES;
+use perennial_core_operations::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
 use perennial_core_store::broker::caller_transaction::rollback_only::end_failed_call;
 use perennial_core_store::broker::connected::OwnPoolsClosed;
 use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
@@ -84,7 +84,7 @@ impl ClientCore {
         ids: IdClock,
     ) -> ClientCore {
         perennial_core_model::refusal::install_defect_panic_hook();
-        if let crate::client_calls::config::OtlpEndpoint::Endpoint(endpoint) =
+        if let perennial_core_operations::client_calls::config::OtlpEndpoint::Endpoint(endpoint) =
             &checked.config().telemetry.otlp_trace
         {
             perennial_core_telemetry::telemetry::hierarchy::install_otlp_sink(
@@ -280,7 +280,7 @@ impl ClientCore {
     /// Errors: the refusals of the two steps. A defect panics with a
     /// [`PerennialDefect`] payload.
     pub async fn run_caller_request<
-        O: crate::operations::wire::operation::WireCallerOperation,
+        O: perennial_core_operations::operations::wire::operation::WireCallerOperation,
         T: CallerTransaction,
     >(
         &self,
@@ -427,10 +427,10 @@ impl ClientCore {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,
             ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
-                crate::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
+                perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
                     CloseOutcome::NeverConnected
                 }
-                crate::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
+                perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
                     CloseOutcome::Closed { pools }
                 }
             },

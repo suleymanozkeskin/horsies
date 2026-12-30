@@ -29,25 +29,29 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
-use crate::client_calls::give_up::GiveUpAfter;
-use crate::client_calls::give_up::RepairCounts;
 use crate::durable::operation_tests::repair::{FaultScript, Step};
-use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
-use crate::operations::dispatch::Dispatched;
-use crate::operations::repair::{
-    dispatch_within_bound, dispatch_within_bound_or_build_again, CallBound,
-};
-use crate::operations::repeat::Repeat;
-use crate::operations::sends::task_send::made_with::MadeWith;
-use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
-use crate::operations::wire::families::sends::resolve::task_send_defaults;
-use crate::operations::wire::WireReply;
-use crate::operations::{dispatch, CallMode, CallName, CoreOperation, LostReplyRepair};
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
+use perennial_core_operations::client_calls::give_up::GiveUpAfter;
+use perennial_core_operations::client_calls::give_up::RepairCounts;
+use perennial_core_operations::operations::commands::test_kit::{
+    defect_of, seam_of, LostReplyHooks,
+};
+use perennial_core_operations::operations::dispatch::Dispatched;
+use perennial_core_operations::operations::repair::{
+    dispatch_within_bound, dispatch_within_bound_or_build_again, CallBound,
+};
+use perennial_core_operations::operations::repeat::Repeat;
+use perennial_core_operations::operations::sends::task_send::made_with::MadeWith;
+use perennial_core_operations::operations::sends::task_send::{SendTask, SendTaskBatch};
+use perennial_core_operations::operations::wire::families::sends::resolve::task_send_defaults;
+use perennial_core_operations::operations::wire::WireReply;
+use perennial_core_operations::operations::{
+    dispatch, CallMode, CallName, CoreOperation, LostReplyRepair,
+};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::enqueue_task::SendItemOutcome;
 use perennial_core_store::history::enqueue::{

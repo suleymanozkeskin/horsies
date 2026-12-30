@@ -18,9 +18,9 @@ use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
 use crate::durable_test_support::run_end::durable_spec;
-use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::CallName;
 use perennial_core_model::refusal::SubjectTarget;
+use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES;
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::output_chunks::cut_output_for_test;
 use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::test_support::child_exits::insert_incident;

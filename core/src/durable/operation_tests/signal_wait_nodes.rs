@@ -18,12 +18,14 @@ use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::operations::reads::steps::ReadStep;
-use crate::operations::reads::target::ExpectedDefinition;
-use crate::operations::reads::tests::support::{connect_plain, refusal_of, run};
-use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
 use perennial_core_model::catalog::{BuiltInCode, CancelCause, EndingTaskPolicy, InvalidCallCode};
 use perennial_core_model::refusal::{CallField, RefusalKind};
+use perennial_core_operations::operations::reads::steps::ReadStep;
+use perennial_core_operations::operations::reads::target::ExpectedDefinition;
+use perennial_core_operations::operations::reads::tests::support::{
+    connect_plain, refusal_of, run,
+};
+use perennial_core_operations::operations::wire::families::reads::{StepAddress, StepDefinition};
 use perennial_core_store::broker::public_state::PublicStepOutcome;
 use perennial_core_store::broker::workflow_reads::{
     StepFailureCode, StepSelector, WorkflowStepState,

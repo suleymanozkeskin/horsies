@@ -25,18 +25,18 @@
     clippy::unused_result_ok
 )]
 
-use crate::operations_test_support::code_sets::{
+use perennial_core_operations::operations_test_support::code_sets::{
     answer_name, calls_of, listed, missing_in_the_model, texts, CodeClass, ANSWERS,
     CALLS_OF_OPERATION, MODEL, REASON_OF_A_COMMAND_ID_FROM_THE_CALLER,
 };
 use std::collections::BTreeSet;
 
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::operations::sends::keyed::call_answer::held_refusals;
-use crate::operations::wire::schema::WireEntry;
 use perennial_core_model::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
 use perennial_core_model::events::held_call_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
 use perennial_core_model::refusal::{ApplyRefusedCause, RefusalCode, RefusalKind};
+use perennial_core_operations::operations::sends::keyed::call_answer::held_refusals;
+use perennial_core_operations::operations::wire::schema::WireEntry;
 use perennial_core_store::broker::outbox::DeferredVerb;
 
 /// The codes of the `InvalidCall` catalog that no call of the model gives.
@@ -134,7 +134,9 @@ fn refusals_among(names: BTreeSet<&'static str>) -> BTreeSet<&'static str> {
 fn every_operation_is_found_by_the_name_of_its_rust_type() {
     for schema in OPERATION_SCHEMAS {
         assert_eq!(
-            crate::operations_test_support::code_sets::operation_of_rust_type(schema.rust_type),
+            perennial_core_operations::operations_test_support::code_sets::operation_of_rust_type(
+                schema.rust_type
+            ),
             Some(schema.name),
             "{}",
             schema.rust_type

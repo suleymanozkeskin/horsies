@@ -101,7 +101,7 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
 
 [[check]]
 id = "the-close-of-a-client-waits-for-a-send"
-file = "core/src/client_calls/calls/app_call.rs"
+file = "core/operations/src/client_calls/calls/app_call.rs"
 find = '            let _until_the_answer = connected.register_write_call(call.is_write());'
 replace = '            let _until_the_answer = connected.register_write_call(false);'
 command = 'cargo test -p perennial-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
@@ -1524,7 +1524,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-send-made-with-remembered-options-asks-for-a-new-build"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
@@ -1541,7 +1541,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-send-that-builds-again-writes-the-options-of-the-registry"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
@@ -1557,7 +1557,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-send-batch-that-builds-again-writes-the-registry-options"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
@@ -1573,7 +1573,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-send-whose-key-exists-is-not-built-again"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
 replace = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::a_send_with_remembered_options_whose_key_exists_is_answered_by_its_transaction --exact'
@@ -1582,7 +1582,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-batch-that-the-statement-does-not-serve-is-not-built-again"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
 replace = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::a_batch_with_remembered_options_that_the_statement_does_not_serve_takes_its_transaction --exact'
@@ -1591,7 +1591,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-second-try-looks-with-the-options-of-its-first-copy"
-file = "core/src/operations/sends/task_send/send.rs"
+file = "core/operations/src/operations/sends/task_send/send.rs"
 find = '''
         repeated_one(on, &site, &self.prepared, lineage, &self.options).await
 '''
@@ -1615,7 +1615,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-repeat-looks-for-its-first-copy-before-it-reads-the-registry"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
         .await
         .map_err(|error| error.failure(site))?;
@@ -1631,7 +1631,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-repeat-inside-its-call-asks-for-a-new-build-if-options-differ"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = '''        RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::OptionsOfDefinitionDiffer,
         } => Ok(Tried::BuildAgain),
@@ -1640,13 +1640,13 @@ replace = '''        outcome @ RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::OptionsOfDefinitionDiffer,
         } => answer_of(outcome).map(Tried::Answered),
 '''
-command = 'cargo test -p perennial-core --lib -- operations::sends::task_send::made_with::tests::a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ --exact'
+command = 'cargo test -p perennial-core-operations --lib -- operations::sends::task_send::made_with::tests::a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "a-send-of-an-attempt-is-built-with-a-read-of-the-registry"
-file = "core/src/operations/wire/run.rs"
+file = "core/operations/src/operations/wire/run.rs"
 find = '''        WireHost::Attempt { handle, facts },
         DefaultsFrom::TheRegistry,
 '''
@@ -1659,7 +1659,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-repeat-compares-remembered-options-before-it-writes"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = "            Self::GivesOtherOptions => RepeatWrite::OptionsOfDefinitionDiffer,"
 replace = "            Self::GivesOtherOptions => RepeatWrite::Allowed,"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
@@ -1668,7 +1668,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-first-copy-compares-the-facts-that-its-statement-compared"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = "                the_compared_facts && holds_the_options_of(items, &made_with.filled, now)"
 replace = "                (the_compared_facts || true) && holds_the_options_of(items, &made_with.filled, now)"
 command = 'cargo test -p perennial-core --lib -- client::store_tests::round_trip_ceilings::the_first_send_after_a_deploy_of_other_stored_options_builds_again_with_no_transaction --exact'
@@ -1693,7 +1693,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "the-lost-call-record-of-a-send-names-remembered-options"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = "            Some(filled) => OptionsOfLostSend::RememberedNotCompared(filled.to_vec()),"
 replace = "            Some(_) => OptionsOfLostSend::AsTheCallReadThem,"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
@@ -1702,7 +1702,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-repeat-by-its-text-knows-that-its-options-were-remembered"
-file = "core/src/operations/sends/task_send/made_with.rs"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
 find = '''            OptionsOfLostSend::RememberedNotCompared(filled) => {
                 Self::RememberedByTheLostCall(filled)
             }
@@ -1715,7 +1715,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-new-build-after-a-try-that-may-have-written-is-a-defect"
-file = "core/src/operations/repair.rs"
+file = "core/operations/src/operations/repair.rs"
 find = "        (CallCopy::First, WriteReach::MayHaveWritten) => new_build_asked_where_none_follows(),"
 replace = "        (CallCopy::First, WriteReach::MayHaveWritten) => TryEnd::BuildAgain,"
 command = 'cargo test -p perennial-core --lib -- durable::operation_tests::repair::a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect --exact'
@@ -1829,7 +1829,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-by-an-app-asks-the-statement-first"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''        start,
         lineage,
         compare,
@@ -1848,7 +1848,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-by-an-app-takes-the-class-that-the-pool-remembers"
-file = "core/src/operations/wire/families/sends/resolve.rs"
+file = "core/operations/src/operations/wire/families/sends/resolve.rs"
 find = "        Some(class) => Ok((class, DefaultsOrigin::Remembered)),"
 replace = '''        Some(_) => workflow_default_retention_class_id(on, call, workflow_name, version)
             .await
@@ -1869,7 +1869,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-made-with-a-remembered-class-asks-for-a-new-build"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''                forget_the_class_of(on, site, start)?;
                 Ok(AfterFirstStatement::NewBuild)
 '''
@@ -1882,7 +1882,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-compares-its-class-by-a-read-before-the-transaction"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = "        ClassCompare::WithTheRegistry => match registry_now(on, site, start).await? {"
 replace = "        ClassCompare::WithTheRegistry => match RegistryNow::GivesTheOptions {"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_class::the_repeat_of_a_lost_start_finds_the_run_that_was_written_in_the_class_of_a_deploy --exact'
@@ -1891,7 +1891,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-whose-key-exists-is-not-built-again"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = "            RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
 replace = "            RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_class::a_start_with_a_remembered_class_whose_key_exists_is_answered_by_its_transaction --exact'
@@ -1900,7 +1900,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-second-try-of-a-start-looks-with-the-class-of-its-first-copy"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''
     let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
         .await
@@ -1938,7 +1938,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-repeat-looks-for-its-first-copy-before-the-registry"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''
     let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
 '''
@@ -1952,7 +1952,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-repeat-compares-a-remembered-class-before-it-writes"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''            registry_now(on, site, start)
                 .await
                 .map(RegistryNow::repeat_write)
@@ -1991,7 +1991,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "the-lost-call-record-of-a-start-names-a-remembered-class"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = '''            Self::Remembered | Self::RememberedByTheLostCall => {
                 LeftOutOptions::RememberedNotCompared
             }
@@ -2004,7 +2004,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-repeat-by-its-text-knows-that-its-class-was-remembered"
-file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+file = "core/operations/src/operations/sends/workflow_start/class_of_version.rs"
 find = "            LeftOutOptions::RememberedNotCompared => Self::RememberedByTheLostCall,"
 replace = "            LeftOutOptions::RememberedNotCompared => Self::GivenOrRead,"
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_class::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'

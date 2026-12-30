@@ -33,7 +33,6 @@ use crate::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
     DurableBody, DurableContextHandle, InlineStepCall,
 };
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
@@ -48,6 +47,7 @@ use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::task_run_cancel::CancelScope;
 use perennial_core_store::test_support::TestDatabase;
 use perennial_core_store::workflow_engine::change_waiters::TaskRunLocation;

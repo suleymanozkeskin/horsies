@@ -20,13 +20,6 @@ use futures::FutureExt;
 use uuid::Uuid;
 
 use super::relay::ChildRelay;
-use crate::client_calls::attempt::AttemptHandle;
-use crate::operations::attempts::{
-    AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
-};
-use crate::operations::wire::refusal_read::read_refusal;
-use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::CallName;
 use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
     AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
@@ -37,6 +30,13 @@ use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::refusal::{
     CallField, ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind, TaskRunId,
 };
+use perennial_core_operations::client_calls::attempt::AttemptHandle;
+use perennial_core_operations::operations::attempts::{
+    AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
+};
+use perennial_core_operations::operations::wire::refusal_read::read_refusal;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_operations::operations::CallName;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -410,7 +410,7 @@ async fn a_typed_attempt_operation_on_a_relayed_attempt_leaves_as_its_request_an
     };
     assert_eq!(
         frame.into_call(),
-        crate::operations::wire::run::wire_call_of::<WriteOutput>(&op),
+        perennial_core_operations::operations::wire::run::wire_call_of::<WriteOutput>(&op),
         "the call is the request of the value, written by the writer of its request"
     );
     relay.deliver(reply_to(
@@ -426,7 +426,7 @@ async fn a_typed_attempt_operation_on_a_relayed_attempt_leaves_as_its_request_an
 /// The answer of `attempt.read_published` is read with its value bytes.
 #[tokio::test]
 async fn a_typed_published_read_on_a_relayed_attempt_reads_the_published_value() {
-    use crate::operations::attempts::{
+    use perennial_core_operations::operations::attempts::{
         PublishedBytes, PublishedRead, PublishedValueName, ReadPublishedFromAttempt,
     };
     let (relay, _queued) = relay();
@@ -458,10 +458,10 @@ async fn a_typed_published_read_on_a_relayed_attempt_reads_the_published_value()
 /// its class, its subject, its detail.
 #[tokio::test]
 async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the_parent() {
-    use crate::operations::CallName;
     use perennial_core_model::refusal::{
         Refusal, RefusalDetail, RefusalKind, RefusalSubject, RunId, SubjectTarget,
     };
+    use perennial_core_operations::operations::CallName;
     let (relay, _queued) = relay();
     let handle = relay.attempt_of(occupant());
     let op = write_output();
@@ -477,8 +477,10 @@ async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the
     while relay.waiting() == 0 {
         tokio::task::yield_now().await;
     }
-    let record =
-        crate::operations::wire::refusal_record::refusal_record(&refusal, ClientFamily::Rust);
+    let record = perennial_core_operations::operations::wire::refusal_record::refusal_record(
+        &refusal,
+        ClientFamily::Rust,
+    );
     relay.deliver(reply_to(
         AttemptCallId::new(1).unwrap(),
         WireReply::Refused {
@@ -496,8 +498,8 @@ async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the
 /// from the reply that names the call.
 #[tokio::test]
 async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_reads_its_answer() {
-    use crate::operations::reads::{ExpectedDefinition, ReadTaskPublished};
     use perennial_core_model::refusal::RegisteredName;
+    use perennial_core_operations::operations::reads::{ExpectedDefinition, ReadTaskPublished};
     let (relay, mut queued) = relay();
     let handle = relay.attempt_of(occupant());
     let request = ReadTaskPublished {
@@ -517,7 +519,9 @@ async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_re
     };
     assert_eq!(
         frame.into_call(),
-        crate::operations::wire::run::wire_call_of::<ReadTaskPublished>(&request),
+        perennial_core_operations::operations::wire::run::wire_call_of::<ReadTaskPublished>(
+            &request
+        ),
         "the call is the request, written by the writer of its request"
     );
     relay.deliver(reply_to(
@@ -529,7 +533,7 @@ async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_re
     ));
     assert_eq!(
         tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
-        Ok(crate::operations::reads::PublishedRead::NotPublishedYet)
+        Ok(perennial_core_operations::operations::reads::PublishedRead::NotPublishedYet)
     );
 }
 
@@ -537,11 +541,11 @@ async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_re
 /// answers (`RunNotFound`) is read back as the refusal that the parent made.
 #[tokio::test]
 async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_parent() {
-    use crate::operations::reads::{ExpectedDefinition, ReadTaskPublished};
-    use crate::operations::CallName;
     use perennial_core_model::refusal::{
         Refusal, RefusalDetail, RefusalKind, RefusalSubject, RegisteredName, RunId, SubjectTarget,
     };
+    use perennial_core_operations::operations::reads::{ExpectedDefinition, ReadTaskPublished};
+    use perennial_core_operations::operations::CallName;
     let (relay, _queued) = relay();
     let handle = relay.attempt_of(occupant());
     let run = TaskRunId::new(Uuid::from_u128(1));
@@ -562,8 +566,10 @@ async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_par
     while relay.waiting() == 0 {
         tokio::task::yield_now().await;
     }
-    let record =
-        crate::operations::wire::refusal_record::refusal_record(&refusal, ClientFamily::Rust);
+    let record = perennial_core_operations::operations::wire::refusal_record::refusal_record(
+        &refusal,
+        ClientFamily::Rust,
+    );
     relay.deliver(reply_to(
         AttemptCallId::new(1).unwrap(),
         WireReply::Refused {
@@ -580,8 +586,8 @@ async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_par
 /// that the parent wrote: the value of a direct attempt.
 #[tokio::test]
 async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_parent_wrote() {
-    use crate::operations::reads::{ExpectedDefinition, ReadTaskState};
-    use crate::operations_test_support::public_state::{
+    use perennial_core_operations::operations::reads::{ExpectedDefinition, ReadTaskState};
+    use perennial_core_operations::operations_test_support::public_state::{
         task_facts_with_every_fact, task_state_live_with_every_fact,
     };
     let (relay, mut queued) = relay();
@@ -603,9 +609,9 @@ async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_paren
     };
     assert_eq!(
         frame.into_call(),
-        crate::operations::wire::run::wire_call_of::<ReadTaskState>(&request),
+        perennial_core_operations::operations::wire::run::wire_call_of::<ReadTaskState>(&request),
     );
-    let written = crate::operations::wire::run::encode_answer(&state);
+    let written = perennial_core_operations::operations::wire::run::encode_answer(&state);
     relay.deliver(reply_to(
         AttemptCallId::new(1).unwrap(),
         answer_reply(&written.json, written.values),

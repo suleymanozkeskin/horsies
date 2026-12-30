@@ -588,7 +588,7 @@ pub(super) fn read_values(reader: &mut BinaryReader<'_>) -> Result<HeldSignalVal
 
 /// Holds one signal in the caller's open transaction on the Perennial database
 /// through the core's own transaction: the one implementation of the call is
-/// [`hold_signal_in_caller`](perennial_core::operations::caller::signals::held::hold_signal_in_caller),
+/// [`hold_signal_in_caller`](perennial_core_operations::operations::caller::signals::held::hold_signal_in_caller),
 /// which runs on any caller transaction. Commits nothing.
 pub async fn signal_in_caller_tx(
     tx: &mut Transaction<'_>,
@@ -613,7 +613,7 @@ pub async fn signal_in_caller_tx(
 /// Holds one signal-or-start in the caller's open transaction on the Perennial
 /// database through the core's own transaction: the one implementation of the
 /// call is
-/// [`hold_signal_or_start_on_perennial`](perennial_core::operations::caller::signals::signal_or_start::hold_signal_or_start_on_perennial),
+/// [`hold_signal_or_start_on_perennial`](perennial_core_operations::operations::caller::signals::signal_or_start::hold_signal_or_start_on_perennial),
 /// which runs on any caller transaction. Commits nothing.
 pub async fn signal_or_start_in_caller_tx(
     tx: &mut Transaction<'_>,

@@ -40,13 +40,13 @@ use opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProces
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::Resource;
 
-use crate::client_calls::config::OtlpEndpointText;
 use crate::worker::executor::child_host::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodySpans, EndedAttempt, EndedSpanMaker,
 };
 use crate::worker::executor::protocol::RunWorkflow;
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_operations::client_calls::config::OtlpEndpointText;
 use perennial_core_telemetry::telemetry::hierarchy::{id_attribute, STOP_FLUSH_BOUND};
 use perennial_core_telemetry::telemetry::logs::{FieldForm, IdField};
 

@@ -1,6 +1,7 @@
 //! How types of this layer stand on the wire.
 
 use crate::broker::schedules::ScheduleFireTime;
+use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::wire_forms::commands_types::{VersionNumber, VersionNumberRefused};
 use chrono::{DateTime, Utc};
 use perennial_core_model::catalog::InvalidCallCode;
@@ -56,6 +57,11 @@ impl WriteWire for VersionNumber {
         json!(self.get())
     }
 }
+
+perennial_core_model::wire_choice!(CancelScope {
+    CancelScope::StopIfRunning => "STOP_IF_RUNNING",
+    CancelScope::OnlyIfNotRunning => "ONLY_IF_NOT_RUNNING",
+});
 
 impl WireShape for ScheduleFireTime {
     const SHAPE: WireType = WireType::EpochMicros;

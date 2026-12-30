@@ -77,8 +77,6 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
-use crate::operations::CallName;
 use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::row_decode::RowDecodeError;
 #[cfg(any(test, feature = "test-support"))]
@@ -90,6 +88,10 @@ use perennial_core_db::db::{
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
 use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
+use perennial_core_operations::client_calls::refusal_of::stored_code::{
+    stored_refusal_code_of, StoredRefusalCode,
+};
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::claims::{is_undefined_table, retention_leaf_name};
 use perennial_core_store::broker::core_rows::{
     checkout_batch, column, query_in, query_unnamed_in, StatementLog,

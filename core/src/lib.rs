@@ -34,19 +34,35 @@ pub use perennial_core_model::events;
 pub mod host;
 // Deferred to task-path phase
 // pub mod handle;
-pub(crate) mod client_calls;
 pub(crate) mod cluster_gauges;
 pub(crate) mod durable;
 pub(crate) mod live_check;
 pub use perennial_core_model::manifest;
 pub use perennial_core_model::manifest_schema;
-pub mod operations;
+/// The module of `perennial_core_operations`, with the public paths whose code stands higher.
+pub mod operations {
+    pub use crate::client::operation_list as list;
+    pub use perennial_core_operations::operations::*;
+    pub mod ops {
+        pub use crate::live_check::call as check_live;
+        pub use crate::live_check::replay_test;
+        pub use perennial_core_operations::operations::ops::*;
+    }
+    pub mod wire {
+        pub use crate::durable::wire_context as context;
+        pub use perennial_core_operations::operations::wire::*;
+    }
+}
 pub mod ops_cli;
 pub use perennial_core_db::process_runtime;
 pub use perennial_core_model::process_exit;
 /// The module of `perennial_core_model`, with the public paths whose code stands higher.
 pub mod refusal {
-    pub use crate::client_calls::refusal_of as convert;
+    /// The module of `perennial_core_operations`, with the public paths whose code stands higher.
+    pub mod convert {
+        pub use crate::worker::start_refusals as worker_start;
+        pub use perennial_core_operations::client_calls::refusal_of::*;
+    }
     pub use perennial_core_model::refusal::*;
 }
 pub use perennial_core_model::scheduler_manifest;
@@ -63,13 +79,11 @@ pub mod telemetry {
 }
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod durable_test_support;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod operations_test_support;
 pub(crate) mod test_runtime;
 pub mod testing;
 /// The module of `perennial_core_store`, with the public paths whose code stands higher.
 pub mod text_forms {
-    pub use crate::client_calls::refusal_of::text_form as convert;
+    pub use perennial_core_operations::client_calls::refusal_of::text_form as convert;
     pub use perennial_core_store::text_forms::*;
 }
 pub mod values;

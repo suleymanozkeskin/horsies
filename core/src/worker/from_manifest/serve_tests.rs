@@ -119,7 +119,7 @@ impl RunningWorker {
     pub(super) fn start_serving_app(
         manifest: WorkerManifest,
         definitions: AppDefinitions,
-        app: crate::client_calls::attempt::AttemptApp,
+        app: perennial_core_operations::client_calls::attempt::AttemptApp,
     ) -> Self {
         let self_stopped = Arc::new(AtomicBool::new(false));
         let start = WorkerStart {

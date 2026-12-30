@@ -163,11 +163,11 @@ use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
 
-pub use crate::client_calls::process_role::{
-    process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole,
-};
 pub(in crate::worker::executor) use in_process_child::{
     ChildRuntime, FromChild, InProcessChild, StoppedChild,
+};
+pub use perennial_core_operations::client_calls::process_role::{
+    process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole,
 };
 use run_work::{current_run, CancelCause, HostWork, RunCancelSignal};
 

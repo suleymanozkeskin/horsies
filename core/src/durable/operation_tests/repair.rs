@@ -21,19 +21,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::client_calls::give_up::RepairCountsSnapshot;
-use crate::client_calls::give_up::{GiveUpAfter, RepairCounts, RepairEvent};
-use crate::operations::call_in_place::OnFailure;
-use crate::operations::call_in_place::{AppCall, CallOf, TryOf};
-use crate::operations::dispatch::{AllowedRefusals, Applied, TryEnd};
-use crate::operations::operation::Tried;
-use crate::operations::operation::{CoreOperation, EarlierCall, OutsideWait, WaitTry};
-use crate::operations::repair::{
-    dispatch_within_bound, given_up, judge, new_build_after, Again, CallBound, Judged, WriteReach,
-};
-use crate::operations::sends::task_send::SendTask;
-use crate::operations::{CallCopy, CallMode};
-use crate::operations::{CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture};
 use perennial_core_model::catalog::RetryCondition;
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::crash_points::CrashPoint;
@@ -48,6 +35,23 @@ use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thr
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 use perennial_core_model::refusal::{Failure, Refusal, RefusalCode, RefusalKind};
+use perennial_core_operations::client_calls::give_up::RepairCountsSnapshot;
+use perennial_core_operations::client_calls::give_up::{GiveUpAfter, RepairCounts, RepairEvent};
+use perennial_core_operations::operations::call_in_place::OnFailure;
+use perennial_core_operations::operations::call_in_place::{AppCall, CallOf, TryOf};
+use perennial_core_operations::operations::dispatch::{AllowedRefusals, Applied, TryEnd};
+use perennial_core_operations::operations::operation::Tried;
+use perennial_core_operations::operations::operation::{
+    CoreOperation, EarlierCall, OutsideWait, WaitTry,
+};
+use perennial_core_operations::operations::repair::{
+    dispatch_within_bound, given_up, judge, new_build_after, Again, CallBound, Judged, WriteReach,
+};
+use perennial_core_operations::operations::sends::task_send::SendTask;
+use perennial_core_operations::operations::{CallCopy, CallMode};
+use perennial_core_operations::operations::{
+    CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture,
+};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::connected::ConnectedScope;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -97,7 +101,7 @@ pub(crate) fn record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![run_id()]).expect("one id"),
         LostCallText::new("lost-call-text".to_owned()).expect("a short text"),
-        crate::operations::LostCallKeying::Unkeyed,
+        perennial_core_operations::operations::LostCallKeying::Unkeyed,
     )
 }
 
@@ -1036,7 +1040,7 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
     use crate::durable::operation_tests::sends_workflow_start_fixture::{
         connected, harness, prepared_keyed_start,
     };
-    use crate::operations::sends::workflow_start::StartWorkflow;
+    use perennial_core_operations::operations::sends::workflow_start::StartWorkflow;
     use perennial_core_store::workflow_engine::start_statement::{
         StartLimitDisposition, StartWorkflowItemOutcome,
     };
@@ -1066,8 +1070,8 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
     use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
-    use crate::operations::sends::signals::SignalWorkflow;
     use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_operations::operations::sends::signals::SignalWorkflow;
     use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
     use perennial_core_store::history::identity::uuid7::mint_workflow_id;
     use perennial_core_store::workflow_engine::signals::{
@@ -1158,8 +1162,8 @@ impl TestFaultHooks for EndsARunAfterTheLostTry {
 fn keyed_signal_or_start(
     retention_class_id: i16,
     dedup_key: &str,
-) -> crate::operations::sends::signals::SignalOrStartWorkflow {
-    use crate::operations::sends::signals::SignalOrStartWorkflow;
+) -> perennial_core_operations::operations::sends::signals::SignalOrStartWorkflow {
+    use perennial_core_operations::operations::sends::signals::SignalOrStartWorkflow;
     use perennial_core_store::workflow_engine::signals::{
         SignalDedup, SignalMatchKey, SignalOrStartRequest,
     };
@@ -1240,7 +1244,7 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
 struct MovesTheKeyAfterTheLostTry {
     ends: EndsARunAfterTheLostTry,
     pool: Arc<perennial_core_db::db::CorePool>,
-    later: crate::operations::sends::signals::SignalOrStartWorkflow,
+    later: perennial_core_operations::operations::sends::signals::SignalOrStartWorkflow,
 }
 
 impl perennial_core_model::core::operation_form::sealed::Sealed for MovesTheKeyAfterTheLostTry {}
@@ -1353,7 +1357,7 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
     use crate::durable_test_support::graph_harness::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
-    use crate::operations::sends::workflow_start::StartWorkflow;
+    use perennial_core_operations::operations::sends::workflow_start::StartWorkflow;
     use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
     use perennial_core_store::workflow_engine::start_statement::StartWorkflowItemOutcome;
     let durable = WorkflowSpecConfig {
@@ -1617,7 +1621,7 @@ async fn a_progress_write_gives_its_answer_and_after_a_lost_reply_the_one_of_a_w
 #[tokio::test]
 async fn a_call_of_an_attempt_takes_the_boxes_of_its_try_only() {
     let on = scripted_connection();
-    let call = crate::operations::dispatch(
+    let call = perennial_core_operations::operations::dispatch(
         &on,
         ProgressOp,
         CallMode::FIRST_FROM_APP,

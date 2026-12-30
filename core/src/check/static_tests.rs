@@ -445,7 +445,7 @@ fn a_client_with_a_worker_parses_its_database_settings_for_the_app_connect() {
         .unwrap_or_else(|invalid| panic!("the clean fixture passes: {:?}", invalid.problems));
     assert!(matches!(
         checked.config().worker(),
-        crate::client_calls::config::CheckedWorker::Worker(_)
+        perennial_core_operations::client_calls::config::CheckedWorker::Worker(_)
     ));
     assert_eq!(
         checked.config().connect().profile(),
@@ -1484,11 +1484,13 @@ fn config_findings_of(fixture: Fixture) -> (Vec<crate::check::CheckProblem>, boo
         .checked()
         .unwrap_or_else(|invalid| panic!("a finding refuses nothing: {:?}", invalid.problems));
     let runs_the_scheduler = match checked.config().worker() {
-        crate::client_calls::config::CheckedWorker::Worker(manifest) => match manifest.scheduler {
-            SchedulerChoice::RunScheduler { .. } => true,
-            SchedulerChoice::NoScheduler => false,
-        },
-        crate::client_calls::config::CheckedWorker::NoWorker => false,
+        perennial_core_operations::client_calls::config::CheckedWorker::Worker(manifest) => {
+            match manifest.scheduler {
+                SchedulerChoice::RunScheduler { .. } => true,
+                SchedulerChoice::NoScheduler => false,
+            }
+        }
+        perennial_core_operations::client_calls::config::CheckedWorker::NoWorker => false,
     };
     (checked.config_findings().to_vec(), runs_the_scheduler)
 }
@@ -3554,7 +3556,8 @@ fn the_worker_serves_the_queues_of_the_definitions() {
     let checked = Fixture::clean()
         .checked()
         .expect("the clean fixture passes");
-    let crate::client_calls::config::CheckedWorker::Worker(manifest) = checked.config().worker()
+    let perennial_core_operations::client_calls::config::CheckedWorker::Worker(manifest) =
+        checked.config().worker()
     else {
         panic!("the clean fixture has a worker");
     };
@@ -4352,7 +4355,8 @@ fn a_command_part_that_is_not_utf8_is_text_not_utf8() {
 #[test]
 fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_microseconds() {
     let refusal = crate::client::ConnectInputsRefused::Duration {
-        field: crate::client_calls::config::DatabaseDurationField::AcquireTimeout,
+        field:
+            perennial_core_operations::client_calls::config::DatabaseDurationField::AcquireTimeout,
         cause: crate::client::DurationSettingRefused::NotWholeUnits,
     };
     assert_eq!(
@@ -4366,7 +4370,8 @@ fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_micro
 #[test]
 fn a_wait_of_zero_for_a_connection_is_duration_not_above_zero() {
     let refusal = crate::client::ConnectInputsRefused::Duration {
-        field: crate::client_calls::config::DatabaseDurationField::AcquireTimeout,
+        field:
+            perennial_core_operations::client_calls::config::DatabaseDurationField::AcquireTimeout,
         cause: crate::client::DurationSettingRefused::NotAboveZero,
     };
     assert_eq!(

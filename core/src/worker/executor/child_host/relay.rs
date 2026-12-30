@@ -34,17 +34,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::frame_writer::FrameWriter;
-use crate::client_calls::attempt::{
-    AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome,
-};
-use crate::operations::wire::frame_bounds::ATTEMPT_CALL_BODY_MAXIMUM;
-use crate::operations::wire::run::raise_shape;
-use crate::operations::wire::WireCall;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     CallNotFramed, ChildFrame, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
 use perennial_core_model::wire::read::{ShapeCause, ShapeRefused};
+use perennial_core_operations::client_calls::attempt::{
+    AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome,
+};
+use perennial_core_operations::operations::wire::frame_bounds::ATTEMPT_CALL_BODY_MAXIMUM;
+use perennial_core_operations::operations::wire::run::raise_shape;
+use perennial_core_operations::operations::wire::WireCall;
 
 /// What the control thread does with an `attempt_reply` frame.
 #[derive(Clone)]

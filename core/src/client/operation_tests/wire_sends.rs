@@ -24,8 +24,6 @@ use crate::client::operation_tests::wire_sends_test_support::{
     DUE_MICROS,
 };
 use crate::client::operation_tests::wire_support::{answered, refused, slot_bytes};
-use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
-use crate::operations::CallName;
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -33,6 +31,10 @@ use perennial_core_model::core::config::app_databases::{
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
+use perennial_core_operations::operations::commands::test_kit::{
+    defect_of, seam_of, LostReplyHooks,
+};
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::broker::outbox::{
     ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
@@ -565,14 +567,14 @@ async fn a_wire_call_answer_of_a_separate_app_database_reads_again_after_a_lost_
 
 #[test]
 fn the_widest_legal_call_of_each_operation_fits_the_metadata_bound_of_the_wire() {
-    let schemas = crate::operations::wire::families::sends::SCHEMAS
+    let schemas = perennial_core_operations::operations::wire::families::sends::SCHEMAS
         .iter()
-        .chain(crate::operations::wire::families::caller::SCHEMAS);
+        .chain(perennial_core_operations::operations::wire::families::caller::SCHEMAS);
     for schema in schemas {
         let widest = schema.max_meta_bytes();
         eprintln!("{}: {widest} bytes", schema.name);
         assert!(
-            widest <= crate::operations::wire::WIRE_META_MAXIMUM,
+            widest <= perennial_core_operations::operations::wire::WIRE_META_MAXIMUM,
             "{} takes up to {widest} bytes",
             schema.name
         );
@@ -674,19 +676,21 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
 /// on the app path and in the caller's transaction.
 #[tokio::test]
 async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
-    use crate::client_calls::call_form::CallForm;
-    use crate::client_calls::give_up::CallGiveUp;
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::sends::task_send::SendTask;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
-    use crate::operations::wire::families::sends::requests::{
-        SendTaskRequest, TaskItem, TaskTarget,
-    };
-    use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
     use perennial_core_model::catalog::DeployCode;
     use perennial_core_model::refusal::{NameKind, RefusalKind, RegisteredName, SubjectTarget};
     use perennial_core_model::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_operations::client_calls::call_form::CallForm;
+    use perennial_core_operations::client_calls::give_up::CallGiveUp;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
+    use perennial_core_operations::operations::wire::families::sends::requests::{
+        SendTaskRequest, TaskItem, TaskTarget,
+    };
+    use perennial_core_operations::operations::wire::families::sends::values::{
+        DueWire, RetentionWire, TaskSendDue,
+    };
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let missing_task = SendTaskRequest {
@@ -745,10 +749,10 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
 /// come before the registration. The text names the cause and who clears it.
 #[test]
 fn a_name_that_no_worker_registered_says_who_registers_it() {
-    use crate::operations::wire::families::sends::resolve::{
+    use perennial_core_model::refusal::Failure;
+    use perennial_core_operations::operations::wire::families::sends::resolve::{
         task_not_registered, workflow_version_not_registered,
     };
-    use perennial_core_model::refusal::Failure;
     let detail_of = |failure: Failure| match failure {
         Failure::Refused { detail, .. } => detail.as_str().to_owned(),
         Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),

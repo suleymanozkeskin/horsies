@@ -19,9 +19,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
+use perennial_core_operations::operations::wire::families::sends::resolve::max_attempts_of_options;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{column, query_in, StatementLog};
 use perennial_core_store::broker::error::BrokerError;

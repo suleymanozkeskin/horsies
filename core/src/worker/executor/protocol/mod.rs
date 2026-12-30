@@ -328,10 +328,6 @@ pub use crate::host::running_body::wake_up_report::WakeUpCancelCause;
 pub use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
-pub use crate::operations::wire::frame_bounds::MAX_META_BYTES;
-pub use crate::operations::wire::frame_bounds::{
-    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
-};
 pub use attempt_frames::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     CallMetaRefused, CallNotFramed, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -401,6 +397,10 @@ pub use perennial_core_model::core::reported_work::{
 };
 pub use perennial_core_model::core::task::retry::{
     MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS,
+};
+pub use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;
+pub use perennial_core_operations::operations::wire::frame_bounds::{
+    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

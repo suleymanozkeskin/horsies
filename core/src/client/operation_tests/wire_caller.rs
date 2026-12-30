@@ -19,17 +19,17 @@ use crate::client::operation_tests::wire_sends_test_support::{
     outbox_definitions, run_of, slot, task, task_item, task_runs_of, whole, workflow_item,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::client_calls::call_form::CallForm;
 use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, DURABLE, GRAPH};
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::wire::WireCall;
 use crate::worker::relay::relay_same_db_commands;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_operations::client_calls::call_form::CallForm;
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
+use perennial_core_operations::operations::wire::WireCall;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use perennial_core_store::broker::pools::session_core_pool_for_test_url;
@@ -635,7 +635,7 @@ async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_perenn
 
 #[tokio::test]
 async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_roll_back() {
-    use crate::operations_test_support::caller_transaction_rollback_only::{
+    use perennial_core_operations::operations_test_support::caller_transaction_rollback_only::{
         fixture_with_rows_table, insert, rows,
     };
     let fixture = fixture_with_rows_table().await;
@@ -662,7 +662,7 @@ async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_r
 
 #[tokio::test]
 async fn a_call_that_the_client_refused_leaves_the_callers_transaction_able_only_to_roll_back() {
-    use crate::operations_test_support::caller_transaction_rollback_only::{
+    use perennial_core_operations::operations_test_support::caller_transaction_rollback_only::{
         fixture_with_rows_table, insert, rows,
     };
     let fixture = fixture_with_rows_table().await;
@@ -702,7 +702,7 @@ fn caller_cause_of(record: &Value) -> (String, String) {
 #[tokio::test]
 async fn a_call_after_a_refused_call_in_the_callers_transaction_answers_transaction_already_aborted(
 ) {
-    use crate::operations_test_support::caller_transaction_rollback_only::{
+    use perennial_core_operations::operations_test_support::caller_transaction_rollback_only::{
         fixture_with_rows_table, insert, rows,
     };
     let fixture = fixture_with_rows_table().await;
@@ -750,7 +750,7 @@ async fn a_call_after_a_refused_call_in_the_callers_transaction_answers_transact
 #[tokio::test]
 async fn a_lock_wait_timeout_on_the_callers_connection_answers_caller_transaction_failed_with_that_code(
 ) {
-    use crate::operations_test_support::caller_transaction_rollback_only::{
+    use perennial_core_operations::operations_test_support::caller_transaction_rollback_only::{
         fixture_with_rows_table, insert, rows,
     };
     let fixture = fixture_with_rows_table().await;

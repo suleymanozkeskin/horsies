@@ -18,7 +18,6 @@ use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::durable_test_support::hooks_run_by_id::{failed_hook_run, hooked_harness};
-use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::worker::relay::{
     fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
 };
@@ -33,6 +32,7 @@ use perennial_core_model::core::value_codec::{
     CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
 };
 use perennial_core_model::events::HeldCallRefusalNotice;
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::outbox::{
     call_answer_outbox, ensure_app_outbox_schema, AppOutbox, AppliedCommandOutcome,

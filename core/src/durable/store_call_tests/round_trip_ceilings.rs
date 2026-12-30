@@ -8,19 +8,21 @@ use crate::durable_test_support::round_trip_ceilings::{
     graph_harness, pool_for_a_transaction_pooler, rows_and_entries, send_one_with_the_statement,
     start_with_the_statement,
 };
-use crate::operations::commands::run_commands::{PauseWorkflowRun, WorkflowCommandFacts};
-use crate::operations::commands::types::{CommandId, OperatorReason};
-use crate::operations::dispatch;
-use crate::operations::reads::hooks::ReadRunEndHooks;
-use crate::operations::reads::target::ExpectedDefinition;
-use crate::operations::reads::workflow_wait::WaitWorkflowRun;
-use crate::operations_test_support::round_trip_ceilings::{
-    connect_plain, counted_call, named, FIRST_READ_ONLY,
-};
 use perennial_core_model::core::call_site::CallMode;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::refusal::WorkflowRunId;
+use perennial_core_operations::operations::commands::run_commands::{
+    PauseWorkflowRun, WorkflowCommandFacts,
+};
+use perennial_core_operations::operations::commands::types::{CommandId, OperatorReason};
+use perennial_core_operations::operations::dispatch;
+use perennial_core_operations::operations::reads::hooks::ReadRunEndHooks;
+use perennial_core_operations::operations::reads::target::ExpectedDefinition;
+use perennial_core_operations::operations::reads::workflow_wait::WaitWorkflowRun;
+use perennial_core_operations::operations_test_support::round_trip_ceilings::{
+    connect_plain, counted_call, named, FIRST_READ_ONLY,
+};
 use perennial_core_store::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt,
@@ -352,8 +354,10 @@ fn typed_workflow_wait(run: Uuid) -> WaitWorkflowRun {
         run: WorkflowRunId::new(run),
         expected: ExpectedDefinition::Named(named("wf.main")),
         form: ExpectedForm::Any,
-        max_wait: crate::operations::wire::families::reads::MaxWait::new(FIRST_READ_ONLY)
-            .expect("the first read-only wait is inside the wait bound"),
+        max_wait: perennial_core_operations::operations::wire::families::reads::MaxWait::new(
+            FIRST_READ_ONLY,
+        )
+        .expect("the first read-only wait is inside the wait bound"),
     }
 }
 

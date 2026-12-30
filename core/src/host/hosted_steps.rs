@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::client_calls::attempt::{AttemptApp, AttemptAppFacts, AttemptHandle};
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx};
 use crate::durable::frontier::refused_input::StepAboveStoredMaximum;
 use crate::durable::step_without_body::{BodyNotRun, InProcessStep, StepWithoutBody};
@@ -44,9 +43,6 @@ use crate::host::running_body::run_work::{
 use crate::host::step_statements::{
     outcome_of_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
-use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::CallOrigin;
-use crate::operations::InlineStepFence;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::HookTargetSpec;
@@ -58,6 +54,12 @@ use perennial_core_model::core::task::{
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 use perennial_core_model::refusal::ids::{TaskRunId, WorkflowRunId};
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_operations::client_calls::attempt::{
+    AttemptApp, AttemptAppFacts, AttemptHandle,
+};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_operations::operations::CallOrigin;
+use perennial_core_operations::operations::InlineStepFence;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::connected::ConnectedScope;
 use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
@@ -80,7 +82,7 @@ impl HostedCode {
     /// The code `code` of a wake-up in a child of a test worker.
     pub(crate) fn of_test(code: Arc<AppCode>) -> HostedCode {
         use crate::durable::database_step_app_database;
-        use crate::operations::wire::operation::BuildFacts;
+        use perennial_core_operations::operations::wire::operation::BuildFacts;
 
         HostedCode {
             code,

@@ -21,8 +21,8 @@
 //! the database-only facts and gives the typed form of the rest: the queue of
 //! a run ([`RunQueue`]), the operation key of its chain ([`OperationKey`]), the
 //! cause of its end. A caller that needs a database-only fact reads the stored
-//! record through [`task_detail`](perennial_core::operations::reads::target::task_detail) or
-//! [`workflow_detail`](perennial_core::operations::reads::target::workflow_detail), which are not
+//! record through [`task_detail`](perennial_core_operations::operations::reads::target::task_detail) or
+//! [`workflow_detail`](perennial_core_operations::operations::reads::target::workflow_detail), which are not
 //! operations.
 
 #![deny(

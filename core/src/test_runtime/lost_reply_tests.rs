@@ -41,14 +41,14 @@ use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task as task_json, task_item, whole, workflow_item,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::wire::schema::WireEntry;
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::catalog::CodeEnum;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
+use perennial_core_operations::operations::wire::schema::WireEntry;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::commands::CoverageOptions;
@@ -864,8 +864,9 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for InstallOutbo
 impl crate::client::TestFaultHooks for InstallOutboxLostReply {
     fn guard_crash<'a>(
         &'a self,
-        apply: crate::operations::OperationFuture<'a, ()>,
-    ) -> crate::operations::OperationFuture<'a, crate::client::CrashOr<()>> {
+        apply: perennial_core_operations::operations::OperationFuture<'a, ()>,
+    ) -> perennial_core_operations::operations::OperationFuture<'a, crate::client::CrashOr<()>>
+    {
         Box::pin(async move { apply.await.map(crate::client::CrashOr::Completed) })
     }
 

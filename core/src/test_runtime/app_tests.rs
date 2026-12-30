@@ -25,7 +25,6 @@ use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::AttemptHandle;
 use crate::durable_test_support::graph_harness::SealingCodec;
-use crate::operations::wire::{WireCall, WireReply};
 use crate::testing::refusal::CreateRefusal;
 use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
 use perennial_core_model::catalog::{CodeEnum, WorkflowRunState};
@@ -34,6 +33,7 @@ use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
 use perennial_core_model::refusal::{
     defect_of_panic, CoreComponent, DefectCause, DefectSubject, RefusalCode,
 };
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputOutcome,
 };
@@ -858,8 +858,10 @@ async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_r
 }
 
 fn app_reading_stand_in(observed: &Arc<Mutex<Option<(Uuid, String)>>>) -> AsyncStandIn {
-    use crate::operations::reads::{ExpectedDefinition, PublicTaskRunLifecycle, ReadTaskState};
     use perennial_core_model::refusal::TaskRunId;
+    use perennial_core_operations::operations::reads::{
+        ExpectedDefinition, PublicTaskRunLifecycle, ReadTaskState,
+    };
 
     let observed = Arc::clone(observed);
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {

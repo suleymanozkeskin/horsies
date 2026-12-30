@@ -19,9 +19,9 @@ use crate::client::operation_tests::wire_sends_test_support::{call, call_in, cli
 use crate::durable::operation_tests::sends_workflow_start_fixture::{harness, DURABLE};
 use crate::durable::{DurableBodyResult, DurableTurnOutcome};
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::wire::WireReply;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
+use perennial_core_operations::operations::wire::WireReply;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::history::enqueue::TaskSendItem;

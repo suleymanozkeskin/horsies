@@ -20,12 +20,6 @@ use super::workflow_world::{completes, durable_turn, run_id, world, yields};
 use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::run_end::send_test_signal;
-use crate::operations::reads::answers::HistoryEventRead;
-use crate::operations::reads::history::ReadHistory;
-use crate::operations::reads::paging::PageAsked;
-use crate::operations::reads::target::ExpectedDefinition;
-use crate::operations::reads::tests::support::{connect_app, refusal_of, run, ErasableCodec};
-use crate::operations::wire::families::reads::PageSize;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::catalog::{
     CancelCause, RunEndKind, WorkflowRunStateCode, WorkflowStateChangeCause,
@@ -34,6 +28,14 @@ use perennial_core_model::events::{
     EndRequestReasonNotice, FeedEventNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use perennial_core_model::refusal::RefusalKind;
+use perennial_core_operations::operations::reads::answers::HistoryEventRead;
+use perennial_core_operations::operations::reads::history::ReadHistory;
+use perennial_core_operations::operations::reads::paging::PageAsked;
+use perennial_core_operations::operations::reads::target::ExpectedDefinition;
+use perennial_core_operations::operations::reads::tests::support::{
+    connect_app, refusal_of, run, ErasableCodec,
+};
+use perennial_core_operations::operations::wire::families::reads::PageSize;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;

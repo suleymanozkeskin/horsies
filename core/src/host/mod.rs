@@ -19,7 +19,7 @@ pub mod attempt_scope;
 pub mod body_end;
 pub mod call_name;
 pub mod callback_bound;
-pub use crate::client_calls::callback_mark;
+pub use perennial_core_operations::client_calls::callback_mark;
 
 pub mod code;
 pub mod context_calls;
@@ -33,7 +33,6 @@ pub mod task_body_built_in_end;
 pub mod unhandled_failed_outcome;
 pub mod unhandled_maybe_outcome;
 
-pub use crate::client_calls::callback_mark::{in_host_callback, with_host_callback_mark};
 pub use body_end::{
     settle_by_seal, BodySeal, DurableSuspendToken, EndingFailure, HostBodyEnd, Keeping,
     RecordUnreadablePlace,
@@ -51,6 +50,9 @@ pub use context_calls::{ContextAnswer, ContextCall, ContextReply};
 pub use context_handle::{
     BodyFacts, CallInFlight, CallLatch, CallWhileAnotherRuns, ContextCell, DurableContextHandle,
     SuspendFlag,
+};
+pub use perennial_core_operations::client_calls::callback_mark::{
+    in_host_callback, with_host_callback_mark,
 };
 pub use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,

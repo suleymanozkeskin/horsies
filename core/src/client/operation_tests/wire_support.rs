@@ -16,16 +16,16 @@ use crate::client::client_core::tests::{
     checked_giving_up_after, checked_on, empty_definitions, small_config,
 };
 use crate::client::ClientCore;
-use crate::client_calls::call_form::CallForm;
-use crate::client_calls::config::CheckedWorker;
-use crate::client_calls::connect_stage::ConnectWait;
-use crate::client_calls::give_up::GiveUpAfter;
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
 use perennial_core_model::refusal::SubjectTarget;
 use perennial_core_model::refusal::TaskRunId;
+use perennial_core_operations::client_calls::call_form::CallForm;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::connect_stage::ConnectWait;
+use perennial_core_operations::client_calls::give_up::GiveUpAfter;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode,

@@ -444,7 +444,7 @@ OBSERVED_RUN_NOT_IN_DEFINITIONS = []
 
 [family.t_database]
 catalog = "TransientCode"
-source = "core/db/src/db/failure.rs, core/src/client_calls/refusal_of/database.rs: every statement on the Perennial database"
+source = "core/db/src/db/failure.rs, core/operations/src/client_calls/refusal_of/database.rs: every statement on the Perennial database"
 codes = [
   "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT",
   "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
@@ -473,17 +473,17 @@ codes = ["DATABASE_STATEMENT_COMPLETION_UNKNOWN"]
 
 [family.t_id_range]
 catalog = "TransientCode"
-source = "core/src/operations/sends/*/convert.rs, core/src/operations/commands/run_commands/convert.rs"
+source = "core/operations/src/operations/sends/*/convert.rs, core/operations/src/operations/commands/run_commands/convert.rs"
 codes = ["ID_RANGE_NOT_OPEN"]
 
 [family.t_key_moved]
 catalog = "TransientCode"
-source = "core/src/operations/sends/signals/signal_or_start_convert.rs"
+source = "core/operations/src/operations/sends/signals/signal_or_start_convert.rs"
 codes = ["KEY_MOVED_DURING_CALL"]
 
 [family.t_app_database]
 catalog = "TransientCode"
-source = "core/src/operations/reads/refusals.rs (v9 CTX-10): a call that reaches an app database"
+source = "core/operations/src/operations/reads/refusals.rs (v9 CTX-10): a call that reaches an app database"
 codes = ["APP_DATABASE_UNREACHABLE"]
 
 [family.d_database]
@@ -503,7 +503,7 @@ codes = ["DATABASE_READ_ONLY"]
 
 [family.d_connect]
 catalog = "DeployCode"
-source = "core/src/client_calls/refusal_of/connect.rs: the first connect and the schema gate; core/src/client_calls/refusal_of/worker_boot.rs: the check of the session URL"
+source = "core/operations/src/client_calls/refusal_of/connect.rs: the first connect and the schema gate; core/operations/src/client_calls/refusal_of/worker_boot.rs: the check of the session URL"
 codes = [
   "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
@@ -520,7 +520,7 @@ codes = ["SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SERVER_VERSION_U
 
 [family.d_task_target]
 catalog = "DeployCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/src/operations/wire/families/sends/resolve.rs"
+source = "core/operations/src/operations/sends/task_send/convert.rs, core/operations/src/operations/wire/families/sends/resolve.rs"
 codes = [
   "TASK_NOT_REGISTERED", "TASK_NOT_QUEUED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "RETENTION_CLASS_NOT_REGISTERED",
   "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
@@ -528,7 +528,7 @@ codes = [
 
 [family.d_workflow_target]
 catalog = "DeployCode"
-source = "core/src/operations/sends/workflow_start/convert.rs, core/src/operations/wire/families/sends/resolve.rs"
+source = "core/operations/src/operations/sends/workflow_start/convert.rs, core/operations/src/operations/wire/families/sends/resolve.rs"
 codes = [
   "WORKFLOW_VERSION_NOT_REGISTERED", "WAKE_UP_ROUTE_NOT_REGISTERED", "RETENTION_CLASS_NOT_REGISTERED",
   "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
@@ -544,7 +544,7 @@ codes = ["OPTIONS_OF_DEFINITION_DIFFER"]
 
 [family.d_store_value]
 catalog = "DeployCode"
-source = "core/src/operations/sends/*/convert.rs, core/model/src/core/value_codec.rs: a write that stores a value"
+source = "core/operations/src/operations/sends/*/convert.rs, core/model/src/core/value_codec.rs: a write that stores a value"
 codes = [
   "CLUSTER_SETTINGS_NOT_REGISTERED", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT",
   "VALUE_CODEC_REFUSED",
@@ -552,7 +552,7 @@ codes = [
 
 [family.d_store_value_for_outbox]
 catalog = "DeployCode"
-source = "core/src/operations/wire/families/caller/outbox.rs, core/model/src/core/value_codec.rs: the value check of an outbox call"
+source = "core/operations/src/operations/wire/families/caller/outbox.rs, core/model/src/core/value_codec.rs: the value check of an outbox call"
 codes = ["VALUE_OVER_REGISTERED_LIMIT", "VALUE_CODEC_REFUSED"]
 
 [family.d_new_runs]
@@ -572,22 +572,22 @@ codes = ["CLUSTER_SETTINGS_NOT_REGISTERED"]
 
 [family.d_clock]
 catalog = "DeployCode"
-source = "core/src/operations/dispatch.rs (first_copy_of_a_clock_behind): the clock of the client is behind the sweep of the command records"
+source = "core/operations/src/operations/dispatch.rs (first_copy_of_a_clock_behind): the clock of the client is behind the sweep of the command records"
 codes = ["CLIENT_CLOCK_SKEW_TOO_LARGE"]
 
 [family.d_holding_class]
 catalog = "DeployCode"
-source = "core/src/operations/wire/families/sends/resolve.rs, core/src/operations/wire/families/caller/step_tx.rs: no class can hold a signal to a run that the call does not find"
+source = "core/operations/src/operations/wire/families/sends/resolve.rs, core/operations/src/operations/wire/families/caller/step_tx.rs: no class can hold a signal to a run that the call does not find"
 codes = ["RETENTION_CLASS_NOT_REGISTERED"]
 
 [family.d_key_compare]
 catalog = "DeployCode"
-source = "core/src/operations/sends/*/convert.rs: a keyed or deduplicated call reads the stored request"
+source = "core/operations/src/operations/sends/*/convert.rs: a keyed or deduplicated call reads the stored request"
 codes = ["RUN_VALUE_UNREADABLE"]
 
 [family.d_decode]
 catalog = "DeployCode"
-source = "core/src/operations/reads/refusals.rs: a read that decodes a stored value or error code"
+source = "core/operations/src/operations/reads/refusals.rs: a read that decodes a stored value or error code"
 codes = ["RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED"]
 
 [family.x_already_aborted]
@@ -597,27 +597,27 @@ codes = ["TRANSACTION_ALREADY_ABORTED"]
 
 [family.d_caller_connection]
 catalog = "DeployCode"
-source = "core/src/operations/caller/task_send/convert.rs"
+source = "core/operations/src/operations/caller/task_send/convert.rs"
 codes = ["CALLER_CONNECTION_OTHER_DATABASE"]
 
 [family.d_app_database]
 catalog = "DeployCode"
-source = "core/src/operations/reads/refusals.rs (v9 CTX-10)"
+source = "core/operations/src/operations/reads/refusals.rs (v9 CTX-10)"
 codes = ["APP_DATABASE_READ_REFUSED"]
 
 [family.d_app_outbox]
 catalog = "DeployCode"
-source = "core/store/src/broker/outbox.rs, core/src/operations/ops/install_outbox.rs"
+source = "core/store/src/broker/outbox.rs, core/operations/src/operations/ops/install_outbox.rs"
 codes = ["APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"]
 
 [family.d_schedule]
 catalog = "DeployCode"
-source = "core/src/operations/commands/schedules.rs"
+source = "core/operations/src/operations/commands/schedules.rs"
 codes = ["SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED"]
 
 [family.d_schedule_store]
 catalog = "DeployCode"
-source = "core/src/operations/commands/schedules.rs"
+source = "core/operations/src/operations/commands/schedules.rs"
 codes = [
   "SCHEDULE_TARGET_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "RETENTION_CLASS_NOT_REGISTERED",
   "VALUE_OVER_REGISTERED_LIMIT", "VALUE_CODEC_REFUSED",
@@ -625,22 +625,22 @@ codes = [
 
 [family.d_queue]
 catalog = "DeployCode"
-source = "core/src/operations/commands/queues.rs, core/src/worker/start_refusals.rs"
+source = "core/operations/src/operations/commands/queues.rs, core/src/worker/start_refusals.rs"
 codes = ["QUEUE_NOT_REGISTERED"]
 
 [family.d_run_limit]
 catalog = "DeployCode"
-source = "core/src/operations/commands/limits.rs"
+source = "core/operations/src/operations/commands/limits.rs"
 codes = ["RUN_LIMIT_NOT_REGISTERED"]
 
 [family.d_name]
 catalog = "DeployCode"
-source = "core/src/operations/ops/mod.rs"
+source = "core/operations/src/operations/ops/mod.rs"
 codes = ["NAME_NEVER_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED"]
 
 [family.d_version]
 catalog = "DeployCode"
-source = "core/src/operations/commands/run_commands/convert.rs: move to a version"
+source = "core/operations/src/operations/commands/run_commands/convert.rs: move to a version"
 codes = ["WORKFLOW_VERSION_NOT_REGISTERED"]
 
 [family.d_registration]
@@ -653,7 +653,7 @@ codes = [
 
 [family.d_worker_start]
 catalog = "DeployCode"
-source = "core/src/worker/start_refusals.rs, core/src/client_calls/refusal_of/worker_boot.rs: only serve"
+source = "core/src/worker/start_refusals.rs, core/operations/src/client_calls/refusal_of/worker_boot.rs: only serve"
 codes = [
   "WORKER_HOST_NAME_INVALID", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE",
   "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED",
@@ -670,12 +670,12 @@ codes = ["OPTION_KEY_UNKNOWN"]
 
 [family.i_input]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/model/src/wire/scalars.rs: a run input"
+source = "core/operations/src/operations/sends/task_send/convert.rs, core/model/src/wire/scalars.rs: a run input"
 codes = ["INPUT_REFUSED", "INPUT_NOT_JSON", "VALUE_TOO_LARGE"]
 
 [family.i_payload]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/signals/convert.rs, core/store/src/workflow_engine/signals.rs, core/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
+source = "core/operations/src/operations/sends/signals/convert.rs, core/store/src/workflow_engine/signals.rs, core/operations/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
 codes = ["PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "SIGNAL_NOT_DECLARED", "SIGNAL_NAME_RESERVED"]
 
 [family.i_match_key]
@@ -720,12 +720,12 @@ codes = ["COUNT_OUT_OF_RANGE"]
 
 [family.i_due]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/*/convert.rs: a delay and a deadline"
+source = "core/operations/src/operations/sends/*/convert.rs: a delay and a deadline"
 codes = ["DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM"]
 
 [family.i_name]
 catalog = "InvalidCallCode"
-source = "core/model/src/wire/scalars.rs, core/src/operations/reads/refusals.rs: a registered name"
+source = "core/model/src/wire/scalars.rs, core/operations/src/operations/reads/refusals.rs: a registered name"
 codes = ["NAME_INVALID"]
 
 [family.i_batch]
@@ -735,57 +735,57 @@ codes = ["KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "BATCH_EMP
 
 [family.i_parse]
 catalog = "InvalidCallCode"
-source = "core/src/client_calls/refusal_of/text_form.rs, core/store/src/broker/repeat.rs: a text form"
+source = "core/operations/src/client_calls/refusal_of/text_form.rs, core/store/src/broker/repeat.rs: a text form"
 codes = ["TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT"]
 
 [family.i_parse_definition]
 catalog = "InvalidCallCode"
-source = "core/src/operations/reads/task_wait.rs, workflow_wait.rs: a text form of another definition"
+source = "core/operations/src/operations/reads/task_wait.rs, workflow_wait.rs: a text form of another definition"
 codes = ["TEXT_OF_ANOTHER_DEFINITION"]
 
 [family.i_signal_name]
 catalog = "InvalidCallCode"
-source = "core/src/operations/repeat/call.rs: a repeat applies the signal now, and the workflow does not declare its name"
+source = "core/operations/src/operations/repeat/call.rs: a repeat applies the signal now, and the workflow does not declare its name"
 codes = ["SIGNAL_NOT_DECLARED"]
 
 [family.i_state_token]
 catalog = "InvalidCallCode"
-source = "core/src/operations/reads/workflow_wait.rs: the change token of a wait for a published value"
+source = "core/operations/src/operations/reads/workflow_wait.rs: the change token of a wait for a published value"
 codes = ["TEXT_OF_ANOTHER_KIND"]
 
 [family.i_value_token]
 catalog = "InvalidCallCode"
-source = "core/src/operations/reads/task_wait.rs, core/src/operations/reads/workflow_wait.rs: the change token of a state wait or of another published value"
+source = "core/operations/src/operations/reads/task_wait.rs, core/operations/src/operations/reads/workflow_wait.rs: the change token of a state wait or of another published value"
 codes = ["TEXT_OF_ANOTHER_KIND", "TEXT_OF_ANOTHER_DEFINITION"]
 
 [family.i_cursor]
 catalog = "InvalidCallCode"
-source = "core/store/src/history/reads/pages.rs, core/src/operations/reads/paging.rs"
+source = "core/store/src/history/reads/pages.rs, core/operations/src/operations/reads/paging.rs"
 codes = ["CURSOR_OF_ANOTHER_LIST", "TEXT_FORM_MALFORMED", "TEXT_FROM_NEWER_FORMAT"]
 
 [family.i_published]
 catalog = "InvalidCallCode"
-source = "core/src/operations/reads/published.rs"
+source = "core/operations/src/operations/reads/published.rs"
 codes = ["PUBLISHED_VALUE_NOT_DECLARED"]
 
 [family.i_app_database]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/families/caller/database.rs"
+source = "core/operations/src/operations/wire/families/caller/database.rs"
 codes = ["APP_DATABASE_NOT_IN_CONFIG"]
 
 [family.i_call_database]
 catalog = "InvalidCallCode"
-source = "core/store/src/broker/outbox.rs, core/src/operations/caller/task_send/convert.rs"
+source = "core/store/src/broker/outbox.rs, core/operations/src/operations/caller/task_send/convert.rs"
 codes = ["CALL_OF_ANOTHER_DATABASE", "CALL_STORAGE_MISMATCH"]
 
 [family.i_pattern]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/families/commands/schedules.rs: a schedule pattern document"
+source = "core/operations/src/operations/wire/families/commands/schedules.rs: a schedule pattern document"
 codes = ["TEXT_FORM_MALFORMED"]
 
 [family.i_fire_time]
 catalog = "InvalidCallCode"
-source = "core/src/operations/commands/schedules.rs"
+source = "core/operations/src/operations/commands/schedules.rs"
 codes = ["NOT_A_FIRE_TIME_OF_PATTERN"]
 
 [family.i_caller_transaction]
@@ -805,17 +805,17 @@ codes = ["WINDOW_ENDS_BEFORE_START"]
 
 [family.i_queue_name]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/store/src/history/rerun/steps.rs: the queue override of a rerun"
+source = "core/operations/src/operations/sends/task_send/convert.rs, core/store/src/history/rerun/steps.rs: the queue override of a rerun"
 codes = ["QUEUE_NAME_INVALID"]
 
 [family.i_id_generation]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/src/operations/sends/workflow_start/convert.rs: the run id that a write mints"
+source = "core/operations/src/operations/sends/task_send/convert.rs, core/operations/src/operations/sends/workflow_start/convert.rs: the run id that a write mints"
 codes = ["ID_GENERATION_FAILED"]
 
 [family.i_time_zone]
 catalog = "InvalidCallCode"
-source = "core/src/operations/commands/schedules.rs, core/model/src/core/schedule_times.rs"
+source = "core/operations/src/operations/commands/schedules.rs, core/model/src/core/schedule_times.rs"
 codes = ["TIME_ZONE_MISSING"]
 
 [family.i_worker_config]
@@ -830,27 +830,27 @@ codes = ["TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE"]
 
 [family.i_feed_start]
 catalog = "InvalidCallCode"
-source = "core/src/operations/feed/convert.rs"
+source = "core/operations/src/operations/feed/convert.rs"
 codes = ["FEED_START_POSITION_OUT_OF_RANGE"]
 
 [family.i_step]
 catalog = "InvalidCallCode"
-source = "core/src/operations/reads/steps.rs, core/src/operations/reads/hooks.rs"
+source = "core/operations/src/operations/reads/steps.rs, core/operations/src/operations/reads/hooks.rs"
 codes = ["STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN"]
 
 [family.i_limit_key_value]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/families/commands/queues_limits.rs: a key that is neither a text nor an integer (true in Python, NaN in TypeScript)"
+source = "core/operations/src/operations/wire/families/commands/queues_limits.rs: a key that is neither a text nor an integer (true in Python, NaN in TypeScript)"
 codes = ["INPUT_REFUSED"]
 
 [family.i_limit_key]
 catalog = "InvalidCallCode"
-source = "core/src/operations/commands/limits.rs"
+source = "core/operations/src/operations/commands/limits.rs"
 codes = ["RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN"]
 
 [family.i_byte_size]
 catalog = "InvalidCallCode"
-source = "core/model/src/wire/read.rs:361 (Reader::slot: a bytes slot over its bound), core/src/operations/attempts/facts.rs:226 (OutputChunkRefused), core/src/operations/wire/families/attempts/values.rs:125: the byte bound of a wire slot and of an output chunk. Public form: none; the client bounds each byte slot before the call (a chunk over its bound is a defect, a progress write gives no outcome). It has a producer."
+source = "core/model/src/wire/read.rs:361 (Reader::slot: a bytes slot over its bound), core/operations/src/operations/attempts/facts.rs:226 (OutputChunkRefused), core/operations/src/operations/wire/families/attempts/values.rs:125: the byte bound of a wire slot and of an output chunk. Public form: none; the client bounds each byte slot before the call (a chunk over its bound is a defect, a progress write gives no outcome). It has a producer."
 codes = ["BYTE_SIZE_OUT_OF_RANGE"]
 
 [family.i_durable_body]

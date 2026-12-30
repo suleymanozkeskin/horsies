@@ -26,12 +26,12 @@ use crate::client::operation_tests::wire_sends_test_support::client_with_definit
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
 use crate::client::ClientCore;
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::operations::commands::test_kit::defect_of;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
 use perennial_core_model::core::fault_seam::IdClock;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 use perennial_core_model::refusal::DefectCause;
+use perennial_core_operations::operations::commands::test_kit::defect_of;
 use perennial_core_store::test_support::sql;
 
 /// Microseconds in one minute.

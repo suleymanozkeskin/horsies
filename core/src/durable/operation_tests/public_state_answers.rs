@@ -15,18 +15,20 @@ use serde_json::Value;
 use std::time::Duration;
 
 use super::workflow_world::{completes, durable_turn, run_id, world};
-use crate::operations::commands::ListLimitRuns;
-use crate::operations::ops::public_runs::{PublicLimitRunsPage, PublicRunPage};
-use crate::operations::ops::ListRuns;
-use crate::operations::reads::tests::support::{connect_plain, run, send_task_run};
-use crate::operations::reads::{
+use perennial_core_operations::operations::commands::ListLimitRuns;
+use perennial_core_operations::operations::ops::public_runs::{PublicLimitRunsPage, PublicRunPage};
+use perennial_core_operations::operations::ops::ListRuns;
+use perennial_core_operations::operations::reads::tests::support::{
+    connect_plain, run, send_task_run,
+};
+use perennial_core_operations::operations::reads::{
     ExpectedDefinition, ExpectedForm, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep,
     ReadSteps, ReadTaskState, ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange,
     WaitOutput, WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
-use crate::operations::wire::families::reads::MaxWait;
-use crate::operations::wire::run::encode_answer;
-use crate::operations::CoreOperation;
+use perennial_core_operations::operations::wire::families::reads::MaxWait;
+use perennial_core_operations::operations::wire::run::encode_answer;
+use perennial_core_operations::operations::CoreOperation;
 use perennial_core_store::broker::public_state::{
     PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
 };

@@ -24,8 +24,6 @@ use crate::durable::{
     ChildStart, DurableHandle, DurableStepOutcome, DurableSuspendReason, HeldRunNotActive,
     StartedChild,
 };
-use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
-pub use crate::operations::wire::match_key::{MatchKeyText, MatchKeyWire};
 use perennial_core_model::catalog::{
     CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
 };
@@ -35,6 +33,10 @@ use perennial_core_model::core::defaults::{
 use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use perennial_core_model::wire::code::Code;
 use perennial_core_model::wire::scalars::{Decimal, RawBytes, Text, UserJson};
+use perennial_core_operations::operations::wire::families::sends::values::{
+    LocationRetentionWire, RetentionWire,
+};
+pub use perennial_core_operations::operations::wire::match_key::{MatchKeyText, MatchKeyWire};
 use perennial_core_store::broker::task_run_cancel::CancelScope;
 use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
 use perennial_core_store::workflow_engine::change_waiters::{

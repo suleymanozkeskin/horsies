@@ -26,7 +26,6 @@ use super::{
     DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::host::{AppCode, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode};
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
@@ -34,6 +33,7 @@ use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::id_texts::ChangeTokenText;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::wire::write::WireOut;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode,

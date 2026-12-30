@@ -31,7 +31,6 @@ use super::{
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::operations::caller::runner::CallerRun;
 use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection, TypedStatement};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -44,6 +43,7 @@ use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, ValueErased,
 };
+use perennial_core_operations::operations::caller::runner::CallerRun;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use perennial_core_store::broker::outbox::call_names::{

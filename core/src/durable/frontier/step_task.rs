@@ -17,9 +17,9 @@
 )]
 
 use super::*;
-use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
 use perennial_core_db::db::Row;
 use perennial_core_model::catalog::DeployCode;
+use perennial_core_operations::operations::wire::families::sends::resolve::max_attempts_of_options;
 
 static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_task_meta",

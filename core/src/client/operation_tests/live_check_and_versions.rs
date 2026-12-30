@@ -12,15 +12,6 @@
 use std::sync::Arc;
 
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::operations::commands::test_kit::{
-    app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
-};
-use crate::operations::commands::types::{CommandEffect, CommandId, OperatorReason};
-use crate::operations::operation::CoreOperation;
-use crate::operations::ops::{
-    DrainWorker, ListRuns, ReadDatabaseTime, ReadHealth, ReadRegisteredWorkflow,
-};
-use crate::operations::CallName;
 use chrono::Utc;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::catalog::InvalidCallCode;
@@ -28,6 +19,17 @@ use perennial_core_model::core::id_texts::WorkerIdText;
 use perennial_core_model::refusal::CallField;
 use perennial_core_model::refusal::{RefusalCode, RefusalKind, RegisteredName};
 use perennial_core_model::wire::forms::broker_ops_list_runs_filter::Wanted;
+use perennial_core_operations::operations::commands::test_kit::{
+    app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
+};
+use perennial_core_operations::operations::commands::types::{
+    CommandEffect, CommandId, OperatorReason,
+};
+use perennial_core_operations::operations::operation::CoreOperation;
+use perennial_core_operations::operations::ops::{
+    DrainWorker, ListRuns, ReadDatabaseTime, ReadHealth, ReadRegisteredWorkflow,
+};
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::ops::health::HealthCheckName;
 use perennial_core_store::broker::ops::health_facts::FeedSequencerWatch;
 use perennial_core_store::broker::ops::list_runs::RunListRequest;
@@ -117,7 +119,7 @@ async fn a_page_of_runs_holds_no_fact_that_exists_only_in_the_database() {
         .await
         .expect("the page reads");
     assert_eq!(page.items.len(), 1);
-    let written = crate::operations::wire::run::encode_answer(&page).json;
+    let written = perennial_core_operations::operations::wire::run::encode_answer(&page).json;
     let held = written.to_string();
     for fact in LISTED_RUN_DATABASE_ONLY_FACTS {
         assert!(!held.contains(&format!("\"{fact}\"")), "{fact}");

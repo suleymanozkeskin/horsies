@@ -24,7 +24,6 @@ use tokio::net::UnixStream;
 use super::channel::WriterLine;
 use super::relay::ReplyNotSent;
 use super::*;
-use crate::operations::wire::WireReply;
 use crate::worker::executor::protocol::{
     decode_parent_frame, parse_header, AttemptCallId, AttemptReply, AttemptReplyFrame,
     CancelGraceMicros, IsolatedWork, ParentFrame, RunFrame, RunLease, RunLeaseMicros, RunWorkflow,
@@ -32,6 +31,7 @@ use crate::worker::executor::protocol::{
 };
 use perennial_core_model::core::task::retry::MIN_CANCEL_GRACE_MICROS;
 use perennial_core_model::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
+use perennial_core_operations::operations::wire::WireReply;
 
 const TEST_WAIT: Duration = Duration::from_secs(10);
 /// The write bound of the lines of these tests, in place of the one of a

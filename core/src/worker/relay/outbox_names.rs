@@ -25,8 +25,6 @@ use uuid::Uuid;
 use super::registered_names::{SendNames, StartNames};
 use super::value_failure::{value_failure, ValueFailure};
 use super::RelayError;
-use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
-use crate::client_calls::refusal_of::RefusalOf;
 use perennial_core_db::db::{Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -37,6 +35,10 @@ use perennial_core_model::core::value_codec::{
     decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
     CODEC_HEADER_PLAIN,
 };
+use perennial_core_operations::client_calls::refusal_of::stored_code::{
+    stored_refusal_code_of, StoredRefusalCode,
+};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
 use perennial_core_store::broker::core_rows::{column, first_row, query_in, StatementLog};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::history_reads::{read_task_run_definition_in, TaskReadError};
@@ -388,7 +390,10 @@ fn once_from_plain(plain: String, keep_micros: Option<i64>) -> Result<SendOnce, 
 /// row stores. An error with no such code is no answer of the call. Pure.
 fn rerun_refusal_by_code<E: RefusalOf + std::fmt::Display>(error: E) -> ResolveError {
     let cause = error.to_string();
-    match stored_refusal_code_of(error, crate::operations::CallName::Rerun) {
+    match stored_refusal_code_of(
+        error,
+        perennial_core_operations::operations::CallName::Rerun,
+    ) {
         Ok(StoredRefusalCode::Deploy(code)) => deploy(0, code),
         Ok(StoredRefusalCode::InvalidCall(code)) => {
             refused(CallRefusedAtApply::InvalidCallRefused {

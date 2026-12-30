@@ -17,17 +17,17 @@ use uuid::Uuid;
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::operation_tests::wire_support::connect;
 use crate::client::ClientCore;
-use crate::client_calls::call_form::CallForm;
-use crate::client_calls::config::CheckedWorker;
 use crate::durable::{DurableBodyResult, DurableContext};
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::refusal::TaskRunId;
+use perennial_core_operations::client_calls::call_form::CallForm;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::output_chunks::{

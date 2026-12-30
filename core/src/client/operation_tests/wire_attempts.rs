@@ -18,17 +18,19 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::client::operation_tests::wire_support::{answered, refused, slot_bytes, WireFixture};
-use crate::client_calls::attempt::AttemptHandle;
-use crate::operations::attempts::{AttemptRun, ReadPublishedFromAttempt, RetentionClassId};
-use crate::operations::wire::families::attempts::run_attempt_wire;
-use crate::operations::wire::operation::WireOperation;
-use crate::operations::wire::run::encode_answer;
-use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::CallOrigin;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::wire::read::{ReadWire, Reader, ValueArea};
+use perennial_core_operations::client_calls::attempt::AttemptHandle;
+use perennial_core_operations::operations::attempts::{
+    AttemptRun, ReadPublishedFromAttempt, RetentionClassId,
+};
+use perennial_core_operations::operations::wire::families::attempts::run_attempt_wire;
+use perennial_core_operations::operations::wire::operation::WireOperation;
+use perennial_core_operations::operations::wire::run::encode_answer;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_operations::operations::CallOrigin;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::output_chunks::{
@@ -65,7 +67,9 @@ async fn begun_attempt() -> BegunAttempt {
         .expect("a valid fence");
     let connected = Arc::new(Connected::for_test_url(fixture.fx.pool.url()).await);
     let handle = AttemptHandle::direct(
-        CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+        CallOrigin::Attempt(
+            perennial_core_operations::operations::QueuedAttempt::of_own_root(fence),
+        ),
         Arc::clone(&connected),
         FaultSeam::Production,
     );

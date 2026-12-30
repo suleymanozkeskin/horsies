@@ -15,9 +15,9 @@ use serde_json::{json, Value};
 use crate::client::operation_tests::wire_commands_test_support::{call, REASON};
 use crate::client::operation_tests::wire_repeat::hooks;
 use crate::client::operation_tests::wire_support::{answered, WireFixture};
-use crate::operations::commands::test_kit::seam_of;
-use crate::operations::commands::{CreateSchedule, PauseQueue};
-use crate::operations::{CallName, CoreOperation};
+use perennial_core_operations::operations::commands::test_kit::seam_of;
+use perennial_core_operations::operations::commands::{CreateSchedule, PauseQueue};
+use perennial_core_operations::operations::{CallName, CoreOperation};
 
 const INPUT: &[u8] = b"{\"n\":1}";
 

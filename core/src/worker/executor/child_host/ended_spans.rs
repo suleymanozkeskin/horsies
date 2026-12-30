@@ -37,7 +37,6 @@ use uuid::Uuid;
 use super::body_scope::BodyCarrier;
 use super::panic::catch_body_panic;
 use super::run::RunLog;
-use crate::client_calls::config::OtlpEndpointText;
 use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::protocol::WorkerEndedSpanFrame;
 use crate::worker::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
@@ -46,6 +45,7 @@ use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::task::ExecutionMode;
 use perennial_core_model::events::AttemptNumber;
 use perennial_core_model::worker_manifest::WorkerEndedSpans;
+use perennial_core_operations::client_calls::config::OtlpEndpointText;
 
 /// What the handler child does for an attempt that the worker ended.
 #[derive(Clone)]

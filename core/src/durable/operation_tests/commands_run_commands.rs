@@ -10,35 +10,16 @@
     clippy::unused_result_ok
 )]
 
-use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
+use perennial_core_operations::operations::reads::{ExpectedDefinition, ExpectedForm};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
-use crate::operations::commands::run_commands::convert::{
-    absence_failure, cancel_outcome, CancelDone, OnRun,
-};
-use crate::operations::commands::run_commands::workflow::{
-    CancelWorkflowRun, FailWorkflowRun, MoveWorkflowToVersion, PauseWorkflowRun,
-    RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
-};
-use crate::operations::commands::run_commands::{
-    workflow, CancelTaskRun, NoWait, WorkflowCommandFacts,
-};
-use crate::operations::commands::test_kit::{
-    app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
-    sweep_operator_commands, LostReplyHooks,
-};
-use crate::operations::commands::types::EndWindow;
-use crate::operations::commands::types::{CommandEffect, CommandId, OperatorReason};
-use crate::operations::operation::CoreOperation;
-use crate::operations::{CallName, CallOrigin};
 use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use perennial_core_model::catalog::{
     DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
@@ -51,6 +32,27 @@ use perennial_core_model::refusal::{
     CurrentQuarantine, PerennialDefect, RefusalCode, RefusalKind, RunStateCode,
 };
 use perennial_core_model::refusal::{Failure, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::commands::run_commands::convert::{
+    absence_failure, cancel_outcome, CancelDone, OnRun,
+};
+use perennial_core_operations::operations::commands::run_commands::workflow::{
+    CancelWorkflowRun, FailWorkflowRun, MoveWorkflowToVersion, PauseWorkflowRun,
+    RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
+};
+use perennial_core_operations::operations::commands::run_commands::{
+    workflow, CancelTaskRun, NoWait, WorkflowCommandFacts,
+};
+use perennial_core_operations::operations::commands::test_kit::{
+    app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
+    sweep_operator_commands, LostReplyHooks,
+};
+use perennial_core_operations::operations::commands::types::EndWindow;
+use perennial_core_operations::operations::commands::types::{
+    CommandEffect, CommandId, OperatorReason,
+};
+use perennial_core_operations::operations::operation::CoreOperation;
+use perennial_core_operations::operations::{CallName, CallOrigin};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode,
@@ -352,7 +354,9 @@ async fn the_cancel_of_its_own_run_from_the_body_of_the_attempt_is_refused_with_
         run_from(
             &on,
             op,
-            CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+            CallOrigin::Attempt(
+                perennial_core_operations::operations::QueuedAttempt::of_own_root(fence),
+            ),
         )
         .await,
     );
@@ -367,8 +371,10 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
     let other = send_plain(&fx, "other-run").await;
     let generation = claim_entry(&fx, own, 3).await;
     let fence = AttemptFence::new(own, generation, fx.ids.worker_id, 1).expect("a valid fence");
-    let attempt = crate::client_calls::attempt::AttemptHandle::direct(
-        CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+    let attempt = perennial_core_operations::client_calls::attempt::AttemptHandle::direct(
+        CallOrigin::Attempt(
+            perennial_core_operations::operations::QueuedAttempt::of_own_root(fence),
+        ),
         Arc::clone(&on),
         perennial_core_model::core::fault_seam::FaultSeam::Production,
     );
@@ -639,7 +645,9 @@ async fn the_command_of_a_body_on_its_own_workflow_run_form_is_refused_with_comm
         run_from(
             &on,
             NoWait(PauseWorkflowRun { facts: facts(run) }),
-            CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+            CallOrigin::Attempt(
+                perennial_core_operations::operations::QueuedAttempt::of_own_root(fence),
+            ),
         )
         .await,
     );
@@ -676,8 +684,10 @@ fn run() -> RunId {
     RunId::Workflow(WorkflowRunId::new(Uuid::nil()))
 }
 
-fn site() -> crate::operations::CallSite {
-    crate::operations::commands::support::command_site(CallName::PauseWorkflowRun)
+fn site() -> perennial_core_operations::operations::CallSite {
+    perennial_core_operations::operations::commands::support::command_site(
+        CallName::PauseWorkflowRun,
+    )
 }
 
 #[test]

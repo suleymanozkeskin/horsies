@@ -11,37 +11,37 @@
 )]
 
 pub(crate) mod app_code;
-pub use crate::client_calls::attempt;
+pub use perennial_core_operations::client_calls::attempt;
 
 pub mod client_core;
-pub use crate::client_calls::config;
-pub use crate::client_calls::connect_stage;
+pub use perennial_core_operations::client_calls::config;
+pub use perennial_core_operations::client_calls::connect_stage;
 pub mod connected;
-pub use crate::client_calls::creating;
-pub use crate::client_calls::give_up;
 pub use perennial_core_model::client_settings::defaults;
 pub use perennial_core_model::core::fault_seam as faults;
+pub use perennial_core_operations::client_calls::creating;
+pub use perennial_core_operations::client_calls::give_up;
 
-pub use crate::client_calls::guards;
+pub use perennial_core_operations::client_calls::guards;
 pub mod serve;
 
 pub(crate) mod wire_calls;
 pub use perennial_core_model::client_settings::worker_settings;
 
-pub use crate::client_calls::attempt::{
+pub use app_code::AppCodeOperation;
+pub use client_core::ClientCore;
+pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+pub use perennial_core_operations::client_calls::attempt::{
     AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
     RelayFuture, RelayLink, RelayOutcome,
 };
-pub use crate::client_calls::call_form::{CallForm, HostLoopOnThread};
-pub use crate::client_calls::config::{
+pub use perennial_core_operations::client_calls::call_form::{CallForm, HostLoopOnThread};
+pub use perennial_core_operations::client_calls::config::{
     ClientConfig, ClientConfigData, ConnectInputs, ConnectInputsRefused, DatabaseDurationField,
     DatabaseSettings, DurationSettingRefused, LogFormat, OtlpEndpoint, OtlpEndpointRefused,
     OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings, WorkerChoice,
     OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
-pub use app_code::AppCodeOperation;
-pub use client_core::ClientCore;
-pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 pub use perennial_core_store::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowBound, RowShape, StatementValue,
@@ -59,10 +59,10 @@ pub use perennial_core_model::client_settings::worker_settings::{
 };
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
-pub use crate::client_calls::config::{ConfigSites, NamedSite};
 pub use perennial_core_model::core::client_family::ClientFamily;
 pub use perennial_core_model::core::config::socket::input::SocketValueRefused;
 pub use perennial_core_model::core::PostgresConfigError;
+pub use perennial_core_operations::client_calls::config::{ConfigSites, NamedSite};
 pub use perennial_core_store::broker::PoolProfile;
 
 // The app databases of a client (v9 `AppDatabase`), as boundary data.
@@ -76,14 +76,6 @@ pub use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 // The process-exit choice of a self-stopping worker on `ClientConfigData`.
 pub use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
-pub use crate::client_calls::connect_stage::ConnectWait;
-pub use crate::client_calls::creating::{run_creation_of, RunCreation};
-pub use crate::client_calls::give_up::{
-    CallGiveUp, GiveUpAfter, GiveUpAfterRefused, RepairCounts, RepairCountsSnapshot, RepairEvent,
-};
-pub use crate::client_calls::guards::{
-    check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread,
-};
 pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connected::Connected;
 pub use perennial_core_model::client_settings::defaults::{
@@ -93,6 +85,14 @@ pub use perennial_core_model::client_settings::defaults::{
 pub use perennial_core_model::core::fault_seam::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
     TestFaultHooks,
+};
+pub use perennial_core_operations::client_calls::connect_stage::ConnectWait;
+pub use perennial_core_operations::client_calls::creating::{run_creation_of, RunCreation};
+pub use perennial_core_operations::client_calls::give_up::{
+    CallGiveUp, GiveUpAfter, GiveUpAfterRefused, RepairCounts, RepairCountsSnapshot, RepairEvent,
+};
+pub use perennial_core_operations::client_calls::guards::{
+    check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread,
 };
 use perennial_core_store::broker::connected::{ConnectedScope, ListenerAccess};
 pub use serve::{ServeStopped, WorkerStopCause};

@@ -26,7 +26,9 @@ use perennial_core_model::model_test_support::test_dir::TestDir;
 /// the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(
+            perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1,
+        ),
         ..task(number, ExecutionMode::SharedAsync)
     }
 }

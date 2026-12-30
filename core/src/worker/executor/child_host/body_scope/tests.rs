@@ -804,11 +804,11 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
 
 /// A relayed attempt whose link answers nothing: for a body that makes no
 /// attempt call.
-fn no_relay_attempt() -> crate::client_calls::attempt::AttemptHandle {
-    use crate::client_calls::attempt::{
+fn no_relay_attempt() -> perennial_core_operations::client_calls::attempt::AttemptHandle {
+    use perennial_core_operations::client_calls::attempt::{
         AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome,
     };
-    use crate::operations::wire::WireCall;
+    use perennial_core_operations::operations::wire::WireCall;
     struct NoCalls;
     impl RelayCalls for NoCalls {
         fn call(&self, _call: WireCall) -> RelayFuture<'_> {

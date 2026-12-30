@@ -3853,7 +3853,7 @@ async fn load_registry_lookup_in(
             )?;
             let task_options: Vec<u8> = column(row, &LOAD_TASK_DISPATCH_META, "task_options")?;
             let max_attempts =
-                crate::operations::wire::families::sends::resolve::max_attempts_of_options(
+                perennial_core_operations::operations::wire::families::sends::resolve::max_attempts_of_options(
                     &task_options,
                 )
                 .map_err(|failure| {

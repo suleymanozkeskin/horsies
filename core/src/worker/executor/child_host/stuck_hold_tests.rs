@@ -34,7 +34,6 @@ use super::run::HostContext;
 use super::run_work::{current_run, run_cancel_signal, HostWork};
 use super::seats::{seat_threads_for_test, serve_isolated, serve_shared_thread, TaskServeEnd};
 use super::wake_up_seat::{open_wake_up_database, StepConnections};
-use crate::client_calls::attempt::AttemptAppFacts;
 use crate::durable::DurableBodyResult;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -43,7 +42,6 @@ use crate::host::running_body::wake_up_host::BodyHosting;
 use crate::host::{
     AppCode, AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode, WorkflowCodeKey,
 };
-use crate::operations::wire::operation::BuildFacts;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledLoop, ChildConnection, ChildFrame, ChildPool,
     NoticeForwarding, ParentFrame, PoolMaxSize, PoolMinSize, RunLease, WakeUpFrame,
@@ -58,6 +56,8 @@ use perennial_core_model::core::task::retry::MIN_CANCEL_GRACE_MICROS;
 use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::events::RunTrace;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_operations::client_calls::attempt::AttemptAppFacts;
+use perennial_core_operations::operations::wire::operation::BuildFacts;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The parent frames that wait for a serve loop.

@@ -23,7 +23,6 @@ use super::metadata::{
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
 use super::run_workflow::RunWorkflow;
 use super::PROTOCOL_VERSION;
-use crate::client_calls::config::{OtlpEndpointText, SendsAndStarts};
 use crate::host::running_body::wake_up_report::WakeUpCancelCause;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::child_start::MemoryLimit;
@@ -52,6 +51,7 @@ use perennial_core_model::events::{
 };
 use perennial_core_model::manifest::PoolIdleClose;
 use perennial_core_model::worker_manifest::WorkerEndedSpans;
+use perennial_core_operations::client_calls::config::{OtlpEndpointText, SendsAndStarts};
 use perennial_core_store::broker::core_rows::StatementLog;
 
 /// The database URL a child connects with. It holds a password, so it

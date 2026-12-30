@@ -1,6 +1,5 @@
 //! The tests of `workflow_engine::signals::calls_tests` that use the layer durable.
 
-use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable::frontier::DurableContext;
 use crate::durable::inline_step::InlineStepConfig;
 use crate::durable::recorded_calls::{
@@ -28,6 +27,7 @@ use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use perennial_core_store::broker::published_values::{
@@ -724,10 +724,10 @@ async fn the_same_signal_or_start_is_a_duplicate_while_its_key_refuses_a_new_sta
 
 #[tokio::test]
 async fn signal_or_start_meets_an_ended_run_with_a_forever_key_and_the_call_refuses_it_by_name() {
-    use crate::client_calls::refusal_of::RefusalOf;
     use perennial_core_model::core::call_name::CallName;
     use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
     use perennial_core_model::refusal::{Failure, RefusalKind};
+    use perennial_core_operations::client_calls::refusal_of::RefusalOf;
     let h = calls_fixture().await;
     let call = || signal_or_start_with_key_window(&h, "peer-forever", KeyWindow::Forever);
     let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())

@@ -695,8 +695,8 @@ fn an_app_without_handlers_has_no_handler_and_no_hook() {
 /// the host built stays as it is.
 #[test]
 fn the_span_scope_of_the_handler_child_follows_the_worker_setting() {
-    use crate::client_calls::config::OtlpEndpointText;
     use perennial_core_model::worker_manifest::WorkerEndedSpans;
+    use perennial_core_operations::client_calls::config::OtlpEndpointText;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

@@ -33,7 +33,6 @@ use super::relay::{
 };
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::host::running_body::end_path::EndWork;
-use crate::operations::wire::frame_bounds::MAX_META_BYTES;
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, encode_waited_parent_frame, AttemptReply,
     AttemptReplyFrame, ChildFrame, ChildFrameRefusal, EncodedFrame, FrameEncodeError,
@@ -42,6 +41,7 @@ use crate::worker::executor::protocol::{
 };
 use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
 use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;
 
 /// After an EOF, the wait for the child's exit before it is killed.
 pub const CHANNEL_LOST_GRACE: Duration = Duration::from_millis(200);

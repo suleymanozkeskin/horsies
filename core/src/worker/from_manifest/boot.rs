@@ -42,8 +42,6 @@ use super::{
     log_boot_step, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
     WorkerStartRefused,
 };
-use crate::client_calls::attempt::AttemptApp;
-use crate::client_calls::connect_stage::value_codec_of;
 use crate::durable::wake_up::WakeUpPolicy;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
 use crate::worker::cancel_router::{
@@ -108,6 +106,8 @@ use perennial_core_model::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
     EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
+use perennial_core_operations::client_calls::attempt::AttemptApp;
+use perennial_core_operations::client_calls::connect_stage::value_codec_of;
 use perennial_core_store::broker::claim_plan::ClaimPlan;
 use perennial_core_store::broker::claims::ClaimRouteInput;
 use perennial_core_store::broker::connect::{ConnectingProcess, ProcessConnection};

@@ -167,24 +167,24 @@ paths = ["core/store/src/broker/**"]
 groups = ["core-broker", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/operations/caller/**"]
+paths = ["core/operations/src/operations/caller/**"]
 groups = ["core-operations-caller", "answer-record-core"]
 
 [[rules]]
-paths = ["core/src/operations/sends/**"]
+paths = ["core/operations/src/operations/sends/**"]
 groups = ["core-operations-sends", "answer-record-core"]
 
 [[rules]]
-paths = ["core/src/operations/commands/**"]
+paths = ["core/operations/src/operations/commands/**"]
 groups = ["core-operations-commands", "answer-record-core"]
 
 [[rules]]
-paths = ["core/src/operations/reads/**"]
+paths = ["core/operations/src/operations/reads/**"]
 groups = ["core-operations-reads", "answer-record-core"]
 
 # The wire of the core is what the three clients read: the record of its answers and its readers.
 [[rules]]
-paths = ["core/src/operations/wire/**"]
+paths = ["core/operations/src/operations/wire/**"]
 groups = ["core-operations-wire", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # The names of the calls are an input of a generator of the Rust client.
@@ -193,7 +193,7 @@ paths = ["core/model/src/core/call_name.rs"]
 groups = ["core-operations", "rust-client-generated"]
 
 [[rules]]
-paths = ["core/src/operations/**"]
+paths = ["core/operations/src/operations/**"]
 groups = ["core-operations"]
 
 [[rules]]
@@ -378,15 +378,15 @@ paths = ["core/model/src/wire/code.rs", "core/model/src/wire/read.rs", "core/mod
 groups = ["answer-record-core", "answer-record-python", "answer-record-rust", "answer-record-typescript", "core-contracts", "core-operations-wire"]
 
 [[rules]]
-paths = ["core/src/client_calls/refusal_of/**"]
+paths = ["core/operations/src/client_calls/refusal_of/**"]
 groups = ["answer-record-core", "answer-record-python", "answer-record-rust", "answer-record-typescript", "core-contracts", "rust-client-generated"]
 
 [[rules]]
-paths = ["core/src/client_calls/callback_mark.rs"]
+paths = ["core/operations/src/client_calls/callback_mark.rs"]
 groups = ["body-ends-python", "body-ends-rust", "body-ends-typescript", "core-contracts", "core-host"]
 
 [[rules]]
-paths = ["core/src/client_calls/process_role.rs"]
+paths = ["core/operations/src/client_calls/process_role.rs"]
 groups = ["body-ends-python", "body-ends-rust", "body-ends-typescript", "core-contracts", "core-worker-executor", "python-statement-costs"]
 
 [[rules]]
@@ -394,11 +394,11 @@ paths = ["core/src/live_check/findings/**"]
 groups = ["core-broker-ops", "core-contracts", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/model/src/check_words/client_problem.rs", "core/model/src/check_words/declared.rs", "core/model/src/check_words/defaults.rs", "core/model/src/check_words/exit_code.rs", "core/model/src/check_words/generated_defaults.rs", "core/model/src/check_words/inputs.rs", "core/model/src/check_words/merge.rs", "core/model/src/check_words/origin.rs", "core/model/src/check_words/problem.rs", "core/model/src/check_words/problem_code.rs", "core/model/src/check_words/report.rs", "core/src/client_calls/idle_timeout.rs"]
+paths = ["core/model/src/check_words/client_problem.rs", "core/model/src/check_words/declared.rs", "core/model/src/check_words/defaults.rs", "core/model/src/check_words/exit_code.rs", "core/model/src/check_words/generated_defaults.rs", "core/model/src/check_words/inputs.rs", "core/model/src/check_words/merge.rs", "core/model/src/check_words/origin.rs", "core/model/src/check_words/problem.rs", "core/model/src/check_words/problem_code.rs", "core/model/src/check_words/report.rs", "core/operations/src/client_calls/idle_timeout.rs"]
 groups = ["core-check", "core-contracts", "rust-client-generated"]
 
 [[rules]]
-paths = ["core/src/client_calls/attempt.rs", "core/src/client_calls/call_form.rs", "core/src/client_calls/calls.rs", "core/src/client_calls/calls/**", "core/src/client_calls/checked_settings.rs", "core/src/client_calls/config.rs", "core/src/client_calls/connect_stage.rs", "core/src/client_calls/connect_stage/**", "core/src/client_calls/creating.rs", "core/src/client_calls/creating/**", "core/src/client_calls/give_up.rs", "core/src/client_calls/guarded_call.rs", "core/src/client_calls/guards.rs", "core/src/client_calls/guards/**", "core/model/src/client_settings/app_settings.rs", "core/model/src/client_settings/defaults.rs", "core/model/src/client_settings/worker_settings.rs"]
+paths = ["core/operations/src/client_calls/attempt.rs", "core/operations/src/client_calls/call_form.rs", "core/operations/src/client_calls/calls.rs", "core/operations/src/client_calls/calls/**", "core/operations/src/client_calls/checked_settings.rs", "core/operations/src/client_calls/config.rs", "core/operations/src/client_calls/connect_stage.rs", "core/operations/src/client_calls/connect_stage/**", "core/operations/src/client_calls/creating.rs", "core/operations/src/client_calls/creating/**", "core/operations/src/client_calls/give_up.rs", "core/operations/src/client_calls/guarded_call.rs", "core/operations/src/client_calls/guards.rs", "core/operations/src/client_calls/guards/**", "core/model/src/client_settings/app_settings.rs", "core/model/src/client_settings/defaults.rs", "core/model/src/client_settings/worker_settings.rs"]
 groups = ["core-client", "core-contracts"]
 
 [[rules]]

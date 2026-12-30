@@ -27,11 +27,8 @@ use super::seats::{
     SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
-use crate::client_calls::attempt::AttemptAppFacts;
-use crate::client_calls::process_role::mark_process_runs_task_bodies;
 use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 use crate::host::AppCode;
-use crate::operations::wire::operation::BuildFacts;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
@@ -58,6 +55,9 @@ use perennial_core_model::core::served_app::{served_app_refusal, ServedApp};
 use perennial_core_model::manifest::PoolRecycle;
 use perennial_core_model::process_exit::ProcessExit;
 use perennial_core_model::worker_manifest::WorkerEndedSpans;
+use perennial_core_operations::client_calls::attempt::AttemptAppFacts;
+use perennial_core_operations::client_calls::process_role::mark_process_runs_task_bodies;
+use perennial_core_operations::operations::wire::operation::BuildFacts;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2103,11 +2103,11 @@ mod tests {
 
     use std::io::{Read, Write};
 
-    use crate::operations::wire::frame_bounds::MAX_META_BYTES;
     use crate::worker::executor::protocol::{
         decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, PROTOCOL_MISMATCH_EXIT_CODE,
         PROTOCOL_VERSION,
     };
+    use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;
     use perennial_core_store::test_support::LogCapture;
 
     /// A frame of `meta` and `body`, with its header.

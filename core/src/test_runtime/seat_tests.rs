@@ -34,11 +34,11 @@ use crate::host::running_body::run_work::{
     run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, CancelCause,
     RunCancelState,
 };
-use crate::operations::wire::WireCall;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode, TASK_CANCELLED_CODE};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_operations::operations::wire::WireCall;
 use perennial_core_store::test_support::TestDatabase;
 
 /// A timeout of one second and a grace of half a second.

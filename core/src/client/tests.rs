@@ -17,7 +17,6 @@ use std::time::Duration;
 use super::*;
 use crate::check::CheckedClient;
 use crate::client::SchedulerSettings;
-use crate::client_calls::config::CheckedWorker;
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use perennial_core_db::db::{PoolRole, PoolSizingError};
 use perennial_core_model::core::child_start::ChildStartHook;
@@ -29,6 +28,7 @@ use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::core::{PostgresConfig, PostgresConfigError};
 use perennial_core_model::refusal::NameKind;
 use perennial_core_model::refusal::RefusalKind;
+use perennial_core_operations::client_calls::config::CheckedWorker;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::pools::{main_pool_plan, open_pools_for_test_url};
 use perennial_core_store::broker::PoolProfile;
@@ -336,12 +336,16 @@ fn unconnected_client() -> ClientCore {
 }
 
 /// The typed request of a send of `t.echo` with `priority`.
-fn echo_send(priority: i64) -> crate::operations::wire::families::sends::requests::SendTaskRequest {
-    use crate::operations::wire::families::sends::requests::{
+fn echo_send(
+    priority: i64,
+) -> perennial_core_operations::operations::wire::families::sends::requests::SendTaskRequest {
+    use perennial_core_model::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_operations::operations::wire::families::sends::requests::{
         SendTaskRequest, TaskItem, TaskTarget,
     };
-    use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use perennial_core_model::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_operations::operations::wire::families::sends::values::{
+        DueWire, RetentionWire, TaskSendDue,
+    };
     SendTaskRequest {
         task: TaskTarget {
             name: perennial_core_model::refusal::RegisteredName::new("t.echo".to_owned())
@@ -368,7 +372,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
 /// argument, before any connect.
 #[tokio::test]
 async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
-    use crate::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
     let client = unconnected_client();
     let refused = client
         .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
@@ -388,9 +392,9 @@ async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_co
 /// `ClientCore::run_request` does.
 #[tokio::test]
 async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let request = InCaller {
         database: CallerDatabaseWire::Engine,
@@ -418,11 +422,11 @@ async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before
 /// request, on the app path and in the caller's transaction.
 #[tokio::test]
 async fn a_typed_build_refusal_names_its_subject_target() {
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::sends::task_send::SendTask;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
     use perennial_core_model::refusal::SubjectTarget;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let expected = SubjectTarget::named(
         NameKind::Task,
@@ -458,9 +462,9 @@ async fn a_typed_build_refusal_names_its_subject_target() {
 #[tokio::test]
 async fn a_typed_caller_request_that_fails_to_build_runs_the_abort_statement_once() {
     use crate::client::client_core::tests::RecordsStatements;
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let request = InCaller {
         database: CallerDatabaseWire::Engine,

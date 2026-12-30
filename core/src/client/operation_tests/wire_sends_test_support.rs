@@ -19,10 +19,6 @@ use uuid::Uuid;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
 use crate::client::ClientCore;
-use crate::client_calls::call_form::CallForm;
-use crate::client_calls::config::CheckedWorker;
-use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::client_settings::app_settings::{
     LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
 };
@@ -33,6 +29,12 @@ use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::worker_manifest::MetricsEndpoint;
+use perennial_core_operations::client_calls::call_form::CallForm;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::config::{
+    ClientConfig, ClientConfigData, WorkerChoice,
+};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::connect_inputs::ConnectInputs;
 use perennial_core_store::broker::PoolProfile;
 use perennial_core_store::history::enqueue::TaskSendItem;
@@ -158,7 +160,7 @@ pub(crate) fn client_with_faults(
         url,
         app_databases,
         faults,
-        crate::client_calls::give_up::GiveUpAfter::default(),
+        perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
     )
 }
 
@@ -172,7 +174,7 @@ pub(crate) fn client_with_definitions(
         url,
         app_databases,
         FaultSeam::Production,
-        crate::client_calls::give_up::GiveUpAfter::default(),
+        perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
         definitions,
         AppCodec::PlainValues,
     )
@@ -189,7 +191,7 @@ pub(crate) fn client_with_definitions_and_codec(
         url,
         app_databases,
         FaultSeam::Production,
-        crate::client_calls::give_up::GiveUpAfter::default(),
+        perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
         definitions,
         AppCodec::Codec(codec),
     )
@@ -199,7 +201,7 @@ pub(crate) fn client_giving_up_after(
     url: &str,
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
-    give_up_after: crate::client_calls::give_up::GiveUpAfter,
+    give_up_after: perennial_core_operations::client_calls::give_up::GiveUpAfter,
 ) -> ClientCore {
     client_parts(
         url,
@@ -215,7 +217,7 @@ fn client_parts(
     url: &str,
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
-    give_up_after: crate::client_calls::give_up::GiveUpAfter,
+    give_up_after: perennial_core_operations::client_calls::give_up::GiveUpAfter,
     definitions: perennial_core_model::core::declarations::AppDefinitions,
     codec: AppCodec,
 ) -> ClientCore {

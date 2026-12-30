@@ -41,10 +41,6 @@ use crate::host::context_handle::CallError;
 use crate::host::{
     ContextAnswer, ContextCall, ContextCallName, ContextReply, DurableContextHandle,
 };
-use crate::operations::wire::families::sends::values::RetentionWire;
-use crate::operations::wire::operation::WireAnswer;
-use crate::operations::wire::run::encode_answer;
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, WirePath,
@@ -52,6 +48,10 @@ use perennial_core_model::refusal::{
 use perennial_core_model::wire::read::{ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
 use perennial_core_model::wire::shape::WireShape;
 use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_operations::operations::wire::families::sends::values::RetentionWire;
+use perennial_core_operations::operations::wire::operation::WireAnswer;
+use perennial_core_operations::operations::wire::run::encode_answer;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 
 /// The path of the whole metadata in a shape failure.
 const META_PATH: &str = "meta";

@@ -4,8 +4,8 @@ use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::operations::caller::test_adapter::TestCallerTransaction;
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
 use perennial_core_store::broker::caller_transaction::runner::CallerRun;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;

@@ -13,10 +13,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::client_calls::idle_timeout::idle_timeout_problem;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::check_words::report::format_warning_line;
+use perennial_core_operations::client_calls::idle_timeout::idle_timeout_problem;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::ops::server_settings::{
     read_server_settings, IdleTimeoutFinding,

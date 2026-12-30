@@ -22,9 +22,9 @@ use super::ops_routes::StateView;
 use super::routes::{cursor_text, page_error};
 use super::time_text::{utc, RunIdView};
 use super::view::PageView;
-use crate::operations::commands::ListScheduleFires;
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use perennial_core_model::core::schedule_times::next_fire_time_after;
+use perennial_core_operations::operations::commands::ListScheduleFires;
 use perennial_core_store::broker::schedules::{
     FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
     ScheduleFiresPageRequest, ScheduleFiringState, ScheduleRecord,

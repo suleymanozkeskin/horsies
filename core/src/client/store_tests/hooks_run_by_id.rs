@@ -18,10 +18,10 @@ use crate::durable_test_support::hooks::harness;
 use crate::durable_test_support::hooks_run_by_id::{
     ended_runs, failed_hook_run, failure, EndedRuns,
 };
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
 use perennial_core_store::broker::task_run_cancel::CancelScope;
 use perennial_core_store::workflow_engine::change_waiters::{

@@ -20,22 +20,11 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::client::operation_tests::wire_sends_test_support::failed_task_run;
-use crate::client_calls::give_up::GiveUpAfter;
-use crate::client_calls::give_up::RepairCounts;
 use crate::durable::operation_tests::repair::{FaultScript, Step};
 use crate::durable::operation_tests::sends_workflow_start_fixture::{
     connected, failed_run, harness, rerun_request, DURABLE, GRAPH,
 };
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::operations::repair::{dispatch_within_bound, CallBound};
-use crate::operations::repeat::Repeat;
-use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
-use crate::operations::sends::workflow_start::{
-    RerunWorkflowRun, StartWorkflow, StartWorkflowBatch, StartWorkflowItemOutcome,
-};
-use crate::operations::{
-    dispatch, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::crash_points::CrashPoint;
@@ -48,6 +37,19 @@ use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::SendOnce;
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{Refusal, RefusalKind};
+use perennial_core_operations::client_calls::give_up::GiveUpAfter;
+use perennial_core_operations::client_calls::give_up::RepairCounts;
+use perennial_core_operations::operations::repair::{dispatch_within_bound, CallBound};
+use perennial_core_operations::operations::repeat::Repeat;
+use perennial_core_operations::operations::sends::task_send::{
+    RerunTaskRun, SendTask, SendTaskBatch,
+};
+use perennial_core_operations::operations::sends::workflow_start::{
+    RerunWorkflowRun, StartWorkflow, StartWorkflowBatch, StartWorkflowItemOutcome,
+};
+use perennial_core_operations::operations::{
+    dispatch, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{

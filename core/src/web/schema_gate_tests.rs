@@ -13,12 +13,12 @@ use super::{
     WebHandlerConfig, WebUiConfig,
 };
 use crate::client::operation_tests::wire_sends_test_support::client_on;
-use crate::operations::CallName;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use perennial_core_model::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::test_support::TestDatabase;
 
 const GRANT: AccessGrant = AccessGrant {

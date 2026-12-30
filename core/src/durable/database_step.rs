@@ -116,10 +116,6 @@ use crate::durable::step_retry::{AfterFailure, StepRetry};
 use crate::durable::{DeferredCallCause, DurableBodyError};
 use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::operations::caller::call_error::CallerCallError;
-use crate::operations::caller::failure::lift_refusal;
-use crate::operations::caller::runner::{CallerRun, CallerTxError};
-use crate::operations::caller::step_call::StepCall;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     body_limits_sql, classify_transient_or_deploy, SqlStateClassification,
@@ -143,6 +139,10 @@ use perennial_core_model::core::task::error::{ErrorCodeText, ErrorCodeTextRefusa
 use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
+use perennial_core_operations::operations::caller::call_error::CallerCallError;
+use perennial_core_operations::operations::caller::failure::lift_refusal;
+use perennial_core_operations::operations::caller::runner::{CallerRun, CallerTxError};
+use perennial_core_operations::operations::caller::step_call::StepCall;
 use perennial_core_store::broker::claims::{
     is_undefined_table, load_retention_classes_on, retention_leaf_name,
 };
@@ -546,32 +546,32 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Runs one caller-transaction operation inside this database step's
     /// transaction from its wire form (`{"op", "args"}` plus value bytes). A
     /// send, a start or a signal commits or rolls back with the step's own
-    /// transaction. A refusal is a [`crate::operations::wire::WireReply::Refused`],
+    /// transaction. A refusal is a [`perennial_core_operations::operations::wire::WireReply::Refused`],
     /// and it leaves the transaction able only to roll back
     /// ([`DatabaseStepTx::refuse_commit`]); a call that the client refused
     /// itself does the same and answers nothing.
     /// A defect panics with a [`perennial_core_model::refusal::PerennialDefect`] payload.
     pub fn run_caller_wire(
         &mut self,
-        call: crate::operations::wire::WireCall,
+        call: perennial_core_operations::operations::wire::WireCall,
         family: perennial_core_model::core::client_family::ClientFamily,
-    ) -> EntryFuture<'_, crate::operations::wire::WireReply> {
+    ) -> EntryFuture<'_, perennial_core_operations::operations::wire::WireReply> {
         Box::pin(self.reply_of_caller_call(call, family))
     }
 
     /// The body of [`Self::run_caller_wire`].
     pub(crate) async fn reply_of_caller_call(
         &mut self,
-        call: crate::operations::wire::WireCall,
+        call: perennial_core_operations::operations::wire::WireCall,
         family: perennial_core_model::core::client_family::ClientFamily,
-    ) -> crate::operations::wire::WireReply {
-        use crate::operations::call_list::caller_operation_of;
-        use crate::operations::wire::families::caller;
-        use crate::operations::wire::run::{
+    ) -> perennial_core_operations::operations::wire::WireReply {
+        use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
+        use perennial_core_operations::operations::call_list::caller_operation_of;
+        use perennial_core_operations::operations::wire::families::caller;
+        use perennial_core_operations::operations::wire::run::{
             parse_meta, raise_shape, reply_of, reply_of_refused_by_client, CallerCallMeta,
         };
-        use crate::operations::wire::WIRE_META_MAXIMUM;
-        use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
+        use perennial_core_operations::operations::wire::WIRE_META_MAXIMUM;
 
         let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
         let (op, args) = match meta.caller_call() {
@@ -595,7 +595,9 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         let result = result.map_err(lift_refusal);
         self.end_refused_call(&result);
         #[cfg(any(test, feature = "test-support"))]
-        crate::operations_test_support::code_sets::refusal_must_be_in_the_model(op, &result);
+        perennial_core_operations::operations_test_support::code_sets::refusal_must_be_in_the_model(
+            op, &result,
+        );
         reply_of(result, family)
     }
 
@@ -629,16 +631,22 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// leaves the transaction able only to roll back
     /// ([`DatabaseStepTx::refuse_commit`]). A defect panics with a
     /// [`perennial_core_model::refusal::PerennialDefect`] payload.
-    pub async fn run_caller<O: crate::operations::wire::operation::WireCallerOperation>(
+    pub async fn run_caller<
+        O: perennial_core_operations::operations::wire::operation::WireCallerOperation,
+    >(
         &mut self,
         request: O::Request,
     ) -> Result<O::Answer, perennial_core_model::refusal::Refusal> {
         let target = O::target_of(&request);
-        let result =
-            match crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request) {
-                Ok(request) => O::run_in_database_step(request, self.step_call()).await,
-                Err(refusal) => Err(refusal),
-            };
+        let result = match perennial_core_operations::operations::wire::run::read_back(
+            O::CALL,
+            target,
+            O::REFUSALS,
+            &request,
+        ) {
+            Ok(request) => O::run_in_database_step(request, self.step_call()).await,
+            Err(refusal) => Err(refusal),
+        };
         let result = result.map_err(lift_refusal);
         self.end_refused_call(&result);
         result

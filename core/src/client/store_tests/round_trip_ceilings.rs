@@ -6,9 +6,9 @@ use crate::durable_test_support::round_trip_ceilings::{
     graph_harness, pool_for_a_transaction_pooler, rows_and_entries, send_one_with_the_statement,
     start_with_the_statement,
 };
-use crate::operations::wire::WireReply;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::RetentionKind;
+use perennial_core_operations::operations::wire::WireReply;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::owed_notices::PumpPool;
 use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;

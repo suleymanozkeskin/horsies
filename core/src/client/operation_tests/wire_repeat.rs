@@ -27,14 +27,18 @@ use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, 
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
-use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
-use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
-use crate::operations::sends::workflow_start::{
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_operations::operations::commands::test_kit::{seam_of, LostReplyHooks};
+use perennial_core_operations::operations::sends::signals::{
+    SignalOrStartWorkflow, SignalWorkflow,
+};
+use perennial_core_operations::operations::sends::task_send::{
+    RerunTaskRun, SendTask, SendTaskBatch,
+};
+use perennial_core_operations::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
-use crate::operations::{CallName, CoreOperation, LostReplyRepair};
-use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_operations::operations::{CallName, CoreOperation, LostReplyRepair};
 use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 

@@ -35,8 +35,6 @@ use crate::host::{
 use crate::live_check::replay_test::{
     ReplayCouldNotTestReason, ReplayReachedStep, ReplayReport, ReplayTest,
 };
-use crate::operations::ops::REPLAY_RUNS_MAXIMUM;
-use crate::operations::{dispatch, CallMode};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS;
@@ -46,6 +44,8 @@ use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
 use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::refusal::{RefusalKind, RegisteredName};
+use perennial_core_operations::operations::ops::REPLAY_RUNS_MAXIMUM;
+use perennial_core_operations::operations::{dispatch, CallMode};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 

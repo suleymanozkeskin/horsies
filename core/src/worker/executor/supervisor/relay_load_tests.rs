@@ -21,8 +21,6 @@ use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
 use super::{AttemptCalls, WorkerAttemptCalls};
-use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::QueuedAttempt;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -34,6 +32,8 @@ use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_operations::operations::QueuedAttempt;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::connected::ConnectedScope;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -265,7 +265,7 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
         connections,
         perennial_core_model::core::client_family::ClientFamily::Rust,
         FaultSeam::Production,
-        crate::client_calls::attempt::AttemptApp::NoClient,
+        perennial_core_operations::client_calls::attempt::AttemptApp::NoClient,
     ));
     let admissions = Admissions::default();
     let line = CountingLine::default();
@@ -588,8 +588,8 @@ async fn measured(
         Arc::new(NoValueCodec),
     ));
     let permits = Arc::new(tokio::sync::Semaphore::new(places));
-    let handle = crate::client_calls::attempt::AttemptHandle::direct(
-        crate::operations::CallOrigin::Attempt(load.attempt),
+    let handle = perennial_core_operations::client_calls::attempt::AttemptHandle::direct(
+        perennial_core_operations::operations::CallOrigin::Attempt(load.attempt),
         connected,
         FaultSeam::Production,
     );

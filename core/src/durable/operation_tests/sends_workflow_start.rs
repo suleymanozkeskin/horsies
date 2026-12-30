@@ -16,19 +16,9 @@ use uuid::Uuid;
 
 use perennial_core_store::history::identity::uuid7::Uuid7Error;
 
-use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable::operation_tests::sends_workflow_start_fixture::{
     connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
     rerun_request, GRAPH,
-};
-use crate::operations::dispatch::dispatch;
-use crate::operations::sends::workflow_start::answered::CopyOutcome;
-use crate::operations::sends::workflow_start::rerun::RerunWorkflowRun;
-use crate::operations::sends::workflow_start::start::{StartWorkflow, StartWorkflowBatch};
-use crate::operations::sends::workflow_start::{rerun, start};
-use crate::operations::{
-    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
-    StatementAccess,
 };
 use perennial_core_model::catalog::{RetryCondition, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -36,6 +26,18 @@ use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, WorkflowRunId};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::dispatch::dispatch;
+use perennial_core_operations::operations::sends::workflow_start::answered::CopyOutcome;
+use perennial_core_operations::operations::sends::workflow_start::rerun::RerunWorkflowRun;
+use perennial_core_operations::operations::sends::workflow_start::start::{
+    StartWorkflow, StartWorkflowBatch,
+};
+use perennial_core_operations::operations::sends::workflow_start::{rerun, start};
+use perennial_core_operations::operations::{
+    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
+    StatementAccess,
+};
 use perennial_core_store::broker::repeat::{
     LeftOutOptions, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
@@ -68,7 +70,9 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
         claim_generation: 1,
     };
     let attempt_mode = CallMode {
-        origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+        origin: CallOrigin::Attempt(
+            perennial_core_operations::operations::QueuedAttempt::of_own_root(fence),
+        ),
         copy: CallCopy::First,
     };
     let op = StartWorkflow::of_prepared(prepared_start(&h, "{}"), WorkflowForm::Graph)
@@ -83,10 +87,10 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
     ));
     let state = dispatch(
         &on,
-        crate::operations::reads::ReadWorkflowState {
+        perennial_core_operations::operations::reads::ReadWorkflowState {
             run: perennial_core_model::refusal::WorkflowRunId::new(id),
-            expected: crate::operations::reads::ExpectedDefinition::Any,
-            form: crate::operations::reads::ExpectedForm::Any,
+            expected: perennial_core_operations::operations::reads::ExpectedDefinition::Any,
+            form: perennial_core_operations::operations::reads::ExpectedForm::Any,
         },
         CallMode::FIRST_FROM_APP,
         &FaultSeam::Production,
@@ -95,7 +99,7 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
     .expect("read workflow state");
     assert_eq!(
         state.run.origin,
-        crate::operations::reads::PublicRunOrigin::SentByRun {
+        perennial_core_operations::operations::reads::PublicRunOrigin::SentByRun {
             run: perennial_core_model::refusal::RunId::Task(
                 perennial_core_model::refusal::TaskRunId::new(sender_id)
             ),
@@ -1151,14 +1155,15 @@ async fn the_definition_of_a_rerun_source_is_its_workflow_version_and_form() {
     let on = connected(&h).await;
     let source = failed_run(&h).await;
     let pools = on.open_pools().expect("the pools are open");
-    let definition = crate::operations::wire::families::sends::resolve::workflow_definition(
-        pools.main(),
-        on.statement_log(),
-        CallName::Rerun,
-        rerun_request(&h, source, RerunKey::Unkeyed).source,
-    )
-    .await
-    .expect("the source is read");
+    let definition =
+        perennial_core_operations::operations::wire::families::sends::resolve::workflow_definition(
+            pools.main(),
+            on.statement_log(),
+            CallName::Rerun,
+            rerun_request(&h, source, RerunKey::Unkeyed).source,
+        )
+        .await
+        .expect("the source is read");
     assert_eq!(
         definition.workflow_name,
         crate::durable::operation_tests::sends_workflow_start_fixture::DURABLE

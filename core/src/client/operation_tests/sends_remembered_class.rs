@@ -36,10 +36,6 @@ use crate::durable::operation_tests::sends_workflow_start_fixture::GRAPH;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
-use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
-use crate::operations::wire::families::sends::resolve::workflow_default_retention_class_id;
-use crate::operations::{dispatch, CallMode, CoreOperation};
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
@@ -47,6 +43,12 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::refusal::{RefusalCode, RefusalKind, WhyUnknown};
+use perennial_core_operations::operations::commands::test_kit::{seam_of, LostReplyHooks};
+use perennial_core_operations::operations::sends::workflow_start::{
+    StartWorkflow, StartWorkflowItemOutcome,
+};
+use perennial_core_operations::operations::wire::families::sends::resolve::workflow_default_retention_class_id;
+use perennial_core_operations::operations::{dispatch, CallMode, CoreOperation};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::history::identity::uuid7::mint_task_id_at;
 use perennial_core_store::test_support::LogCapture;

@@ -288,12 +288,12 @@ unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits."
-reason_source = "core/src/client_calls/give_up.rs (`GiveUpAfter::from_micros`)"
+reason_source = "core/operations/src/client_calls/give_up.rs (`GiveUpAfter::from_micros`)"
 uses = [
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18446744073709551615" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615n" },
   { language = "core", file = "core/model/src/core/defaults.rs", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "u64::MAX" },
-  { language = "core", file = "core/src/client_calls/give_up.rs", name = "microseconds", expr = "u64" },
+  { language = "core", file = "core/operations/src/client_calls/give_up.rs", name = "microseconds", expr = "u64" },
 ]
 
 [[bound]]

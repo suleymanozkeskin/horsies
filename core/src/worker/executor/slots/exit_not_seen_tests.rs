@@ -223,7 +223,9 @@ fn deadline(micros: u64) -> IsolatedDeadline {
 async fn a_task_of_a_lost_child_ends_only_once_the_exit_of_the_child_is_seen() {
     let first = task(1, ExecutionMode::Isolated);
     let unsendable = ClaimedTask {
-        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(
+            perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1,
+        ),
         ..task(1, ExecutionMode::Isolated)
     };
     let bad_frame = format!(

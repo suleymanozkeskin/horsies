@@ -20,16 +20,16 @@ use crate::durable::{
 use crate::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::operations::reads::ExpectedDefinition;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::refusal::{RegisteredName, WorkflowRunId};
+use perennial_core_operations::operations::reads::ExpectedDefinition;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 
-use crate::operations::reads::tests::support::connect_plain;
+use perennial_core_operations::operations::reads::tests::support::connect_plain;
 
 /// A harness with the durable function `dur.w` in the versions 1, 2 and 3
 /// (published values `status` and `other`, signal `ask`) and the graph

@@ -21,11 +21,6 @@
 )]
 
 use crate::check::InvalidConfig;
-use crate::client_calls::refusal_of::database::{database_failure, driver_error_failure};
-use crate::client_calls::refusal_of::RefusalOf;
-use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
-use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::test_runtime::{
     ClockError, RunUntilIdleError, StepError, StepFailure, TestRuntimeError,
 };
@@ -34,6 +29,15 @@ use perennial_core_model::refusal::{
     BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     Refusal, RefusalCode, RefusalKind, RefusalSubject, SubjectTarget,
 };
+use perennial_core_operations::client_calls::refusal_of::database::{
+    database_failure, driver_error_failure,
+};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::commands::refusal_sets::{
+    command_refusals, INFRASTRUCTURE_CODES, SERVICE_CODES,
+};
+use perennial_core_operations::operations::dispatch::refusal_of_failure;
+use perennial_core_operations::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 
 /// The codes that `create` may answer.
 pub const CREATE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
@@ -45,7 +49,8 @@ pub const ADVANCE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
 pub const SERVICE_REFUSALS: &[RefusalCode] = SERVICE_CODES;
 
 /// The codes that `run_until_idle` may answer.
-pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] = refusal_set!(SERVICE_CODES; ItemLimitReached);
+pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] =
+    command_refusals!(SERVICE_CODES; ItemLimitReached);
 
 /// The site of every test runtime statement: the clock and the schema work
 /// repeat safely, so a lost reply reads as a lost read.

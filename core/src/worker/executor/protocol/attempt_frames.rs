@@ -34,8 +34,10 @@ use super::metadata::{Fields, MalformedFrame};
 use perennial_core_model::core::codec::check_json_bytes;
 use perennial_core_model::core::reported_work::DispatchNumber;
 
-use crate::operations::wire::frame_bounds::{ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM};
-use crate::operations::wire::{WireCall, WireReply};
+use perennial_core_operations::operations::wire::frame_bounds::{
+    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
+};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 
 /// The most calls of one seat occupant that wait for a reply at once. A
 /// further call waits in the child and sends nothing.

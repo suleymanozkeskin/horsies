@@ -18,14 +18,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::check::{format_warning_line, CheckProblem};
 use crate::client::{CallForm, ClientCore};
-use crate::client_calls::config::CheckedWorker;
-use crate::client_calls::guarded_call::raise_defect;
-use crate::client_calls::guards::{check_call_guards, GuardFacts};
-use crate::client_calls::refusal_of::connect::schema_stop_failure;
-use crate::client_calls::refusal_of::RefusalOf;
-use crate::operations::prepare::refusal_at_prepare;
-use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
 use perennial_core_model::catalog::InvalidCallCode;
@@ -35,6 +27,16 @@ use perennial_core_model::refusal::{
     RefusalCode, RefusalKind, SubjectTarget,
 };
 use perennial_core_model::worker_manifest::EventHandlers;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::guarded_call::raise_defect;
+use perennial_core_operations::client_calls::guards::{check_call_guards, GuardFacts};
+use perennial_core_operations::client_calls::refusal_of::connect::schema_stop_failure;
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::prepare::refusal_at_prepare;
+use perennial_core_operations::operations::refusal_sets::{
+    DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES,
+};
+use perennial_core_operations::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 
 /// What asked the worker to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub struct ServeStopped {
 /// The codes that `serve` answers: the v9 union `InvalidCall`, `DeployError`
 /// and `TransientError`.
 const SERVE_REFUSALS: &[RefusalCode] =
-    crate::refusal_set![&[], INVALID_CALL_CODES, DEPLOY_CODES, TRANSIENT_CODES];
+    perennial_core_operations::refusal_set![&[], INVALID_CALL_CODES, DEPLOY_CODES, TRANSIENT_CODES];
 
 /// The site of the start of a worker. Its statements register the worker and
 /// are idempotent: a statement whose reply is lost is run again by the next

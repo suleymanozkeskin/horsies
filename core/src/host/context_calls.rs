@@ -45,11 +45,11 @@ use crate::host::hosted_steps::{
     InlineStepCall, StepCallerOutcome, StepTxToken,
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
-use crate::operations::wire::WireCall;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_model::own_frame::in_own_frame;
 use perennial_core_model::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
+use perennial_core_operations::operations::wire::WireCall;
 use perennial_core_store::broker::task_run_cancel::CancelScope;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::TaskSendItem;

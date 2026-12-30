@@ -4,8 +4,6 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::client_calls::refusal_of::{Failure, RefusalOf};
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
@@ -22,6 +20,8 @@ use perennial_core_model::core::config::worker_profile::ProfileSelectionRefused;
 use perennial_core_model::refusal::{
     ContractDefect, DefectCause, DefectCauseCode, RefusalKind, StoredWhat,
 };
+use perennial_core_operations::client_calls::refusal_of::{Failure, RefusalOf};
+use perennial_core_operations::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use perennial_core_store::broker::connect::ProcessConnectError;
 use perennial_core_store::broker::registries::RegistrationError;
 

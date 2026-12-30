@@ -10,8 +10,8 @@ mod time_bounds;
 use serde_json::json;
 
 use crate::client::operation_tests::wire_support::{answered, refused, slot_bytes, WireFixture};
-use crate::client_calls::call_form::CallForm;
-use crate::operations::wire::{run, AppCall, WireCall};
+use perennial_core_operations::client_calls::call_form::CallForm;
+use perennial_core_operations::operations::wire::{run, AppCall, WireCall};
 
 #[tokio::test]
 async fn a_wire_read_answers_the_stored_input_in_a_value_slot() {
@@ -168,7 +168,7 @@ const READING_OPERATIONS: &[&str] = &[
 #[test]
 fn an_operation_is_a_read_exactly_when_it_only_reads() {
     use crate::client::operation_list::OPERATION_SCHEMAS;
-    use crate::operations::wire::WireCallKind;
+    use perennial_core_operations::operations::wire::WireCallKind;
     for schema in OPERATION_SCHEMAS {
         let expected = match READING_OPERATIONS.contains(&schema.name) {
             true => WireCallKind::Read,
@@ -180,7 +180,7 @@ fn an_operation_is_a_read_exactly_when_it_only_reads() {
 
 #[test]
 fn the_kind_of_a_call_is_the_kind_of_the_operation_that_its_metadata_names() {
-    use crate::operations::wire::WireCallKind;
+    use perennial_core_operations::operations::wire::WireCallKind;
     for (op, expected) in [
         ("wait_task_run", WireCallKind::Read),
         ("send_task", WireCallKind::Write),
@@ -203,7 +203,10 @@ async fn a_call_that_tells_its_kind_and_then_runs_parses_its_metadata_one_time()
     }));
     let before = run::META_PARSES.get();
     let call = AppCall::read(call);
-    assert_eq!(call.kind(), crate::operations::wire::WireCallKind::Read);
+    assert_eq!(
+        call.kind(),
+        perennial_core_operations::operations::wire::WireCallKind::Read
+    );
     let record = refused(fixture.client.run_app_call(call, CallForm::Async).await);
     assert_eq!(record["code"], "RUN_NOT_FOUND");
     assert_eq!(run::META_PARSES.get() - before, 1);

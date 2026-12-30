@@ -96,7 +96,9 @@ async fn a_header_of_zero_length_kills_the_child() {
 /// A task whose run frame cannot be encoded: its metadata is over the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(
+            perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1,
+        ),
         ..task(number, ExecutionMode::Isolated)
     }
 }

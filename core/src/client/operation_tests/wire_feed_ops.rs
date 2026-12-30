@@ -21,11 +21,7 @@ use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
 use crate::client::ClientCore;
-use crate::client_calls::call_form::CallForm;
-use crate::client_calls::config::CheckedWorker;
-use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
 use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::client_settings::app_settings::{
     LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
 };
@@ -37,6 +33,12 @@ use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 use perennial_core_model::core::id_texts::{FeedPositionText, WorkerIdText};
 use perennial_core_model::events::{decode_event, AnyEvent};
 use perennial_core_model::worker_manifest::MetricsEndpoint;
+use perennial_core_operations::client_calls::call_form::CallForm;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::config::{
+    ClientConfig, ClientConfigData, WorkerChoice,
+};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::connect_inputs::ConnectInputs;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::PoolProfile;
@@ -492,7 +494,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: perennial_core_model::process_exit::ProcessExit::default(),
-        give_up_after: crate::client_calls::give_up::GiveUpAfter::default(),
+        give_up_after: perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
         sites: perennial_core_model::client_settings::app_settings::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)

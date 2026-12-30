@@ -58,7 +58,6 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::operations::CallName;
 pub use bodies::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
     StandIns,
@@ -69,6 +68,7 @@ pub(crate) use perennial_core_model::core::crash_points::{
     crash_site, current_crash_plan, is_crash_payload, with_crash_plan,
 };
 pub use perennial_core_model::core::crash_points::{CrashPlan, CrashPoint, CrashUnwind};
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 pub use stepping::StepError;
 

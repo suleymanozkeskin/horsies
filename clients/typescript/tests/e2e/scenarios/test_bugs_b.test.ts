@@ -21,7 +21,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
     // Python strict xfail (raises PerennialDefect): app.history of a durable run that ended with an unconsumed buffered
     // signal raises PerennialDefect (conversion: HistoryReadContract). Suspected: the decode of the
     // UnconsumedSignalAtEnd event (core/store/src/feed/decode.rs, signal_name_of) or the history read that builds it
-    // (core/src/operations/reads, read_contract_broken).
+    // (core/operations/src/operations/reads, read_contract_broken).
     await harness.withScenario("bug_ctl05_unconsumed", async ({ url, workers }) => {
       const prog = claims.program("isolated");
 

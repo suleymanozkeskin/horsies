@@ -66,7 +66,6 @@ use super::rss::read_rss;
 use super::run::HostContext;
 use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
 use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode};
-use crate::client_calls::attempt::AttemptAppFacts;
 use crate::durable::database_step_app_database;
 use crate::durable::engine_failure::{
     end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
@@ -101,6 +100,7 @@ use perennial_core_model::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::core::PostgresConfig;
+use perennial_core_operations::client_calls::attempt::AttemptAppFacts;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};

@@ -19,7 +19,6 @@ use crate::client::{
     LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
-use crate::operations::{CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::config::app_databases::AppDatabases;
 use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
@@ -29,6 +28,9 @@ use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::core::PostgresConfig;
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
+use perennial_core_operations::operations::{
+    CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture,
+};
 use perennial_core_store::broker::migrations::install_lock_key;
 use perennial_core_store::broker::PoolProfile;
 use perennial_core_store::history::rerun::caller::OwedAtCommit;
@@ -1658,8 +1660,8 @@ fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> Cli
 #[tokio::test]
 async fn a_repeat_whose_connect_is_refused_until_give_up_after_answers_that_its_lost_call_is_unknown(
 ) {
-    use crate::operations::repeat::Repeat;
-    use crate::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::repeat::Repeat;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
     use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
     let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
     let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a valid send");

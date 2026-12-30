@@ -107,10 +107,11 @@ async fn every_call_refuses_an_empty_reason_and_an_empty_name_on_its_own_argumen
     let fixture = WireFixture::new().await;
     let calls = every_call("0192f6b0-0000-7000-8000-000000000000");
     let listed: BTreeSet<&str> = calls.iter().map(|(op, _)| *op).collect();
-    let schemas: BTreeSet<&str> = crate::operations::wire::families::commands::SCHEMAS
-        .iter()
-        .map(|schema| schema.name)
-        .collect();
+    let schemas: BTreeSet<&str> =
+        perennial_core_operations::operations::wire::families::commands::SCHEMAS
+            .iter()
+            .map(|schema| schema.name)
+            .collect();
     assert_eq!(
         listed, schemas,
         "the test lists every operation of the family"

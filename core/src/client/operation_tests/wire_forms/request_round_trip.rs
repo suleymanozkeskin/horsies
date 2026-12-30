@@ -23,16 +23,16 @@ use uuid::Uuid;
 
 use crate::client::app_code;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::operations::wire::families::{
-    attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
-};
-use crate::operations::wire::match_key::MatchKeyWire;
-use crate::operations::wire::schema::{OperationSchema, Rewrite};
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::id_texts::{
     ChangeTokenText, FeedPositionText, PageCursorText, WorkerIdText,
 };
 use perennial_core_model::wire::shape::{Presence, WireField, WireShape, WireType};
+use perennial_core_operations::operations::wire::families::{
+    attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
+};
+use perennial_core_operations::operations::wire::match_key::MatchKeyWire;
+use perennial_core_operations::operations::wire::schema::{OperationSchema, Rewrite};
 use perennial_core_store::broker::ops::limits::LimitRunsCursor;
 use perennial_core_store::broker::ops::list_runs::RunListCursor;
 use perennial_core_store::broker::repeat::{OptionsOfLostSend, OutcomeUnknownTaskSend};

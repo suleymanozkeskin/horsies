@@ -23,17 +23,6 @@ use crate::durable::operation_tests::sends_workflow_start_fixture::{
     rerun_request, row_count,
 };
 use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::operations::caller::database::CallerDatabase;
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
-use crate::operations::caller::workflow_start::answer::{
-    CallerStartAnswer, CallerStartBatchAnswer,
-};
-use crate::operations::caller::workflow_start::rerun::RerunWorkflowRunInCaller;
-use crate::operations::caller::workflow_start::start::{
-    StartWorkflowBatchInCaller, StartWorkflowInCaller,
-};
-use crate::operations::{dispatch_caller, CallerOperation};
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::catalog::TransientCode;
@@ -45,6 +34,17 @@ use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::core::value_codec::NoValueCodec;
 use perennial_core_model::refusal::{CallerStatementCause, Refusal, RefusalCode, RefusalKind};
+use perennial_core_operations::operations::caller::database::CallerDatabase;
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
+use perennial_core_operations::operations::caller::workflow_start::answer::HeldCallAnswer;
+use perennial_core_operations::operations::caller::workflow_start::answer::{
+    CallerStartAnswer, CallerStartBatchAnswer,
+};
+use perennial_core_operations::operations::caller::workflow_start::rerun::RerunWorkflowRunInCaller;
+use perennial_core_operations::operations::caller::workflow_start::start::{
+    StartWorkflowBatchInCaller, StartWorkflowInCaller,
+};
+use perennial_core_operations::operations::{dispatch_caller, CallerOperation};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::connected::ConnectedScope;
 use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
@@ -735,7 +735,10 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
     );
     let refusal = run_driver(&h, &on, op, true).await.expect_err("too old");
     assert_eq!(refusal.code(), RefusalCode::ClientClockSkewTooLarge);
-    assert_eq!(refusal.subject.call, crate::operations::CallName::Start);
+    assert_eq!(
+        refusal.subject.call,
+        perennial_core_operations::operations::CallName::Start
+    );
     assert_eq!(row_count(&h, "perennial_workflow_runs").await, 0);
     h.teardown().await;
 }

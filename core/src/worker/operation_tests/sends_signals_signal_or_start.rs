@@ -3,15 +3,8 @@
 
 use uuid::Uuid;
 
-use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::operations::sends::signals::SignalOrStartWorkflow;
-use crate::operations::{dispatch, CallMode, CallOrigin};
-use crate::operations::{
-    CallCopy, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText, LostReplyRepair,
-    StatementAccess,
 };
 use perennial_core_db::db::{
     CancelRequestOutcome, CheckoutClass, StatementFailure, UnknownOutcomeCause,
@@ -29,6 +22,13 @@ use perennial_core_model::refusal::{
     BoundedRunIds, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
 };
 use perennial_core_model::refusal::{ContractDefect, DefectCause, Failure};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::sends::signals::SignalOrStartWorkflow;
+use perennial_core_operations::operations::{dispatch, CallMode, CallOrigin};
+use perennial_core_operations::operations::{
+    CallCopy, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText, LostReplyRepair,
+    StatementAccess,
+};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
@@ -712,7 +712,7 @@ fn a_lost_commit_reply_answers_outcome_unknown_with_the_record_of_the_call() {
         CallName::SignalOrStart,
         BoundedRunIds::new(Vec::new()).expect("no ids"),
         LostCallText::new("ou_x".to_owned()).expect("text"),
-        crate::operations::LostCallKeying::Unkeyed,
+        perennial_core_operations::operations::LostCallKeying::Unkeyed,
     );
     let site = CallSite {
         call: CallName::SignalOrStart,

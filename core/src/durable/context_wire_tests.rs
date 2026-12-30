@@ -30,13 +30,13 @@ use crate::host::{
     AppCode, AppCodeParts, DatabaseStepBody, DatabaseStepFuture, DurableBody, DurableBodyFuture,
     DurableContextHandle, HostedCode, StepConnection, StepConnectionOpened,
 };
-use crate::operations::wire::{WireCall, WireReply};
 use perennial_core_model::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::refusal::{DefectCauseCode, RegisteredName};
 use perennial_core_model::wire::write::WireOut;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_store::workflow_engine::signals::EndRequestValidationError;

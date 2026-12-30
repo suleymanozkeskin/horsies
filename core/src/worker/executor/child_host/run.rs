@@ -21,8 +21,6 @@ use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
-use crate::client_calls::attempt::AttemptHandle;
-use crate::client_calls::process_role::as_blocking_body;
 use crate::host::returned_output::{code_of_fault, output_refused_message};
 use crate::host::running_body::end_path::BlockingLatch;
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
@@ -53,6 +51,8 @@ use perennial_core_model::core::task::result_blocks::{
 use perennial_core_model::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 use perennial_core_model::core::task::AttemptLineage;
 use perennial_core_model::events::{AttemptNumber, MaxRetries, QueueName};
+use perennial_core_operations::client_calls::attempt::AttemptHandle;
+use perennial_core_operations::client_calls::process_role::as_blocking_body;
 
 /// Who holds the claims of the runs of a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,10 +439,12 @@ mod async_input_lifetime_tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::client_calls::attempt::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
-    use crate::operations::wire::WireCall;
     use perennial_core_model::core::task::fn_trait::AsyncTaskFn;
     use perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread;
+    use perennial_core_operations::client_calls::attempt::{
+        RelayCalls, RelayFuture, RelayLink, RelayOutcome,
+    };
+    use perennial_core_operations::operations::wire::WireCall;
 
     struct NoCalls;
     impl RelayCalls for NoCalls {

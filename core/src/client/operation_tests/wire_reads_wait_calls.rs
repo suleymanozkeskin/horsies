@@ -17,9 +17,9 @@ use crate::client::operation_tests::wire_reads_support::{
     LONG_WAIT_MICROS, SHORT_WAIT_MICROS,
 };
 use crate::client::operation_tests::wire_support::{answered, refused, slot_bytes, WireFixture};
-use crate::operations::wire::WireReply;
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::id_texts::ChangeTokenText;
+use perennial_core_operations::operations::wire::WireReply;
 
 #[tokio::test]
 async fn a_workflow_wait_ends_at_its_bound_in_the_state_of_the_open_run() {

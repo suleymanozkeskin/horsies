@@ -39,8 +39,3 @@ durable host -> worker worker::executor::protocol::run_workflow::RunWorkflow
 durable host -> worker worker::otlp::OtlpBodySpans
 durable host -> worker worker::otlp::OtlpEndedSpanMaker
 durable host -> worker worker::otlp::OtlpTraceError
-operations client_calls::refusal_of -> worker worker::start_refusals
-operations operations -> core client::operation_list
-operations operations::ops -> core live_check::call
-operations operations::ops -> core live_check::replay_test
-operations operations::wire -> durable durable::wire_context

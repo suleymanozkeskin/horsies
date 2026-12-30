@@ -15,9 +15,6 @@ use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
 use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::Connected;
-use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
-use crate::operations::commands::test_kit::sweep_operator_commands;
-use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::operation_form::sealed;
@@ -25,6 +22,13 @@ use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     RefusalCode, RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
+};
+use perennial_core_operations::operations::commands::refusal_sets::{
+    command_refusals, INFRASTRUCTURE_CODES,
+};
+use perennial_core_operations::operations::commands::test_kit::sweep_operator_commands;
+use perennial_core_operations::operations::{
+    CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
@@ -461,7 +465,7 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for ScriptedCall
 impl CoreOperation for ScriptedCall {
     const CALL: CallName = CallName::PauseQueue;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; RunNotFound, CommandIdReused);
+        command_refusals!(INFRASTRUCTURE_CODES; RunNotFound, CommandIdReused);
     type Answer = ();
 
     fn target(&self) -> SubjectTarget {
@@ -589,9 +593,9 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::client_calls::refusal_of::database::database_failure;
-    use crate::operations::{CallSite, StatementAccess};
     use perennial_core_db::db::{RefusalCause, StatementFailure};
+    use perennial_core_operations::client_calls::refusal_of::database::database_failure;
+    use perennial_core_operations::operations::{CallSite, StatementAccess};
 
     let database = perennial_core_store::test_support::installed_database().await;
     let state = state_with_one_try(database.url());
@@ -935,20 +939,20 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
 #[test]
 fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
     use super::refusal_answer::api_error_of_kind;
-    use crate::operations::{LostCallRecord, LostCallText};
     use perennial_core_model::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
     use perennial_core_model::core::id_texts::QuarantineId;
     use perennial_core_model::refusal::{
         BoundedRunIds, CurrentQuarantine, RegisteredName, RunStateCode, RunsToReconcile,
         WorkflowRunId,
     };
+    use perennial_core_operations::operations::{LostCallRecord, LostCallText};
 
     let wf_id = WorkflowRunId::new(uuid::Uuid::nil());
     let lost = LostCallRecord::new(
         CallName::CancelRun,
         BoundedRunIds::new(vec![]).expect("empty run ids"),
         LostCallText::new("{}".to_owned()).expect("lost call text"),
-        crate::operations::LostCallKeying::Unkeyed,
+        perennial_core_operations::operations::LostCallKeying::Unkeyed,
     );
     let cases = [
         (

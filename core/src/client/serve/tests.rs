@@ -576,9 +576,9 @@ fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_names_the_cycle(
 
 #[test]
 fn a_lost_reply_of_the_worker_registration_is_a_transient_refusal_and_no_defect() {
-    use crate::client_calls::refusal_of::RefusalOf;
     use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
     use perennial_core_model::catalog::TransientCode;
+    use perennial_core_operations::client_calls::refusal_of::RefusalOf;
 
     let lost = StatementFailure::OutcomeUnknown {
         statement: "register_worker",

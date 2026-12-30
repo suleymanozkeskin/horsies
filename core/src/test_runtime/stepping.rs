@@ -35,7 +35,6 @@ use uuid::Uuid;
 use super::faults::RuntimeShared;
 use super::Worker;
 use crate::client::AttemptAppFacts;
-use crate::client_calls::connect_stage::value_codec_of;
 use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
 use crate::durable::wake_up::{
@@ -60,6 +59,7 @@ use perennial_core_model::core::crash_points::{until_the_child_dies, WakeUpChild
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_operations::client_calls::connect_stage::value_codec_of;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};

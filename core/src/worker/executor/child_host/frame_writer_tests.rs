@@ -335,8 +335,8 @@ async fn an_end_progress_frame_sent_through_send_takes_the_slot() {
 
 /// An `attempt_call` frame of the run `number`.
 fn call_of(number: u64) -> ChildFrame {
-    use crate::operations::wire::WireCall;
     use crate::worker::executor::protocol::{AttemptCallFrame, AttemptCallId, AttemptOccupant};
+    use perennial_core_operations::operations::wire::WireCall;
     ChildFrame::AttemptCall(
         AttemptCallFrame::new(
             AttemptCallId::new(number).expect("a call number"),

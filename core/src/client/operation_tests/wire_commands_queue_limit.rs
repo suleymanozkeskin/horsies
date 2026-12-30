@@ -19,9 +19,9 @@ use crate::client::operation_tests::wire_commands_test_support::{
     call, client_on, invalid_call_of, REASON,
 };
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
-use crate::operations::commands::test_kit::sweep_operator_commands;
 use perennial_core_model::core::defaults::RUN_LIMIT_MAXIMUM;
 use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_operations::operations::commands::test_kit::sweep_operator_commands;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode,

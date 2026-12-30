@@ -17,19 +17,19 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::operations::commands::types::{CommandApplied, CommandEffect};
-use crate::operations::reads::{PublishedFact, PublishedRead};
-use crate::operations::repeat::{FirstCall, RepeatAnswer, RepeatedAnswer};
-use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
-use crate::operations::wire::families::attempts::app::ATTEMPT_APP_NAMES;
-use crate::operations::wire::families::attempts::relayed::read_reply;
-use crate::operations::wire::operation::ReachedFrom;
-use crate::operations::wire::run::encode_answer;
-use crate::operations::wire::schema::WireEntry;
-use crate::operations::wire::WireReply;
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::wire::read::ReadWire;
 use perennial_core_model::wire::write::WriteWire;
+use perennial_core_operations::operations::commands::types::{CommandApplied, CommandEffect};
+use perennial_core_operations::operations::reads::{PublishedFact, PublishedRead};
+use perennial_core_operations::operations::repeat::{FirstCall, RepeatAnswer, RepeatedAnswer};
+use perennial_core_operations::operations::sends::workflow_start::{Answered, CopyOutcome};
+use perennial_core_operations::operations::wire::families::attempts::app::ATTEMPT_APP_NAMES;
+use perennial_core_operations::operations::wire::families::attempts::relayed::read_reply;
+use perennial_core_operations::operations::wire::operation::ReachedFrom;
+use perennial_core_operations::operations::wire::run::encode_answer;
+use perennial_core_operations::operations::wire::schema::WireEntry;
+use perennial_core_operations::operations::wire::WireReply;
 use perennial_core_store::broker::enqueue_task::{
     ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
 };
@@ -200,13 +200,13 @@ fn the_answer_of_a_command_reads_back_for_each_effect() {
     ] {
         round_trip(&CommandApplied::of_effect(effect, at()));
         round_trip(
-            &crate::operations::commands::run_commands::VersionMoveRecorded {
+            &perennial_core_operations::operations::commands::run_commands::VersionMoveRecorded {
                 version: VersionNumber::new(2).expect("a version"),
                 effect,
             },
         );
         round_trip(
-            &crate::operations::commands::run_commands::EndRequestRecorded {
+            &perennial_core_operations::operations::commands::run_commands::EndRequestRecorded {
                 window_ends_at: at(),
                 earlier_request_kept: true,
                 effect,
@@ -253,8 +253,8 @@ fn round_trip_written<A: WriteWire + ReadWire + Debug>(answer: &A) {
     assert_eq!(again.values, written.values);
 }
 
-fn sent_signal() -> crate::operations::reads::SentSignalRef {
-    crate::operations::reads::SentSignalRef {
+fn sent_signal() -> perennial_core_operations::operations::reads::SentSignalRef {
+    perennial_core_operations::operations::reads::SentSignalRef {
         receiver: perennial_core_store::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: Uuid::from_u128(30),
             retention_class_id: 2,
@@ -345,7 +345,7 @@ fn repeated_answers() -> Vec<RepeatedAnswer> {
 
 #[test]
 fn the_answer_of_each_command_reads_back() {
-    use crate::operations::commands::{
+    use perennial_core_operations::operations::commands::{
         EndRequestRecorded, MaxOpenChanged, ScheduleCreateAnswer, ScheduleCreated, ScheduleFired,
     };
 
@@ -356,7 +356,7 @@ fn the_answer_of_each_command_reads_back() {
         effect: CommandEffect::Applied,
     });
     round_trip_written(
-        &crate::operations::commands::run_commands::VersionMoveRecorded {
+        &perennial_core_operations::operations::commands::run_commands::VersionMoveRecorded {
             version: VersionNumber::new(2).expect("a version"),
             effect: CommandEffect::AlreadyApplied,
         },
@@ -381,7 +381,8 @@ fn the_answer_of_each_command_reads_back() {
         effect: CommandEffect::Applied,
     });
     round_trip_written(&MaxOpenChanged {
-        max_open: crate::operations::commands::types::MaxOpen::new(4).expect("a bound"),
+        max_open: perennial_core_operations::operations::commands::types::MaxOpen::new(4)
+            .expect("a bound"),
         holders_above: 7,
         effect: CommandEffect::Applied,
     });

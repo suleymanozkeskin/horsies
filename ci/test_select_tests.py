@@ -36,7 +36,7 @@ class SelectionTests(unittest.TestCase):
             self.assertIn(name, self.names(selection))
 
     def test_a_group_whose_tests_another_selected_group_runs_is_left_out(self) -> None:
-        narrow = self.names(self.select("core/src/operations/commands/queues.rs"))
+        narrow = self.names(self.select("core/operations/src/operations/commands/queues.rs"))
         self.assertIn("core-operations-commands", narrow)
         self.assertNotIn("core-operations", narrow)
 
@@ -101,7 +101,7 @@ class SelectionTests(unittest.TestCase):
     def test_a_change_of_what_the_clients_read_selects_the_record_of_the_answers_and_its_readers(self) -> None:
         readers = {"answer-record-python", "answer-record-typescript", "answer-record-rust"}
         for path in (
-            "core/src/operations/wire/families/reads.rs",
+            "core/operations/src/operations/wire/families/reads.rs",
             "core/model/src/refusal/codes.rs",
             "core/model/src/catalog/closed_codes.rs",
             "core/tests/fixtures/wire_answers/shapes.json",
@@ -111,7 +111,7 @@ class SelectionTests(unittest.TestCase):
             self.assertLessEqual(readers | {"answer-record-core"}, set(self.names(self.select(path))), path)
         self.assertLessEqual(readers, set(self.names(self.select("core/model/src/events/feed_values.rs"))))
         # A new form of an answer fails the check of the record in the core until the record is written again.
-        self.assertIn("answer-record-core", self.names(self.select("core/src/operations/reads/state.rs")))
+        self.assertIn("answer-record-core", self.names(self.select("core/operations/src/operations/reads/state.rs")))
         # The unit tests of a client hold its readers of the record.
         for path, group in (
             ("clients/python/perennial/core/wire_reads.py", "python-unit"),

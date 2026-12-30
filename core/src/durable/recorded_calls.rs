@@ -37,8 +37,6 @@ use crate::durable::waits::ReceivedSignal;
 use crate::durable::{lookup_engine_error_code_id_in, DurableBodyError, DurableReplayOp};
 use crate::host::call_name::ContextCallName;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
-use crate::operations::sends::signals::SignalWorkflowError;
-use crate::operations::CallName;
 use perennial_core_db::db::{
     IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
@@ -49,6 +47,8 @@ use perennial_core_model::core::value_codec::{
     CODEC_HEADER_PLAIN,
 };
 use perennial_core_model::refusal::RefusalCode;
+use perennial_core_operations::operations::sends::signals::SignalWorkflowError;
+use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{
     first_row, query_in, query_unnamed_in, StatementLog,

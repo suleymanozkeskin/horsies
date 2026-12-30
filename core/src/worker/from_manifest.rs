@@ -204,7 +204,6 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::client_calls::attempt::AttemptApp;
 use crate::durable::wake_up::WakeUpPolicyError;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
 use crate::worker::cancel_router::StopRoutes;
@@ -226,6 +225,7 @@ use perennial_core_model::core::served_app::ServedApp;
 use perennial_core_model::core::worker_liveness::LivenessTimingError;
 use perennial_core_model::core::PostgresConfigError;
 use perennial_core_model::worker_manifest::WorkerManifest;
+use perennial_core_operations::client_calls::attempt::AttemptApp;
 use perennial_core_store::broker::connect::ProcessConnectError;
 use perennial_core_store::broker::connect_inputs::ConnectInputsRefused;
 use perennial_core_store::broker::installation::InstallationId;

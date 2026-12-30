@@ -7,9 +7,6 @@ use uuid::Uuid;
 use crate::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::operations::caller::signals::{SignalInCallerAnswer, SignalWorkflowInCaller};
-use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
-use crate::operations::{dispatch_caller, CallName, CallerOperation};
 use perennial_core_db::db::{IsolationLevel, ParameterType, TypedStatement};
 use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -17,6 +14,13 @@ use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::refusal::{CallerStatementCause, RefusalCode, RefusalKind};
+use perennial_core_operations::operations::caller::signals::{
+    SignalInCallerAnswer, SignalWorkflowInCaller,
+};
+use perennial_core_operations::operations::caller::test_adapter::{
+    TestCallerTransaction, TestDriverError,
+};
+use perennial_core_operations::operations::{dispatch_caller, CallName, CallerOperation};
 use perennial_core_store::broker::caller_transaction::held_signal::SignalCallerError;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
@@ -424,9 +428,9 @@ fn the_caller_union_holds_the_transaction_failure_and_the_transient_codes_of_the
 
 #[test]
 fn the_failures_of_a_held_write_convert_to_their_classes() {
-    use crate::client_calls::refusal_of::RefusalOf;
-    use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
     use perennial_core_model::refusal::Failure;
+    use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+    use perennial_core_operations::operations::{CallSite, LostReplyRepair, StatementAccess};
     let site = CallSite {
         call: CallName::Signal,
         access: StatementAccess::CallerTransaction,

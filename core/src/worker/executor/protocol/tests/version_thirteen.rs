@@ -7,12 +7,12 @@
 use serde_json::json;
 
 use super::*;
-use crate::operations::wire::frame_bounds::ATTEMPT_CALL_META_MAXIMUM;
-use crate::operations::wire::{WireCall, WireReply};
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     CallMetaRefused, CallNotFramed,
 };
+use perennial_core_operations::operations::wire::frame_bounds::ATTEMPT_CALL_META_MAXIMUM;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 
 const CALL_META: &[u8] = br#"{"op":"write_output","args":{"seq":1}}"#;
 
@@ -187,7 +187,7 @@ fn an_attempt_call_whose_metadata_and_values_are_over_the_bound_of_a_body_gets_n
 
 #[test]
 fn an_attempt_call_of_the_widest_legal_metadata_travels_in_one_frame() {
-    use crate::operations::wire::WIRE_META_MAXIMUM;
+    use perennial_core_operations::operations::wire::WIRE_META_MAXIMUM;
     assert_eq!(ATTEMPT_CALL_META_MAXIMUM, WIRE_META_MAXIMUM);
     let prefix = br#"{"op":"send_task_batch","args":""#;
     let suffix = br#""}"#;
@@ -208,7 +208,7 @@ fn an_attempt_call_of_the_widest_legal_metadata_travels_in_one_frame() {
 
 const _: () = assert!(
     ATTEMPT_CALL_META_MAXIMUM == MAX_META_BYTES as usize
-        && crate::operations::wire::families::attempts::ATTEMPT_META_MAXIMUM
+        && perennial_core_operations::operations::wire::families::attempts::ATTEMPT_META_MAXIMUM
             <= ATTEMPT_CALL_META_MAXIMUM,
     "the bound of the call metadata is the bound of the frame metadata, and every attempt call fits it"
 );

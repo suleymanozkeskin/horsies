@@ -33,15 +33,11 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::client::Connected;
-use crate::client_calls::refusal_of::RefusalOf;
 use crate::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
 };
 use crate::host::hosted_steps::CodeAccess;
 use crate::host::{AppCode, WorkflowCodeKey};
-use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
-use crate::operations::commands::support::{invalid_call, open_pools, read_site};
-use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::declarations::AppDefinitions;
@@ -50,11 +46,21 @@ use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::refusal::{
     CallField, Failure, RefusalCode, RegisteredName, SubjectTarget,
 };
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::commands::refusal_sets::{
+    command_refusals, INFRASTRUCTURE_CODES,
+};
+use perennial_core_operations::operations::commands::support::{
+    invalid_call, open_pools, read_site,
+};
+use perennial_core_operations::operations::{
+    CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
 use perennial_core_store::broker::core_rows::{column, StatementLog};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
-pub use crate::operations::ops::{REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM};
+pub use perennial_core_operations::operations::ops::{REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM};
 
 /// The most run ids that a group lists.
 pub const REPLAY_GROUP_SAMPLE: usize = 100;
@@ -220,7 +226,7 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for ReplayTest {
 
 impl CoreOperation for ReplayTest {
     const CALL: CallName = CallName::ReplayTest;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
+    const REFUSALS: &'static [RefusalCode] = command_refusals!(INFRASTRUCTURE_CODES;);
     type Answer = ReplayReport;
 
     /// A database that was never installed holds no run: nothing is tested,

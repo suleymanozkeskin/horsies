@@ -19,7 +19,6 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::client::ClientCore;
-use crate::client_calls::config::CheckedWorker;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
 use crate::worker::from_manifest::test_child::app_relay_bodies::{
     APP_RELAY_BLOCKING_TASK, APP_RELAY_FLOW, APP_RELAY_TASK,
@@ -40,6 +39,7 @@ use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{TaskOptionsSpec, WaitTarget, WorkflowForm};
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_operations::client_calls::config::CheckedWorker;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,

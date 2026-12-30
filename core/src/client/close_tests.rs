@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::client::operation_tests::wire_sends_test_support as wire;
-use crate::operations::wire::WireReply;
+use perennial_core_operations::operations::wire::WireReply;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// Longer than a close with no write takes, and far below the bound of its wait for a write.

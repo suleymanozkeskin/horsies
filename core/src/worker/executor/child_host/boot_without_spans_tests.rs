@@ -18,7 +18,6 @@ use super::handlers::{EventHandlerSet, HandlerChildApp};
 use super::host::{run_child_host, ChildApp, ChildHostExit, ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
 use super::link::read_frame;
-use crate::client_calls::config::OtlpEndpointText;
 use crate::host::AppCode;
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
@@ -30,6 +29,7 @@ use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::process_exit::ProcessExit;
 use perennial_core_model::worker_manifest::WorkerEndedSpans;
+use perennial_core_operations::client_calls::config::OtlpEndpointText;
 use perennial_core_store::test_support::LogCapture;
 
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module(

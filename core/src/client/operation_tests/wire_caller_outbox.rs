@@ -20,8 +20,8 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
-use crate::operations::caller::test_adapter::TestCallerTransaction;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::outbox::call_names::{
     decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_task_send, OutboxRetention,

@@ -123,7 +123,6 @@ use super::run_work::{
 };
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
-use crate::client_calls::attempt::AttemptHandle;
 use crate::host::running_body::end_path::{BlockingLatch, EndPathEntry};
 use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
 use crate::host::running_body::host_seat::{
@@ -150,6 +149,7 @@ use perennial_core_model::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
 };
 use perennial_core_model::events::AttemptStart;
+use perennial_core_operations::client_calls::attempt::AttemptHandle;
 
 /// How often the poll watch reads the polls in progress.
 pub(super) const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
