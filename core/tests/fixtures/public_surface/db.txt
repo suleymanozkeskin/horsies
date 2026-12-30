@@ -136,6 +136,7 @@ use PoolingCheckFailure
 use QueueCapacity
 use QueueCapacityError
 use ROLLBACK_STATEMENT_NAME
+use ReadOnlyProof
 use RefusalCause
 use Reserve
 use RollbackOutcome
