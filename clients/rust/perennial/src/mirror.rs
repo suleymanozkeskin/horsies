@@ -1735,75 +1735,89 @@ pub(crate) fn call_name_to_core(value: CallName) -> Option<perennial_core::opera
     }
 }
 
-pub(crate) fn call_name_of_core(value: perennial_core::operations::CallName) -> CallName {
+/// `None` for a member of the core that the client does not list.
+pub(crate) fn call_name_of_core(value: perennial_core::operations::CallName) -> Option<CallName> {
     match value {
-        perennial_core::operations::CallName::Send => CallName::Send,
-        perennial_core::operations::CallName::SendBatch => CallName::SendBatch,
-        perennial_core::operations::CallName::Start => CallName::Start,
-        perennial_core::operations::CallName::StartBatch => CallName::StartBatch,
-        perennial_core::operations::CallName::Signal => CallName::Signal,
-        perennial_core::operations::CallName::SignalOrStart => CallName::SignalOrStart,
-        perennial_core::operations::CallName::Rerun => CallName::Rerun,
-        perennial_core::operations::CallName::Repeat => CallName::Repeat,
-        perennial_core::operations::CallName::RunForKey => CallName::RunForKey,
-        perennial_core::operations::CallName::HeldAnswer => CallName::HeldAnswer,
-        perennial_core::operations::CallName::Wait => CallName::Wait,
-        perennial_core::operations::CallName::WaitChange => CallName::WaitChange,
-        perennial_core::operations::CallName::WaitPublished => CallName::WaitPublished,
-        perennial_core::operations::CallName::WaitReply => CallName::WaitReply,
-        perennial_core::operations::CallName::WaitOutput => CallName::WaitOutput,
-        perennial_core::operations::CallName::State => CallName::State,
-        perennial_core::operations::CallName::Input => CallName::Input,
-        perennial_core::operations::CallName::Published => CallName::Published,
-        perennial_core::operations::CallName::Attempts => CallName::Attempts,
-        perennial_core::operations::CallName::Steps => CallName::Steps,
-        perennial_core::operations::CallName::Step => CallName::Step,
-        perennial_core::operations::CallName::EndHooks => CallName::EndHooks,
-        perennial_core::operations::CallName::History => CallName::History,
-        perennial_core::operations::CallName::CancelRun => CallName::CancelRun,
-        perennial_core::operations::CallName::PauseWorkflowRun => CallName::PauseWorkflowRun,
-        perennial_core::operations::CallName::ResumeWorkflowRun => CallName::ResumeWorkflowRun,
-        perennial_core::operations::CallName::UnblockWorkflowRun => CallName::UnblockWorkflowRun,
-        perennial_core::operations::CallName::FailWorkflowRun => CallName::FailWorkflowRun,
-        perennial_core::operations::CallName::RequestWorkflowEnd => CallName::RequestWorkflowEnd,
+        perennial_core::operations::CallName::Send => Some(CallName::Send),
+        perennial_core::operations::CallName::SendBatch => Some(CallName::SendBatch),
+        perennial_core::operations::CallName::Start => Some(CallName::Start),
+        perennial_core::operations::CallName::StartBatch => Some(CallName::StartBatch),
+        perennial_core::operations::CallName::Signal => Some(CallName::Signal),
+        perennial_core::operations::CallName::SignalOrStart => Some(CallName::SignalOrStart),
+        perennial_core::operations::CallName::Rerun => Some(CallName::Rerun),
+        perennial_core::operations::CallName::Repeat => Some(CallName::Repeat),
+        perennial_core::operations::CallName::RunForKey => Some(CallName::RunForKey),
+        perennial_core::operations::CallName::HeldAnswer => Some(CallName::HeldAnswer),
+        perennial_core::operations::CallName::Wait => Some(CallName::Wait),
+        perennial_core::operations::CallName::WaitChange => Some(CallName::WaitChange),
+        perennial_core::operations::CallName::WaitPublished => Some(CallName::WaitPublished),
+        perennial_core::operations::CallName::WaitReply => Some(CallName::WaitReply),
+        perennial_core::operations::CallName::WaitOutput => Some(CallName::WaitOutput),
+        perennial_core::operations::CallName::State => Some(CallName::State),
+        perennial_core::operations::CallName::Input => Some(CallName::Input),
+        perennial_core::operations::CallName::Published => Some(CallName::Published),
+        perennial_core::operations::CallName::Attempts => Some(CallName::Attempts),
+        perennial_core::operations::CallName::Steps => Some(CallName::Steps),
+        perennial_core::operations::CallName::Step => Some(CallName::Step),
+        perennial_core::operations::CallName::EndHooks => Some(CallName::EndHooks),
+        perennial_core::operations::CallName::History => Some(CallName::History),
+        perennial_core::operations::CallName::CancelRun => Some(CallName::CancelRun),
+        perennial_core::operations::CallName::PauseWorkflowRun => Some(CallName::PauseWorkflowRun),
+        perennial_core::operations::CallName::ResumeWorkflowRun => {
+            Some(CallName::ResumeWorkflowRun)
+        }
+        perennial_core::operations::CallName::UnblockWorkflowRun => {
+            Some(CallName::UnblockWorkflowRun)
+        }
+        perennial_core::operations::CallName::FailWorkflowRun => Some(CallName::FailWorkflowRun),
+        perennial_core::operations::CallName::RequestWorkflowEnd => {
+            Some(CallName::RequestWorkflowEnd)
+        }
         perennial_core::operations::CallName::MoveWorkflowToVersion => {
-            CallName::MoveWorkflowToVersion
+            Some(CallName::MoveWorkflowToVersion)
         }
-        perennial_core::operations::CallName::Publish => CallName::Publish,
-        perennial_core::operations::CallName::ReadPublished => CallName::ReadPublished,
-        perennial_core::operations::CallName::WriteOutput => CallName::WriteOutput,
-        perennial_core::operations::CallName::Reply => CallName::Reply,
-        perennial_core::operations::CallName::CreateSchedule => CallName::CreateSchedule,
-        perennial_core::operations::CallName::ChangeSchedule => CallName::ChangeSchedule,
-        perennial_core::operations::CallName::RemoveSchedule => CallName::RemoveSchedule,
-        perennial_core::operations::CallName::PauseSchedule => CallName::PauseSchedule,
-        perennial_core::operations::CallName::ResumeSchedule => CallName::ResumeSchedule,
-        perennial_core::operations::CallName::FireSchedule => CallName::FireSchedule,
-        perennial_core::operations::CallName::ScheduleState => CallName::ScheduleState,
-        perennial_core::operations::CallName::ScheduleFires => CallName::ScheduleFires,
-        perennial_core::operations::CallName::QueueState => CallName::QueueState,
-        perennial_core::operations::CallName::PauseQueue => CallName::PauseQueue,
-        perennial_core::operations::CallName::ResumeQueue => CallName::ResumeQueue,
-        perennial_core::operations::CallName::SetMaxOpen => CallName::SetMaxOpen,
-        perennial_core::operations::CallName::LimitState => CallName::LimitState,
-        perennial_core::operations::CallName::LimitRuns => CallName::LimitRuns,
-        perennial_core::operations::CallName::RegisterFeedReader => CallName::RegisterFeedReader,
+        perennial_core::operations::CallName::Publish => Some(CallName::Publish),
+        perennial_core::operations::CallName::ReadPublished => Some(CallName::ReadPublished),
+        perennial_core::operations::CallName::WriteOutput => Some(CallName::WriteOutput),
+        perennial_core::operations::CallName::Reply => Some(CallName::Reply),
+        perennial_core::operations::CallName::CreateSchedule => Some(CallName::CreateSchedule),
+        perennial_core::operations::CallName::ChangeSchedule => Some(CallName::ChangeSchedule),
+        perennial_core::operations::CallName::RemoveSchedule => Some(CallName::RemoveSchedule),
+        perennial_core::operations::CallName::PauseSchedule => Some(CallName::PauseSchedule),
+        perennial_core::operations::CallName::ResumeSchedule => Some(CallName::ResumeSchedule),
+        perennial_core::operations::CallName::FireSchedule => Some(CallName::FireSchedule),
+        perennial_core::operations::CallName::ScheduleState => Some(CallName::ScheduleState),
+        perennial_core::operations::CallName::ScheduleFires => Some(CallName::ScheduleFires),
+        perennial_core::operations::CallName::QueueState => Some(CallName::QueueState),
+        perennial_core::operations::CallName::PauseQueue => Some(CallName::PauseQueue),
+        perennial_core::operations::CallName::ResumeQueue => Some(CallName::ResumeQueue),
+        perennial_core::operations::CallName::TaskState => None,
+        perennial_core::operations::CallName::RunTaskAlone => None,
+        perennial_core::operations::CallName::ShareTaskAgain => None,
+        perennial_core::operations::CallName::SetMaxOpen => Some(CallName::SetMaxOpen),
+        perennial_core::operations::CallName::LimitState => Some(CallName::LimitState),
+        perennial_core::operations::CallName::LimitRuns => Some(CallName::LimitRuns),
+        perennial_core::operations::CallName::RegisterFeedReader => {
+            Some(CallName::RegisterFeedReader)
+        }
         perennial_core::operations::CallName::UnregisterFeedReader => {
-            CallName::UnregisterFeedReader
+            Some(CallName::UnregisterFeedReader)
         }
-        perennial_core::operations::CallName::ReadFeed => CallName::ReadFeed,
-        perennial_core::operations::CallName::FeedPosition => CallName::FeedPosition,
-        perennial_core::operations::CallName::ListRuns => CallName::ListRuns,
-        perennial_core::operations::CallName::Health => CallName::Health,
-        perennial_core::operations::CallName::DrainWorker => CallName::DrainWorker,
-        perennial_core::operations::CallName::RegisteredWorkflow => CallName::RegisteredWorkflow,
-        perennial_core::operations::CallName::DatabaseTime => CallName::DatabaseTime,
-        perennial_core::operations::CallName::CheckLive => CallName::CheckLive,
-        perennial_core::operations::CallName::ReplayTest => CallName::ReplayTest,
-        perennial_core::operations::CallName::InstallOutbox => CallName::InstallOutbox,
-        perennial_core::operations::CallName::Serve => CallName::Serve,
-        perennial_core::operations::CallName::Parse => CallName::Parse,
-        perennial_core::operations::CallName::TestRuntime => CallName::TestRuntime,
+        perennial_core::operations::CallName::ReadFeed => Some(CallName::ReadFeed),
+        perennial_core::operations::CallName::FeedPosition => Some(CallName::FeedPosition),
+        perennial_core::operations::CallName::ListRuns => Some(CallName::ListRuns),
+        perennial_core::operations::CallName::Health => Some(CallName::Health),
+        perennial_core::operations::CallName::DrainWorker => Some(CallName::DrainWorker),
+        perennial_core::operations::CallName::RegisteredWorkflow => {
+            Some(CallName::RegisteredWorkflow)
+        }
+        perennial_core::operations::CallName::DatabaseTime => Some(CallName::DatabaseTime),
+        perennial_core::operations::CallName::CheckLive => Some(CallName::CheckLive),
+        perennial_core::operations::CallName::ReplayTest => Some(CallName::ReplayTest),
+        perennial_core::operations::CallName::InstallOutbox => Some(CallName::InstallOutbox),
+        perennial_core::operations::CallName::Serve => Some(CallName::Serve),
+        perennial_core::operations::CallName::Parse => Some(CallName::Parse),
+        perennial_core::operations::CallName::TestRuntime => Some(CallName::TestRuntime),
     }
 }
 
