@@ -12,14 +12,40 @@
 pub const STORED_VALUE_MIN_BYTES: u64 =
     crate::core::declarations::STORED_VALUE_MIN_BYTES.unsigned_abs();
 
-/// Maximum encoded size of a single stored user value (256 MiB).
-pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
+/// Maximum encoded size of a single stored user value (255 MiB).
+///
+/// `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea` as hex, so
+/// two bytes for each stored byte. A run row holds two values: its input, and its
+/// result or error with the wrapper margin. `scripts/stored_value_ceiling.py`
+/// writes this number into the schema, the specification and the pages.
+pub const STORED_VALUE_MAXIMUM: usize = 267_386_880;
 
 /// The longest `give_up_after`, in whole microseconds: the core counts it in 64 bits.
 pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
 
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
+
+/// A run row fits one line of `pg_dump`. `COPY ... TO stdout` builds the whole row as
+/// text in one buffer of at most 1 GiB - 1 bytes (`MaxAllocSize` of PostgreSQL), and
+/// writes each `bytea` as hex: two characters for each byte. A larger row can be stored
+/// and read, but the table can then not be dumped. The row holds two stored values: the
+/// input, and the result or the error with its wrapper. A larger ceiling, or a third
+/// stored value in the row, fails the build here and not the backup of a user.
+const _: () = {
+    let line_maximum: u64 = (1 << 30) - 1;
+    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN);
+    // The CHECKs of `perennial_workflow_runs` bound its other long columns.
+    let quarantine_detail = 2 * 65_536;
+    let key_text = 2 * 1_024;
+    // Each character of a text can get an escape character.
+    let trace_carrier = 2 * 4_096;
+    // Fewer than 100 columns of ids, times and numbers. The longest text of one is a
+    // UUID: 36 characters, and the tab after it.
+    let short_columns = 100 * 37;
+    let other_columns = quarantine_detail + key_text + trace_carrier + short_columns;
+    assert!(two_values + other_columns <= line_maximum);
+};
 
 /// Default cluster `stored_value_limit_bytes` (8 MiB).
 pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = 8_388_608;

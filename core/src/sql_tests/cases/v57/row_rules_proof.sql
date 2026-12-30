@@ -27,7 +27,7 @@
 -- NULL in every column, put there before its CHECKs; a write sets columns of that row. RULENULLS writes the row of
 -- NULLs again: both copies give it the same verdict. RULEBASE writes each written base: both copies take it.
 -- RULEWITNESS writes, for each rule, a row that this rule refuses first: the smallest such row of 4, and a written
--- row where 4 has none (a value over a length bound of 256 MiB). Both copies refuse it with SQLSTATE 23514 and the
+-- row where 4 has none (a value over a length bound of 255 MiB). Both copies refuse it with SQLSTATE 23514 and the
 -- name of the rule.
 -- 7. RULEREFUSED: the rules with a refused write of 6, and the rules without one.
 \set ON_ERROR_STOP on
@@ -432,7 +432,7 @@ SELECT w.tbl, w.conname, 'generated', 'nulls',
         FROM unnest(t.args, t.types, w.first_refused) WITH ORDINALITY AS a(name, typ, val, n))
 FROM rrp.rule_rows w JOIN rrp.tables t USING (tbl) WHERE w.first_refused IS NOT NULL;
 
--- The written rows: the rules that no row of 4 breaks first. A value over a length bound of 256 MiB is not a value
+-- The written rows: the rules that no row of 4 breaks first. A value over a length bound of 255 MiB is not a value
 -- class. Each row here passes every rule before its own.
 INSERT INTO rrp.witness VALUES
     ('perennial_task_run_ends', 'perennial_task_run_ends_attempt_range', 'written', 'nulls',

@@ -101,7 +101,7 @@ async def test_a_fresh_install_records_the_whole_chain_and_the_python_client_fam
     async with await _open(db_url):
         migrations = _rows(db_url, 'SELECT version, description FROM perennial.perennial_migrations ORDER BY version')
         family = _rows(db_url, 'SELECT only_row, family FROM perennial.perennial_client_family')
-    assert migrations == [(1, 'baseline schema'), (2, 'work that its worker does not hold')]
+    assert migrations == [(2, 'baseline schema')]
     assert family == [(True, 'PYTHON')]
 
 
@@ -264,7 +264,7 @@ async def test_a_later_migration_that_stays_compatible_with_this_build_admits_th
         after = _rows(db_url, 'SELECT version, installed_on FROM perennial.perennial_migrations ORDER BY version')
         _ = rt
     assert isinstance(answer, perennial.Sent), answer
-    assert before == after and [row[0] for row in after] == [1, 2, 3]
+    assert before == after and [row[0] for row in after] == [2, 3]
 
 
 @pytest.mark.integration

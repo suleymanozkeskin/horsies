@@ -1,6 +1,6 @@
 // A durable body whose output or error data is too large ends its run `RESULT_TOO_LARGE`: one code for a value that the
 // core refuses (over the stored value limit of 8 MiB) and for one that the client does not send (over the bound of
-// 256 MiB). Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
+// 255 MiB). Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
