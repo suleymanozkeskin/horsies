@@ -25,7 +25,7 @@ use crate::durable_test_support::step_attempts::{
     flaky_inline_failure, long_wake_up, pass_a_minute, turn,
 };
 use perennial_core_model::catalog::WorkflowRunState;
-use perennial_core_store::broker::client_family::ClientFamily;
+use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::migrations::{install_schema_on, InstallLockPlan};
 use perennial_core_store::broker::pools::session_core_pool_for_test_url;
