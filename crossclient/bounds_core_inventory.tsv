@@ -134,13 +134,13 @@ core/db/src/db/listener.rs	PROBE_AFTER_ACTIVITY	Duration	Duration::from_secs(1)	
 core/db/src/db/listener.rs	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	no
 core/db/src/db/listener.rs	RECONNECT_BACKOFF_FIRST	Duration	Duration::from_millis(200)	no
 core/db/src/db/listener.rs	RECONNECT_BACKOFF_LIMIT	Duration	Duration::from_secs(5)	no
-core/db/src/db/payload.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
 core/db/src/db/pool.rs	DEFAULT_IDLE_PING_AFTER	Duration	Duration::from_secs(1)	no
 core/db/src/db/pool.rs	IDLE_PING_BOUND	Duration	Duration::from_secs(5)	no
 core/db/src/db/pool.rs	KEPT_OPEN_CHECK_INTERVAL	Duration	Duration::from_secs(1)	no
 core/db/src/db/pool.rs	PING_SQL	&str	"SELECT 1"	no
 core/db/src/db/pool.rs	POSTGRES_MAX_BACKENDS	u32	262_143	yes
 core/db/src/db/pool.rs	SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL	&str	"SET LOCAL statement_timeout = 0;"	no
+core/db/src/db/pool/session_names.rs	SESSION_CAPABILITY_TIMEOUT	Duration	Duration::from_secs(2)	no
 core/db/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/db/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/db/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
@@ -367,6 +367,8 @@ core/model/src/core/config/worker_profile.rs	MAX_TASK_LIMIT	u32	2_147_483_647	no
 core/model/src/core/config/worker_profile.rs	PROFILE_NAME_MAX_BYTES	usize	255	no
 core/model/src/core/config/worker_profile/input.rs	NO_OPEN_CONNECTIONS	u32	0	no
 core/model/src/core/declarations/cluster.rs	BATCHES_AT_ONCE_MAXIMUM	i32	10_000	no
+core/model/src/core/declarations/cluster.rs	KIND_AT_MOST_BYTES	i16	1	no
+core/model/src/core/declarations/cluster.rs	KIND_LARGEST_STORABLE	i16	2	no
 core/model/src/core/declarations/cluster.rs	MAX_CLUSTER_WINDOW_DAYS	i16	1_825	no
 core/model/src/core/declarations/cluster.rs	STORED_VALUE_MIN_BYTES	i64	1_024	no
 core/model/src/core/declarations/deadline.rs	DEADLINE_LENGTH_MAXIMUM	Duration	Duration::from_secs(100_000 * 31_557_600)	no
@@ -394,7 +396,6 @@ core/model/src/core/defaults.rs	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 core/model/src/core/defaults.rs	DEFAULT_REQUEST_RECORD_DAYS	u16	1	no
 core/model/src/core/defaults.rs	DEFAULT_SELF_STOP_AFTER_MICROS	u64	120_000_000	no
 core/model/src/core/defaults.rs	DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS	u64	300_000_000	no
-core/model/src/core/defaults.rs	DEFAULT_STORED_VALUE_LIMIT_BYTES	u64	8_388_608	no
 core/model/src/core/defaults.rs	DEFAULT_WAKE_UP_LINGER_MICROS	u64	2_000_000	no
 core/model/src/core/defaults.rs	DEFAULT_WAKE_UP_TIME_LIMIT_MICROS	u64	60_000_000	no
 core/model/src/core/defaults.rs	DEFAULT_WAKE_UP_TIME_SLICE_MICROS	u64	10_000_000	no
@@ -460,6 +461,7 @@ core/model/src/core/defaults.rs	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
 core/model/src/core/defaults.rs	OUTPUT_READ_BYTES_MAXIMUM	usize	4_194_304	no
 core/model/src/core/defaults.rs	OUTPUT_READ_CHUNKS_MAXIMUM	usize	1_000	no
 core/model/src/core/defaults.rs	PAGE_MAXIMUM	usize	1_000	no
+core/model/src/core/defaults.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
 core/model/src/core/defaults.rs	PURGE_FAMILY1_RUNS_PER_BATCH	u32	512	no
 core/model/src/core/defaults.rs	PURGE_MAX_BATCHES_PER_PASS	u32	32	no
 core/model/src/core/defaults.rs	PURGE_PASS_INTERVAL_SECS	u64	60	no
@@ -845,7 +847,6 @@ core/store/src/broker/owed_notices.rs	OUTBOX_ROW_BOUND	u32	65_536	no
 core/store/src/broker/pools.rs	CALLER_WORK_BOUND	Duration	Duration::from_secs(30)	no
 core/store/src/broker/pools.rs	CLOSE_NOTICE_DRAIN_BOUND	Duration	Duration::from_secs(5)	no
 core/store/src/broker/pools.rs	CLOSE_WRITE_BOUND	Duration	Duration::from_secs(5)	no
-core/store/src/broker/process_listener.rs	SESSION_CAPABILITY_TIMEOUT	Duration	Duration::from_secs(2)	no
 core/store/src/broker/queue_pauses.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/store/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/store/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no
@@ -1214,7 +1215,6 @@ core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_STOP_TIMEO
 core/worker/src/worker/executor/supervisor/spawner/preload.rs	SEND_ATTEMPTS	u32	3	no
 core/worker/src/worker/executor/supervisor/spawner/standard_outputs.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 core/worker/src/worker/finalize_batch.rs	BASE_OVERHEAD	usize	256	no
-core/worker/src/worker/finalize_batch.rs	END_BATCH_MAX_BYTES	ByteSize	ByteSize::from_mebibytes(8)	no
 core/worker/src/worker/finalize_batch.rs	PART_OF_OWN_SEND_TIME	u32	2	no
 core/worker/src/worker/finalize_batch/statement.rs	HELD_LOCK_PART_OF_DEADLINE	u32	2	no
 core/worker/src/worker/finalize_batch/statement.rs	HELD_LOCK_WAIT	Duration	Duration::from_secs(1)	no

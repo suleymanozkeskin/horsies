@@ -1242,7 +1242,7 @@ mod tests {
                 deadline: Some(Duration::from_secs(120)),
                 run_limit: None,
             }],
-            crate::registry::StoredValueLimit::Bytes(1 << 20),
+            crate::registry::CallValueLimit::Bytes(1 << 20),
         )
     }
 

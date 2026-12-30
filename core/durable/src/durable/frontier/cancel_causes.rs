@@ -21,6 +21,7 @@ use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, WorkDeadline};
 use perennial_core_model::catalog::{AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_store::broker::claims::{
     is_undefined_table, load_retention_classes_in, registered_class,
 };
@@ -149,6 +150,7 @@ pub(super) async fn causes_of_cancelled_steps_in(
 /// Errors: a statement failed; [`BrokerError::ReadContract`] for a task step or a
 /// child step whose ending fact has no row in its leaf or names no cancel cause: never
 /// a step with no cause.
+#[compiled_once]
 pub(crate) async fn cancel_causes_of_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

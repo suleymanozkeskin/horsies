@@ -119,10 +119,10 @@ opaque_id! {
     FeedPosition: FeedPositionText;
 }
 
-/// The cursor of the next page of a list. Kept in its canonical text form so list pagination can pass `&str`
-/// directly to the core without re-encoding.
+/// The cursor of the next page of a list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PageCursor {
+    // The canonical text form: a list call passes it to the core as `&str`, with no second encoding.
     text: String,
 }
 

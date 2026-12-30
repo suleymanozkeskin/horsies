@@ -460,14 +460,13 @@ fn input_size_problem(
     let Some(input) = node.kind.static_input() else {
         return;
     };
-    if limit.is_some_and(|limit| input.len() > limit) {
+    if let Some(limit) = limit.filter(|limit| input.len() > *limit) {
         found.add(
             CheckProblemCode::NodeInputTooLarge,
             owner,
             &format!(
-                "the static input has {} bytes; the cluster stored value limit is {}",
-                input.len(),
-                facts.defs.cluster_settings.stored_value_limit
+                "the static input has {} bytes; the cluster stored value limit is {limit}",
+                input.len()
             ),
             location,
         );

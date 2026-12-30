@@ -41,6 +41,7 @@ import {
   type PlainTime,
   type TaskDefinition,
   type Uuid,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 import type { NodeOutcome } from "../../../../perennial/src/sets.ts";
 
@@ -917,7 +918,7 @@ export function program(): Program {
       inflateTextBody,
     ],
     workflows: [echoAllBody, rejectFlowBody, blobSessionBody, customerImportBody, blobRelayBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   cached = {

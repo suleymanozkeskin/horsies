@@ -69,6 +69,7 @@ use perennial_core_db::db::{
 use perennial_core_model::catalog::{
     AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM,
@@ -451,6 +452,7 @@ pub fn retention_family_of_task_run_id(task_run_id: Uuid) -> Option<RetentionFam
 /// `known_class_id`.
 ///
 /// Errors: the failed read, or a class row outside its contract.
+#[compiled_once]
 pub async fn load_candidate_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -524,6 +526,7 @@ enum LeafQueryOutcome {
     MissingLeaf,
 }
 
+#[compiled_once]
 async fn probe_leaf_with_savepoint(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -547,6 +550,7 @@ async fn probe_leaf_with_savepoint(
 
 /// Runs `sql` inside a savepoint, so that a leaf that does not exist (`42P01`)
 /// fails only this statement and not the snapshot.
+#[compiled_once]
 async fn probe_with_savepoint(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -599,6 +603,7 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
 ///
 /// Errors: a missing leaf or a missing workflow run row of an owned task run
 /// is a defect of the stored data ([`BrokerError::ReadContract`]).
+#[compiled_once]
 pub async fn tree_root_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -650,6 +655,7 @@ fn ended_run(task_run_id: Uuid) -> String {
 ///
 /// Must always execute on a fresh snapshot strictly AFTER probing the fact leaf(s)
 /// so any concurrent drop/purge is guaranteed to be visible.
+#[compiled_once]
 pub(crate) async fn classify_absent_task_run_on(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -1372,6 +1378,7 @@ fn step_owner_of(
 /// Reads the full task run detail (`perennial_task_runs` + live queue entry or
 /// `perennial_task_run_ends`) using leaf-named by-id queries that name both PK
 /// columns, decoding terminal result / error data via `codec`.
+#[compiled_once]
 pub async fn read_task_run_detail(
     pool: &CorePool,
     log: StatementLog,
@@ -1465,6 +1472,7 @@ pub async fn read_stored_task_run_state_in_tx(
 
 /// One look of [`read_stored_task_run_state_in_tx`]: the run row, its entry,
 /// and, with no entry, its end or its inline attempt.
+#[compiled_once]
 async fn read_stored_task_run_parts_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1789,6 +1797,7 @@ pub async fn read_task_run_end(
 /// the live attempt (`perennial_attempt_queue`) or the final attempt on
 /// `perennial_task_run_ends_<leaf>`. A missing drain-release leaf is the same
 /// absence as a missing superseded leaf.
+#[compiled_once]
 pub async fn read_task_run_attempts(
     pool: &CorePool,
     log: StatementLog,

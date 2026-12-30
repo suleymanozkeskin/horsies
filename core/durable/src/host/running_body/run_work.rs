@@ -84,6 +84,7 @@ use super::end_path::{
 };
 use super::host_seat::HostSeatReport;
 use super::latch_watcher::LatchWatcher;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::reported_work::{
     BlockedWhere, LeftoverName, LoopHoldsTasks, StuckWork, MAX_LEFTOVER_TASK_NAMES,
 };
@@ -1912,6 +1913,7 @@ impl RunScope {
     }
 
     /// Wait until no work of the run is alive, at most until `until`.
+    #[compiled_once]
     async fn wait_done_by(&self, until: Instant) -> WorkWait {
         loop {
             let ended = self.shared.ended.notified();

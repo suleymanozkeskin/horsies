@@ -826,8 +826,10 @@ CREATE UNIQUE INDEX perennial_queue_permit_pools_one_cluster ON perennial_queue_
 -- built-in value.
 CREATE TABLE perennial_cluster_settings (
     registered_at timestamptz NOT NULL,
-    stored_value_limit bigint NOT NULL,   -- bytes: the largest stored value that a writer accepts (1 KiB to
-                                          -- STORED_VALUE_MAXIMUM); it acts at a write only
+    stored_value_limit_kind smallint NOT NULL,    -- 1 at most stored_value_limit bytes, 2 the largest storable value:
+                                          -- STORED_VALUE_MAXIMUM of the build that reads the row
+    stored_value_limit bigint NULL,       -- set exactly with kind 1; bytes: the largest stored value that a writer
+                                          -- accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only
     registered_by integer NOT NULL,       -- the worker that wrote the registry last: each write of a whole declaration
                                           -- writes this row. When that worker is not live, the newest live worker
                                           -- writes its declaration again
@@ -838,6 +840,10 @@ CREATE TABLE perennial_cluster_settings (
                                                   -- perennial_operator_commands, applied perennial_caller_commands and
                                                   -- perennial_idempotency_keys whose keep window passed
     batches_at_once integer NOT NULL,             -- 0 to 10,000 (ClusterSettings.batches_at_once)
+    CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2)),
+    CONSTRAINT perennial_cluster_settings_stored_value_limit_with_its_kind CHECK (
+        (stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL)
+    ),
     CONSTRAINT perennial_cluster_settings_stored_value_limit_range CHECK (
         stored_value_limit BETWEEN 1024 AND 267386880
     ),

@@ -96,6 +96,7 @@ if TYPE_CHECKING:
         KeyedRunLimit,
         OnStopRequest,
         OutputLimit,
+        StoredValueLimit,
         Queue,
         Retention,
         Retry,
@@ -173,10 +174,16 @@ def _wait_target_dict(defn: AnyTask | AnyWorkflow) -> dict[str, str]:
     return {'kind': 'TASK', 'name': defn.name}
 
 
+def _declared_value_limit(limit: StoredValueLimit) -> BridgeDict:
+    if limit._bytes is None:
+        return {'kind': 'LARGEST_STORABLE'}
+    return {'kind': 'AT_MOST_BYTES', 'bytes': limit._bytes}
+
+
 def _compile_cluster_settings(c: Cluster) -> BridgeDict:
     cap_dict = None if c._cluster_cap._limit is None else {'limit': c._cluster_cap._limit, 'stripes': None}
     return {
-        'stored_value_limit': c._stored_value_limit_bytes,
+        'stored_value_limit': _declared_value_limit(c._stored_value_limit),
         'cluster_cap': cap_dict,
         'worker_snapshot_days': _td_days(c._worker_snapshots),
         'incident_record_days': _td_days(c._incident_records),
@@ -1084,7 +1091,7 @@ def _idle_close(idle_close: IdleClose) -> BridgeDict:
     match idle_close._wait:
         case None:
             return {'kind': 'NEVER'}
-        case wait:
+        case timedelta() as wait:
             return {'kind': 'AFTER', 'wait_us': td_us(wait)}
 
 

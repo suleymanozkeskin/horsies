@@ -1,7 +1,8 @@
 //! Live PostgreSQL tests of the time that one call of an outbox takes from the
 //! others: a batch of many items needs as many statements as a batch of few,
 //! and a call that needs more time than its transaction has, or that a full
-//! server refuses at each try, waits alone.
+//! server refuses at each try, waits alone. An applied call whose outbox row
+//! cannot be deleted now keeps no other call waiting.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,7 +22,7 @@ use super::{
     relay_app_outbox, relay_outbox, PassLimits, RelayFailure, RelayInputs, RelayPassReport,
     RelayWalk,
 };
-use perennial_core_db::db::CorePool;
+use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -161,6 +162,20 @@ impl World {
         relay_app_outbox(perennial, app, outbox, log, None, None, RELAY_BATCH)
             .await
             .expect("a relay pass")
+    }
+
+    /// The first pass of a new walk, with `relay_pool` in place of the relay's pool on the
+    /// app database.
+    async fn pass_through(&self, relay_pool: &CorePool) -> RelayPassReport {
+        let (perennial, outbox, log) = (&self.h.pool, &self.outbox, StatementLog::Off);
+        relay_app_outbox(perennial, relay_pool, outbox, log, None, None, RELAY_BATCH)
+            .await
+            .expect("a relay pass")
+    }
+
+    /// A relay pool as a worker has it: one connection. Its deadlines are short.
+    fn relay_pool(&self) -> CorePool {
+        session_core_pool_for_test_url_with_timeout(self.app_db.url(), 1, SHORT_DEADLINE_SECONDS)
     }
 
     /// The next pass of `walk`.
@@ -408,5 +423,142 @@ async fn a_failure_that_ends_the_pass_at_each_try_of_one_call_never_keeps_the_ne
     let last = world.pass(&world.h.pool).await;
     assert_eq!(last.applied, 1, "{last:?}");
     assert!(world.queued().await.is_empty());
+    world.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
+// An applied call whose outbox row cannot be deleted now
+// ---------------------------------------------------------------------------
+
+/// What holds the delete of one outbox row.
+#[derive(Clone, Copy, Debug)]
+enum Holds {
+    /// Another session has the lock of the row.
+    RowLock,
+    /// A trigger of the user sleeps in the delete. It waits for no lock.
+    Trigger,
+}
+
+impl Holds {
+    /// The statements of the session that holds the delete of `row`.
+    fn sql(self, row: Uuid) -> String {
+        match self {
+            Self::RowLock => format!(
+                "BEGIN; SELECT 1 FROM public.perennial_app_outbox WHERE command_id = '{row}' \
+                 FOR UPDATE"
+            ),
+            Self::Trigger => format!(
+                "CREATE FUNCTION hold_the_delete() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN PERFORM pg_sleep(600); RETURN OLD; END $$; \
+                 CREATE TRIGGER hold_the_delete BEFORE DELETE ON public.perennial_app_outbox \
+                 FOR EACH ROW WHEN (OLD.command_id = '{row}') \
+                 EXECUTE FUNCTION hold_the_delete()"
+            ),
+        }
+    }
+
+    const fn end_sql(self) -> &'static str {
+        match self {
+            Self::RowLock => "ROLLBACK",
+            Self::Trigger => "DROP FUNCTION hold_the_delete() CASCADE",
+        }
+    }
+}
+
+/// The relay applies and deletes the rows behind the held one in the same pass, and a call
+/// that comes later in the next pass. The held row is deleted when nothing holds it, with no
+/// second apply.
+async fn a_held_delete_keeps_no_other_call_waiting(holds: Holds) {
+    let world = World::new().await;
+    let relay_pool = world.relay_pool();
+    let held = world.queue_send(1).await;
+    let behind = world.queue_send(2).await;
+    let holder = world.app_db.connect().await;
+    holder
+        .batch_execute(&holds.sql(held))
+        .await
+        .expect("hold the delete of one row");
+
+    let first = world.pass_through(&relay_pool).await;
+    assert_eq!(commands(&first.ran_out_of_time), [held], "{first:?}");
+    assert_eq!(world.queued().await, [held], "{holds:?}: {first:?}");
+    let later = world.queue_send(3).await;
+    let second = world.pass_through(&relay_pool).await;
+    assert_eq!(world.queued().await, [held], "{holds:?}: {second:?}");
+    assert_eq!(world.runs_that_exist(&[held, behind, later]).await, 3);
+
+    holder
+        .batch_execute(holds.end_sql())
+        .await
+        .expect("let the delete through");
+    let last = world.pass_through(&relay_pool).await;
+    assert_eq!(
+        (last.applied, last.already_applied_cleaned),
+        (0, 1),
+        "{last:?}"
+    );
+    assert!(world.queued().await.is_empty());
+    relay_pool.close();
+    world.teardown().await;
+}
+
+#[tokio::test]
+async fn an_applied_row_that_another_session_locks_keeps_no_other_call_waiting() {
+    a_held_delete_keeps_no_other_call_waiting(Holds::RowLock).await;
+}
+
+#[tokio::test]
+async fn an_applied_row_whose_delete_waits_in_a_trigger_keeps_no_other_call_waiting() {
+    a_held_delete_keeps_no_other_call_waiting(Holds::Trigger).await;
+}
+
+/// Another session takes the outbox and does not commit: the relay cannot take it. When that
+/// session is gone, the next pass has a connection at once and relays.
+#[tokio::test]
+async fn a_relay_that_waited_for_the_owner_of_its_outbox_works_in_the_next_pass() {
+    let world = World::new().await;
+    let relay_pool = world.relay_pool();
+    let run = world.queue_send(1).await;
+    let holder = world.app_db.connect().await;
+    holder
+        .batch_execute(
+            "BEGIN; INSERT INTO public.perennial_app_outbox_owner (installation_id) \
+             VALUES (gen_random_uuid())",
+        )
+        .await
+        .expect("take the outbox and do not commit");
+    let (perennial, outbox, log) = (&world.h.pool, &world.outbox, StatementLog::Off);
+    let waited = relay_app_outbox(perennial, &relay_pool, outbox, log, None, None, RELAY_BATCH)
+        .await
+        .expect_err("the owner is not known within the deadline");
+    assert!(waited.ran_out_of_time(), "{waited:?}");
+    let place = relay_pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("the one connection is free while the other session holds the owner row");
+
+    holder.batch_execute("ROLLBACK").await.expect("roll back");
+    drop(place);
+    let next = world.pass_through(&relay_pool).await;
+    assert_eq!(next.applied, 1, "{next:?}");
+    assert_eq!(world.runs_that_exist(&[run]).await, 1);
+    relay_pool.close();
+    world.teardown().await;
+}
+
+/// One call costs the app database two statements: the page of the outbox and the delete.
+#[tokio::test]
+async fn the_relay_of_one_call_sends_two_statements_to_the_app_database() {
+    let world = World::new().await;
+    let relay_pool = world.relay_pool();
+    // The first pass takes the outbox.
+    let _run = world.queue_send(1).await;
+    let _taken = world.pass_through(&relay_pool).await;
+    let _run = world.queue_send(2).await;
+    let before = relay_pool.statements_sent();
+    let pass = world.pass_through(&relay_pool).await;
+    assert_eq!(pass.applied, 1, "{pass:?}");
+    assert_eq!(relay_pool.statements_sent() - before, 2);
+    relay_pool.close();
     world.teardown().await;
 }

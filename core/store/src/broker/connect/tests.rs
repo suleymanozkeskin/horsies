@@ -24,7 +24,7 @@ use crate::broker::migrations::{
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
 use crate::test_support::TestDatabase;
-use perennial_core_db::db::{PayloadFilter, PoolSizingError};
+use perennial_core_db::db::{PayloadFilter, PoolSizingError, StatementProtocol};
 use perennial_core_model::catalog::DeployCode;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -564,7 +564,7 @@ async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_li
 }
 
 /// An app whose main database does not answer starts no listener for its session
-/// check: the next step of the connect names the fault, and nothing names it before.
+/// check. The check proved nothing, so the connect fails, and the next one can work.
 #[tokio::test]
 async fn an_app_with_no_answer_of_its_main_database_starts_no_listener() {
     let config = small_config("postgresql://postgres@127.0.0.1:1/perennial");
@@ -573,12 +573,113 @@ async fn an_app_with_no_answer_of_its_main_database_starts_no_listener() {
     let open = core.pools().expect("the pools open no connection yet");
     let listener = listener_of(&config, plan);
 
-    check_app_session_on(&open, &config, &listener)
+    let refused = check_app_session_on(&open, &config, &listener)
         .await
-        .expect("the next step names the fault");
+        .expect_err("no server answers");
 
+    assert!(
+        matches!(
+            refused,
+            SessionCheckFailure::Notify(StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(_),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable());
     assert!(!listener.is_started(), "the listener started");
     let _closed = core.close().await;
+}
+
+/// How the session check of an app with `config` ends when the main database answers and the
+/// listener of the check gets no connection.
+async fn check_with_no_listener(
+    config: &PostgresConfig,
+) -> Result<SessionFound, SessionCheckFailure> {
+    let plan = ProcessPlan::of(ConnectingProcess::App);
+    let core = CoreHandle::open(config, plan.profile, plan.loops).expect("the settings are valid");
+    let open = core.pools().expect("the pools open no connection yet");
+    let nowhere = small_config("postgresql://postgres@127.0.0.1:1/perennial");
+    let ended = check_app_session_on(&open, config, &listener_of(&nowhere, plan)).await;
+    let _closed = core.close().await;
+    ended
+}
+
+/// The main pool of an app with one URL prepares statements by name, and a transaction
+/// pooler behind that URL can give the name to a statement of another client. So an app that
+/// has no proof of its sessions does not go on: the failure may clear, and the next call
+/// checks again.
+#[tokio::test]
+async fn an_app_with_one_url_does_not_go_on_after_a_session_check_that_did_not_finish() {
+    let database = TestDatabase::create_empty().await;
+    let refused = check_with_no_listener(&small_config(database.url()))
+        .await
+        .expect_err("the check proved nothing");
+    assert!(
+        matches!(refused, SessionCheckFailure::Subscribe(_)),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable(), "{refused}");
+    database.drop().await;
+}
+
+/// With a separate session URL the main pool uses no names, so nothing is at stake: the app
+/// goes on, and its waits poll until their listener connects.
+#[tokio::test]
+async fn an_app_with_a_session_url_goes_on_after_a_session_check_that_did_not_finish() {
+    let database = TestDatabase::create_empty().await;
+    let mut config = PostgresConfig::from_pgbouncer_urls(
+        database.url().to_owned(),
+        "postgresql://postgres@127.0.0.1:1/perennial".to_owned(),
+    );
+    config.pool_size = 4;
+    config.max_overflow = 0;
+    let found = check_with_no_listener(&config)
+        .await
+        .expect("the app goes on");
+    assert_eq!(found, SessionFound::AsConfigured);
+    database.drop().await;
+}
+
+/// A standby refuses `LISTEN` with `25006`. An app with one URL then reads without statement
+/// names; another refusal of the `LISTEN` refuses the app.
+#[tokio::test]
+async fn an_app_whose_check_meets_a_standby_uses_no_statement_names() {
+    let database = TestDatabase::create_empty().await;
+    let config = small_config(database.url());
+    let refused_with = async |sqlstate: &str| {
+        let error = database
+            .client()
+            .batch_execute(&format!(
+                "DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{sqlstate}'; END $$"
+            ))
+            .await
+            .expect_err("the block raises");
+        SessionCheckFailure::Subscribe(ListenError::Subscribe(SubscribeError::StartFailed {
+            cause: std::sync::Arc::new(ListenerStartFailure::Listen(error)),
+        }))
+    };
+    let standby = end_of_unfinished_check(&config, refused_with("25006").await);
+    assert!(
+        matches!(standby, Ok(SessionFound::OnAStandby)),
+        "{standby:?}"
+    );
+    let other = end_of_unfinished_check(&config, refused_with("57P03").await);
+    assert!(
+        matches!(other, Err(SessionCheckFailure::Subscribe(_))),
+        "{other:?}"
+    );
+
+    let without = config.without_statement_names();
+    let core = CoreHandle::open(&without, PoolProfile::Producer, LoopWork::NoLoops)
+        .expect("the pools of the app");
+    let open = core.pools().expect("the pools open");
+    assert_eq!(open.main().protocol(), StatementProtocol::UnnamedOnly);
+    assert!(matches!(open.pools().session(), SessionPool::SameAsMain));
+    drop(open);
+    let _closed = core.close().await;
+    database.drop().await;
 }
 
 /// Every statement that an app connect runs is logged (the statement log

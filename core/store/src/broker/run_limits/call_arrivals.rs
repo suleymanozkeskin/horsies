@@ -29,6 +29,7 @@ use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 
 /// Arrives each due entry of the limit keys (`$1[i]`, `$2[i]`) at its limit, in
 /// due order over both queues. Every entry is locked before the first arrival.
@@ -107,6 +108,7 @@ static ARRIVE_NEW_RUNS: TypedStatement = TypedStatement::new(
 /// which come before the limit key lock.
 ///
 /// Errors: a failed statement, or a status that no arrival function answers.
+#[compiled_once]
 pub async fn arrive_due_entries_of_keys(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -219,6 +221,7 @@ impl NewRunArrivals {
 /// rolls the arrivals of the whole call back. Runs no statement without a run.
 ///
 /// Errors: a failed statement or a row that does not decode.
+#[compiled_once]
 pub async fn arrive_new_runs(
     tx: &mut Transaction<'_>,
     log: StatementLog,

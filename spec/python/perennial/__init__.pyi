@@ -177,6 +177,7 @@ from ._definitions import (
     ScheduleSet as ScheduleSet,
     Signal as Signal,
     StartBy as StartBy,
+    StoredValueLimit as StoredValueLimit,
     Task as Task,
     TaskDecorator as TaskDecorator,
     Weekday as Weekday,

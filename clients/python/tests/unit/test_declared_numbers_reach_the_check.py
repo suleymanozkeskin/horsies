@@ -65,7 +65,7 @@ MAX_DELAY_BOUND: Final = '1..=9223372036854775807'
 JITTER_BOUND: Final = '0..=100'
 """`jitter_pct` (spec: 0..100; core `MAX_JITTER_PERCENT`)."""
 STORED_VALUE_BOUND: Final = '1024..=267386880'
-"""`Cluster.stored_value_limit_bytes` (spec: 1 KiB..255 MiB)."""
+"""`Cluster.stored_value_limit` (spec: 1 KiB..255 MiB)."""
 BATCHES_BOUND: Final = '0..=10000'
 """`Cluster.batches_at_once` (spec: 0..10,000)."""
 LOCK_ENTRIES_BOUND: Final = '0..=4294967295'
@@ -388,7 +388,7 @@ def _worker() -> perennial.Worker:
 
 
 CLUSTER_SETTINGS: Final[list[Any]] = [
-    pytest.param(lambda n: perennial.Cluster(stored_value_limit_bytes=n), 'stored_value_limit', STORED_VALUE_BOUND, id='stored_value_limit'),
+    pytest.param(lambda n: perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(n)), 'stored_value_limit', STORED_VALUE_BOUND, id='stored_value_limit'),
     pytest.param(lambda n: perennial.Cluster(batches_at_once=n), 'batches_at_once', BATCHES_BOUND, id='batches_at_once'),
     pytest.param(
         lambda n: perennial.Cluster(lock_entries_for_other_apps=n), 'lock_entries_for_other_apps', LOCK_ENTRIES_BOUND, id='lock_entries'

@@ -27,6 +27,7 @@ use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
 use crate::operations::{dispatch_caller, CallName, CallerOperation};
 use perennial_core_model::catalog::TransientCode;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
 use perennial_core_model::core::frame_bounds::StoredValueLimitBytes;
 use perennial_core_model::refusal::{
@@ -41,7 +42,11 @@ use perennial_core_store::history::rerun::CallerTransaction;
 /// refuses a limit outside the bound of its type, so such a limit here is a
 /// defect.
 fn stored_value_limit_of(settings: &CheckedSettings) -> StoredValueLimitBytes {
-    let bytes = settings.definitions().cluster_settings.stored_value_limit;
+    let bytes = settings
+        .definitions()
+        .cluster_settings
+        .stored_value_limit
+        .bytes();
     match u64::try_from(bytes).map(StoredValueLimitBytes::new) {
         Ok(Some(limit)) => limit,
         Ok(None) | Err(_) => raise_defect(
@@ -175,6 +180,7 @@ impl ClientCalls {
     /// Errors: the refusal of the connect for the subject `subject`, when the
     /// call may answer it (`allowed`), or when the bound of the call passed.
     /// A connect that `close` ended is a defect.
+    #[compiled_once]
     pub async fn connected(
         &self,
         call: CallName,

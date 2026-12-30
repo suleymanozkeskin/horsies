@@ -16,8 +16,8 @@ SOURCE_FOLDERS: Final = ('.cargo', 'clients', 'core', 'faults', 'spec', 'webui')
 
 SOURCE_FILES: Final = ('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml')
 
-BUILD_FOLDERS: Final = frozenset({'node_modules', 'target', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache'})
-"""Folders that a build or a test tool fills. A committed file inside one is not recorded, and the comparison then refuses the run."""
+BUILD_FOLDERS: Final = frozenset({'node_modules', 'target', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache', 'out'})
+"""Folders that a build, a test tool or a run fills: the rows write their reports into ``faults/tier1/out`` and ``faults/tier2/out``. A committed file inside one is not recorded, and the comparison then refuses the run."""
 
 
 def blob_id(content: bytes) -> str:

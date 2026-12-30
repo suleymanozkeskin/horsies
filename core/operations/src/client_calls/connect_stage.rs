@@ -34,6 +34,7 @@ use crate::client_calls::checked_settings::CheckedSettings;
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use perennial_core_db::process_runtime::spawn_on_process_runtime;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
 use perennial_core_model::refusal::{
@@ -425,6 +426,7 @@ pub(crate) async fn connected_for(
 /// The connected client of the stage for `call`, with no schema check.
 ///
 /// Errors: [`NotConnected`] but [`NotConnected::SchemaCheck`].
+#[compiled_once]
 pub(crate) async fn connected_stage_for(
     shared: &Arc<ClientShared>,
     call: CallName,
@@ -464,6 +466,7 @@ pub(crate) async fn connected_stage_for(
 
 /// The first result of the attempt that is not `Pending`; `None` when the
 /// task dropped its sender with no result.
+#[compiled_once]
 async fn wait_for_result(receiver: &mut watch::Receiver<ConnectResult>) -> Option<ConnectResult> {
     match receiver
         .wait_for(|result| !matches!(result, ConnectResult::Pending))
