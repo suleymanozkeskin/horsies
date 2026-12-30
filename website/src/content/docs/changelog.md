@@ -190,7 +190,9 @@ and there is no migration contract between pre-1.0 versions.
   pool until the server answers. Before, the core cancelled the wait: the commit
   was then visible on the primary, and a failover could lose it after
   `app.wait` had given `Completed`. A single statement that writes follows the
-  same rule. The server ends one that still waits for a lock at the
+  same rule, but not the delete of a delivered row in the outbox of an app
+  database: the relay repeats it, so the core still cancels one that waits. The
+  server ends one that still waits for a lock at the
   `statement_timeout` that the core now sets for each session (40 s with the
   default settings). After a failover that leaves the connections to the old
   server open, such a connection closes when the URL leads to the new server.

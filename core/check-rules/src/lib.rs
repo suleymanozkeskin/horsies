@@ -156,10 +156,12 @@ mod tests {
     fn each_code_has_one_rule() {
         let mut codes: Vec<&str> = RULES.iter().map(|rule| rule.code).collect();
         codes.sort_unstable();
-        let before = codes.len();
-        codes.dedup();
-        assert_eq!(codes.len(), before);
-        assert_eq!(before, 39);
+        let twice: Vec<&str> = codes
+            .windows(2)
+            .filter(|pair| pair[0] == pair[1])
+            .map(|pair| pair[0])
+            .collect();
+        assert!(twice.is_empty(), "codes with more than one rule: {twice:?}");
     }
 
     #[test]

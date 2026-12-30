@@ -2605,8 +2605,11 @@ async fn short_bound_pool(url: &str, bound: Duration) -> perennial_core_db::db::
     pool
 }
 
+/// A begin that waits for a row lock has no answer at its bound. No cancel ends it: when the
+/// lock is free, it begins the attempt. The same begin sent again says so, and then the body
+/// runs: the worker sends it for each begin with no answer.
 #[tokio::test]
-async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim() {
+async fn a_begin_that_waits_on_a_row_lock_past_its_bound_is_answered_by_the_same_begin() {
     let fx = TaskSendFixture::new().await;
     let (task_run_id, claim_generation) = seed_claimed_plain_task(&fx).await;
     let short_pool = short_bound_pool(fx.pool.url(), Duration::from_millis(300)).await;
@@ -2642,7 +2645,7 @@ async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim
             &short_pool,
             StatementLog::Off,
             fx.ids.worker_id,
-            &[begin_item],
+            std::slice::from_ref(&begin_item),
             NoticeDrain::LeaveInOutbox,
         ),
     )
@@ -2652,20 +2655,50 @@ async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim
     tx.rollback().await.expect("release row lock");
 
     assert!(
-        matches!(result, Err(crate::broker::error::BrokerError::Statement(_))),
-        "expected statement failure at bound, got {result:?}"
+        matches!(
+            result,
+            Err(crate::broker::error::BrokerError::Statement(
+                StatementFailure::OutcomeUnknown { .. }
+            ))
+        ),
+        "expected no answer at the bound, got {result:?}"
     );
     assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
-    let (state, begun_at): (i16, Option<chrono::DateTime<chrono::Utc>>) =
-        crate::test_support::sql::query_as(
-            "SELECT state, begun_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
-        )
-        .bind(task_run_id)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("read queue row");
-    assert_eq!(state, 2);
-    assert_eq!(begun_at, None);
+    let begun_at = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let begun_at: Option<chrono::DateTime<chrono::Utc>> =
+                crate::test_support::sql::query_scalar(
+                    "SELECT begun_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+                )
+                .bind(task_run_id)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("read queue row");
+            match begun_at {
+                Some(begun_at) => return begun_at,
+                None => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("the late begin commits after the lock is free");
+    let again = begin_attempt_batch(
+        &fx.core,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &[begin_item],
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("the same begin again");
+    assert!(
+        matches!(
+            again.outcomes.get(&task_run_id),
+            Some(BeginAttemptOutcome::AlreadyBegun { begun_at: first, stop_requested: None, .. })
+                if *first == begun_at
+        ),
+        "{again:?}"
+    );
     short_pool.close();
 }
 

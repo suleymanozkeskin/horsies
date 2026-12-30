@@ -449,6 +449,37 @@ async fn a_write_alone_with_no_answer_keeps_its_connection_until_the_server_answ
     held.database.drop().await;
 }
 
+/// A write that a later pass repeats is cancelled at its deadline: nothing of it stays, and
+/// its place in the pool is free at once, although what it waits for goes on.
+#[tokio::test]
+async fn a_repeated_write_with_no_answer_is_cancelled_and_frees_its_place() {
+    let held = HeldCommits::new().await;
+    let pool = held.pool(1);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("the first checkout");
+    let id = 1_i32;
+    let refused = connection
+        .execute_repeated(
+            &INSERT_LATE.bind().value(&id).finish(),
+            WorkDeadline::caller_work(COMMIT_BOUND),
+        )
+        .await
+        .expect_err("the write waits past its deadline");
+    assert!(refused.waited_in_the_server(), "{refused:?}");
+    drop(connection);
+
+    let next = pool
+        .checkout_within(CheckoutClass::Reserved, LONG_WAIT)
+        .await
+        .expect("the place is free while the lock is still held");
+    assert_eq!(held.rows().await, 0);
+    drop(next);
+    held.release().await;
+    pool.close();
+}
+
 /// PostgreSQL refuses a statement that writes and runs as a read, in tests.
 #[tokio::test]
 async fn a_write_that_runs_as_a_read_is_refused_in_tests() {
