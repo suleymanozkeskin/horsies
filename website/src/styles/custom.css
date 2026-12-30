@@ -398,6 +398,34 @@ h6,
 	border-color: rgba(0, 255, 170, 0.2);
 }
 
+/* ============================================
+   Content Width on Wide Screens
+   ============================================ */
+
+:root {
+	/* The width of a block of text: the default content width of Starlight. */
+	--reading-width: 45rem;
+	/* The most that the content column takes on a wide screen. The widest table of the benchmarks page needs 77rem to
+	   show without a scroll bar, and at 90rem its cells wrap less. A larger value leaves more empty space beside
+	   the text. */
+	--content-width-max: 90rem;
+}
+
+/* From 72rem Starlight shows the sidebar, the content and the table of contents side by side, and it centres the
+   content column and the table of contents together. There the content column takes the width that the two side
+   columns leave free, up to --content-width-max. A table can use the whole column. Every other block keeps the
+   reading width. The landing page has no sidebar and keeps its own width. */
+@media screen and (min-width: 72rem) {
+	:root[data-has-sidebar] {
+		--sl-content-width: min(var(--content-width-max), 100vw - 2 * var(--sl-sidebar-width));
+	}
+
+	[data-has-sidebar] main .sl-container > :not(.sl-markdown-content),
+	[data-has-sidebar] main .sl-markdown-content > :not(table) {
+		max-width: var(--reading-width);
+	}
+}
+
 /* Blockquotes */
 .sl-markdown-content blockquote {
 	border-left: 3px solid var(--horsie-gold);
