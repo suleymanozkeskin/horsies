@@ -13,44 +13,43 @@
 //! allocates through [`allocator`], which counts the heap bytes of each
 //! thread.
 
-pub(crate) mod allocator;
 pub(crate) mod broken_rows;
 pub(crate) mod classes_database;
 pub(crate) mod commit_waits;
-mod database;
+
 mod database_drop_tests;
-pub(crate) mod gated_server;
+
+pub(crate) mod failed_run;
+pub(crate) mod fault_proxy;
 mod installed_database;
 pub(crate) mod isolation;
-pub(crate) mod listening;
-pub(crate) mod lock_waits;
-mod log_capture;
+
 pub(crate) mod notices;
-pub(crate) mod overtaken;
+
 pub(crate) mod owed_notices;
-pub(crate) mod own_process;
+
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
-pub(crate) mod reply_relay;
+
 pub(crate) mod route_doorbells;
 pub(crate) mod schema_rules;
-pub(crate) mod silent_server;
+
 pub(crate) mod sql;
-pub(crate) mod stack;
+
 pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
 pub(crate) mod wire_recorder;
 
-pub(crate) use database::{
+pub(crate) use crate::db_test_support::databases::{
     close_sessions_of, connect, copy_database, database_name_prefix, drop_database_now,
     is_generated_name, is_valid_prefix, proxied_url, resolve_server_url, server_address,
     server_url, with_database, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
     SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
 };
+pub(crate) use crate::model_test_support::log_capture::{CapturedEvent, LogCapture};
 pub(crate) use installed_database::{
-    database_of_this_test, set_death_spans, set_settle_spans, PreparedDatabase,
+    database_of_this_test, installed_database, set_death_spans, set_settle_spans, PreparedDatabase,
 };
-pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
 /// The shell of the scripted children. A script reads and writes the socket
 /// descriptor that the spawner appends (`>&"$0"`), and that descriptor can
@@ -62,13 +61,6 @@ pub(crate) const SCRIPT_SHELL: &str = "/bin/bash";
 /// are as old as the prepared database.
 pub(crate) const WORKERS_START_NOW_SQL: &str = "UPDATE perennial.perennial_workers \
      SET booted_at = perennial.perennial_now(), alive_at = perennial.perennial_now()";
-
-/// The app key horizon of the tests' app configs: one day.
-pub(crate) const TEST_KEY_HORIZON: crate::core::keys::key_horizon::KeyHorizon =
-    match crate::core::keys::key_horizon::KeyHorizon::from_days(1) {
-        Ok(horizon) => horizon,
-        Err(_) => panic!("one day is a key horizon"),
-    };
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -83,16 +75,7 @@ use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::core::PostgresConfig;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    WorkDeadline,
 };
-
-/// The time that a test gives one unit of work on a healthy test database.
-pub(crate) const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
-
-/// The deadline of a unit of work in a test, from now.
-pub(crate) fn test_deadline() -> WorkDeadline {
-    WorkDeadline::caller_work(TEST_WORK_BOUND)
-}
 
 /// The sessions of the pool that [`migrated_pool`] returns.
 const MIGRATED_POOL_CONNECTIONS: u32 = 5;
@@ -235,33 +218,6 @@ pub(crate) async fn listening_connection(
             .unwrap_or_else(|error| panic!("LISTEN {channel}: {error}"));
     }
     (client, receiver)
-}
-
-/// The server error of a statement that raises SQLSTATE `code` with the
-/// primary message `message`, on the test database of this test. `code` is
-/// five characters of `[0-9A-Z]` and `message` holds no quote.
-///
-/// # Panics
-///
-/// When the server does not raise: the test cannot run.
-pub(crate) async fn raised_server_error(
-    code: &str,
-    message: &str,
-) -> tokio_postgres::error::DbError {
-    let database = TestDatabase::create_empty().await;
-    let refused = database
-        .client()
-        .batch_execute(&format!(
-            "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
-        ))
-        .await
-        .expect_err("the server raises the SQLSTATE");
-    let error = refused
-        .as_db_error()
-        .expect("the refusal is a server error")
-        .clone();
-    database.drop().await;
-    error
 }
 
 /// Sets the nesting depth of the workflow run `run`, which has no parent, so
@@ -461,7 +417,7 @@ mod tests {
             .build()
             .expect("test runtime");
         let name = runtime.block_on(async {
-            let database = TestDatabase::create().await;
+            let database = crate::test_support::installed_database().await;
             let row = database
                 .client()
                 .query_one(

@@ -179,7 +179,7 @@ pub(super) struct TaskWorld {
 
 impl TaskWorld {
     pub(super) async fn new(limit: LimitOfTask) -> Self {
-        let database = TestDatabase::create().await;
+        let database = crate::test_support::installed_database().await;
         database
             .client()
             .batch_execute(INSTALL_TEST_CLOCK_SQL)

@@ -37,8 +37,8 @@ use crate::catalog::EndingTaskPolicy;
 use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::identity::uuid7::mint_workflow_id;
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::parity_app::{
     self, calls_input, task_input, Act, Call, QueuedTask, CALLS_FLOW, JOIN_GRAPH, SIGNAL,
 };

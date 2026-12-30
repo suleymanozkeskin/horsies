@@ -1108,7 +1108,7 @@ async fn a_second_runtime_on_one_database_is_refused_as_in_use() {
 /// A schema with no marker is production; it is refused and left as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_production_schema_is_refused_and_left_unchanged() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let relations =
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                      WHERE n.nspname = 'perennial'";
@@ -1540,8 +1540,8 @@ async fn a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stac
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let run = start_flow(&runtime, NESTED_GRAPH_FLOW).await;
-    let steps = crate::test_support::stack::block_on_with_stack(
-        crate::test_support::stack::HALF_RUNTIME_STACK_BYTES,
+    let steps = crate::db_test_support::stack::block_on_with_stack(
+        crate::db_test_support::stack::HALF_RUNTIME_STACK_BYTES,
         idle(&runtime),
     );
     assert!(steps > 0, "the graph took steps");

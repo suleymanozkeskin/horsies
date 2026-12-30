@@ -1,5 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[cfg(test)]
+pub(crate) mod attempt_end_sql_tests;
 pub mod attempt_writes;
 pub(crate) mod caller_transaction;
 pub mod claim_plan;
@@ -26,6 +28,8 @@ mod first_send_race_tests;
 pub mod good_reads;
 pub mod history_reads;
 pub mod incident_suspects;
+#[cfg(test)]
+mod install_lock_tests;
 pub mod installation;
 pub mod migrations;
 pub mod ops;
@@ -70,6 +74,8 @@ pub(crate) mod value_tree_root;
 pub mod wait_limit;
 pub(crate) mod wait_wakes;
 pub(crate) mod wire_forms;
+#[cfg(test)]
+mod worker_manifest_tests;
 pub(crate) mod worker_state;
 #[cfg(test)]
 mod worker_state_read_tests;

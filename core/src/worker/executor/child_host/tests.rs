@@ -28,10 +28,10 @@ use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALU
 use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::events::AttemptStart;
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::process_exit::{ExitDrain, ProcessExit};
-use crate::test_support::allocator::{
+use crate::model_test_support::allocator::{
     held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
 };
+use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildFrame, FrameReader, LoopCulprit, ParentFrame,

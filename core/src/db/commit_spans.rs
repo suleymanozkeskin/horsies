@@ -682,7 +682,7 @@ mod tests {
 
     use super::{wake_up_end_text, wake_up_is_error};
     use crate::catalog::WakeUpEndCode;
-    use crate::test_support::TestDatabase;
+    use crate::db_test_support::databases::TestDatabase;
 
     /// Every row of a catalog table, with the id of its writer as a server gives
     /// it in the first three epochs of 2^32 transactions, and with the next id.

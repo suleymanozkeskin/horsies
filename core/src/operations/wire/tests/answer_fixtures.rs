@@ -51,13 +51,13 @@ use crate::durable::wire_context::{
     ContextCallSchema, UnansweredReply, CONTEXT_CALL_SCHEMAS, NEW_SEGMENT_SCHEMA,
     SEGMENT_STEPS_LEFT_SCHEMA,
 };
+use crate::model_test_support::refusal_classes::one_of_each_domain_class;
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::families::reads::ChangeTokenWire;
 use crate::operations::wire::operation::ReachedFrom;
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
-use crate::refusal::tests::one_of_each_domain_class;
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,

@@ -786,7 +786,7 @@ impl DeclaredCodeSchedules {
     }
 
     /// The schedules of the set `test-set`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_set(schedules: Vec<DeclaredCodeSchedule>) -> Self {
         Self::Set(DeclaredScheduleSet {
             name: "test-set".to_owned(),
@@ -797,7 +797,7 @@ impl DeclaredCodeSchedules {
 
     /// The schedules of the set, to change them; it makes the empty set
     /// `test-set` when there is no set.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn listed_mut(&mut self) -> &mut Vec<DeclaredCodeSchedule> {
         if *self == Self::NoSet {
             *self = Self::test_set(Vec::new());
@@ -901,7 +901,7 @@ impl DeclaredDefinitions {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod widened_for_tests {
     use super::*;
     use crate::core::declarations::{

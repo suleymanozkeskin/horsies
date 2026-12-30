@@ -480,3 +480,5 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod check_number_tests;

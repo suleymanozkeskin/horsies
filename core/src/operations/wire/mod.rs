@@ -103,4 +103,6 @@ pub enum WireReply {
 
 pub(crate) mod forms;
 #[cfg(test)]
+mod scalar_bound_tests;
+#[cfg(test)]
 mod tests;

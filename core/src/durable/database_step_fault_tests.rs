@@ -32,7 +32,7 @@ use crate::broker::error::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::db::{CheckoutClass, CorePool, StatementFailure};
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const LEDGER_ROW: &str = "INSERT INTO app_ledger VALUES (1, 'once')";

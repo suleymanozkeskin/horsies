@@ -167,7 +167,7 @@ pub async fn bind_endpoint(address: &ListenAddress) -> Result<BoundEndpoint, End
 }
 
 /// A listener on a free port of `127.0.0.1`, for the tests of a router.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn bind_loopback_free_port() -> BoundEndpoint {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await

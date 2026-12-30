@@ -46,4 +46,8 @@ mod registry_tests;
 mod span_tests;
 pub use crate::core::trace_carrier;
 pub use crate::worker::telemetry as worker;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod log_buffer_in_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod series_in_tests;
 pub mod worker_registry;

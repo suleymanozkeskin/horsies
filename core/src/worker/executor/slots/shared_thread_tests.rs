@@ -18,11 +18,12 @@ use super::scripted::{
     send, send_later, serving, shared_async_init, shared_config, shared_result,
     shared_result_with_rss, shared_thread_init, shared_timed_out, shell, short_of_descriptors,
     start_shared, submit_shared, take, task, thread_work, ticket, tickets, timeout_micros, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
 use crate::core::reported_work::{RssMb, RssReading};
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     ChildFrame, ParentFrame, RefusalReason, SharedWork, StoredOptionsRefusal,

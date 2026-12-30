@@ -18,7 +18,7 @@ use super::scripted::{
     send_later, shared_async_init, shared_cancelled, shared_config, shared_result,
     shared_thread_init, shell, start_isolated_with_live, start_shared_with_live, started_at,
     submit_isolated, submit_isolated_with_cancel_stop, submit_shared, task, ticket, tickets,
-    timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    timeout_micros, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     BodyClock, CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport,
@@ -26,6 +26,7 @@ use super::seat_runs::{
 };
 use super::*;
 use crate::events::{AttemptStart, LostClaimEnd};
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, NoLeftWork, ProcessId,

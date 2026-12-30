@@ -176,7 +176,7 @@ impl WorkDeadline {
 
     /// The runner heartbeat attempt that starts now: one runner heartbeat
     /// interval.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn runner_beat(runner_heartbeat_interval: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::RunnerBeat, runner_heartbeat_interval)
     }
@@ -295,7 +295,7 @@ impl WorkDeadline {
     }
 
     /// The class of the work, for tests that pin which constructor a site uses.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn class(self) -> DeadlineClass {
         self.class
     }

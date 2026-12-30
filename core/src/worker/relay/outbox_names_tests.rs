@@ -32,13 +32,13 @@ use crate::operations::wire::families::sends::test_support::{
 };
 use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::broken_rows::change_one_row;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{
     fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
 };
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::hooks::run_by_id_tests::{failed_hook_run, hooked_harness};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,

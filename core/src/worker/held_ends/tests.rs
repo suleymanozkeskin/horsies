@@ -542,7 +542,7 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
 /// independent.
 #[test]
 fn hand_over_and_overlapping_subject_make_zero_heap_allocs_after_warmup() {
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     let state = liveness();
     let ends = store(&state, 4, 1_000);

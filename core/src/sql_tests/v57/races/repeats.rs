@@ -48,7 +48,7 @@ use crate::history::rerun::{
     rerun_task, rerun_workflow_run, RerunKey, TaskRerunAnswer, TaskRerunRequest,
     WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
 };
-use crate::operations::wire::families::sends::test_support::failed_run_of;
+use crate::test_support::failed_run::failed_run_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{

@@ -658,9 +658,9 @@ mod schema_allocation_tests {
     #[test]
     fn bounded_list_uuids_and_uuid_from_wire_allocate_zero_heap_blocks() {
         let uuids: Vec<Uuid> = (1u128..=100).map(Uuid::from_u128).collect();
-        let before_list = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before_list = crate::model_test_support::allocator::alloc_count_of_this_thread();
         let list = BoundedList::<Uuid, 100, 16_384>::new(uuids).expect("within bounds");
-        let after_list = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after_list = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after_list - before_list,
             0,
@@ -675,9 +675,9 @@ mod schema_allocation_tests {
         );
 
         let sample_wire = WireValue::String(Uuid::from_u128(42).hyphenated().to_string());
-        let before_uuid = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before_uuid = crate::model_test_support::allocator::alloc_count_of_this_thread();
         let parsed = Uuid::from_wire(&sample_wire).expect("valid uuid");
-        let after_uuid = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after_uuid = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(parsed, Uuid::from_u128(42));
         assert_eq!(
             after_uuid - before_uuid,

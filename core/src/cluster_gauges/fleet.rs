@@ -2152,7 +2152,7 @@ mod tests {
         use crate::test_support::queue_plans::{
             fill_wake_up_queue, plan_in_a_core_session, reads_index,
         };
-        let database = crate::test_support::TestDatabase::create().await;
+        let database = crate::test_support::installed_database().await;
         let client = crate::test_support::connect(database.url()).await;
         fill_wake_up_queue(&client).await;
 
@@ -2177,7 +2177,7 @@ mod tests {
         use crate::test_support::queue_plans::{
             fill_attempt_queue, plan_in_a_core_session, reads_index,
         };
-        let database = crate::test_support::TestDatabase::create().await;
+        let database = crate::test_support::installed_database().await;
         let client = crate::test_support::connect(database.url()).await;
         fill_attempt_queue(&client).await;
 

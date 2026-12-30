@@ -556,7 +556,7 @@ pub(crate) fn a_child_acted(directory: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::executor::slots::scripted::TestDir;
+    use crate::model_test_support::test_dir::TestDir;
 
     fn site(statement: &str, after: &str, nth: u32) -> SiteName {
         SiteName {

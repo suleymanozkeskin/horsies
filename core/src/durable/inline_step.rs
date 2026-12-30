@@ -4923,7 +4923,7 @@ mod attempt_facts_tests {
 #[cfg(test)]
 mod zero_copy_end_tests {
     use super::*;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
     use chrono::TimeZone;
 
     fn sample_request() -> InlineStepRequest {

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::core::child_command::ChildCommand;
+use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::{LogCapture, SCRIPT_SHELL};
-use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::executor::supervisor::{
     wait_for_exit, ChildExit, ReapedExit, SpawnedChild, Spawner, SpawnerStopReport,
 };

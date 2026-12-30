@@ -1065,7 +1065,7 @@ mod tests {
     #[test]
     fn keyed_digest_streams_with_zero_heap_allocs_and_matches_buffered_digest() {
         use crate::durable::replay::compute_durable_input_digest;
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let plain_input = vec![b'z'; 131_072];
         let once = SendOnce::new("idempotency-key-42", 60).expect("key");

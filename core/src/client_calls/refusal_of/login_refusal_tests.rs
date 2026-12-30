@@ -1,23 +1,20 @@
-//! The causes of a login that fails before the server answers, against a fake
-//! server on a local socket. The driver has no typed kind for its errors, so
-//! each of these tests fails when a driver upgrade changes the text of a kind.
+//! The refusal that a failed login gives.
 
-use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::thread;
-use std::time::Duration;
-
-use super::{
-    open_connection, parse_connection_url, ConnectError, ConnectFailure, ConnectPlan,
-    ConnectPurpose, ConnectionEnvironment, Transience,
-};
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::refusal_of::database::connect_error_failure;
 use crate::core::call_name::CallName;
 use crate::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
 use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use crate::db::{
+    open_connection, parse_connection_url, ConnectError, ConnectFailure, ConnectPlan,
+    ConnectPurpose, ConnectionEnvironment, Transience,
+};
 use crate::refusal::failure::Failure;
-use crate::refusal::RefusalKind;
+use crate::refusal::kind::RefusalKind;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
+use std::{io, thread};
 
 /// The bound of one read of the fake server.
 const SERVER_READ_BOUND: Duration = Duration::from_secs(10);

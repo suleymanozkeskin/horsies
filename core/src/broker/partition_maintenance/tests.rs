@@ -2146,7 +2146,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
 async fn a_failed_candidate_read_keeps_its_retry_rule() {
     use crate::test_support::TestDatabase;
 
-    let locked = TestDatabase::create().await;
+    let locked = crate::test_support::installed_database().await;
     locked
         .client()
         .batch_execute(&format!(
@@ -2175,7 +2175,7 @@ async fn a_failed_candidate_read_keeps_its_retry_rule() {
     pool.close();
     locked.drop().await;
 
-    let gone = TestDatabase::create().await;
+    let gone = crate::test_support::installed_database().await;
     gone.client()
         .batch_execute("DROP TABLE perennial.perennial_partition_ranges CASCADE")
         .await

@@ -292,7 +292,7 @@ mod allocation_tests {
         let mut text = String::with_capacity(4096);
         let base_labels = "queue=\"default\",task=\"charge\",result=\"ok\"";
 
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         render_histogram(
             &mut text,
             "perennial_task_duration_seconds",
@@ -301,7 +301,7 @@ mod allocation_tests {
             &buckets,
             12_345_678,
         );
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

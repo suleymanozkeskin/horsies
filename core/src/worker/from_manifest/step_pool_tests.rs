@@ -32,9 +32,9 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::WorkflowRunState;
 use crate::core::declarations::WorkflowForm;
 use crate::core::task::execution::ExecutionMode;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker_manifest::tests::parsed;
 
 /// The connections of the child for its database steps.
 const STEP_CONNECTIONS: usize = 2;

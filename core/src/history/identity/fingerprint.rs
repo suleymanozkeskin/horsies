@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn streaming_enqueue_command_fingerprint_and_schedule_digests_make_zero_heap_allocs() {
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
         let large_input = format!(r#"{{"payload":"{}"}}"#, "x".repeat(128 * 1024));
         let good_until = DateTime::parse_from_rfc3339("2026-08-07T12:00:00.123456Z")

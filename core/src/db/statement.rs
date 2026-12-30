@@ -1541,7 +1541,7 @@ mod tests {
         let e = "beta";
         let meter = ParameterBytes::default();
 
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
         let bound = FIVE_PARAMETERS
             .bind()
             .value(&a)
@@ -1557,7 +1557,7 @@ mod tests {
             let _ = std::hint::black_box(item);
             count += 1;
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(count, 5);
         assert_eq!(
             after - before,

@@ -45,10 +45,10 @@ use crate::core::declarations::{
 };
 use crate::core::task::execution::ExecutionMode;
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::linger_wakes::LingerWakeEnd;
-use crate::worker_manifest::tests::parsed;
 
 /// The step kinds of [`GRAPH_FLOW`], in node order: two task nodes, a join
 /// node, a child workflow node.

@@ -30,8 +30,8 @@ use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
 use crate::core::task::execution::ExecutionMode;
 use crate::durable::DurableBodyResult;
 use crate::host::DurableBody;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 
 /// The input of each task run.
 const INPUT: &[u8] = b"1";

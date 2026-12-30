@@ -79,18 +79,19 @@ use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
 };
 use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::dispatch_caller;
 use crate::operations::sends::task_send::SendTask;
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::TestDatabase;
 use crate::worker::cancel_router::StopRoutes;
 use crate::worker::executor::slots::scripted::{
-    child_answering_every_run, child_ending_its_run_at_a_cancel, taken_runs_log, TestDir,
+    child_answering_every_run, child_ending_its_run_at_a_cancel, taken_runs_log,
 };
 use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
-use crate::worker_manifest::tests::parsed;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("from_manifest_notice_tests_checkout", "SELECT 1", &[]);

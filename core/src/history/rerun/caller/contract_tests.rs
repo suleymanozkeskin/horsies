@@ -62,7 +62,7 @@ async fn run_in_rolled_back_transaction(
 ) -> Vec<Result<CallerResult, OwnTransactionError>> {
     let url = crate::test_support::migrated_database_url().await;
     let pool = core_pool_for_test_url(&url);
-    let deadline = crate::test_support::test_deadline();
+    let deadline = crate::db_test_support::errors::test_deadline();
     let mut connection = checkout_batch(&pool, &CHECKOUT, deadline)
         .await
         .expect("checkout");

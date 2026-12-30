@@ -300,7 +300,7 @@ fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it
 #[test]
 fn fired_run_state_happy_path_makes_zero_heap_allocs() {
     use crate::catalog::{RunEndKind, WorkflowRunState};
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     let run = fire_id(5, 1);
     let ended_at = at(6);

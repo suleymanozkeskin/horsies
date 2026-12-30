@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn valid_default_mode() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -744,7 +744,7 @@ mod tests {
 
         // DEFAULT mode: only "default" is declared.
         let mut config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -787,7 +787,7 @@ mod tests {
     #[test]
     fn custom_queues_in_default_mode() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -816,7 +816,7 @@ mod tests {
     #[test]
     fn missing_custom_queues_in_custom_mode() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: None,
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn prefetch_without_lease() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn cluster_cap_with_prefetch_conflict() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -891,7 +891,7 @@ mod tests {
     #[test]
     fn multiple_errors_collected() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: None,
@@ -931,7 +931,7 @@ mod tests {
     #[test]
     fn queue_priority_out_of_range_rejected() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn queue_priority_101_rejected() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -1026,7 +1026,7 @@ mod tests {
     #[test]
     fn format_for_logging_masks_password() {
         let config = AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -1071,7 +1071,7 @@ mod tests {
 
     fn default_config() -> AppConfig {
         AppConfig {
-            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
+            idempotency_key_horizon: crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -1123,7 +1123,7 @@ mod tests {
     fn for_database_url_uses_expected_defaults() {
         let config = AppConfig::from_database_url(
             "postgresql://localhost/test",
-            crate::test_support::TEST_KEY_HORIZON,
+            crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
         );
         assert!(matches!(config.queue_mode, QueueMode::Default));
         assert_eq!(config.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
@@ -2038,7 +2038,7 @@ EXTRA
         assert!(config.worker_profiles.is_empty());
         assert!(AppConfig::from_database_url(
             "postgresql://localhost/db",
-            crate::test_support::TEST_KEY_HORIZON,
+            crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
         )
         .worker_profiles
         .is_empty());
@@ -2160,7 +2160,7 @@ EXTRA
         );
         let without = AppConfig::from_database_url(
             "postgresql://localhost/db",
-            crate::test_support::TEST_KEY_HORIZON,
+            crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
         )
         .format_for_logging();
         assert!(!without.contains("worker_profiles"), "{without}");

@@ -26,9 +26,9 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::core::declarations::TaskOptionsSpec;
 use crate::core::task::execution::ExecutionMode;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker_manifest::tests::parsed;
 
 /// The stored options of a task whose timeout is one second.
 const TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
@@ -41,7 +41,7 @@ const BLOCKING_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 /// process: the test runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use crate::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "worker::from_manifest::settle_call_site_tests::span_sink_tests",

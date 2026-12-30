@@ -38,7 +38,7 @@
 
 pub(crate) mod claim_of_call;
 mod connect;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use connect::connections_opened_in_this_process;
 pub(crate) mod commit_spans;
 mod ddl;
@@ -53,10 +53,8 @@ mod idle_transaction;
 mod install_lock;
 mod leaf_statements;
 pub(crate) mod listener;
-#[cfg(test)]
-mod login_refusal_tests;
 mod notice;
-mod payload;
+pub(crate) mod payload;
 mod pool;
 mod pooling_check;
 pub(crate) mod read_ahead;
@@ -68,9 +66,9 @@ mod server_writes;
 mod session_lock;
 mod sized_value;
 mod statement;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod statement_sites;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod step_gate;
 mod tls;
 mod transaction;
@@ -105,7 +103,7 @@ pub(crate) use schema::{perennial_schema, perennial_search_path, PERENNIAL_SEARC
 // plan that no longer loads.
 pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 pub use crate::core::config::idle_close::IdleClose;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use environment::PASSWORD_FILE_NAME;
 pub(crate) use failure::IN_FAILED_SQL_TRANSACTION;
 pub use failure::{
@@ -124,10 +122,10 @@ pub use listener::{
     DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
-#[cfg(test)]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use pool::sent_statements;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use pool::PING_SQL;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
@@ -164,7 +162,7 @@ pub use transaction::{
     DiscardReason, FailedTransactionOutcome, IsolationLevel, RollbackOutcome, Transaction,
     COMMIT_STATEMENT_NAME,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use transaction::{
     PermitReturns, SessionLocks, TransactionCommand, BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME,
 };

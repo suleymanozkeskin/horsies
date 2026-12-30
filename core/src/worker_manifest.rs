@@ -156,7 +156,7 @@ bounded_count!(
 
 mod config_sections;
 mod sections;
-mod settings;
+pub(crate) mod settings;
 
 pub use config_sections::{
     config_sections, ConfigField, ConfigSections, CustomQueueField, FieldSegment,

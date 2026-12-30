@@ -1802,7 +1802,7 @@ mod kept_session_tests {
         let rows = connection
             .query(
                 &KEPT_SESSION_SETTINGS.bind().finish(),
-                crate::test_support::test_deadline(),
+                crate::db_test_support::errors::test_deadline(),
             )
             .await
             .expect("read the kept session settings");
@@ -1873,7 +1873,7 @@ mod kept_session_tests {
             .await
             .expect("check out the only connection");
 
-        let deadline = crate::test_support::test_deadline();
+        let deadline = crate::db_test_support::errors::test_deadline();
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await
@@ -1974,3 +1974,7 @@ mod kept_session_tests {
         assert_eq!(status.idle, 2, "{status:?}");
     }
 }
+#[cfg(test)]
+mod dropped_run_tests;
+#[cfg(test)]
+mod eviction_tally_tests;

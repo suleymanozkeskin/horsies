@@ -1245,7 +1245,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     ));
 
     // 2. Separate app-DB outbox rerun (kind = 4) + call_answer_outbox + relay_app_outbox.
-    let separate_db = TestDatabase::create().await;
+    let separate_db = crate::test_support::installed_database().await;
     let app_pool = core_pool_for_test_url(separate_db.url());
     let outbox = AppOutbox::in_public_schema_without_notice(app_db.clone());
     ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)

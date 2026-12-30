@@ -1576,10 +1576,11 @@ mod tests {
     };
     use crate::core::task::execution::ExecutionMode;
     use crate::db::{RefusalCause, StatementFailure};
+    use crate::db_test_support::errors::raised_server_error;
     use crate::history::commands::CoverageOptions;
     use crate::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
     use crate::history::identity::uuid7::mint_task_id;
-    use crate::test_support::{raised_server_error, TestDatabase};
+    use crate::test_support::TestDatabase;
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline,
         WorkflowStartDue, WorkflowStartItem,
@@ -1625,7 +1626,7 @@ mod tests {
     }
 
     async fn setup_wake_up_fixture() -> WakeUpFixture {
-        let db = TestDatabase::create().await;
+        let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
 
         let period_rc = RetentionClassDeclaration {

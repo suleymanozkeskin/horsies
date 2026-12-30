@@ -193,7 +193,7 @@ impl LostCallText {
     }
 
     /// Whether the letters of the text exist.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_written(&self) -> bool {
         match self.0.as_ref() {
             TextOfLostCall::Written(_) => true,

@@ -50,11 +50,12 @@ use crate::core::declarations::{TaskOptionsSpec, WorkflowDeclaration, WorkflowFo
 use crate::core::task::execution::ExecutionMode;
 use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::history::enqueue::TaskSendItem;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
-    child_answering_every_run, isolated_child_dying_at_its_run, TestDir,
+    child_answering_every_run, isolated_child_dying_at_its_run,
 };
-use crate::worker_manifest::tests::parsed;
 
 /// The definitions of [`durable_definitions`] with [`SEAT_NOTIFY_FLOW`].
 fn definitions_with_the_seat_notify_flow() -> AppDefinitions {

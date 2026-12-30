@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde_json::json;
 
 use super::*;
-use crate::worker_manifest::tests::{full_profile, manifest, named, parsed};
+use crate::model_test_support::worker_manifests::{full_profile, manifest, named, parsed};
 
 /// The bound of the manifest count `$count`, as a refusal gives it.
 macro_rules! bound_of {
@@ -41,7 +41,7 @@ fn fixture() -> wire::WorkerManifest {
 fn config() -> AppConfig {
     AppConfig::from_database_url(
         "postgresql://app@db.example/perennial",
-        crate::test_support::TEST_KEY_HORIZON,
+        crate::model_test_support::key_horizon::TEST_KEY_HORIZON,
     )
 }
 

@@ -281,7 +281,7 @@ mod tests {
     async fn next_event_polls_subscriptions_with_zero_heap_allocs() {
         use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
         use crate::db::{ConnectPurpose, PayloadFilter, WakeEvent};
-        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::model_test_support::allocator::alloc_count_of_this_thread;
         use crate::test_support::TestDatabase;
         use std::time::Duration;
 

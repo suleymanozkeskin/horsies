@@ -83,7 +83,7 @@ mod tests {
     use crate::telemetry::declared::{FoldReason, FoldedName, MAX_DECLARED_NAMES};
     use crate::telemetry::labels::DeclaredSource;
     use crate::telemetry::registry::{Recorded, SampleValue};
-    use crate::test_support::telemetry::series_of;
+    use crate::telemetry::series_in_tests::series_of;
 
     fn facts() -> WorkerFacts {
         WorkerFacts {

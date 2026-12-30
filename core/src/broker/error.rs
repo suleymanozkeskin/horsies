@@ -274,7 +274,7 @@ mod tests {
 
     /// The server error of a statement that raises SQLSTATE `code`.
     async fn server_error(code: &str) -> DbError {
-        crate::test_support::raised_server_error(code, "test refusal").await
+        crate::db_test_support::errors::raised_server_error(code, "test refusal").await
     }
 
     fn refused(error: DbError) -> BrokerError {

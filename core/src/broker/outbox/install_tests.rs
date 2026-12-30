@@ -40,7 +40,7 @@ struct AppWithNoOutbox {
 
 impl AppWithNoOutbox {
     async fn new() -> Self {
-        let perennial = TestDatabase::create().await;
+        let perennial = crate::test_support::installed_database().await;
         let app = TestDatabase::create_empty().await;
         Self {
             perennial_pool: session_core_pool_for_test_url(perennial.url(), 1),

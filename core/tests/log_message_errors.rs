@@ -699,9 +699,8 @@ fn is_test_file(relative: &Path) -> bool {
     name == "tests.rs"
         || name.ends_with("_tests.rs")
         || relative.components().any(|component| {
-            ["tests", "test_support"]
-                .iter()
-                .any(|directory| component.as_os_str() == *directory)
+            let folder = component.as_os_str().to_str().unwrap_or_default();
+            folder == "tests" || folder.ends_with("test_support")
         })
 }
 
@@ -1174,7 +1173,7 @@ fn the_files_of_the_tests_are_not_scanned() {
         "worker/execution/finalize_spec_tests.rs",
         "worker/executor/slots/tests.rs",
         "worker/executor/slots/tests/settle_tests.rs",
-        "test_support/log_capture.rs",
+        "model_test_support/log_capture.rs",
     ] {
         assert!(is_test_file(Path::new(test)), "{test}");
     }

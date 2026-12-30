@@ -5011,7 +5011,7 @@ mod upstream_outcome_tests {
 #[cfg(test)]
 mod trace_end_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use crate::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("durable::graph_steps::trace_end_tests", "te_");

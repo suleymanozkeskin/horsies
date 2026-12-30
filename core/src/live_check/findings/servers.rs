@@ -280,7 +280,7 @@ mod tests {
     };
     use crate::host::{AppCode, AppCodeParts, WorkflowCode};
     use crate::live_check::findings::DecodeSample;
-    use crate::test_support::TEST_KEY_HORIZON;
+    use crate::model_test_support::key_horizon::TEST_KEY_HORIZON;
     use crate::worker::connection_fit::WorkerWorkloadKind;
 
     fn unreachable_pool(url: &str) -> CorePool {

@@ -50,12 +50,13 @@ use crate::operations::sends::workflow_start::fixture::{
 use crate::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch, StartWorkflowItemOutcome,
 };
-use crate::operations::wire::families::sends::test_support::{failed_run_of, failed_task_run};
+use crate::operations::wire::families::sends::test_support::failed_task_run;
 use crate::operations::{
     dispatch, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::WhyUnknown;
 use crate::refusal::{Refusal, RefusalKind};
+use crate::test_support::failed_run::failed_run_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::start::{

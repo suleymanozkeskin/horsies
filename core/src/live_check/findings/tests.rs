@@ -49,8 +49,9 @@ use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CorePool, SessionSetup};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
+use crate::model_test_support::key_horizon::TEST_KEY_HORIZON;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
+use crate::test_support::TestDatabase;
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };

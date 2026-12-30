@@ -28,13 +28,14 @@ use super::tests::{
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::RunEndKind;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::process_runtime::RUNTIME_THREAD_STACK_BYTES;
 use crate::test_support::TestDatabase;
 use crate::worker::error::WorkerError;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::executor::slots::scripted::child_answering_every_run;
 use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::worker::EndsAtStop;
-use crate::worker_manifest::tests::parsed;
 
 /// A loop that panics when it starts stops the worker, and the end names
 /// that loop, the text of its panic, and the error of the death; the stop

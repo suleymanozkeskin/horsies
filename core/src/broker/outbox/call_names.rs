@@ -1019,7 +1019,7 @@ mod call_names_alloc_tests {
     use super::*;
     use crate::broker::outbox::held_signal_calls::HeldMatchKey;
     use crate::history::enqueue::TaskSendDue;
-    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn outbox_encode_64kib_payloads_make_one_buffer_alloc() {

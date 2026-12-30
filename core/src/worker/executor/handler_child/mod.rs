@@ -56,6 +56,8 @@ mod supervise;
 #[cfg(test)]
 mod forward_tests;
 #[cfg(test)]
+mod largest_event_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     TypedStatement,
 };
-use crate::test_support::TestDatabase;
+use crate::db_test_support::databases::TestDatabase;
 
 const BOUND: Duration = Duration::from_secs(600);
 const CHECKOUT_WAIT: Duration = Duration::from_secs(10);

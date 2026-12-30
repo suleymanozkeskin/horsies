@@ -24,6 +24,8 @@ pub mod worker_boot;
 pub use crate::worker::start_refusals as worker_start;
 
 #[cfg(test)]
+mod login_refusal_tests;
+#[cfg(test)]
 mod tests;
 pub mod text_form;
 #[cfg(test)]

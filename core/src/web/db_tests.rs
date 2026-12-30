@@ -22,10 +22,10 @@ use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem
 use crate::operations::wire::families::sends::test_support::{
     client_on, client_with_definitions_and_codec,
 };
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 /// The longest that one request may take while the database is cut: the
 /// pool's own bound for a unit of work, with slack for the retries inside it.

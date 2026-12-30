@@ -42,3 +42,5 @@ mod reader_tests;
 mod sequencer_tests;
 #[cfg(test)]
 pub(crate) mod support;
+#[cfg(test)]
+mod tap_tests;

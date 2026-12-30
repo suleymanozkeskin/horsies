@@ -15,9 +15,10 @@ use super::scripted::{
     isolated_config, isolated_init, layout, reported, result_frame, send, serving,
     shared_async_init, shared_config, shared_thread_init, shell, short_of_descriptors,
     start_isolated, start_isolated_from, start_shared, submit_isolated, submit_shared, take_init,
-    task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    task, ticket, tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::model_test_support::test_dir::TestDir;
 const CHILD_PROCESS_NAME: &str = "perennial-child";
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::child_command::ChildCommand;

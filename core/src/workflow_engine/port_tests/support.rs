@@ -555,7 +555,7 @@ fn registered_queues(capped_queues: Vec<(String, i32)>) -> Vec<QueueDeclaration>
 /// of the harness starts from the template with no class: their ids are lower.
 async fn database_of(cfg: &HarnessConfig) -> TestDatabase {
     if !cfg.workflow_classes_below.is_empty() {
-        return TestDatabase::create().await;
+        return crate::test_support::installed_database().await;
     }
     database_with_classes().await
 }

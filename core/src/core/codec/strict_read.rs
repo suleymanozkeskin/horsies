@@ -2612,7 +2612,7 @@ mod tests {
 
     #[test]
     fn a_string_value_is_checked_without_a_copy() {
-        use crate::test_support::allocator::{
+        use crate::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
         let plain = "x".repeat(STRING_VALUE_BYTES);
@@ -2637,7 +2637,7 @@ mod tests {
     /// no per-object `HashSet`: peak heap stays tiny and constant.
     #[test]
     fn checking_many_objects_uses_bounded_constant_heap() {
-        use crate::test_support::allocator::{
+        use crate::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
         let mut text = String::from("[");
@@ -2764,7 +2764,7 @@ mod tests {
 
     #[test]
     fn the_check_over_a_reader_holds_one_block_of_a_long_string() {
-        use crate::test_support::allocator::{
+        use crate::model_test_support::allocator::{
             held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
         };
         let value = "x".repeat(8 * STRING_VALUE_BYTES);

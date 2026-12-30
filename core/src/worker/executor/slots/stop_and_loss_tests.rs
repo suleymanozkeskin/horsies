@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::scripted::{
     answer_of, boot, ended, exit_at_stop, input, isolated_config, isolated_init, own_seat_end,
     reported, result_frame, run_frame, send, serving, shell, start_isolated, submit_isolated, take,
-    take_init, task, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    take_init, task, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{BodyClock, LossSight, RunStopReport, RunWork, SeatRun, SeatRuns};
 use super::*;
@@ -33,6 +33,7 @@ use crate::catalog::SeatEndCode;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::reported_work::{DispatchNumber, RssReading};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, ProcessId, RunRef, SeatEnd, SharedResultFrame,
     TaskTimeoutMicros,

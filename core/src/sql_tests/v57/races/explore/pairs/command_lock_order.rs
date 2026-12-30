@@ -575,7 +575,7 @@ async fn walks_clean(call: RecordedCall, operator: OperatorCall, name: &'static 
 /// its own: a test run can give each of the two modules a machine.
 mod recorded_cancel_and_signal {
     use super::{walks_clean, OperatorCall, RecordedCall};
-    use crate::test_support::own_process::OwnProcess;
+    use crate::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal",
@@ -639,7 +639,7 @@ mod recorded_cancel_and_signal {
 /// its own: a test run can give each of the two modules a machine.
 mod recorded_end_request {
     use super::{walks_clean, OperatorCall, RecordedCall};
-    use crate::test_support::own_process::OwnProcess;
+    use crate::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
         "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request",

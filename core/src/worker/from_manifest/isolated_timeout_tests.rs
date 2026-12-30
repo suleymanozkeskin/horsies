@@ -19,7 +19,7 @@ use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::core::declarations::TaskOptionsSpec;
 use crate::core::task::execution::ExecutionMode;
-use crate::worker::executor::slots::scripted::TestDir;
+use crate::model_test_support::test_dir::TestDir;
 
 /// The stored options of an isolated task with a timeout of one second and a
 /// grace that its body does not use up.

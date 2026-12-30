@@ -212,7 +212,7 @@ impl<S: Clone> LeafStatements<S> {
     }
 
     /// The count of the statements that the store holds: at most its bound.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn held_count(&self) -> usize {
         self.held.len()
     }

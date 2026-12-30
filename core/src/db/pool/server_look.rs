@@ -98,7 +98,7 @@ pub(super) struct ServerLook {
     connect: Arc<ConnectPlan>,
     last: Mutex<LastLook>,
     /// The looks so far, for the tests that pin one look for commits that wait together.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) looks: std::sync::atomic::AtomicU64,
 }
 
@@ -107,7 +107,7 @@ impl ServerLook {
         Self {
             connect,
             last: Mutex::new(LastLook::NotYet),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             looks: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -128,7 +128,7 @@ impl ServerLook {
 
     /// Opens one connection, reads the start of its server and closes it.
     async fn look(&self) -> Reached {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.looks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (client, driver) = match open_connection(&self.connect).await {

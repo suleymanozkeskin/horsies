@@ -380,7 +380,8 @@ mod tests {
             ("42501", FailedRead::OtherCause),
             ("40001", FailedRead::OtherCause),
         ] {
-            let raised = crate::test_support::raised_server_error(sqlstate, "test refusal").await;
+            let raised =
+                crate::db_test_support::errors::raised_server_error(sqlstate, "test refusal").await;
             let refused = BrokerError::Statement(StatementFailure::StatementRefused {
                 statement: "test_statement",
                 cause: RefusalCause::Server(Box::new(raised)),

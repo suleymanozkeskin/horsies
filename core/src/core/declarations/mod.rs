@@ -41,7 +41,7 @@ pub use stored_code::UnknownStoredCode;
 pub use task::{TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement};
 pub(crate) use wait_edges::wait_edges_of;
 pub use wait_edges::{WaitEdgeKind, WaitEdgeSpec, WaitTarget};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use workflow::{test_durable_body, TEST_DURABLE_SEGMENT_STEPS};
 pub use workflow::{
     HookTargetSpec, SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration,

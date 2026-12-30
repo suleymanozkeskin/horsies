@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -30,6 +29,7 @@ use crate::durable::{
     DurableTurnOutcome,
 };
 use crate::history::identity::uuid7::mint_workflow_id;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,

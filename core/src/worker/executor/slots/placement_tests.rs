@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use super::scripted::{
     idle_child, isolated_config, isolated_init, process_ended, read_frame, send, serving, shell,
-    start_isolated, take_init, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    start_isolated, take_init, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 use crate::core::reported_work::RssReading;
+use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::placement::{
     allowed_cpus, parse_cpu_list, plan_own_core, ChildCpus, CpuIds, CpuPlacement, WorkerThreads,
     MAX_CPU_ID,

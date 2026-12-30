@@ -61,16 +61,17 @@ use crate::db::{CorePool, IsolationLevel, TypedStatement};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::executor::slots::scripted::{
     answered_cancels_log, child_answering_every_run, child_ending_its_run_at_a_cancel,
-    idle_child_recording_pid, process_ended, taken_runs_log, TestDir,
+    idle_child_recording_pid, process_ended, taken_runs_log,
 };
 use crate::worker::executor::slots::{ChildOfRun, PoolStopReport};
 use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::worker::EndsAtStop;
-use crate::worker_manifest::tests::parsed;
 use crate::workflow_engine::lifecycle::CommandIssuer;
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::start_statement::{
@@ -388,7 +389,7 @@ async fn installed_outbox(app_pool: &CorePool, app: &TestDatabase, wake: RelayWa
 /// relay would refuse and delete the calls of the owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_does_not_start_on_the_outbox_of_another_installation() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let app = TestDatabase::create_empty().await;
     let app_pool = session_core_pool_for_test_url(app.url(), 1);
     let every = RelayPollEvery::parse(Duration::from_secs(1)).expect("an interval");

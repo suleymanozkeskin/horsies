@@ -22,6 +22,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::core::config::payload::PayloadPolicy;
 use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
 use crate::events::{LostClaimEnd, SpanEndState};
+use crate::test_support::fault_proxy::TaskFaultProxy;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
@@ -29,7 +30,6 @@ use crate::worker::executor::protocol::{FailureDetail, ProcessId};
 use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 /// No server listens on port 1: each connect is refused at once, a failure
 /// that may clear.

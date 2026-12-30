@@ -10,13 +10,12 @@
 //! test of the module returns at once in any other process
 //! ([`OwnProcess::runs_here`]).
 
+use crate::model_test_support::shared_process::OWN_PROCESS_VARIABLE;
 use std::process::Command;
 
-use super::{database_name_prefix, is_valid_prefix, DATABASE_PREFIX_VARIABLE};
-
-/// The variable that the spawner sets in the process that it starts: the
-/// path of the module that the process runs.
-const OWN_PROCESS_VARIABLE: &str = "PERENNIAL_TEST_OWN_PROCESS_MODULE";
+use crate::db_test_support::databases::{
+    database_name_prefix, is_valid_prefix, DATABASE_PREFIX_VARIABLE,
+};
 
 /// The most test threads of a process of its own.
 ///
@@ -24,20 +23,6 @@ const OWN_PROCESS_VARIABLE: &str = "PERENNIAL_TEST_OWN_PROCESS_MODULE";
 /// database server more; each test owns its database, so correctness does
 /// not depend on the number.
 const OWN_PROCESS_TEST_THREADS: &str = "--test-threads=4";
-
-/// Asserts that this process was started for one test module. `state` is what the caller is about to
-/// change for the whole process: in the shared process the tests beside it would meet the change.
-///
-/// # Panics
-///
-/// In a process that the tests of several modules share.
-pub(crate) fn assert_no_test_shares_the_process(state: &str) {
-    assert!(
-        std::env::var_os(OWN_PROCESS_VARIABLE).is_some(),
-        "a test installs {state} for the whole process, which other tests share: give its module a \
-         process of its own (`OwnProcess`)"
-    );
-}
 
 /// A test module that runs in a process of its own.
 pub(crate) struct OwnProcess {
@@ -130,7 +115,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{assert_no_test_shares_the_process, passed_tests, OwnProcess};
+    use super::{passed_tests, OwnProcess};
+    use crate::model_test_support::shared_process::assert_no_test_shares_the_process;
 
     /// The call that gives a module its process, as a source file writes it.
     const CALL: &str = "OwnProcess::of_module(";

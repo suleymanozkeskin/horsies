@@ -127,7 +127,7 @@ fn a_send_stores_only_the_carrier_text_and_the_trace_id_of_its_span() {
 /// a task with no trace leaves the field out of the line.
 #[test]
 fn the_trace_id_of_a_log_call_is_its_hex_text_and_no_trace_leaves_the_field_out() {
-    let buffer = super::logs_tests::SharedBuffer::default();
+    let buffer = crate::telemetry::log_buffer_in_tests::SharedBuffer::default();
     let subscriber = LogSubscriber::new(LogFormat::Json, Level::INFO, buffer.clone());
     tracing::subscriber::with_default(subscriber, || {
         let with_trace = StoredTraceId::TraceId([0xab; 16]);

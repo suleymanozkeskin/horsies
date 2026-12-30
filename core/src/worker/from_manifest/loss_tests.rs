@@ -74,17 +74,18 @@ use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::reads::detail::DecodedValue;
+use crate::model_test_support::test_dir::TestDir;
+use crate::model_test_support::worker_manifests::parsed;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::partitions::{covered_task_range, covered_workflow_range};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_never_ready, process_ended,
-    runs_by_child_log, TestDir,
+    runs_by_child_log,
 };
 use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::worker_manifest::tests::parsed;
 
 /// The stored options of a shared async task that times out after one
 /// second and retries a timeout once, one second later.

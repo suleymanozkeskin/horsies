@@ -265,7 +265,7 @@ async fn a_child_of_protocol_thirteen_that_gets_an_init_frame_of_protocol_twelve
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
-    let pid_directory = crate::worker::executor::slots::scripted::TestDir::new();
+    let pid_directory = crate::model_test_support::test_dir::TestDir::new();
     let command = super::test_child::core_test_child_command(pid_directory.path());
     let spawner = Spawner::start().expect("the spawner starts");
     let spawned = spawner
