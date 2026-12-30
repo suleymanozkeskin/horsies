@@ -103,7 +103,7 @@ impl ShippedChain {
     }
 
     /// The migrations in order.
-    fn migrations(&self) -> impl Iterator<Item = &ShippedMigration> {
+    pub(crate) fn migrations(&self) -> impl Iterator<Item = &ShippedMigration> {
         std::iter::once(&self.first).chain(self.later.iter())
     }
 

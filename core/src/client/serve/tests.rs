@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
+use crate::broker::migrations::expected_schema_version;
 use crate::broker::registries::RegistrationError;
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
@@ -237,7 +237,10 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         loop {
             let rows = database
                 .client()
-                .query_opt("SELECT version FROM perennial.perennial_migrations", &[])
+                .query_opt(
+                    "SELECT version FROM perennial.perennial_migrations WHERE version = $1",
+                    &[&expected_schema_version()],
+                )
                 .await;
             if let Ok(Some(row)) = rows {
                 break row.get::<_, i64>(0);
@@ -247,7 +250,7 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
     })
     .await
     .expect("the worker installs the schema");
-    assert_eq!(installed, BASELINE_MIGRATION_VERSION);
+    assert_eq!(installed, expected_schema_version());
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(60), serving)
         .await
@@ -302,7 +305,7 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -317,9 +320,9 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
     assert_eq!(
         ended.subject.target,
         crate::refusal::SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
-            found: 2,
-            build: 1,
-            oldest_served: Some(2),
+            found: 3,
+            build: 2,
+            oldest_served: Some(3),
         })
     );
     assert!(

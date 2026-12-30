@@ -3742,7 +3742,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 41);
+        assert_eq!(BuiltInCode::ALL.len(), 42);
         assert_eq!(PROCESS_LOSS_CODES.len(), 10);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3755,7 +3755,7 @@ mod tests {
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 10);
-        assert_eq!(SeatEndCode::ALL.len(), 30);
+        assert_eq!(SeatEndCode::ALL.len(), 31);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);

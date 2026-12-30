@@ -3169,3 +3169,12 @@ replace = "('perennial_task_run_superseded_attempts_row_rules', '24, 25, 27))', 
 command = 'cargo test -p perennial-core --lib -- worker::claim_hold_tests::lost_end_tests::only_a_policy_that_names_the_code_retries_a_lost_end --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-install-into-an-empty-database-applies-the-whole-chain"
+file = "core/src/broker/migrations.rs"
+find = "            apply_later_migrations(session, baseline, baseline.version, log).await?;"
+replace = ""
+command = 'cargo test -p perennial-core --lib -- broker::migrations::schema_rule_tests::an_install_into_an_empty_database_applies_the_later_migrations_too --exact'
+expect = "fail"
+timeout_minutes = 45

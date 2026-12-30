@@ -38,17 +38,14 @@ async fn insert_worker(database: &TestDatabase, worker_id: i32, schema_version: 
         .expect("insert a worker");
 }
 
+/// A database that a build with the baseline alone installed. The tests ship
+/// later migrations of their own after it, with [`install_with`].
 async fn installed_database() -> (TestDatabase, CorePool) {
     let database = TestDatabase::create_empty().await;
     let pool = core_pool_for_test_url(database.url());
-    install_schema_on(
-        &pool,
-        ClientFamily::Rust,
-        InstallLockPlan::fleet(),
-        StatementLog::Off,
-    )
-    .await
-    .expect("the baseline installs");
+    let _ran = install_with(&pool, &[])
+        .await
+        .expect("the baseline installs");
     (database, pool)
 }
 
@@ -294,14 +291,9 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
         .expect("a newer build migrates");
     assert_eq!(newer, InstallRan::Migrations);
 
-    let ran = install_schema_on(
-        &pool,
-        ClientFamily::Rust,
-        InstallLockPlan::fleet(),
-        StatementLog::Off,
-    )
-    .await
-    .expect("the older build runs on the compatible newer database");
+    let ran = install_with(&pool, &[])
+        .await
+        .expect("the older build runs on the compatible newer database");
     assert_eq!(ran, InstallRan::NoMigration);
     assert_eq!(migration_rows(&database).await, vec![(1, 1), (2, 1)]);
 
@@ -316,14 +308,9 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
         )
         .await
         .expect("record a breaking version");
-    let refused = install_schema_on(
-        &pool,
-        ClientFamily::Rust,
-        InstallLockPlan::fleet(),
-        StatementLog::Off,
-    )
-    .await
-    .expect_err("the breaking version refuses the older build");
+    let refused = install_with(&pool, &[])
+        .await
+        .expect_err("the breaking version refuses the older build");
     assert!(
         matches!(
             refused,
@@ -400,7 +387,7 @@ async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_aft
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -425,9 +412,9 @@ async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_aft
     assert!(matches!(
         refused,
         RegistrationError::SchemaIncompatible {
-            found: 2,
-            client: 1,
-            minimum_compatible: 2
+            found: 3,
+            client: 2,
+            minimum_compatible: 3
         }
     ));
     let live_workers: i64 = database
@@ -540,6 +527,27 @@ async fn worker_beats_never_take_the_schema_registration_lock() {
     assert!(matches!(beat, BeatOutcome::Alive { .. }), "{beat:?}");
 
     lock_tx.rollback().await.expect("release lock");
+    pool.close();
+    database.drop().await;
+}
+
+/// One install brings an empty database to the last version of the chain: a
+/// process that does not install can connect to it at once.
+#[tokio::test]
+async fn an_install_into_an_empty_database_applies_the_later_migrations_too() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let chain = [later(2, 2)];
+
+    let first = install_with(&pool, &chain).await.expect("the install runs");
+    assert_eq!(first, InstallRan::Migrations);
+    assert_eq!(migration_rows(&database).await, vec![(1, 1), (2, 2)]);
+    assert!(later_table_exists(&database).await);
+
+    let second = install_with(&pool, &chain)
+        .await
+        .expect("the chain is there");
+    assert_eq!(second, InstallRan::NoMigration);
     pool.close();
     database.drop().await;
 }

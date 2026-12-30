@@ -22,9 +22,14 @@ fn baseline_checksum(form: BaselineForm) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_chain_of_this_build_is_the_baseline_at_version_1() {
+fn the_chain_of_this_build_is_the_baseline_and_migration_2() {
     assert_eq!(BASELINE_MIGRATION_VERSION, 1);
-    assert_eq!(expected_schema_version(), 1);
+    let versions: Vec<i64> = shipped_chain()
+        .migrations()
+        .map(|one| one.version)
+        .collect();
+    assert_eq!(versions, [1, 2]);
+    assert_eq!(expected_schema_version(), 2);
 }
 
 /// A function of the schema raises an own SQLSTATE (one with the letter `H`)
@@ -206,7 +211,7 @@ fn row_with_minimum(version: i64, checksum: &[u8], minimum: i64) -> StoredMigrat
 /// current with its recorded family.
 #[test]
 fn each_bookkeeping_state_is_classified_by_its_own_cause() {
-    let baseline = embedded_baseline(BaselineForm::RowRules);
+    let baseline = &EmbeddedBaseline::build_with(BaselineForm::RowRules, &[]);
     let own = baseline.version;
     let own_checksum = baseline.checksum.to_vec();
     let altered = vec![0xAA_u8; CHECKSUM_BYTES];
@@ -480,13 +485,14 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     .expect("fresh default install succeeds");
     assert_eq!(ran, InstallRan::Migrations);
 
-    // Migration ledger row: the install is one transaction, so the ledger
+    // Migration ledger row: each migration is one transaction, so the ledger
     // records no run outcome.
     let row = database
         .client()
         .query_one(
-            "SELECT version, checksum, execution_time FROM perennial.perennial_migrations",
-            &[],
+            "SELECT version, checksum, execution_time FROM perennial.perennial_migrations \
+             WHERE version = $1",
+            &[&BASELINE_MIGRATION_VERSION],
         )
         .await
         .expect("read perennial_migrations");
@@ -846,7 +852,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     )
     .await
     .expect("initial install");
-    let newer = BASELINE_MIGRATION_VERSION + 1;
+    let newer = expected_schema_version() + 1;
     database
         .client()
         .execute(
@@ -872,7 +878,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
         matches!(
             error,
             SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored, own, minimum })
-                if stored == newer && own == BASELINE_MIGRATION_VERSION && minimum == newer
+                if stored == newer && own == expected_schema_version() && minimum == newer
         ),
         "expected SchemaNewer, got {error:?}"
     );
@@ -883,7 +889,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
         .await
         .expect("read the bookkeeping")
         .get(0);
-    assert_eq!(rows, 2);
+    assert_eq!(rows, newer);
 
     pool.close();
     database.drop().await;
@@ -1067,7 +1073,7 @@ async fn an_empty_schema_perennial_created_before_the_install_is_installed_into_
     assert_eq!(installed_oid, created_oid, "the install created no schema");
     assert!(objects > 0);
     let (_relations, ledger) = perennial_schema_contents(&database).await;
-    assert_eq!(ledger, [BASELINE_MIGRATION_VERSION]);
+    assert_eq!(ledger, [BASELINE_MIGRATION_VERSION, 2]);
     let again = install_schema_on(
         &pool,
         ClientFamily::Rust,

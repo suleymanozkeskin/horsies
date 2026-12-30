@@ -7,7 +7,7 @@ use super::*;
 use crate::broker::pools::{core_pool_for_test_url, core_pool_of_one_for_test_url};
 use crate::test_support::TestDatabase;
 
-const OWN: i64 = 1;
+const OWN: i64 = 2;
 
 fn read(newest_version: i64, newest_minimum: i64) -> SchemaRead {
     SchemaRead {
@@ -50,12 +50,12 @@ fn a_definitive_read_with_a_minimum_above_the_build_latches_for_every_later_call
         panic!("a read is due");
     };
     let Err(SchemaCheckRefused::Stopped(stop)) =
-        watch.settle(previous, ReadOutcome::Read(read(2, 2)))
+        watch.settle(previous, ReadOutcome::Read(read(3, 3)))
     else {
-        panic!("the minimum 2 is above the build 1");
+        panic!("the minimum 3 is above the build 2");
     };
-    assert_eq!(stop.minimum_compatible, 2);
-    assert_eq!(stop.newest_version, 2);
+    assert_eq!(stop.minimum_compatible, 3);
+    assert_eq!(stop.newest_version, 3);
     assert_eq!(stop.own_version, OWN);
     assert_eq!(
         watch.take_read_due(start),
@@ -107,7 +107,7 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -124,7 +124,7 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
     let Err(SchemaCheckRefused::Stopped(stop)) = after else {
         panic!("the read after the interval sees the breaking version: {after:?}");
     };
-    assert_eq!(stop.minimum_compatible, 2);
+    assert_eq!(stop.minimum_compatible, 3);
     pool.close();
     database.drop().await;
 }
@@ -139,7 +139,7 @@ async fn a_latched_refusal_stays_after_the_database_changes() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -153,7 +153,7 @@ async fn a_latched_refusal_stays_after_the_database_changes() {
     database
         .client()
         .execute(
-            "DELETE FROM perennial.perennial_migrations WHERE version = 2",
+            "DELETE FROM perennial.perennial_migrations WHERE version = 3",
             &[],
         )
         .await

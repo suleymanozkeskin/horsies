@@ -45,6 +45,9 @@ and there is no migration contract between pre-1.0 versions.
   queue and in its run limit stayed taken too. The worker now finds such an
   attempt after its reconnect, once in each death span and at its stop, and
   ends it with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
+- **An install into an empty database applies the whole migration chain.** It
+  applied the baseline only, and the next install applied the rest. 0.9.0 has
+  no migration after the baseline, so it was not affected.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

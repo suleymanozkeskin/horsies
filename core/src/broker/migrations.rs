@@ -30,7 +30,7 @@
 //! - otherwise the install writes nothing and is refused with one cause per
 //!   state ([`SchemaRefusal`], [`SchemaInstallError::OtherFamily`]).
 //!
-//! The install is one transaction, so a bookkeeping row exists only for a
+//! Each migration is one transaction, so a bookkeeping row exists only for a
 //! version whose text committed: the bookkeeping records no failed run, and
 //! the chain never stands without its family row. A chain with no family
 //! row is not this build's chain ([`SchemaContent::NoClientFamily`]); a
@@ -50,7 +50,9 @@
 //!    transaction (`SET LOCAL`, so the baseline files name their objects
 //!    with no schema), the baseline text,
 //!    the bookkeeping row of version `1` and the client family row. Then
-//!    release the lock.
+//!    apply each later migration that the database lacks, in a transaction of
+//!    its own, and release the lock. An install that ends between two
+//!    migrations leaves a prefix of the chain, and the next install goes on.
 //! 3. A deadlock (`40P01`) or lock timeout (`55P03`) retries up to
 //!    [`INSTALL_MAX_ATTEMPTS`] times with jittered backoff.
 
@@ -1225,6 +1227,7 @@ async fn install_under_lock(
                 log,
             )
             .await?;
+            apply_later_migrations(session, baseline, baseline.version, log).await?;
             Ok(InstallRan::Migrations)
         }
         DatabaseState::Older { family, stored } if family == own => {

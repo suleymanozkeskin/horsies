@@ -98,11 +98,11 @@ def _deploy_code_of(answer: perennial.sets.SendOutcome[perennial.TaskRunRef[int,
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_fresh_install_records_the_baseline_migration_and_the_python_client_family(db_url: str) -> None:
+async def test_a_fresh_install_records_the_whole_chain_and_the_python_client_family(db_url: str) -> None:
     async with await _open(db_url):
         migrations = _rows(db_url, 'SELECT version, description FROM perennial.perennial_migrations ORDER BY version')
         family = _rows(db_url, 'SELECT only_row, family FROM perennial.perennial_client_family')
-    assert migrations == [(NEWEST_BASELINE_VERSION, 'baseline schema')]
+    assert migrations == [(1, 'baseline schema'), (2, 'work that its worker does not hold')]
     assert family == [(True, 'PYTHON')]
 
 
