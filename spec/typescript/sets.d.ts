@@ -638,6 +638,7 @@ export type FeedUnregisterReason = FeedUnregisterFaults;
 export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAheadOfReader | FeedReadFaults;
 export type WorkerDrainReason = WorkerNotFound | WorkerAlreadyDeclaredDead | WorkerDrainFaults;
 export type QueueCommandReason = QueueCommandFaults;
+export type TaskCommandReason = TaskCommandFaults;
 export type LimitSetMaxOpenReason = LimitSetMaxOpenFaults;
 export type ReplayTestReason = ReplayTestFaults;
 export type LiveCheckReason = OpsReadFaults;
