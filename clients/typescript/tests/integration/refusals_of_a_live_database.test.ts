@@ -309,7 +309,8 @@ describe("a database that is not ready for the call", () => {
         databaseUrl,
         `INSERT INTO perennial.perennial_migrations
            (version, description, installed_on, checksum, execution_time, min_compatible_version)
-         VALUES (2, 'later', now(), '\\x01'::bytea, 1, 2)`,
+         SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) + 1
+         FROM perennial.perennial_migrations`,
       );
 
       const app = assertOk(Perennial.create(DEFINITIONS, { database: { url: databaseUrl } }));
@@ -325,7 +326,7 @@ describe("a database that is not ready for the call", () => {
         assert.ok(reason.cause === "DATABASE_SCHEMA_NEWER_THAN_CLIENT", JSON.stringify(reason));
       } finally {
         await app.close();
-        await changeOneRow(databaseUrl, "DELETE FROM perennial.perennial_migrations WHERE version = 2");
+        await changeOneRow(databaseUrl, "DELETE FROM perennial.perennial_migrations WHERE description = 'later'");
       }
     });
   });

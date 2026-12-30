@@ -19,8 +19,8 @@ use super::*;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::stored_chain::store_versions_up_to;
 use crate::broker::migrations::{
-    install_lock_key, LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal,
-    BASELINE_MIGRATION_VERSION,
+    expected_schema_version, install_lock_key, LiveWorkerBelow, LiveWorkersBelow, SchemaContent,
+    SchemaRefusal, BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
 use crate::test_support::TestDatabase;
@@ -350,7 +350,7 @@ async fn a_worker_connect_on_a_fresh_database_installs_admits_the_family_reads_t
         .expect("read the family row")
         .get(0);
     assert_eq!(family, "RUST");
-    assert_eq!(baseline_rows(&database).await.0, 1);
+    assert_eq!(baseline_rows(&database).await.0, expected_schema_version());
     let _closed = connection.close().await;
     database.drop().await;
 }
@@ -384,7 +384,7 @@ async fn a_second_worker_connect_finds_the_schema_installed_and_installs_nothing
 #[tokio::test]
 async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
     let database = crate::test_support::installed_database().await;
-    let newer = BASELINE_MIGRATION_VERSION + 1;
+    let newer = expected_schema_version() + 1;
     database
         .client()
         .execute(
@@ -413,7 +413,7 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
                     minimum,
                 }
             )) if *stored == newer
-                && *own == BASELINE_MIGRATION_VERSION
+                && *own == expected_schema_version()
                 && *minimum == newer
         ),
         "{refused:?}"
@@ -638,9 +638,9 @@ async fn an_app_connects_on_sixty_nine_versions_and_the_seventieth_refuses_it() 
             &refused,
             ProcessConnectError::SchemaNewer {
                 stored: 70,
-                own: BASELINE_MIGRATION_VERSION,
+                own,
                 minimum: 70,
-            }
+            } if *own == expected_schema_version()
         ),
         "{refused:?}"
     );

@@ -15,7 +15,22 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Upgrade
+- **Breaking: stop every 0.9.0 worker and every 0.9.0 app before a 0.10.0
+  process starts.** 0.10.0 raises the oldest version that the database serves,
+  and a 0.9.0 process does not work on it. An install with a live 0.9.0 worker
+  is refused. The page
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/)
+  has the steps.
+
 ### Added
+- **The error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, in the Python,
+  TypeScript and Rust clients. The database shows the attempt begun, and its
+  worker lives and does not hold it. The body has normally run to its end and
+  only the record of the end is lost, so `PROCESS_LOSS_CODES` does not hold
+  the code: a retry policy retries it only when it names the code itself.
+- **The wake-up end code `NOT_HELD_BY_WORKER`**, in the three clients: the
+  same state for a turn of a workflow run.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
@@ -32,18 +47,19 @@ and there is no migration contract between pre-1.0 versions.
   The alert `PerennialRunsWaitForPartition` in `deploy/prometheus` fires when it
   stays above 0 for 2 minutes.
 
-### Fixed
-- **A commit that waits for a synchronous standby is never cancelled.** At its
-  deadline the outcome is unknown, and the connection stays in its place of the
-  pool until the server answers. Before, the core cancelled the wait: the commit
-  was then visible on the primary, and a failover could lose it after
-  `app.wait` had given `Completed`. A single statement that writes follows the
-  same rule. The server ends one that still waits for a lock at the
-  `statement_timeout` that the core now sets for each session (40 s with the
-  default settings). After a failover that leaves the connections to the old
-  server open, such a connection closes when the URL leads to the new server.
-
 ### Changed
+- **Breaking: an inline step in this state ends with
+  `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
+  0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
+  has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
+  this state: the durable function gets the failure, unless the policy names
+  the new code.
+- **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
+  reports a cycle that goes through an end hook of a graph node or through a
+  child node of a graph, and its detail names the workflows of the cycle in
+  their order. Definitions with such a cycle passed the check before and are
+  refused now. A target that a durable function may start does not count: the
+  body decides whether it starts it.
 - **Rust: a log filter that names a module of the core names its crate.** The
   core is divided into several crates, and the target of a log event begins with
   the name of its crate. `perennial_core=debug` still covers every event of the
@@ -88,15 +104,30 @@ and there is no migration contract between pre-1.0 versions.
   the client in place of `CheckedClient`, and the field
   `CallerWireRequest.core` is private to the crate.
 
-### Removed
-- **`perennial-core-derive`: the derives `ErrorCatalog` and
-  `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
-  and `error_slot`. Their output named a private module of `perennial-core`,
-  so no other crate could use them.
-- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
-  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
-
 ### Fixed
+- **A Python or TypeScript child always leaves the reason when the lease of its
+  runs ended.** The child ends itself in this case, and its log record could be
+  lost, because another thread writes the log. The child now writes one line
+  directly to the standard error, in the log format of the app.
+- **A commit that waits for a synchronous standby is never cancelled.** At its
+  deadline the outcome is unknown, and the connection stays in its place of the
+  pool until the server answers. Before, the core cancelled the wait: the commit
+  was then visible on the primary, and a failover could lose it after
+  `app.wait` had given `Completed`. A single statement that writes follows the
+  same rule. The server ends one that still waits for a lock at the
+  `statement_timeout` that the core now sets for each session (40 s with the
+  default settings). After a failover that leaves the connections to the old
+  server open, such a connection closes when the URL leads to the new server.
+- **A failover to an asynchronous standby no longer leaves an attempt open
+  while its worker lives.** When the failover lost the commit of an end, the
+  new primary showed the attempt as running on a worker that had already ended
+  it, and the run stayed open until that worker stopped. Its place in the
+  queue and in its run limit stayed taken too. The worker now finds such an
+  attempt after its reconnect, once in each death span and at its stop, and
+  ends it with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
+- **An install into an empty database applies the whole migration chain.** It
+  applied the baseline only, and the next install applied the rest. 0.9.0 has
+  no migration after the baseline, so it was not affected.
 - **A claimed task whose partition is missing in the database says so.** The
   worker gives the claim back at once, logs a warning that names the partition,
   the count of the attempts and one task run, and counts them in
@@ -117,6 +148,14 @@ and there is no migration contract between pre-1.0 versions.
   there. The deadline passes also read on behind a full batch of runs that
   they cannot end, for task runs, for workflow runs that wait at a run limit,
   and for workflow runs on a paused queue.
+
+### Removed
+- **`perennial-core-derive`: the derives `ErrorCatalog` and
+  `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
+  and `error_slot`. Their output named a private module of `perennial-core`,
+  so no other crate could use them.
+- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
+  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
 
 ## [0.9.0] - 2026-12-29
 

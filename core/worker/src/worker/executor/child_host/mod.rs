@@ -38,9 +38,8 @@
 //! ends while the child holds a run, the child ends itself with exit code
 //! 83 ([`crate::worker::executor::protocol::RUN_LEASE_ENDED_EXIT_CODE`]): no body runs
 //! past the moment at which the reaper may recover its row, also when the
-//! parent is stopped. A host program that reads the parent's frames itself
-//! (the Python child) reads them through [`HostFrameLink`], which records the
-//! leases, counts the runs and runs the watch on native threads.
+//! parent is stopped. The host program says how the child writes the
+//! reason ([`LeaseEndLog`]).
 //!
 //! A host program with a core of its own next to the child host gives the
 //! read of that core's state ([`HostCoreWatch::Host`]): a run that meets the
@@ -69,8 +68,6 @@ mod handler_host;
 pub mod handlers;
 pub mod host;
 pub mod host_core;
-mod host_link;
-mod host_link_queue;
 mod host_seat;
 mod in_process_child;
 mod link;
@@ -80,7 +77,7 @@ mod result_blocks;
 
 mod rss;
 pub mod run;
-mod run_lease;
+pub mod run_lease;
 mod seats;
 mod shared_wake_ups;
 mod wake_up_seat;
@@ -104,8 +101,6 @@ mod ended_spans_tests;
 mod frame_writer_tests;
 #[cfg(test)]
 mod handler_tests;
-#[cfg(test)]
-mod host_link_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod in_process;
 #[cfg(test)]
@@ -155,13 +150,10 @@ pub use host::{
 pub use host_core::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, CORE_STOPPED_FLUSH_BOUND,
 };
-pub use host_link::{
-    start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
-    HOST_LINK_FRAME_BOUND,
-};
 use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
+pub use run_lease::LeaseEndLog;
 
 pub(in crate::worker::executor) use in_process_child::{
     ChildRuntime, FromChild, InProcessChild, StoppedChild,

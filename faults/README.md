@@ -18,9 +18,9 @@ on all database and worker services.
 
 | Row | Fault | Client(s) | Calibrated |
 | --- | --- | --- | --- |
-| L1-refuse | Active DB refusal (Toxiproxy `enabled=False`, verified `pg_stat_activity` 0 worker/session backends at start and before restore) at `ISOLATED` finalize (2s control; 5s and a long refusal past old 3.5s span: 30s on `default-bounds`, 6s on `fast`, the declared tolerance less the 1s verdict margin and 1s headroom) | Python | Yes (`default-bounds`) |
-| L1-blackhole | Silent network blackhole (Toxiproxy `timeout=0`, verified worker/session backends remain open before restore) at `ISOLATED` finalize (30s = 20s child finalizing marker bound + 10s parent held-end window) | Python | Yes (`default-bounds`) |
-| L1-pause | Frozen PostgreSQL server (`docker pause postgres`, verified two closed-result protocol timeout probes) at `ISOLATED` finalize (30s = 20s child finalizing marker bound + 10s parent held-end window; finalize survival only) | Python | Yes (`default-bounds`) |
+| L1-refuse | Active DB refusal (Toxiproxy `enabled=False`, verified `pg_stat_activity` 0 worker/session backends at start and before restore) at `ISOLATED` finalize (2s control; 5s and a long refusal past old 3.5s span: 30s on `default-bounds`, 18s on `fast`, the outage that a worker lives through less the 1s verdict margin and 5s headroom) | Python | Yes (`default-bounds`) |
+| L1-blackhole | Silent network blackhole (Toxiproxy `timeout=0`, verified worker/session backends remain open before restore) at `ISOLATED` finalize (30s on `default-bounds`, 18s on `fast`) | Python | Yes (`default-bounds`) |
+| L1-pause | Frozen PostgreSQL server (`docker pause postgres`, verified two closed-result protocol timeout probes) at `ISOLATED` finalize (30s on `default-bounds`, 18s on `fast`; finalize survival only) | Python | Yes (`default-bounds`) |
 | L1-modes | Active DB refusal (2s controls; 5s past old 3.5s span) at finalize across `SHARED_ASYNC`, `SHARED_THREAD`, and simultaneous 64-row `SHARED_ASYNC` batch end | Python | Yes (`default-bounds`) |
 | L1-lock | `LOCK TABLE perennial.perennial_attempt_queue, perennial.perennial_task_run_ends IN ACCESS EXCLUSIVE MODE` for `5s` while bodies end on `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` and in a 64-row `SHARED_ASYNC` batch — proves the worker holds the ends (`perennial_end_path_held_ends >= 1`) without giving up their span (`perennial_end_path_span_ended_total` unchanged), stays up with `0` restarts, and stores every result once after the lock, with `1` attempt each | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
@@ -39,21 +39,24 @@ on all database and worker services.
 | L17 | `LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
 | L20 | `SIGTERM` 1s into a short `db.refuse` outage (fast 3s / default-bounds 15s) with 4 `ISOLATED` held ends (`L12/sigterm-in-outage`) — proves worker enters stopping state without early exit, keeps held ends through outage, commits every result once with exact match, and exits `0` within derived `worker_stop_bound` | Python | Yes (`default-bounds`) |
 | L21 | `db.refuse` longer than `self_stop_after` with only `ISOLATED` held ends (`L5/past-regain-bound`) — strictly requires exit `5` within the self-stop bounds and recovery as `FAILED/ATTEMPT_LOST_WITH_WORKER` (`1` attempt, recorded by recovery) strictly after that exit, never before | Python | Yes (`default-bounds`) |
-| L22 | `LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE` and `docker pause postgres` shorter than declared tolerance (`O < fault < T < RB`; calibrated at `default-bounds` 45s vs `O=35s`, `T=60s`, `RB=95s`; `fast` runs 6s and reports `INCONCLUSIVE` when passing because `T=8s <= O=17s`) (`L4/below-tolerance`) — proves no fail-closed stop, blocked runner beats cancel within `[I - 0.25s, I + E]` with `cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)` (includes 50ms poll lag), zero beats during fault, and resumption after lock/pause ends | Python | Yes (`default-bounds`) |
+| L22 | `LOCK TABLE perennial_workers IN ACCESS EXCLUSIVE MODE` and `docker pause postgres` longer than one beat interval and shorter than `self_stop_after - beat_interval`, the outage that a worker lives through (45s of 120s on `default-bounds`, 6s of 24s on `fast`) (`L4/below-tolerance`) — proves no fail-closed stop, blocked runner beats cancel within `[I - 0.25s, I + E]` with `cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)` (includes 50ms poll lag), zero beats during fault, and resumption after lock/pause ends | Python | Yes (`default-bounds`) |
 | L24-no-loss | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion (`pg_promote(true, 30)`) strictly inside `[0, D)` of independent per-kind sync commits (plain send, keyed send, task end, workflow advance) under profile-derived `pg-repl` latency toxic `D = min(2500ms, end_write_deadline - 350ms)` (`650ms` on `fast`, `2.5s` on `default-bounds`) + paired async control (`synchronous_standby_names=''` losing `4/4`) (`faults/tier2/compose.yaml`; `P13/short-failover`) — proves pre-kill `sync_state='sync'` with exact `FIRST 1 (pg_standby)` and flushed LSN, every sync ack waiting `>= 0.8 * D` (vs `< 0.48 * D` and lost under async), timeline advance `>= 2` via `pg_walfile_name(pg_current_wal_lsn())`, zero lost sync commits, held ends stored once after restore on the promoted standby, and in-flight diamond phase-2 completing once per node | Python | Yes (`default-bounds`) |
 | L24-deadline-below-rtt | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion under `pg-repl` latency toxic `D_above = end_write_deadline + 2500ms` (`3.5s` on `fast`, `32.5s` on `default-bounds`) strictly above the profile's end-write deadline (`faults/tier2/compose.yaml`; `P13/short-failover`) — observes `perennial_complete_tasks_fused` entering `SyncRepWaitForLSN`, lets `WorkDeadline` cancel + replay run (`perennial_finalize_retries_total{stage="phase1_persist"} >= 1`), `SIGKILL`s primary before `D_above` elapses, proves the worker never emits `AttemptRecordCompleted` for an un-replicated end, keeps `perennial_finalize_held_ends >= 1` pre-kill, and flushes the held end once with exact result after standby promotion with `0` worker restarts | Python | Yes (`default-bounds`) |
-| L24-regain | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion with derived worker outage in `(O + margin, T)` (`faults/tier2/compose.yaml`; `L4/regain`) — proves both `worker` and `reaper` survive (`0` restarts) and regain liveness locks at strictly greater generations within derived `RB` on `default-bounds` (`O=35s`, `T=60s`); `fast` (`T=8s <= O=17s`) reports `INCONCLUSIVE` when healthy | Python | Yes (`default-bounds`) |
-| L24-owner-gone | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion with `reaper` repointed first while `worker` remains cut past `check_interval + margin` inside `(O + margin, T)` (`faults/tier2/compose.yaml`; `L1/failover`) — proves `public.perennial_unheld_worker_owners` call delta `>= 1` on the promoted standby (from a verified zero baseline with zero prior worker/reaper clients; note: `-c track_functions=pl` is enabled on both PostgreSQL containers in `faults/tier2/compose.yaml`), zero `OWNER_GONE` recovery, and `worker` liveness regain with a newer generation on `default-bounds`; `fast` reports `INCONCLUSIVE` when healthy because `T <= O` | Python | Yes (`default-bounds`) |
+| L24-regain | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion with a worker outage longer than one beat interval and shorter than `self_stop_after - beat_interval` (17s on `fast`, 47.5s on `default-bounds`) (`faults/tier2/compose.yaml`; `L4/regain`) — proves both `worker` and `reaper` survive (`0` restarts) and beat again on the new primary within `self_stop_after` | Python | Yes (`default-bounds`) |
+| L24-owner-gone | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion with `reaper` repointed first while `worker` remains cut past `check_interval + margin` inside the outage bounds of `L24-regain` (`faults/tier2/compose.yaml`; `L1/failover`) — proves `public.perennial_unheld_worker_owners` call delta `>= 1` on the promoted standby (from a verified zero baseline with zero prior worker/reaper clients; note: `-c track_functions=pl` is enabled on both PostgreSQL containers in `faults/tier2/compose.yaml`), zero `OWNER_GONE` recovery, and `worker` liveness regain with a newer generation | Python | Yes (`default-bounds`) |
 | L25-no-loss | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion strictly inside `[0, D)` of independent per-kind sync commits (plain send, keyed send, task end, workflow advance) under profile-derived `pg-repl` latency toxic `D = min(2500ms, end_write_deadline - 350ms)` + paired async control (`synchronous_standby_names=''` losing `4/4`) across a worker partition `>= exit_upper_bound_s` (`faults/tier2/compose.yaml`; `P13/long-failover`) — proves zero lost sync commits (including pre-failover workflow/tasks) and held-end tasks accounted for with 1 attempt each | Python | Yes (`default-bounds`) |
 | L25-past-bound | Synchronous-replication primary `SIGKILL` (fenced) + standby promotion with `worker` holding only ended bodies partitioned `>= exit_upper_bound_s` (`faults/tier2/compose.yaml`; `L5/past-bound`) — proves `worker` stops itself with exit `5` in derived `[exit_lower, exit_upper]` (`0` restarts) while old primary remains fenced, and the repointed `reaper` container declares it dead after `death_span` and recovers held-end tasks as `FAILED/ATTEMPT_LOST_WITH_WORKER` (`1` attempt, recorded by recovery) strictly after worker exit `5` and after `pg_promoted_epoch + death_span` on PostgreSQL's single clock | Python | Yes (`default-bounds`) |
-| L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
+| L55-worker-lives | An asynchronous standby takes over without the ends of four attempts, and the worker process that ran them lives on (`faults/tier2/compose.yaml`; `P13/lost-end-living-worker`): it ends them as lost, a fifth attempt that still runs ends once | Python | No |
+| L55-worker-stops | The same loss, and SIGTERM to the worker while the attempts are begun on the new primary: they end at its stop, and its row says that it stopped | Python | No |
+| L55-nothing-lost | Known good of `L55`: the promoted standby has every end | Python | No |
+| L36 | Downstream `reset_peer` on the answers to the writes of task ends (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and, in multi-mode diamond workflows, of step ends and of the wake-ups that enqueue the next steps | Python | No |
 | L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`L2/kill-in-finalize`) | Rust, TypeScript | No |
 | L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `perennial_start_attempt` reply after commit (`R8/clients`); proven via `perennial_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Rust, TypeScript | No |
 | L37-rust-L3-claim / L37-ts-L3-claim | Rust and TypeScript worker images: downstream `reset_peer` on `claim_pass` reply (`R8/lost-claim-reply-clients`) | Rust, TypeScript | No |
 | L37-rust-L5 / L37-ts-L5 | Rust and TypeScript worker images: parent `SIGSTOP` with live children across all execution modes (`L17/clients`) | Rust, TypeScript | No |
 | L38 | Worker parent `SIGKILL` after workflow phase-1 commit, before phase-2 (held by upstream latency toxic); peer reaper recovers after grace | Python | No |
 | L39 | `db.refuse` on worker proxies longer than `workflow_recovery_failure_limit` reaper check intervals across 8 diamond workflows | Python | No |
-| L39B | No task claimed before the liveness lock is regained after a `db.refuse` outage longer than `liveness_regain_bound_s` (verified via public `/livez`, `/readyz`, and `/metrics`) | Python | No |
+| L39B | No task claimed while only the main path of the worker is back after a `db.refuse` outage longer than one beat interval: a beat needs the main and the session path (verified via public `/livez`, `/readyz`, and `/metrics`) | Python | No |
 | L40 | Side client saturates PostgreSQL `max_connections` (`SQLSTATE 53300`) below `W` (no lost end, retryable send errors, no premature fail-closed) and past `W` (fail-closed + zero-overlap recovery after release) | Python | No |
 | L44-net-cut | `docker network disconnect` of a direct-connected worker (`worker-direct` -> `postgres:5432`) with PostgreSQL server keepalives off and on; proves held child stops before reconnect and before attempt 2 starts, fail-closed exit, and single fenced commit | Python | No |
 | L44-silent-peer | `docker network disconnect` of a direct-connected worker (`worker-direct` -> `postgres:5432`) comparing server keepalives off (advisory lock held, stale-heartbeat recovery window) vs on (server drops session and releases lock within derived bound; earlier recovery on `default-bounds`) | Python | Yes (`default-bounds`) |
@@ -75,7 +78,7 @@ on all database and worker services.
 - No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
 - No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `perennial.monitoring`.
 - **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) / PostgreSQL timestamps (`attempt.started_at`, `completed_at`, `failed_at`) and runner timestamps (`L1-refuse`, `L1-blackhole`, `L1-pause`, `L1-modes`, `L7`, `L16`, `L17`, `L38`), and the parent memory samples (`ts_wall`) against the window marks of the `L49` harness, assume all containers share one Docker host kernel clock (`CLOCK_REALTIME`).
-- **L39 reaper-interval observability bound:** With `pool_size >= 2`, the reaper's advisory gate (`run_under_gate`) skips intervals as `GatedPass::Unavailable` when PostgreSQL refuses connections and does not increment `perennial_recovery_pass_failures_total`. L39 therefore proves elapsed reaper check intervals via wall-clock outage duration, zero worker DB backends, and live worker `/livez`, rather than a per-pass failure counter. In both `fast` (`30s > 25s`) and `default-bounds` (`900s > 95s`), L39's outage also exceeds `liveness_regain_bound_s`, and L39 requires zero fail-closed restarts after restore.
+- **L39 reaper-interval observability bound:** With `pool_size >= 2`, the reaper's advisory gate (`run_under_gate`) skips intervals as `GatedPass::Unavailable` when PostgreSQL refuses connections and does not increment `perennial_recovery_pass_failures_total`. L39 therefore proves elapsed reaper check intervals via wall-clock outage duration, zero worker DB backends, and live worker `/livez`, rather than a per-pass failure counter. In both `fast` (`30s > 25s`) and `default-bounds` (`900s > 150s`), L39's outage also exceeds `self_stop_after`, and L39 requires zero fail-closed restarts after restore.
 
 ## Permitted Direct Database Reads
 
@@ -99,6 +102,8 @@ Every remaining direct SQL query in `faults/tier1/` and `faults/tier2/` is liste
 | `tier2/harness/pgbouncer.py` | `fetch_pgbouncer_admin_snapshot`, `wait_pgbouncer_ready` | PgBouncer admin console (`SHOW CONFIG`, `SHOW PEERS`) | Source-level verification of `pool_mode=transaction`, `peer_id`, and `[peers]` membership across peered and unpeered PgBouncer instances (`L28-peered`, `L28-unpeered`) |
 | `tier2/tests/test_l28_pgbouncer_cancel.py` | `_acquire_tasks_exclusive_lock`, `_count_tasks_lock_waiters`, `_count_task_rows_by_id` | `LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE`, `pg_locks` / `pg_stat_activity`, `SELECT count(*) FROM perennial_tasks WHERE id = %s` | Fault injection holding an exclusive lock on `perennial_tasks`, server-level proof that the blocked send enters and clears/persists in `pg_locks`, and zero-row-committed confirmation after lock release (`L28-peered`, `L28-unpeered`) |
 | `tier2/harness/faketime.py` | `fetch_pg_clock_epoch`, `fetch_pg_postmaster_start_time`, `fetch_schedule_slot_rows` | `clock_timestamp()`, `pg_postmaster_start_time()`, `perennial_task_runs`, `perennial_task_names`, `perennial_schedule_names`, `perennial_task_run_ends`, `perennial_schedule_slot_task_id(...)` | Server-clock jump proof and single-clock kill-time brackets without PostgreSQL restart (`L19-claim-loss`, `L19-db-forward`, `L19-schedule-slot`), plus exact live + history scheduled-slot uniqueness and deterministic slot-ID audit for `L19-schedule-slot` |
+| `tier2/harness/lost_end.py` | `read_begun_runs`, `read_open_turns`, `read_worker_row`, `read_task_end` | `perennial_attempt_queue`, `perennial_wake_up_queue`, `perennial_workers`, `perennial_task_run_ends`, `perennial_error_codes` | `L55-*`: the public API does not show which worker holds a begun attempt, nor the beats of a worker, and before the failover ends the rows read the standby |
+| `tier2/tests/test_l55_lost_end_of_a_living_worker.py` | `_start_asynchronous_cluster`, `_replicated` | `ALTER SYSTEM`, `pg_current_wal_flush_lsn()`, `pg_last_wal_replay_lsn()` | `L55-*`: makes the standby asynchronous, and waits until it has every commit |
 | `tier2/tests/test_partition_lifetimes.py` | `_worker_row_alive`, `_read_ranges`, `_read_schedule_state`, `_schedule_fire_refusal_count`, `_open_child_task_count`, `_open_child_task_id`, `_wait_for_open_ranges`, `_retention_class_id`, `_run_retention_class`, `_hold_leaf_ddl_lock`, `_release_leaf_ddl_lock` | `perennial_workers`, `perennial_partition_ranges`, `perennial_retention_classes`, `perennial_schedule_state`, `perennial_schedule_names`, `perennial_schedule_fire_refusals`, `perennial_task_runs`, `perennial_task_run_ends`, `perennial_task_names`, `perennial_workflow_runs`, `pg_try_advisory_lock` | Partition boundary row: live worker registration, range states and close/drop records, schedule deferred state and slot grid audit, open child/run row presence, and the partition DDL advisory lock held to keep one daily leaf closed during the deferred-fire proof |
 | `tier2/tests/test_sync_replication_under_load.py` | `_sample_loop_sync`, `_sample_waiters`, `_lsn_caught_up`, `_verify_history`, `_wait_held_ends_drained` | `pg_stat_activity`, `pg_locks`, `pg_class`, `now()`, `pg_current_wal_flush_lsn()`, `pg_last_wal_replay_lsn()`, `perennial_task_runs`, `perennial_task_run_ends`, `perennial_workflow_runs` | Synchronous standby under-load row: server-clock `SyncRep` waiter sampling by application name and end-write table lock, failover LSN caught-up check, acknowledged-run history check and end-path held-ends gauge |
 
@@ -113,17 +118,15 @@ Select with `FAULT_PROFILE`:
   `finalizing_stale_threshold_ms=30000`, `claimed_stale_threshold_ms=4000`,
   `check_interval_ms=1000`, `crashed_worker_recovery_grace_ms=1000`,
   `claim_lease_ms=4000`, `max_claim_renew_age_ms=6000`, URLs with
-  `connect_timeout=1`, `drain_timeout=10s`, and
-  `database_outage_tolerance=tolerate(8 s, 32 MiB)`. The regain bound of a
-  worker is then 25 s and its owner-gone span 40 s.
+  `connect_timeout=1`, `drain_timeout=10s`.
+  `self_stop_after` is 25 s, the death span 32 s, and a worker lives through an outage of 24 s.
 - `default-bounds`: production `v0.8.2` defaults (`RecoveryConfig()`:
   `runner_heartbeat_interval_ms=30000`, `running_stale_threshold_ms=300000` ->
   `fail_closed_window=150.0s`, `finalizing_stale_threshold_ms=300000`,
   `claimed_stale_threshold_ms=120000`, `check_interval_ms=30000`,
   `crashed_worker_recovery_grace_ms=10000`, default `claim_lease_ms`,
-  `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
-  and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
-  95 s and the owner-gone span 110 s.
+  `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`.
+  `self_stop_after` is 150 s, the death span 195 s, and a worker lives through an outage of 120 s.
   The calibration entries below that name exit code `79` or `WORKER_CRASHED` are measurements of
   the 0.8 line. In 0.9.0 a worker that stops itself exits with `5`, and the attempt ends with
   `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or
@@ -167,12 +170,8 @@ Select with `FAULT_PROFILE`:
     kept `perennial_finalize_held_ends=4` at SIGTERM and before restore, committed `4/4` exact
     results (`1` attempt each, `recorded_by=worker`) after restore and before exit, and exited
     `0` in `15.63s` (`<= 662.5s` derived `worker_stop_bound`, `1.58s` after restore, `0` restarts).
-  - **Calibrated `default-bounds` `L22` (`GREEN`; tolerance separation proven at `default-bounds` only):**
-    `O = 35s < 45s < T = 60s < RB = 95s` separates tolerance ride-through from the no-tolerance
-    regain overhead `O`. On `fast` (`T = 8s <= O = 17s`), no fault duration can lie strictly
-    between `O` and `T`, so `fast` runs `6s` (`> CANCEL_REQUEST_BOUND=5s`, `< T=8s`), reports
-    `RED` on any real fail-closed/cancel/resume defect, and reports `INCONCLUSIVE`
-    (`calibrated=False`) when otherwise passing. Note: `cancel_to_reply` is measured as
+  - **Calibrated `default-bounds` `L22` (`GREEN`):** a 45s fault, longer than one beat interval (30s).
+    Note: `cancel_to_reply` is measured as
     `max(0, (gone_epoch - query_start_epoch) - I)` from 50ms `pg_locks` polling (includes poll
     latency and assumes statement deadline `= I`); `db.pause` uses
     `expected_unpause_pg_epoch = pg_pre_pause_epoch + actual_pause_s` with clock inset and a
@@ -217,10 +216,8 @@ Select with `FAULT_PROFILE`:
       `State.OOMKilled=True` when any child OOMs even while the container stays running, so
       parent survival is verified via `Running=True`, unchanged container PID, and
       `/proc/<parent_pid>/status`).
-  - **Calibrated `default-bounds` `L21` and `L7` (`GREEN`; recorded owner-gone span):**
-    the reaper judges each owner by its recorded `regain_bound + OWNER_GONE_MARGIN`
-    (`core/worker/src/worker/recovery/owner_gone.rs`), matching `timing.owner_gone_span_s` (`40s` on
-    `fast`, `110s` on `default-bounds`). `L21` is `GREEN` on both profiles: on `fast`
+  - **Calibrated `default-bounds` `L21` and `L7` (`GREEN`, 0.8 line):**
+    measured with the 0.8 line, whose reaper judged an owner by a recorded regain bound and 15 s more. `L21` is `GREEN` on both profiles: on `fast`
     (`RB=25s`, `owner_gone_span=40s < running_stale=50s`), worker exits `79` at `20.88s` and
     both tasks recover as `OWNER_GONE` at `+20.85s/+20.87s` after exit (`40.70s/40.72s` after
     `liveness_lock_free_since`, `0/2` `BEAT_AGE`); on `default-bounds` (`RB=95s`,
@@ -244,7 +241,7 @@ Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/re
 - **`GREEN`**: Fault trigger was proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
 - **`AMBER`**: Fault trigger was proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path#heading-anchor`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
 - **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
-- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast`, where `fail_closed_window - runner_heartbeat` is `24s <= 25s` derived `regain_bound`, so the liveness exit `5` cannot be deterministically isolated from the runner-heartbeat watchdog). Never reported as `GREEN`.
+- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., a waiter that the harness did not see). Never reported as `GREEN`.
 - **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
 - **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 
@@ -329,8 +326,8 @@ ends, the memory bounds of each worker parent, no end given up at its span end i
 `L49-above-budget` returns one near-maximum result more than `HELD_ENDS_BYTE_BOUND` has room for:
 the end past the bound is refused, and the worker stops with exit `5`. `L49-past-span` keeps the 4
 workers cut past `self_stop_after`; in 0.9.0 the end-write span equals it, so every worker stops
-with exit `5` within the bounds of `derive_l49_past_span_self_stop_window` (`fast`: 23 s to 27.75 s
-after the cut; `default-bounds`: 119 s to 152.75 s), and no held end is acknowledged in the outage.
+with exit `5` within the bounds of `derive_l49_past_span_self_stop_window` (`fast`: 23 s to 27.6 s
+after the cut; `default-bounds`: 119 s to 152.6 s), and no held end is acknowledged in the outage.
 In both rows recovery ends each cut attempt once with `ATTEMPT_LOST_WITH_WORKER`. Not exercised by `L49`: `RECONNECT_RAMP` (16
 seats cannot reach the surge threshold of 64 waiting rows; the core test
 `worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no

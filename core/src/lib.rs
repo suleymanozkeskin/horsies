@@ -71,6 +71,7 @@ pub mod host {
     pub use perennial_core_worker::worker::executor::child_host::host_core::HostCoreState;
     pub use perennial_core_worker::worker::executor::child_host::host_core::HostCoreStop;
     pub use perennial_core_worker::worker::executor::child_host::host_core::HostCoreWatch;
+    pub use perennial_core_worker::worker::executor::child_host::run_lease::LeaseEndLog;
     pub use perennial_core_worker::worker::executor::protocol::run_workflow::RunWorkflow;
     pub use perennial_core_worker::worker::otlp::OtlpBodySpans;
     pub use perennial_core_worker::worker::otlp::OtlpEndedSpanMaker;
@@ -441,8 +442,11 @@ pub(crate) use perennial_core_worker::worker::scheduler::state::{
 // The worker entry of a process. A client starts its worker with
 // `ClientCore::serve`, which builds the `WorkerStart`.
 pub(crate) use perennial_core_worker::worker::from_manifest::run_worker;
-// The baseline SQL texts, for the schema guard suites of `tests/`.
-pub use perennial_core_store::broker::migrations::BASELINE_SQL_FILE_TEXTS;
+// The baseline SQL texts, for the schema guard suites of `tests/`, and the
+// texts of the whole install chain, for the contract check of `tools/`.
+pub use perennial_core_store::broker::migrations::{
+    install_chain_sql_texts, InstallChainText, BASELINE_SQL_FILE_TEXTS,
+};
 
 /// The allocator of the test program of this crate.
 #[cfg(test)]

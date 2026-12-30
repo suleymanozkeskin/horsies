@@ -20,7 +20,6 @@ import perennial
 
 import perennial.sets
 
-NEWEST_BASELINE_VERSION = 1
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 LOCATOR = 'tests.e2e.integration_behaviour_apps:ig_one_child_app'
 
@@ -98,11 +97,11 @@ def _deploy_code_of(answer: perennial.sets.SendOutcome[perennial.TaskRunRef[int,
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_fresh_install_records_the_baseline_migration_and_the_python_client_family(db_url: str) -> None:
+async def test_a_fresh_install_records_the_whole_chain_and_the_python_client_family(db_url: str) -> None:
     async with await _open(db_url):
         migrations = _rows(db_url, 'SELECT version, description FROM perennial.perennial_migrations ORDER BY version')
         family = _rows(db_url, 'SELECT only_row, family FROM perennial.perennial_client_family')
-    assert migrations == [(NEWEST_BASELINE_VERSION, 'baseline schema')]
+    assert migrations == [(1, 'baseline schema'), (2, 'work that its worker does not hold')]
     assert family == [(True, 'PYTHON')]
 
 
@@ -188,7 +187,8 @@ def _newer_migration_nobody_older_may_use(db_url: str) -> None:
     _sql(
         db_url,
         'INSERT INTO perennial.perennial_migrations (version, description, installed_on, checksum, execution_time, '
-        "min_compatible_version) VALUES (2, 'later', now(), '\\x01'::bytea, 1, 2)",
+        "min_compatible_version) SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) + 1 "
+        'FROM perennial.perennial_migrations',
     )
 
 
@@ -256,14 +256,15 @@ async def test_a_later_migration_that_stays_compatible_with_this_build_admits_th
         _sql(
             db_url,
             'INSERT INTO perennial.perennial_migrations (version, description, installed_on, checksum, execution_time, '
-            "min_compatible_version) VALUES (2, 'later', now(), '\\x01'::bytea, 1, 1)",
+            "min_compatible_version) SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) "
+            'FROM perennial.perennial_migrations',
         )
         before = _rows(db_url, 'SELECT version, installed_on FROM perennial.perennial_migrations ORDER BY version')
         answer = await _send_through_a_second_handle(db_url)
         after = _rows(db_url, 'SELECT version, installed_on FROM perennial.perennial_migrations ORDER BY version')
         _ = rt
     assert isinstance(answer, perennial.Sent), answer
-    assert before == after and [row[0] for row in after] == [1, 2]
+    assert before == after and [row[0] for row in after] == [1, 2, 3]
 
 
 @pytest.mark.integration

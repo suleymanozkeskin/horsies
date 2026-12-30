@@ -56,6 +56,7 @@ use perennial_core_store::broker::core_rows::{
     roll_back, StatementLog,
 };
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
@@ -554,7 +555,7 @@ pub enum LostReplyResolution {
     MissingLeaf { leaf_name: String },
 }
 
-/// Summary returned by [`reconcile_worker_claimed_wake_ups`].
+/// Summary returned by [`release_unheld_wake_ups`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReconciledWorkerWakeUps {
     /// Claimed wake-up rows still hosted locally and left untouched.
@@ -1453,13 +1454,14 @@ pub async fn read_recorded_steps(
 /// claim generations).
 ///
 /// Locally held wake-ups stay untouched; unhosted claims are released cleanly
-/// with `SeatEndCode::WorkerLost` (`10`) (recording code 10 if begun, or
+/// with the seat end of `cause` (recording it if begun, or
 /// releasing permits with no wake-up fact if never begun).
-pub async fn reconcile_worker_claimed_wake_ups(
+pub async fn release_unheld_wake_ups(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
     locally_held: &HashSet<Uuid>,
+    cause: LostWorkCause,
 ) -> Result<ReconciledWorkerWakeUps, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
@@ -1508,7 +1510,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
             retention_class_id,
             worker_id,
             gen_id,
-            SeatEndCode::WorkerLost,
+            cause.seat_end(),
             None,
             StepsRecorded::CountFromJournal,
             None,
@@ -3103,10 +3105,15 @@ mod tests {
         // and releases `run_orphan` (not hosted) back to waiting (`state = 1`).
         let mut held = HashSet::new();
         held.insert(run_rolled_back);
-        let recon =
-            reconcile_worker_claimed_wake_ups(&fx.pool, StatementLog::Off, fx.worker_a, &held)
-                .await
-                .unwrap();
+        let recon = release_unheld_wake_ups(
+            &fx.pool,
+            StatementLog::Off,
+            fx.worker_a,
+            &held,
+            LostWorkCause::NotHeldByWorker,
+        )
+        .await
+        .unwrap();
         assert_eq!(recon.kept_hosted, 1);
         assert_eq!(recon.released_unhosted, 1);
         assert_eq!(recon.skipped, 0);

@@ -1,9 +1,8 @@
-//! Tests of the hook values with no database: lists, indexes, references,
-//! ids and the hook graph check.
+//! Tests of the hook values with no database: lists, indexes, references
+//! and ids.
 
 use uuid::Uuid;
 
-use super::cycle::{find_end_hook_cycle, HookGraphEdge, HookGraphEdgeKind};
 use super::ids::{hook_task_run_id, hook_workflow_run_id};
 use super::model::{
     DeclaredEndHooks, EndHookList, EndHookListError, HookIndex, HookOwnerRun, HookSubject,
@@ -150,34 +149,4 @@ fn a_limited_target_takes_the_whole_limit_key_or_the_key_of_its_owner_run() {
         Some((5, creating_run_limit_key_digest(run)))
     );
     assert_eq!(HookTargetLimit::Unlimited.key(run), None);
-}
-
-fn edge(from: &str, to: &str, kind: HookGraphEdgeKind) -> HookGraphEdge {
-    HookGraphEdge {
-        from: from.to_owned(),
-        to: to.to_owned(),
-        kind,
-    }
-}
-
-#[test]
-fn the_hook_graph_check_finds_a_cycle_through_a_hook_edge_and_ignores_child_only_cycles() {
-    let hook = HookGraphEdgeKind::Hook;
-    let child = HookGraphEdgeKind::Child;
-    let through_child = [
-        edge("a", "b", hook),
-        edge("b", "c", child),
-        edge("c", "a", child),
-    ];
-    let found = find_end_hook_cycle(&through_child).expect("cycle");
-    assert_eq!(found.workflows, vec!["a", "b", "c"]);
-    let self_hook = [edge("a", "a", hook)];
-    assert_eq!(
-        find_end_hook_cycle(&self_hook).map(|cycle| cycle.workflows),
-        Some(vec!["a".to_owned()])
-    );
-    let children_only = [edge("a", "b", child), edge("b", "a", child)];
-    assert_eq!(find_end_hook_cycle(&children_only), None);
-    let chain = [edge("a", "b", hook), edge("b", "c", hook)];
-    assert_eq!(find_end_hook_cycle(&chain), None);
 }

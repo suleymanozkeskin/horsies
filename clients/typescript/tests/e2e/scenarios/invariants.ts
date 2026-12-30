@@ -1282,6 +1282,8 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
   switch (code) {
     case "WORKER_LOST":
       return "ATTEMPT_LOST_WITH_WORKER";
+    case "NOT_HELD_BY_WORKER":
+      return "ATTEMPT_LOST_NOT_HELD_BY_WORKER";
     case "LOST_WITH_SHARED_CHILD_PROCESS":
       return "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS";
     case "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS":

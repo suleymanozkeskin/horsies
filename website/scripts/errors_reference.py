@@ -75,6 +75,7 @@ BUILT_IN = {
     "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS": "A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code.",
     "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED": "A reused child process died with this one run in it. The run is not blamed.",
     "ATTEMPT_LOST_WITH_WORKER": "The worker process was lost.",
+    "ATTEMPT_LOST_NOT_HELD_BY_WORKER": "The database shows the attempt begun, and its worker lives and does not hold it: a failover lost the record of its end. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code, and a retry policy retries it only when it names the code itself.",
     "ATTEMPT_LOST_AT_WORKER_SHUTDOWN": "The drain of the worker at its stop ended the attempt.",
     "ATTEMPT_LOST_SEAT_LEASE_EXPIRED": "The seat lease of the attempt expired.",
     "ATTEMPT_LOST_SEAT_DEFECT": "A defect of the seat ended the attempt. The attempt is not blamed.",

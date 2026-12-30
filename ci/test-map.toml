@@ -107,7 +107,7 @@ timeout_seconds = 900
 # contract tests read the text of the baseline functions: the order of their permit
 # returns, and the writers of each table.
 [[rules]]
-paths = ["core/store/baseline/**"]
+paths = ["core/store/baseline/**", "core/store/migrations/**"]
 groups = ["core-schema", "core-state-events", "core-contracts"]
 
 [[rules]]
@@ -385,7 +385,7 @@ groups = ["core-host", "body-ends-python", "body-ends-typescript", "body-ends-ru
 # The enums of the catalog and the refusal codes are inputs of a generator of the Rust client.
 [[rules]]
 paths = ["core/model/src/catalog.rs", "core/model/src/catalog/**", "core/model/src/refusal/**"]
-groups = ["core-contracts", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
+groups = ["core-refusals", "core-contracts", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # The record of the answers of the core with the outcome of each call, the vectors of its events and of its stored
 # forms: the core writes or checks them, and each client reads them.
@@ -409,7 +409,7 @@ groups = ["core-db"]
 
 [[rules]]
 paths = ["core/operations/src/client_calls/refusal_of/**"]
-groups = ["answer-record-core", "answer-record-python", "answer-record-rust", "answer-record-typescript", "core-contracts", "rust-client-generated"]
+groups = ["core-refusals", "answer-record-core", "answer-record-python", "answer-record-rust", "answer-record-typescript", "core-contracts", "rust-client-generated"]
 
 [[rules]]
 paths = ["core/operations/src/client_calls/callback_mark.rs"]
@@ -442,6 +442,54 @@ groups = ["core-contracts", "core-operations"]
 [[rules]]
 paths = ["core/src/cluster_gauges/fleet.rs"]
 groups = ["core-contracts", "core-telemetry"]
+
+[[rules]]
+paths = ["core/src/sql_tests/v57/races/explore/pairs/command_lock_order.rs"]
+groups = ["core-sql-lock-order-walks", "core-contracts"]
+
+[[rules]]
+paths = ["core/src/sql_tests/v57/races/explore.rs", "core/src/sql_tests/v57/races/explore/**"]
+groups = ["core-sql-race-walks", "core-contracts"]
+
+[[rules]]
+paths = ["core/src/sql_tests/v57/**"]
+groups = ["core-sql-races", "core-contracts"]
+
+[[rules]]
+paths = ["core/src/sql_tests/**"]
+groups = ["core-sql", "core-contracts"]
+
+[[rules]]
+paths = ["core/src/test_runtime/**", "core/src/testing/**"]
+groups = ["core-test-runtime", "core-contracts"]
+
+[[rules]]
+paths = ["core/src/stored_form_vectors/**"]
+groups = ["core-stored-forms", "core-contracts"]
+
+[[rules]]
+paths = ["core/src/ops_cli/**"]
+groups = ["core-ops-cli", "core-contracts"]
+
+[[rules]]
+paths = ["core/model/src/caught_future.rs", "core/model/src/process_exit.rs", "core/model/src/model_test_support/**", "core/model/src/manifest.rs", "core/model/src/manifest/**", "core/model/src/manifest_schema.rs", "core/model/src/scheduler_manifest.rs", "core/model/src/scheduler_manifest/**", "core/model/src/worker_manifest.rs", "core/model/src/worker_manifest/**"]
+groups = ["core-manifests", "core-contracts"]
+
+[[rules]]
+paths = ["core/store/src/failure_cause.rs", "core/store/src/text_forms/**", "core/store/src/test_support/**"]
+groups = ["core-text-forms", "core-contracts"]
+
+[[rules]]
+paths = ["core/db/src/process_runtime.rs", "core/db/src/db_test_support/**"]
+groups = ["core-db-support", "core-contracts"]
+
+[[rules]]
+paths = ["core/derive/**"]
+groups = ["core-derive", "core-contracts"]
+
+[[rules]]
+paths = ["core/check-rules/**"]
+groups = ["core-check-rules", "core-contracts"]
 
 [[rules]]
 paths = ["core/src/**", "core/*/src/**", "core/*/Cargo.toml", "core/tests/**", "core/Cargo.toml", "core/check-rules/**", "core/derive/**"]
@@ -747,20 +795,20 @@ lane = "live"
 targets = ["worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates"]
 
 [groups.core-claims]
-command = "cargo test --offline -p perennial-core-store -p perennial-core-durable --lib -- broker::claims::tests durable::store_call_tests::claims_batch_plans:: durable::store_call_tests::claims_left_in_routes:: --test-threads 4"
+command = "cargo test --offline -p perennial-core-store -p perennial-core-durable --lib -- broker::claims:: durable::store_call_tests::claims_batch_plans:: durable::store_call_tests::claims_left_in_routes:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["broker::claims::tests", "durable::store_call_tests::claims_batch_plans::", "durable::store_call_tests::claims_left_in_routes::"]
+targets = ["broker::claims::", "durable::store_call_tests::claims_batch_plans::", "durable::store_call_tests::claims_left_in_routes::"]
 
 # Every pair of a state and an event of a task run and of a workflow run. The
 # walks are independent: each one has a database of its own.
 [groups.core-schema]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib sql_tests::v57::v57_ -- --test-threads 8"
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_ sql_tests::v57::parse_ sql_tests::v57::expand_ --test-threads 8"
 timeout_seconds = 900
 runner = "cargo"
 lane = "live"
-targets = ["sql_tests::v57::v57_"]
+targets = ["sql_tests::v57::v57_", "sql_tests::v57::parse_", "sql_tests::v57::expand_"]
 
 [groups.core-state-events]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
@@ -902,11 +950,11 @@ lane = "live"
 targets = ["worker::liveness::tests"]
 
 [groups.core-worker-supervisor]
-command = "cargo test --offline -p perennial-core-worker --features metrics-endpoint --lib worker::executor::supervisor::tests -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-worker --features metrics-endpoint --lib worker::executor::supervisor:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["worker::executor::supervisor::tests"]
+targets = ["worker::executor::supervisor::"]
 
 [groups.core-worker-slots]
 command = "cargo test --offline -p perennial-core-worker --features metrics-endpoint --lib worker::executor::slots:: -- --test-threads 4"
@@ -1049,6 +1097,110 @@ timeout_seconds = 300
 runner = "cargo"
 lane = "live"
 targets = ["host::", "client::worker_tests::child_host_stored_form_vector::", "worker::durable_tests::wake_up_frames::"]
+
+# The walks of the lock order of two commands. Four threads need 13 minutes for one half of them and 11 for the other.
+[groups.core-sql-lock-order-walks]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::races::explore::pairs::command_lock_order:: --test-threads 4"
+timeout_seconds = 2400
+runner = "cargo"
+lane = "live"
+targets = ["sql_tests::v57::races::explore::pairs::command_lock_order::"]
+
+# The other walks of two transactions. Four threads need 6 minutes.
+[groups.core-sql-race-walks]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::races::explore:: --skip sql_tests::v57::races::explore::pairs::command_lock_order:: --test-threads 4"
+timeout_seconds = 1200
+runner = "cargo"
+lane = "live"
+targets = ["sql_tests::v57::races::explore::"]
+
+# The races of the stored functions, without the walks. Four threads need 2 to 3 minutes.
+[groups.core-sql-races]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57:: --skip sql_tests::v57::v57_ --skip sql_tests::v57::races::explore:: --test-threads 4"
+timeout_seconds = 900
+runner = "cargo"
+lane = "live"
+targets = ["sql_tests::v57::"]
+
+# The tests of the stored functions outside v57 and the walks of the state events.
+[groups.core-sql]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- sql_tests:: --skip sql_tests::v57:: --skip sql_tests::state_events:: --test-threads 4"
+timeout_seconds = 900
+runner = "cargo"
+lane = "live"
+targets = ["sql_tests::"]
+
+# The test runtime of the clients.
+[groups.core-test-runtime]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- test_runtime:: testing:: --test-threads 4"
+timeout_seconds = 600
+runner = "cargo"
+lane = "live"
+targets = ["test_runtime::", "testing::"]
+
+# The vectors of the stored forms.
+[groups.core-stored-forms]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- stored_form_vectors:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["stored_form_vectors::"]
+
+# The commands of the operators.
+[groups.core-ops-cli]
+command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- ops_cli:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["ops_cli::"]
+
+# The manifests, and the parts of the model with no folder of their own.
+[groups.core-manifests]
+command = "cargo test --offline -p perennial-core-model --lib -- caught_future:: manifest:: manifest_schema:: model_test_support:: process_exit:: worker_manifest:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["caught_future::", "manifest::", "manifest_schema::", "model_test_support::", "process_exit::", "worker_manifest::"]
+
+# The catalog of the codes, and the refusals.
+[groups.core-refusals]
+command = "cargo test --offline -p perennial-core-model -p perennial-core-operations --lib -- catalog:: refusal:: client_calls::refusal_of:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["catalog::", "refusal::", "client_calls::refusal_of::"]
+
+# The text forms and the test support of the store.
+[groups.core-text-forms]
+command = "cargo test --offline -p perennial-core-store --lib -- failure_cause:: test_support:: text_forms:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["failure_cause::", "test_support::", "text_forms::"]
+
+# The runtime of a process and the test support of the database crate.
+[groups.core-db-support]
+command = "cargo test --offline -p perennial-core-db --lib -- process_runtime:: db_test_support:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["process_runtime::", "db_test_support::"]
+
+# The derives of the core.
+[groups.core-derive]
+command = "cargo test --offline -p perennial-core-derive --lib -- code_catalog:: event_schema:: manifest_schema:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["code_catalog::", "event_schema::", "manifest_schema::"]
+
+# The table of the check rules.
+[groups.core-check-rules]
+command = "cargo test --offline -p perennial-check-rules --lib -- tests:: --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["tests::"]
 
 [groups.core-contracts]
 command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --test core_integration -- --test-threads 4"

@@ -17,7 +17,7 @@ with default ``Perennial`` ``PostgresConfig`` socket settings imported from
      ``pool_pre_ping=False``, ``pool_timeout_seconds=PROBE_WRITE_POOL_TIMEOUT_S``)
      warmed via a public ``list_schedules`` call. ``list_schedules`` runs a
      single ``broker.query_main`` statement with no client retry loop
-     (``outage_tolerance`` governs worker held ends and liveness, not
+     (``self_stop_after`` governs worker held ends and liveness, not
      monitoring queries). Because ``query_main`` uses
      ``WorkDeadline::caller_work(pool_timeout_seconds)`` as its statement
      deadline, ``PROBE_WRITE_POOL_TIMEOUT_S`` is set strictly ABOVE the ~30 s

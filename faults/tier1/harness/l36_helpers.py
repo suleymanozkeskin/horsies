@@ -1,6 +1,6 @@
 """Helpers, specs, warmup, and public-timestamp overlap checks for Fault Row L36.
 
-Keeps ``test_l36_finalize_and_phase2_reply_reset.py`` focused on row orchestration
+Keeps ``test_l36_end_and_wake_up_reply_reset.py`` focused on row orchestration
 and verdict recording while exposing pure public-timestamp overlap evaluators for
 direct unit testing.
 """
@@ -24,7 +24,6 @@ from faults.tier1.app.config import (
     WORKER_SHARED_ASYNC_SEATS,
     WORKER_SHARED_THREAD_SEATS,
     end_send_wait_s,
-    phase2_retry_delay_s,
 )
 from faults.tier1.app.instance import (
     L36DiamondInput,
@@ -79,11 +78,11 @@ POST_CLEAR_BACKEND_SETTLE_S: Final = 0.1
 TASK_WAIT_MIN_S: Final = 60.0
 TASK_WAIT_MARGIN_S: Final = 45.0
 WORKFLOW_RESET_TOXICITY: Final = 0.75
-# Reset window of each workflow wave: the end sends of one step under reset, plus a further time, plus a margin. A step
-# sends its end again after each failed send (core/worker/src/worker/end_write_span.rs). The further time was the retry of a
-# second phase of the 0.8 worker. The core has no such phase now, so it only makes the window longer.
+# Reset window of each workflow wave: the end sends of one step under reset, then the sends of the wake-up that puts the
+# next steps in the queue, plus a margin. The end of a step and the end of a wake-up are sent again by the same rule
+# (core/worker/src/worker/end_write_span.rs).
 L36_END_RESENDS_UNDER_RESET: Final = 5
-L36_PHASE2_RETRIES_UNDER_RESET: Final = 2
+L36_WAKE_UP_RESENDS_UNDER_RESET: Final = 2
 L36_WINDOW_MARGIN_S: Final = 1.0
 WORKFLOW_RESET_POLL_S: Final = 0.05
 WORKFLOW_WAIT_MIN_S: Final = 90.0
@@ -107,20 +106,19 @@ def l36_workflow_reset_bound_s(timing: ProfileTiming) -> float:
     """Reset window of one workflow wave in seconds for ``timing``. Pure.
 
     ``sum(end_send_wait_s(1..L36_END_RESENDS_UNDER_RESET))
-    + sum(phase2_retry_delay_s(1..L36_PHASE2_RETRIES_UNDER_RESET)) + L36_WINDOW_MARGIN_S``.
+    + sum(end_send_wait_s(1..L36_WAKE_UP_RESENDS_UNDER_RESET)) + L36_WINDOW_MARGIN_S``.
     Raises ``WorkflowResetBoundError`` (naming both numbers) when the window is not below
-    ``min(held_span_s, fail_closed_window_s)``: a held span would end or the worker would stop
-    closed under the toxic, so the row would not test the reset.
+    ``survivable_outage_s``: the worker could stop itself under the toxic, so the row would not test the reset.
     """
     bound_s = (
         sum(end_send_wait_s(n) for n in range(1, L36_END_RESENDS_UNDER_RESET + 1))
-        + sum(phase2_retry_delay_s(n) for n in range(1, L36_PHASE2_RETRIES_UNDER_RESET + 1))
+        + sum(end_send_wait_s(n) for n in range(1, L36_WAKE_UP_RESENDS_UNDER_RESET + 1))
         + L36_WINDOW_MARGIN_S
     )
-    ceiling_s = min(timing.held_span_s, timing.fail_closed_window_s)
+    ceiling_s = timing.survivable_outage_s
     if bound_s >= ceiling_s:
         raise WorkflowResetBoundError(
-            f'L36 reset window {bound_s:g}s is not below min(held_span, fail_closed_window)='
+            f'L36 reset window {bound_s:g}s is not below survivable_outage='
             f'{ceiling_s:g}s on profile {timing.name!r}',
         )
     return bound_s
@@ -242,11 +240,11 @@ def count_promote_workflows_overlapped(
     start_wall: float,
     end_wall: float,
 ) -> int:
-    """Count Wave 1 workflows whose phase-2 finish AND dependent enqueue fell in the reset window.
+    """Count Wave 1 workflows whose step end AND dependent enqueue fell in the reset window.
 
     Uses strictly public monitoring fields:
-    - ``WorkflowNodeSummary.completed_at`` for ``step_a`` (set by phase-2 finish), and
-    - ``TaskDetail.task_row.enqueued_at`` for ``step_b`` and ``step_c`` (set when phase-2
+    - ``WorkflowNodeSummary.completed_at`` for ``step_a`` (set by the end of the step), and
+    - ``TaskDetail.task_row.enqueued_at`` for ``step_b`` and ``step_c`` (set when the wake-up
       ``perennial_run_promote`` enqueued the dependent task rows; never overwritten by
       ``start_attempt``). Pure.
     """
@@ -935,7 +933,7 @@ async def _warmup_workflow_statements(
     *,
     run_id: str,
 ) -> tuple[list[str], set[str]]:
-    """Warm up workflow phase-1 and phase-2 prepared statements across all three modes."""
+    """Warm up workflow step end and wake-up prepared statements across all three modes."""
     warmup_items = (
         L36PromoteWorkflowItem('wf_warmup_async', TaskExecutionKind.SHARED_ASYNC),
         L36PromoteWorkflowItem('wf_warmup_thread', TaskExecutionKind.SHARED_THREAD),
@@ -991,13 +989,13 @@ async def _warmup_workflow_statements(
     return warmup_wf_ids, warmup_task_ids
 
 
-async def run_workflow_phase2_burst(
+async def run_workflow_wake_up_burst(
     env: FaultEnv,
 ) -> tuple[dict[str, Any], L36WorkflowBurstObservation, list[str], list[str]]:
     reset_window_s = l36_workflow_reset_bound_s(env.timing)
     env.clear_fault_injected()
     run_id = env.new_run_id('l36_wf_phase2')
-    # Keep reaper stopped so all phase-1 and phase-2 writes traverse worker -> worker-pg.
+    # Keep reaper stopped so all writes of ends and wake-ups traverse worker -> worker-pg.
     await env.start_worker_ready()
 
     warmup_wf_ids, warmup_task_ids = await _warmup_workflow_statements(run_id=run_id)

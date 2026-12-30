@@ -75,7 +75,7 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn("core-broker", names)
         self.assertNotIn("fallback", names)
         command = next(group.command for group in selection.groups if group.name == "core-claims")
-        self.assertIn("broker::claims::tests", command)
+        self.assertIn(" broker::claims:: ", command)
 
     def test_python_client_change_selects_python_unit_and_typing(self) -> None:
         selection = self.select("clients/python/perennial/core/run_limit_key.py")

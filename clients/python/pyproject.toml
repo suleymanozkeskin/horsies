@@ -196,5 +196,6 @@ cache-keys = [
     { file = "../../core/*/Cargo.toml" },
     { file = "../../core/**/*.rs" },
     { file = "../../core/store/baseline/*.sql" },
+    { file = "../../core/store/migrations/*.sql" },
     { file = "../../core/webui-dist/**/*" },
 ]

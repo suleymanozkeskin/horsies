@@ -1693,7 +1693,6 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         child_unbeat_span_s=child_unbeat_span_s,
         max_child_unbeat_span_s=bounds.max_child_unbeat_span_s,
         proxy_outage_s=proxy_outage_s,
-        liveness_regain_bound_s=bounds.liveness_regain_bound_s,
         end_held_total_s=end_held_total_s,
         held_span_s=bounds.held_span_s,
         worker_alive_zero_restarts=worker_alive_zero_restarts,
@@ -1716,7 +1715,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms, '
         f'producer_timeout={L27_PRODUCER_POOL_TIMEOUT_S}s, E={bounds.worst_end_after_deadline_s:g}s, '
-        f'RB={bounds.liveness_regain_bound_s:g}s, held_span={bounds.held_span_s:g}s)'
+        f'held_span={bounds.held_span_s:g}s)'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
     err_prefix = (
@@ -1785,7 +1784,6 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             'observe_window_s': bounds.failover_end_observe_s,
             'terminal_wait_s': bounds.terminal_wait_s,
             'max_child_unbeat_span_s': bounds.max_child_unbeat_span_s,
-            'liveness_regain_bound_s': bounds.liveness_regain_bound_s,
             'held_span_s': bounds.held_span_s,
             'standby_stopped_proven': standby_stopped_proven,
             'standby_absent_server_epoch': standby_absent_server_epoch,
