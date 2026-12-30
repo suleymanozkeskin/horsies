@@ -106,7 +106,7 @@ class Stage:
 
     def app(self, release: Release, *words: str) -> Any:
         """Runs one command of the app to its end, and gives the JSON value of its last line."""
-        what = f'`{words[0]}` of the {release.name} app'
+        what = f'`{words[0]}` of the app of {release.name}'
         asked = self.begin(release, [release.python, 'small_app.py', *words])
         if asked.ended(what) != 0:
             raise Failed(f'{what} failed:\n{asked.said()[-3000:]}')
@@ -117,7 +117,7 @@ class Stage:
         end = time.monotonic() + BOUND_S
         while not self.is_registered(worker):
             if worker.process.poll() is not None or time.monotonic() > end:
-                raise Failed(f'the {release.name} worker does not come up:\n{worker.said()[-3000:]}')
+                raise Failed(f'the worker of {release.name} does not come up:\n{worker.said()[-3000:]}')
             time.sleep(0.1)
         return worker
 
@@ -130,7 +130,7 @@ class Stage:
 
     def stop(self, release: Release, worker: Process) -> None:
         worker.process.send_signal(signal.SIGTERM)
-        hold(worker.ended(f'the {release.name} worker') == 0, f'the {release.name} worker stops with exit code 0')
+        hold(worker.ended(f'the worker of {release.name}') == 0, f'the worker of {release.name} stops with exit code 0')
 
     def dump(self) -> bytes:
         """The whole database as SQL, without the two lines that hold a random key of each dump."""
@@ -158,11 +158,11 @@ def check(stage: Stage, case: Case) -> None:
 
     before = stage.dump()
     worker = stage.worker(refused)
-    code = worker.ended(f'the {refused.name} worker')
-    hold(code == DEPLOYMENT_PROBLEM and case.code in worker.said(), f'the {refused.name} worker is refused: exit code {code}, {case.code}')
+    code = worker.ended(f'the worker of {refused.name}')
+    hold(code == DEPLOYMENT_PROBLEM and case.code in worker.said(), f'the worker of {refused.name} is refused: exit code {code}, {case.code}')
     for words in (['send'], ['read', *runs[:2]]):
         answer = str(stage.app(refused, *words))
-        hold(case.code in answer, f'`{words[0]}` of the {refused.name} app is refused: {answer[:160]}')
+        hold(case.code in answer, f'`{words[0]}` of the app of {refused.name} is refused: {answer[:160]}')
     hold(stage.dump() == before, f'the dump is the same as before ({len(before)} bytes)')
 
     second = stage.live_worker(installs)
