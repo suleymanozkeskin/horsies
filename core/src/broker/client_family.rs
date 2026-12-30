@@ -22,13 +22,11 @@ use std::time::Duration;
 
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::migrations::chain::{
-    classify_chain, ChainRefusal, ChainState, ShippedChain, StoredMigration,
-};
+use crate::broker::migrations::chain::{classify_chain, ChainRefusal, ChainState, ShippedChain};
+use crate::broker::migrations::stored_chain::{stored_chain_of, StoredChain, READ_STORED_CHAIN};
 use crate::broker::migrations::{
     catalog_columns_of, install_lock_key, is_lock_wait_cause, shared_install_lock_wait,
-    CatalogColumns, MigrationLockWait, SchemaContent, CATALOG_ROW_LIMIT, READ_SCHEMA_CATALOG,
-    SET_LOCAL_LOCK_TIMEOUT,
+    CatalogColumns, MigrationLockWait, SchemaContent, READ_SCHEMA_CATALOG, SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::pools::PoolSettingsError;
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -159,15 +157,6 @@ static WAIT_FOR_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-/// The bookkeeping rows of the chain, oldest first: `$1` the most rows
-/// ([`CATALOG_ROW_LIMIT`]).
-static READ_CHAIN_FOR_ADMISSION: TypedStatement = TypedStatement::new(
-    "read_chain_for_admission",
-    "SELECT version, checksum, min_compatible_version FROM perennial.perennial_migrations \
-     ORDER BY version ASC LIMIT $1",
-    &[ParameterType::Int8],
-);
-
 /// Writes `$1` as the family row when the table has none (Python
 /// `_INSERT_FAMILY_SQL`). The schema install runs it.
 pub(crate) static RECORD_CLIENT_FAMILY: TypedStatement = TypedStatement::new(
@@ -252,7 +241,8 @@ pub(crate) async fn admit_family_on(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(read_failed)?;
-    let read = read_family_after_installs(&mut transaction, lock_wait, log, deadline).await;
+    let read =
+        read_family_after_installs(&mut transaction, lock_wait, shipped, log, deadline).await;
     let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
     match read? {
         AdmissionRead::NoFamily => Err(FamilyCheckError::NoClientFamily),
@@ -282,8 +272,8 @@ enum AdmissionRead {
 enum ChainRead {
     /// The schema has no `perennial_migrations` table.
     NoChainTable,
-    /// The bookkeeping rows, oldest first.
-    Rows(Vec<StoredMigration>),
+    /// The stored chain, read for the build.
+    Stored(StoredChain),
 }
 
 /// The admission of the chain `chain` for a build that ships `shipped`. Pure.
@@ -292,7 +282,7 @@ fn admit_chain(chain: ChainRead, shipped: &ShippedChain) -> Result<(), FamilyChe
         ChainRead::NoChainTable => Err(FamilyCheckError::ChainRefused(ChainRefusal::NotOwnChain {
             content: SchemaContent::NoChainTable,
         })),
-        ChainRead::Rows(rows) => match classify_chain(&rows, shipped) {
+        ChainRead::Stored(stored) => match classify_chain(&stored, shipped) {
             ChainState::Current | ChainState::CompatibleNewer { .. } => Ok(()),
             ChainState::Refused(refusal) => Err(FamilyCheckError::ChainRefused(refusal)),
         },
@@ -333,6 +323,7 @@ fn family_target_of(columns: CatalogColumns) -> FamilyTarget {
 async fn read_family_after_installs(
     transaction: &mut Transaction<'_>,
     lock_wait: MigrationLockWait,
+    shipped: &ShippedChain,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<AdmissionRead, FamilyCheckError> {
@@ -376,7 +367,9 @@ async fn read_family_after_installs(
                 return Ok(AdmissionRead::NoFamily);
             };
             let chain = match columns.migrations_table {
-                true => ChainRead::Rows(read_chain_in(transaction, log, deadline).await?),
+                true => {
+                    ChainRead::Stored(read_chain_in(transaction, shipped, log, deadline).await?)
+                }
                 false => ChainRead::NoChainTable,
             };
             Ok(AdmissionRead::Recorded { family, chain })
@@ -384,36 +377,28 @@ async fn read_family_after_installs(
     }
 }
 
-/// The bookkeeping rows of the chain in `transaction`, oldest first, at most
-/// [`CATALOG_ROW_LIMIT`].
+/// The stored chain in `transaction`, read for a build that ships `shipped`.
 async fn read_chain_in(
     transaction: &mut Transaction<'_>,
+    shipped: &ShippedChain,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<Vec<StoredMigration>, FamilyCheckError> {
-    let statement = &READ_CHAIN_FOR_ADMISSION;
-    let limit = CATALOG_ROW_LIMIT;
+) -> Result<StoredChain, FamilyCheckError> {
+    let statement = &READ_STORED_CHAIN;
+    let bounds = shipped.read_bounds();
     let rows = query_in(
         transaction,
         log,
-        &statement.bind().value(&limit).finish(),
+        &statement
+            .bind()
+            .value(&bounds.newest_shipped)
+            .value(&bounds.rows_within_build)
+            .finish(),
         deadline,
     )
     .await
     .map_err(read_failed)?;
-    let mut chain = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let version: i64 = column(row, statement, "version").map_err(undecodable)?;
-        let checksum: Vec<u8> = column(row, statement, "checksum").map_err(undecodable)?;
-        let min_compatible_version: i64 =
-            column(row, statement, "min_compatible_version").map_err(undecodable)?;
-        chain.push(StoredMigration {
-            version,
-            checksum,
-            min_compatible_version,
-        });
-    }
-    Ok(chain)
+    stored_chain_of(&rows, statement).map_err(undecodable)
 }
 
 /// The family row in `transaction` ([`READ_CLIENT_FAMILY`]): its text, or

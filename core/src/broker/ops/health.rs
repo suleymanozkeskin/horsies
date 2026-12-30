@@ -39,8 +39,9 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::migrations::chain::{classify_chain, ChainState, StoredMigration};
-use crate::broker::migrations::{expected_schema_version, shipped_chain, CATALOG_ROW_LIMIT};
+use crate::broker::migrations::chain::{classify_chain, ChainState, ShippedChain};
+use crate::broker::migrations::stored_chain::{stored_chain_of, StoredChain, READ_STORED_CHAIN};
+use crate::broker::migrations::{shipped_chain, StoredVersions};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
@@ -169,8 +170,8 @@ pub enum SchemaAdmission {
 /// The migrations stored in the database against this build's chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaFacts {
-    /// The versions of `perennial_migrations`, ascending.
-    pub stored_versions: Vec<i64>,
+    /// The versions of `perennial_migrations`, as this build reads them.
+    pub stored_versions: StoredVersions,
     /// The version of this build's chain.
     pub expected_version: i64,
     /// What the chain rule says of the stored rows.
@@ -317,15 +318,15 @@ pub fn decide_schema(facts: &SchemaFacts, compression: ValueCompression) -> Heal
         SchemaAdmission::CompatibleNewer => (
             false,
             format!(
-                "the schema holds the versions {:?}, newer than this build's version {}, and \
-                 they admit this build",
+                "the schema holds {}, newer than this build's version {}, and it \
+                 admits this build",
                 facts.stored_versions, facts.expected_version
             ),
         ),
         SchemaAdmission::NotAdmitted => (
             true,
             format!(
-                "the stored versions are {:?}; this build (version {}) is not admitted",
+                "the schema holds {}; this build (version {}) is not admitted",
                 facts.stored_versions, facts.expected_version
             ),
         ),
@@ -632,13 +633,6 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
 // Reads
 // ---------------------------------------------------------------------------
 
-static READ_MIGRATION_VERSIONS: TypedStatement = TypedStatement::new(
-    "ops_health_read_migration_versions",
-    "SELECT version, checksum, min_compatible_version FROM perennial.perennial_migrations \
-     ORDER BY version ASC LIMIT $1",
-    &[ParameterType::Int8],
-);
-
 static READ_ENDING_FACTS: TypedStatement = TypedStatement::new(
     "ops_health_read_ending_facts",
     "WITH open_runs AS ( \
@@ -723,37 +717,31 @@ pub async fn read_health(
 
 async fn read_schema_facts(pool: &CorePool, log: StatementLog) -> Result<SchemaFacts, BrokerError> {
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &READ_MIGRATION_VERSIONS, deadline).await?;
-    let limit = CATALOG_ROW_LIMIT;
+    let mut conn = checkout_batch(pool, &READ_STORED_CHAIN, deadline).await?;
+    let shipped = shipped_chain();
+    let bounds = shipped.read_bounds();
     let rows = read_on(
         &mut conn,
         log,
-        &READ_MIGRATION_VERSIONS.bind().value(&limit).finish(),
+        &READ_STORED_CHAIN
+            .bind()
+            .value(&bounds.newest_shipped)
+            .value(&bounds.rows_within_build)
+            .finish(),
         deadline,
     )
     .await?;
-    let mut stored = Vec::with_capacity(rows.len());
-    for row in &rows {
-        stored.push(StoredMigration {
-            version: column(row, &READ_MIGRATION_VERSIONS, "version")?,
-            checksum: column(row, &READ_MIGRATION_VERSIONS, "checksum")?,
-            min_compatible_version: column(
-                row,
-                &READ_MIGRATION_VERSIONS,
-                "min_compatible_version",
-            )?,
-        });
-    }
+    let stored = stored_chain_of(&rows, &READ_STORED_CHAIN)?;
     Ok(SchemaFacts {
-        stored_versions: stored.iter().map(|row| row.version).collect(),
-        expected_version: expected_schema_version(),
-        admission: admission_of(&stored),
+        stored_versions: stored.versions(),
+        expected_version: bounds.newest_shipped,
+        admission: admission_of(&stored, &shipped),
     })
 }
 
-/// What the chain rule says of `stored` for this build. Pure.
-pub(super) fn admission_of(stored: &[StoredMigration]) -> SchemaAdmission {
-    match classify_chain(stored, &shipped_chain()) {
+/// What the chain rule says of `stored` for a build that ships `shipped`. Pure.
+pub(super) fn admission_of(stored: &StoredChain, shipped: &ShippedChain) -> SchemaAdmission {
+    match classify_chain(stored, shipped) {
         ChainState::Current => SchemaAdmission::Current,
         ChainState::CompatibleNewer { .. } => SchemaAdmission::CompatibleNewer,
         ChainState::Refused(_) => SchemaAdmission::NotAdmitted,
