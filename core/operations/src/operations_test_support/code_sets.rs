@@ -486,9 +486,19 @@ pub fn operation_of_rust_type(rust_type: &str) -> Option<&'static str> {
         .or_else(|| {
             AppCodeName::ALL
                 .into_iter()
-                .find(|name| format!("{name:?}") == rust_type)
+                .find(|name| rust_type_of(*name) == rust_type)
                 .map(AppCodeName::text)
         })
+}
+
+/// The name of the Rust type of the app-code operation `name`. Pure, and it allocates nothing:
+/// dispatch runs [`operation_of_rust_type`] on each call of a test build, and the allocation test
+/// of a call counts every block. A new variant does not compile until it has its name here.
+const fn rust_type_of(name: AppCodeName) -> &'static str {
+    match name {
+        AppCodeName::ReplayTest => "ReplayTest",
+        AppCodeName::CheckLive => "CheckLive",
+    }
 }
 
 /// [`refusal_must_be_in_the_model`] for the operation of the Rust type `O`. A

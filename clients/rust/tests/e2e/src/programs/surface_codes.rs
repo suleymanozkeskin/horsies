@@ -13,15 +13,15 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use perennial::{StoredValueLimit, 
+use perennial::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
     Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError,
     PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput,
     RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal,
-    StartBy, StepEndHookInput, StepError, StopCause, StopRequestAnswer, Task, TaskSpec, WhenFull,
-    Worker, WorkflowContext, WorkflowPolicy,
+    StartBy, StepEndHookInput, StepError, StopCause, StopRequestAnswer, StoredValueLimit, Task,
+    TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
     sets::{StepEndReason, TaskRunEndReason},
 };
 use serde::{Deserialize, Serialize};
