@@ -31,10 +31,11 @@ import {
 
 const STEP_BOUND = harness.STEP_BOUND;
 
+/** Holds each delete of an outbox row for longer than all waits of phase 1; `releaseOutboxDeletes` ends the hold. */
 const HOLD_OUTBOX_DELETE = `
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox

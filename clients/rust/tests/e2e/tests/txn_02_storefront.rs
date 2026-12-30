@@ -30,10 +30,11 @@ use perennial_program_test_support::database::{ScratchDatabase, url_with_query_p
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
+/// Holds each delete of an outbox row for longer than all waits of phase 1; `release_outbox_deletes` ends the hold.
 const HOLD_OUTBOX_DELETE: &str = "
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
@@ -228,18 +229,8 @@ async fn scenario_after_install(
         },
         "c00 checkout"
     );
-    // The delete of the first row fails at the work deadline of the relay (one beat interval), and the relay then
-    // applies the email row. The kill takes an email that runs, and an email has no retry. So its end comes first.
-    // The held call reads `CallNotYetApplied` while its outbox row stays, so the run itself says that it was applied.
-    wait_until(
-        async || app.state(&first[0].sent.run).await.ok(),
-        STEP_BOUND,
-        "c00: the poll relay applied the email send",
-    )
-    .await;
-    if let Err(failure) = wait_for_task_end(app, &first[0].sent.run, STEP_BOUND).await {
-        panic!("c00 email did not complete before the kill: {failure}");
-    }
+    // A delete that commits on its own is never cancelled: at its deadline the relay keeps the connection until the
+    // server answers. So the relay applies no further row, and no email runs when the kill comes.
     // guarantee: O18p
     assert_eq!(
         outbox_count(app_url).await,
