@@ -534,7 +534,7 @@ impl LabelValue for MetricId {
 closed_label! {
     /// Why the worker released or dropped a claimed task before it ran (the
     /// `reason` label of `perennial.task.claims.released`).
-    ClaimReleaseReason, 16 {
+    ClaimReleaseReason, 17 {
         PoolStopping => "pool_stopping",
         PoolFailed => "pool_failed",
         QueueFull => "queue_full",
@@ -556,6 +556,9 @@ closed_label! {
         NotDue => "not_due",
         /// The attempt waited for a seat longer than the worker keeps a claim.
         NotBegunInTime => "not_begun_in_time",
+        /// A partition that the attempt needs is missing in the database. The attempt
+        /// comes back until the partition is there again.
+        PartitionMissing => "partition_missing",
     }
 }
 
