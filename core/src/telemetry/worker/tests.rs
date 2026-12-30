@@ -698,15 +698,18 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
             expired_while_queue_paused: 0,
             expired_waiting_for_limit_place: 1,
             skipped: 9,
+            not_ended_partition_missing: 8,
         }),
         wake_up_deadline_pass: StepOutcome::Done(WakeUpDeadlinePassReport {
             expired_waiting_for_limit_place: 0,
             cancelled_by_end_window_waiting_for_limit_place: 0,
             skipped: 2,
+            not_ended_partition_missing: 8,
             paused_queue: PausedQueueTimerReport {
                 entered_ending_by_end_window: 3,
                 entered_ending_by_deadline: 7,
                 skipped: 1,
+                not_entered_partition_missing: 8,
             },
         }),
         arrival_pass: StepOutcome::Done(ArrivalPassReport {
