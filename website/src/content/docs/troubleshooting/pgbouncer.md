@@ -30,7 +30,8 @@ database = Database(
 - `url` is the pooled URL. The ordinary statements use it.
 - `pooler_session_url` (TypeScript: `poolerSessionUrl`) is the direct or session-mode URL of the same database. The work that needs a session uses it: `LISTEN`, the installation of the schema and the maintenance of partitions.
 - The server does not tell Perennial that `url` is pooled. A deployment behind a transaction pooler must set `pooler_session_url`. Do not infer pooling from a port number.
-- With `pooler_session_url`, Perennial uses no named prepared statement on `url`. Without it, Perennial prepares named statements, and a transaction pooler can fail them.
+- With `pooler_session_url`, Perennial uses no named prepared statement on `url`. Without it, Perennial prepares named statements.
+- **Named statements behind a transaction pooler are not safe.** A pooler that does not track prepared statements can run a statement of another client in place of yours, with no error. A wrong write is then possible. Perennial checks the URL at the start of a worker and at the first call of an app, and refuses such a URL with `SESSION_URL_KEEPS_NO_SESSION_STATE`. The check can miss two cases: an app whose first call meets a busy pooler, and a pooler that you change to transaction mode while the processes run. So always set `pooler_session_url` behind a transaction pooler. Before you change the mode of a pooler, set it and restart the processes.
 - With `pooler_session_url`, Perennial sends one statement in one network write on `url`. A send of one task then owes its notice in the outbox, as every other write does. Without a pooler it sends a second statement in the same write, which sends the `NOTIFY` after the commit.
 
 Managed services, such as PlanetScale Postgres, may show a pooled and a direct connection string. Check the current ports and hostnames in the dashboard of the service before you copy them.
