@@ -58,6 +58,7 @@ def rows_of(text: str) -> dict[str, Row]:
     """
     table = tomllib.loads(text)
     sets: dict[str, list[str]] = table['sets']
+    every_part: list[str] = table['every_part']['paths']
     rows: dict[str, Row] = {}
     for part in table['always']['parts']:
         if part in rows:
@@ -76,7 +77,7 @@ def rows_of(text: str) -> dict[str, Row]:
                 raise MapError(f'the part {part!r} names the set {name!r}, which [sets] does not have')
         if not globs:
             raise MapError(f'the part {part!r} reads nothing: it would never run')
-        rows[part] = Reads(tuple(globs))
+        rows[part] = Reads((*globs, *every_part))
     return rows
 
 

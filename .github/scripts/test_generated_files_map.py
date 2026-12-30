@@ -66,6 +66,12 @@ class TheMap(unittest.TestCase):
         )
         self.assertEqual(self.started_by('Cargo.lock'), self.started_by(CORE_FILE))
 
+    def test_a_change_of_the_script_or_of_the_map_starts_every_part(self) -> None:
+        every = {part for part, row in self.rows.items() if isinstance(row, files_map.Reads)}
+        for path in ('scripts/write_generated_files.sh', 'scripts/generated_files.toml', 'scripts/generated_files_map.py'):
+            with self.subTest(path):
+                self.assertEqual(self.started_by(path), every)
+
     def test_a_hand_edit_of_a_generated_file_starts_its_program(self) -> None:
         for path, part in {
             'clients/python/perennial/_catalog/catalog.py': 'the catalogs of the Python client',
@@ -87,12 +93,12 @@ class TheRows(unittest.TestCase):
         return str(raised.exception)
 
     def test_a_part_with_two_rows_is_refused(self) -> None:
-        self.assertIn("'a'", self.refused('[sets]\n[always]\nparts = ["a", "a"]\n[reads]\n'))
-        self.assertIn("'a'", self.refused('[sets]\n[always]\nparts = ["a"]\n[reads]\na = ["x"]\n'))
+        self.assertIn("'a'", self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = ["a", "a"]\n[reads]\n'))
+        self.assertIn("'a'", self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = ["a"]\n[reads]\na = ["x"]\n'))
 
     def test_an_unknown_set_and_an_empty_row_are_refused(self) -> None:
-        self.assertIn("'@gone'", self.refused('[sets]\n[always]\nparts = []\n[reads]\na = ["@gone"]\n'))
-        self.assertIn('would never run', self.refused('[sets]\n[always]\nparts = []\n[reads]\na = []\n'))
+        self.assertIn("'@gone'", self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = []\n[reads]\na = ["@gone"]\n'))
+        self.assertIn('would never run', self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = []\n[reads]\na = []\n'))
 
     def test_the_stars_of_a_path(self) -> None:
         for glob, path, matches in (

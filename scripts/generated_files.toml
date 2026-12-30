@@ -9,6 +9,10 @@
 # A part that runs can change files. They count for the parts after it, so no list names the parts before.
 # .github/scripts/test_generated_files_map.py holds this file and the script together.
 
+# A change of the script or of this map can change what any part writes, so it starts every part.
+[every_part]
+paths = ["scripts/write_generated_files.sh", "scripts/generated_files.toml", "scripts/generated_files_map.py"]
+
 [sets]
 # Every program that contains the core. A change of a dependency or of the compiler can change what it writes.
 core = ["core/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
