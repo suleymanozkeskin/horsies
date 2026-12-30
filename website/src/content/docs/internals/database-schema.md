@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 197 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -265,7 +265,7 @@ Indexes:
 
 One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row.
 
-CHECK constraints: 4.
+CHECK constraints: 6.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -279,6 +279,15 @@ CHECK constraints: 4.
 | `run_limit_scope` | `smallint` | yes | with run_limit_id: 1 one key for the whole limit, 2 the value of one top-level field of the input; 3 the creating run (the key is the id of the run that created the limited run, computed by the engine). Always the scope of the limit (perennial_run_limits.scope): the composite key of the limit refuses another, and so does the registration. The column is a copy that the send, start and step statements read from the binding row without a join |
 | `name` | `text` | no |  |
 | `retention_class_id` | `smallint` | yes | kind 1: the task's registered retention class (its own value, or the app's default_retention as registered); kind 2: NULL |
+| `placement` | `smallint` | no | 1 shares a process; 2 on test: the next tests_owed attempts run alone; 3 runs alone, found as a culprit; 4 runs alone, by an operator |
+| `tests_owed` | `smallint` | no | placement 2: the attempts that still have to be sent alone |
+| `tests_open` | `integer` | no | the live queue entries of the task with sent_alone |
+| `incident_streak` | `smallint` | no | the incidents in sequence that the task stood in, counted up to 6 |
+| `runs_without_crash` | `smallint` | no | placement 3: the attempts alone in sequence that ended no process |
+| `found_by` | `smallint` | yes | placement 3: 1 it crashed alone, 2 it blocked the event loop, 3 its body was stuck |
+| `found_in_task_run_id` | `uuid` | yes | placement 3: the task run that proved it |
+| `placed_at` | `timestamp with time zone` | yes | placements 2, 3 and 4: since when |
+| `placed_reason` | `text` | yes | placement 4: the reason of the operator |
 
 Foreign keys: `FOREIGN KEY (options_id) REFERENCES perennial.perennial_task_options(options_id)`; `FOREIGN KEY (queue_id) REFERENCES perennial.perennial_queues(queue_id)`; `FOREIGN KEY (registered_by) REFERENCES perennial.perennial_workers(worker_id)`; `FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES perennial.perennial_run_limits(run_limit_id, scope)`.
 
@@ -592,7 +601,7 @@ Indexes:
 
 The settings that act on the whole cluster. One row. Each worker writes its declared values at registration, and the newest registration wins.
 
-CHECK constraints: 4.
+CHECK constraints: 5.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -604,6 +613,7 @@ CHECK constraints: 4.
 | `incident_record_days` | `smallint` | no | the window of perennial_child_process_incidents |
 | `request_record_days` | `smallint` | no | the window of every side record of a request: perennial_operator_commands, applied perennial_caller_commands and perennial_idempotency_keys whose keep window passed |
 | `batches_at_once` | `integer` | no | 0 to 10,000 (`Cluster(batches_at_once=)`) |
+| `suspected_tasks` | `smallint` | no | a task that stood in a child process incident: 1 its next attempts are tested alone, 2 it keeps sharing a process |
 
 Foreign keys: `FOREIGN KEY (registered_by) REFERENCES perennial.perennial_workers(worker_id)`.
 
@@ -795,7 +805,7 @@ Small rows that change and that are deleted when the work ends.
 
 One entry for the next attempt of a live task run. The claim, lease, begin, stop and park states of an attempt live here.
 
-Fillfactor: 80. CHECK constraints: 16.
+Fillfactor: 80. CHECK constraints: 17.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -828,6 +838,7 @@ Fillfactor: 80. CHECK constraints: 16.
 | `retention_class_id` | `smallint` | no | the retention class of the task run |
 | `queue_stripe` | `smallint` | yes | the stripe of the queue permit (queue pool) this entry holds |
 | `cluster_stripe` | `smallint` | yes | the stripe of the queue permit (cluster pool) this entry holds |
+| `sent_alone` | `smallint` | yes | the claim moved this attempt to the ISOLATED route because of its task: 1 a test (placement 2), 2 a counted attempt (placement 3). The end of the attempt settles it on the row of the task name, and a parked attempt gives it back. A retry entry starts with NULL |
 
 Indexes:
 
@@ -1801,7 +1812,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 190 functions. A function that a client calls is part of the install, not an API. 116 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 74 are:
+The schema has 197 functions. A function that a client calls is part of the install, not an API. 116 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 81 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`
@@ -1822,7 +1833,9 @@ The schema has 190 functions. A function that a client calls is part of the inst
 - `perennial_feed_event`
 - `perennial_feed_make_leaf`
 - `perennial_feed_sequence`
+- `perennial_feed_task_placement`
 - `perennial_feed_workflow_event_data`
+- `perennial_give_back_sent_alone`
 - `perennial_give_back_unbegun_wake_up`
 - `perennial_hold_claim_of_attempt`
 - `perennial_hold_claim_of_inline_step`
@@ -1842,6 +1855,8 @@ The schema has 190 functions. A function that a client calls is part of the inst
 - `perennial_owe_permit_notice`
 - `perennial_owe_run_change`
 - `perennial_owed_permit_returns_of`
+- `perennial_park_waiting_step_tasks`
+- `perennial_place_task`
 - `perennial_quarantine_workflow_run`
 - `perennial_release_attempt`
 - `perennial_release_attempt_to_isolated_route`
@@ -1866,11 +1881,14 @@ The schema has 190 functions. A function that a client calls is part of the inst
 - `perennial_run_limit_next_place`
 - `perennial_run_limit_remove_waiter_locked`
 - `perennial_run_limit_shrink_free`
+- `perennial_send_attempts_alone`
 - `perennial_send_owed_notices`
+- `perennial_settle_sent_alone`
 - `perennial_span_carrier`
 - `perennial_span_id_from_text`
 - `perennial_step_span_id`
 - `perennial_steps_recorded_since`
+- `perennial_suspect_tasks`
 - `perennial_task_fact_leaf_name`
 - `perennial_uuid_time`
 - `perennial_wait_for_held_lock`

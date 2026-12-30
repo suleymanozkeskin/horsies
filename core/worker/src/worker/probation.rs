@@ -676,7 +676,29 @@ pub fn encode_incident_suspects(
 /// Persists a shared child process incident into `perennial_child_process_incidents`
 /// paired atomically with a kind-9 packed feed event in `perennial_feed_pending`, and
 /// with the tests that the suspected tasks owe (`perennial_suspect_tasks`).
+///
+/// A refusal that took everything back, and after which the same statement can work (a
+/// deadlock), is answered with one more try: the other transaction goes on, and the second
+/// try waits for its rows. A record that is lost here is a crash whose cause nobody looks for.
 pub async fn record_child_process_incident(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    draft: &ChildProcessIncidentDraft,
+) -> Result<RecordedIncident, ProbationError> {
+    match write_child_process_incident(pool, log, worker_id, draft).await {
+        Err(ProbationError::Broker(BrokerError::Statement(refused)))
+            if refused.database_answered_and_same_send_can_work() =>
+        {
+            write_child_process_incident(pool, log, worker_id, draft).await
+        }
+        written => written,
+    }
+}
+
+/// One try of [`record_child_process_incident`]: one statement, so an error that the
+/// database answered wrote nothing.
+async fn write_child_process_incident(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
@@ -1197,6 +1219,7 @@ fn build_wake_up_incident_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use perennial_core_store::test_support::isolation::until_a_session_waits_for_a_lock;
     use perennial_core_store::test_support::sql;
     use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
@@ -1651,6 +1674,65 @@ mod tests {
         );
         assert_eq!(res.verdicts[2].built_in_code, BuiltInCode::TaskTimeout);
         assert!(!res.verdicts[2].blamed);
+    }
+
+    /// The incident waits for a row of the task names, and the holder of that row waits for a
+    /// row that the incident holds. PostgreSQL ends the incident statement, which waited first,
+    /// and the second try writes it.
+    #[tokio::test]
+    async fn an_incident_that_a_deadlock_ended_is_written_by_the_second_try() {
+        let fx = TaskSendFixture::new().await;
+        sql::query("UPDATE perennial.perennial_task_names SET execution_mode = 2 WHERE kind = 1")
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let mut names: Vec<(i32, &str)> = ["plain_task", "retrying_task"]
+            .into_iter()
+            .map(|name| (fx.ids.task_names[name], name))
+            .collect();
+        names.sort_unstable();
+        let [(low, low_name), (high, high_name)] = names[..] else {
+            panic!("two task names");
+        };
+        let died = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let exit = ChildExitTrigger::UnexpectedDeath { exit_facts: died };
+        let occupants = [
+            sample_occ(1, low, low_name, 0),
+            sample_occ(2, high, high_name, 0),
+        ];
+        let draft = classify_child_exit(ExecutionMode::SharedAsync, 4, exit, &occupants)
+            .incident
+            .expect("two suspects");
+        let lock = "SELECT 1 FROM perennial.perennial_task_names WHERE task_name_id = $1 \
+                    FOR NO KEY UPDATE";
+        let mut holder = perennial_core_store::test_support::connect(fx.pool.url()).await;
+        let holder = holder.transaction().await.unwrap();
+        holder.execute(lock, &[&high]).await.unwrap();
+        let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
+
+        let worker_id = fx.ids.worker_id;
+        let (recorded, ()) = tokio::join!(
+            record_child_process_incident(&fx.core, StatementLog::Off, worker_id, &draft),
+            async {
+                until_a_session_waits_for_a_lock(&observer).await;
+                holder.execute(lock, &[&low]).await.unwrap();
+                holder.commit().await.unwrap();
+            }
+        );
+        recorded.expect("the second try writes the incident");
+        let on_test: i64 = sql::query_scalar(
+            "SELECT count(*) FROM perennial.perennial_task_names WHERE placement = 2",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(on_test, 2);
+        let ended: i64 =
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_child_process_incidents")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(ended, 1);
     }
 
     #[tokio::test]
