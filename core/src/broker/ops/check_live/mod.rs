@@ -61,7 +61,6 @@ mod workers;
 pub use problems::{live_problems_of, live_problems_of_all, LiveSites};
 pub use registry_conflicts::RegistryConflict;
 pub use schedule_sets::ScheduleSetDifferences;
-pub(crate) use settings::idle_timeout_problem;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -69,6 +68,9 @@ use crate::broker::installation::{
     read_installation_on, InstallationQueryFailure, RecordedInstallation,
 };
 use crate::broker::ops::refused_calls::{read_refused_calls, RefusedCallsError, RefusedHeldCalls};
+pub use crate::broker::ops::server_settings::{
+    DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit,
+};
 use crate::broker::ops::value_compression::PglzCause;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::{RegistrationRequest, RunLimitScope};
@@ -158,43 +160,6 @@ pub struct LiveCheckInputs<'a> {
 }
 
 pub use crate::check::WakeUpTimeLimit;
-
-/// The `synchronous_commit` setting of the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SynchronousCommit {
-    Off,
-    Local,
-    RemoteWrite,
-    On,
-    RemoteApply,
-}
-
-/// The isolation level of a new transaction that names none:
-/// `default_transaction_isolation` for a new session of this role in this database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DefaultIsolation {
-    ReadCommitted,
-    Other(IsolationNotReadCommitted),
-}
-
-/// An isolation level that is not READ COMMITTED.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IsolationNotReadCommitted {
-    ReadUncommitted,
-    RepeatableRead,
-    Serializable,
-}
-
-impl IsolationNotReadCommitted {
-    /// The level in the words of the server setting.
-    pub const fn setting_text(self) -> &'static str {
-        match self {
-            IsolationNotReadCommitted::ReadUncommitted => "read uncommitted",
-            IsolationNotReadCommitted::RepeatableRead => "repeatable read",
-            IsolationNotReadCommitted::Serializable => "serializable",
-        }
-    }
-}
 
 /// Why a commit does not wait for a synchronous standby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

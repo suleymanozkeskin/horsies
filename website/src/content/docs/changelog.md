@@ -50,6 +50,11 @@ and there is no migration contract between pre-1.0 versions.
   Before, the claim and its permits stayed taken until the lease ended, again
   and again, with no log line. The task run keeps its attempts and begins when
   the partition is there again.
+- **The statement log reaches the child processes of a worker.** With
+  `Database(log_statements=True)` (TypeScript `logStatements`, Rust
+  `.log_statements(true)`), a worker logged its own statements only. The
+  statements of a durable function and of its steps are on `perennial.sql`
+  now too.
 - **A run whose partition is missing does not hold back the deadlines of the
   other runs.** One waiting task run with a missing partition stopped the
   deadline of every waiting task run in the database. The pass now ends the

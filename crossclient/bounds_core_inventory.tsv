@@ -589,6 +589,10 @@ core/src/core/value_codec.rs	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
 core/src/core/value_codec.rs	RECORDED_VALUE_MAXIMUM	usize	1_048_576	no
 core/src/core/value_codec.rs	STORED_VALUE_WRAPPER_MARGIN	usize	1_048_576	no
 core/src/core/value_codec.rs	VALUE_CODEC_HEADER_LENGTH	usize	1	no
+core/src/core/worker_bounds.rs	CLAIM_POLL_INTERVAL	Duration	Duration::from_secs(5)	no
+core/src/core/worker_bounds.rs	MAX_IDS_PER_INCIDENT_GROUP	usize	64	no
+core/src/core/worker_bounds.rs	MAX_INCIDENT_SUSPECTS	usize	1_000	no
+core/src/core/worker_liveness.rs	RECOVERY_TURNS_OF_A_LOST_WORKER	u32	3	no
 core/src/core/workflow/definition.rs	MAX_WAKE_UP_PRIORITY	i16	100	no
 core/src/core/workflow/definition.rs	MAX_WORKFLOW_VERSION	i16	i16::MAX	yes
 core/src/core/workflow/definition.rs	MIN_WAKE_UP_PRIORITY	i16	1	no
@@ -1021,8 +1025,6 @@ core/src/worker/from_manifest/test_child/walk_bodies.rs	SHORT_SLEEP	Duration	Dur
 core/src/worker/locked_runs.rs	FIRST_DELAY	Duration	Duration::from_secs(1)	no
 core/src/worker/locked_runs.rs	LONGEST_DELAY	Duration	Duration::from_secs(30)	no
 core/src/worker/metrics_endpoint/serve.rs	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
-core/src/worker/probation.rs	MAX_IDS_PER_INCIDENT_GROUP	usize	64	no
-core/src/worker/probation.rs	MAX_INCIDENT_SUSPECTS	usize	1_000	no
 core/src/worker/probation.rs	MIN_INCIDENT_SUSPECTS	usize	2	no
 core/src/worker/probes.rs	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(30)	no
 core/src/worker/profile_fit.rs	TASK_NAMES_LISTED	usize	3	no
@@ -1048,8 +1050,6 @@ core/src/worker/scheduler/calculator.rs	SCHEDULE_TIMEZONE_MAX_BYTES	usize	64	no
 core/src/worker/scheduler/calculator.rs	STORED_PATTERN_MAX_BYTES	usize	8_192	yes
 core/src/worker/scheduler/calculator.rs	WEEKLY_SCAN_DAYS	i64	15	no
 core/src/worker/scheduler/service.rs	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
-core/src/worker/scheduler/service.rs	MAX_CHECK_INTERVAL_SECONDS	u32	60	no
-core/src/worker/scheduler/service.rs	MIN_CHECK_INTERVAL_SECONDS	u32	1	no
 core/src/worker/scheduler/state.rs	DEFAULT_DUE_SCAN_BATCH	usize	100	no
 core/src/worker/scheduler/state.rs	MAX_DUE_SCAN_BATCH	usize	1_000	no
 core/src/worker/served_app.rs	FIELD_DIGEST_BYTES	usize	8	no
