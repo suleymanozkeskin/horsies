@@ -22,8 +22,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::client_core::{admitted_subject, check_open};
 use crate::client::connect_stage::StageCell;
+use crate::client::guarded_call::{admitted_subject, check_open};
 use crate::client::{Connected, FaultSeam};
 use crate::db::claim_of_call::{with_claim_of_call, ClaimOfCall, ClaimOfInlineStep};
 use crate::operations::wire::families::attempts::app::run_app_here;
