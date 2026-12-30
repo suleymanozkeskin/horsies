@@ -13,9 +13,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::client::{
-    AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
-};
+use crate::client::{Connected, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks};
 use crate::operations::{
     dispatch, sealed, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
 };
@@ -133,9 +131,9 @@ impl sealed::Sealed for LostReplyHooks {}
 impl TestFaultHooks for LostReplyHooks {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
-        Box::pin(async move { Ok(CrashOr::Completed(apply.await?)) })
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
+        Box::pin(async move { apply.await.map(CrashOr::Completed) })
     }
 
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm {

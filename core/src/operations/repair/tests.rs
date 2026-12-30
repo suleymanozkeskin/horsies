@@ -28,11 +28,11 @@ use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{
-    AnyAnswer, ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot,
-    TestFaultHooks,
+    ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot, TestFaultHooks,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::NoValueCodec;
+use crate::operations::call_in_place::OnFailure;
 use crate::operations::operation::Tried;
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::{
@@ -872,14 +872,14 @@ impl sealed::Sealed for FaultScript {}
 impl TestFaultHooks for FaultScript {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             match self.next_step() {
                 Step::Run => apply.await.map(CrashOr::Completed),
                 Step::TransientBeforeWrite => Err(transient()),
                 Step::CommitThenLoseReply => {
-                    let _answer = apply.await?;
+                    apply.await?;
                     Err(self.lost())
                 }
                 Step::LoseReplyWithoutWriting => Err(self.lost()),
@@ -1113,8 +1113,8 @@ impl sealed::Sealed for EndsARunAfterTheLostTry {}
 impl TestFaultHooks for EndsARunAfterTheLostTry {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             let tried = self.script.guard_crash(apply).await;
             if tried.is_err() {
@@ -1231,8 +1231,8 @@ impl sealed::Sealed for MovesTheKeyAfterTheLostTry {}
 impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             let tried = self.ends.guard_crash(apply).await;
             if tried.is_err() {
@@ -1591,4 +1591,20 @@ async fn a_progress_write_gives_its_answer_and_after_a_lost_reply_the_one_of_a_w
         }
         assert_eq!(call.into_answer(), answer);
     }
+}
+
+/// The one try of a call of an attempt gives the operation up, so it clones nothing, and the
+/// shared steps add no box to the two of the try.
+#[tokio::test]
+async fn a_call_of_an_attempt_takes_the_boxes_of_its_try_only() {
+    let on = scripted_connection();
+    let call = crate::operations::dispatch(
+        &on,
+        ProgressOp,
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    );
+    let (answer, blocks) = blocks_of(call).await;
+    assert_eq!(answer.expect("the call answers"), 7);
+    assert_eq!(blocks, 2);
 }

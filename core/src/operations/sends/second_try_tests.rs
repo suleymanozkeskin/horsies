@@ -27,8 +27,7 @@ use crate::catalog::DeployCode;
 use crate::caught_future::{caught, Panicked};
 use crate::client::give_up::RepairCounts;
 use crate::client::{
-    AnyAnswer, Connected, CrashOr, FaultSeam, GiveUpAfter, LostReplyArm, RecoveryFuture,
-    TestFaultHooks,
+    Connected, CrashOr, FaultSeam, GiveUpAfter, LostReplyArm, RecoveryFuture, TestFaultHooks,
 };
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend, TaskSendBatch,
@@ -91,8 +90,8 @@ impl sealed::Sealed for PauseAfterFirstTry {}
 impl TestFaultHooks for PauseAfterFirstTry {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             let tried = self.script.guard_crash(apply).await;
             let pause = self

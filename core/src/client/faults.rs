@@ -24,7 +24,7 @@ use std::sync::Arc;
 use crate::operations::{sealed, CallName, OperationFuture};
 use crate::test_runtime::CrashPoint;
 
-/// An answer with its type erased, so one hook serves every operation.
+/// An answer with its type erased. No hook of [`TestFaultHooks`] takes one any more.
 pub struct AnyAnswer(Box<dyn Any + Send>);
 
 impl AnyAnswer {
@@ -84,11 +84,12 @@ pub type RecoveryFuture<'a> =
 /// What a test runtime does around every call. Sealed: only the test runtime
 /// implements it.
 pub trait TestFaultHooks: sealed::Sealed + Send + Sync {
-    /// Runs `apply` under the armed crash plan; a crash unwinds to here.
+    /// Runs `apply` under the armed crash plan; a crash unwinds to here. `apply` keeps its
+    /// answer with its caller, so one hook serves every operation.
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>>;
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>>;
 
     /// Takes the lost reply armed for `call`, if one is armed.
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm;

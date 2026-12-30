@@ -22,8 +22,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::open_pools_for_test_url;
 use crate::client::{
-    AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, LostReplyArm,
-    RecoveryFuture, TestFaultHooks,
+    AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture,
+    TestFaultHooks,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
@@ -92,8 +92,8 @@ impl sealed::Sealed for LostReplies {}
 impl TestFaultHooks for LostReplies {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move { apply.await.map(CrashOr::Completed) })
     }
 

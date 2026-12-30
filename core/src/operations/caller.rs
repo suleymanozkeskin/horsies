@@ -40,17 +40,14 @@ pub use crate::core::history::rerun::{
 };
 
 use crate::broker::owed_notices::WatchStart;
-use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
+use crate::client::{Connected, CrashOr, FaultSeam};
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::operations::caller::failure::lift_perennial_database_fault;
 use crate::operations::dispatch::{
-    lost_caller_reply_kind, settle, AllowedRefusals, Applied, ReadySettleMeta,
+    lost_caller_reply_kind, raise_try_not_run, settle, AllowedRefusals, Applied, ReadySettleMeta,
 };
 use crate::operations::{sealed, CallName, OperationFuture};
-use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
-    RefusalCode, RefusalSubject, SubjectTarget,
-};
+use crate::refusal::{Refusal, RefusalCode, RefusalSubject, SubjectTarget};
 
 /// A call inside the caller's transaction. Sealed: only the core implements
 /// it.
@@ -103,35 +100,36 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
         call: O::CALL,
         target: op.target(),
     };
+    let mut commit = None;
     let applied = match faults {
         FaultSeam::Production => match op.apply(on, caller).await {
-            Ok(commit) => Applied::Answered(watch_caller_commit(on, commit)),
+            Ok(made) => {
+                commit = Some(made);
+                Applied::Answered(())
+            }
             Err(failure) => Applied::Failed(lift_perennial_database_fault(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
-            let erased = Box::pin(async move { op.apply(on, caller).await.map(AnyAnswer::new) });
-            match hooks.guard_crash(erased).await {
-                Ok(CrashOr::Completed(erased)) => {
-                    match erased.downcast::<CallerCommit<O::Answer>>() {
-                        Ok(commit) => match hooks.crash_after_commit(O::CALL) {
-                            Some(point) => Applied::Crashed(point),
-                            None => Applied::Answered(watch_caller_commit(on, commit)),
-                        },
-                        Err(_) => PerennialDefect {
-                            subject: DefectSubject::Component(CoreComponent::Dispatch),
-                            cause: DefectCause::ContractBroken {
-                                what: ContractDefect::FaultSeamChangedAnswer,
-                            },
-                        }
-                        .raise(),
-                    }
-                }
+            let run = Box::pin(async {
+                commit = Some(op.apply(on, caller).await?);
+                Ok(())
+            });
+            match hooks.guard_crash(run).await {
+                Ok(CrashOr::Completed(())) => match hooks.crash_after_commit(O::CALL) {
+                    Some(point) => Applied::Crashed(point),
+                    None => Applied::Answered(()),
+                },
                 Ok(CrashOr::Crashed(point)) => Applied::Crashed(point),
                 Err(failure) => Applied::Failed(lift_perennial_database_fault(failure)),
             }
         }
     };
-    let answered = settle(
+    let answer = match (&applied, commit) {
+        (Applied::Answered(()), Some(commit)) => Some(watch_caller_commit(on, commit)),
+        (Applied::Answered(()), None) => raise_try_not_run(),
+        (Applied::Crashed(_) | Applied::Failed(_), _) => None,
+    };
+    let settled = settle(
         applied,
         O::CALL,
         ReadySettleMeta {
@@ -143,6 +141,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
         None,
     )
     .await;
+    let answered = settled.map(|()| answer.expect("a call that ended well has its answer"));
     #[cfg(test)]
     crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
     answered

@@ -234,13 +234,12 @@ impl CoreOperation for StartWorkflow {
         true
     }
 
-    /// Starts the run as [`StartWorkflow::apply_or_build_again`] does, in a call
+    /// Starts the run as [`StartWorkflow::apply_once_into`] does, in a call
     /// that cannot build the start again: a value that was made with a remembered
     /// class and asks for a new build is a defect there.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
-        let tried = self.apply_or_build_again(on, mode);
         Box::pin(async move {
-            match tried.await? {
+            match self.try_once(on, mode).await? {
                 Tried::Answered(answer) => Ok(answer),
                 Tried::BuildAgain => new_build_asked_where_none_follows(),
             }
@@ -262,12 +261,13 @@ impl CoreOperation for StartWorkflow {
 
     /// Starts the run on the main pool, or, for a repeat, finds the first copy by
     /// the pre-assigned run id.
-    fn apply_or_build_again<'a>(
+    fn apply_once_into<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<Self::Answer>> {
-        Box::pin(async move { self.try_once(on, mode).await })
+        answer: &'a mut Option<Self::Answer>,
+    ) -> OperationFuture<'a, Tried<()>> {
+        Box::pin(async move { Ok(self.try_once(on, mode).await?.keep_in(answer)) })
     }
 
     fn apply_into<'a>(

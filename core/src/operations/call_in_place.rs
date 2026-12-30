@@ -16,7 +16,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::client::client_calls::app_call::{BuildOfCall, OperationSource};
+use crate::client::client_calls::app_call::{BuildOfCall, BuiltOperation, OperationSource};
 use crate::client::client_calls::ClientCalls;
 use crate::client::Connected;
 use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
@@ -34,6 +34,18 @@ pub(crate) enum OnFailure {
     /// Success: the call is a progress write
     /// ([`CoreOperation::PROGRESS_WRITE_ANSWER`]), and its failure is only recorded.
     IsNotKept,
+}
+
+impl OnFailure {
+    /// The success of a progress write that was not kept, as
+    /// [`settle`](crate::operations::dispatch::settle) takes it. The answer itself comes from
+    /// [`CallOf::into_answer`].
+    pub(crate) fn progress(self) -> Option<fn()> {
+        match self {
+            OnFailure::Refuses => None,
+            OnFailure::IsNotKept => Some(|| ()),
+        }
+    }
 }
 
 /// What a call answers on a database that was never installed.
@@ -117,6 +129,14 @@ pub(crate) trait AppCall: Send {
         what: TryOf,
     ) -> OperationFuture<'a, Tried<()>>;
 
+    /// Runs the operation once and gives it up for that: a call that tries again takes
+    /// [`AppCall::run_try`], which keeps the operation. After it no step may ask the operation.
+    fn run_once<'a>(
+        &'a mut self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<()>>;
+
     /// Drops the answer of a try whose reply is lost for the caller.
     fn drop_answer(&mut self);
 }
@@ -162,12 +182,11 @@ impl<S: OperationSource> CallOf<S> {
     }
 }
 
-#[cfg(test)]
-impl<O: CoreOperation> CallOf<crate::client::client_calls::app_call::BuiltOperation<O>> {
+impl<O: CoreOperation> CallOf<BuiltOperation<O>> {
     /// The call of `operation`, as it is after its build.
     pub(crate) fn built(operation: O) -> Self {
         Self {
-            source: crate::client::client_calls::app_call::BuiltOperation::given(),
+            source: BuiltOperation::given(),
             operation: Some(operation),
             answer: None,
         }
@@ -255,6 +274,17 @@ impl<S: OperationSource> AppCall for CallOf<S> {
                 Box::pin(async move { Ok(Tried::Answered(waited.await?).keep_in(answer)) })
             }
         }
+    }
+
+    fn run_once<'a>(
+        &'a mut self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<()>> {
+        self.operation
+            .take()
+            .expect("a call builds its operation before its one try")
+            .apply_once_into(on, mode, &mut self.answer)
     }
 
     fn drop_answer(&mut self) {

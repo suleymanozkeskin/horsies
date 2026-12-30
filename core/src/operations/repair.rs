@@ -71,7 +71,7 @@ use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
 #[cfg(test)]
 use crate::operations::call_in_place::CallOf;
-use crate::operations::call_in_place::{AppCall, OnFailure, TryOf};
+use crate::operations::call_in_place::{AppCall, TryOf};
 use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
     apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
@@ -695,17 +695,13 @@ pub(crate) async fn dispatch_call(
             as_answer_of_the_call(applied, || lost_reply_kind(call.lost_reply()), allowed)
         }
     };
-    let progress: Option<fn()> = match facts.on_failure {
-        OnFailure::Refuses => None,
-        OnFailure::IsNotKept => Some(|| ()),
-    };
     let answered = settle(
         applied,
         facts.call,
         CallSettleMeta(call),
         allowed,
         faults,
-        progress,
+        facts.on_failure.progress(),
     )
     .await;
     Dispatched::Ended(answered)

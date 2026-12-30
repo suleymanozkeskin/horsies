@@ -23,9 +23,7 @@ use super::engine::Worker;
 use super::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::QueueDeclaration;
-use crate::client::{
-    AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
-};
+use crate::client::{CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks};
 use crate::db::ConnectPlan;
 use crate::operations::{sealed, CallName, OperationFuture};
 use crate::worker::from_manifest::AppDefinitions;
@@ -240,11 +238,11 @@ impl sealed::Sealed for RuntimeShared {}
 impl TestFaultHooks for RuntimeShared {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
             match run_with_plan(self.crash.clone(), apply).await {
-                Ok(Ok(answer)) => Ok(CrashOr::Completed(answer)),
+                Ok(Ok(())) => Ok(CrashOr::Completed(())),
                 Ok(Err(failure)) => Err(failure),
                 Err(crash) => Ok(CrashOr::Crashed(crash.point)),
             }
@@ -288,8 +286,8 @@ impl sealed::Sealed for AttemptFaults {}
 impl TestFaultHooks for AttemptFaults {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move { apply.await.map(CrashOr::Completed) })
     }
 

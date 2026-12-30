@@ -74,7 +74,7 @@ impl WaitTry {
 pub type OperationFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Failure>> + Send + 'a>>;
 
 /// What one try of an operation gave to a call that can build its operation again
-/// ([`CoreOperation::apply_or_build_again`]).
+/// ([`CoreOperation::apply_once_into`]).
 #[derive(Debug)]
 pub enum Tried<A> {
     /// The answer of the call.
@@ -184,18 +184,20 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sync + Sized + 'static 
     /// other options when the registry gives other ones. It writes nothing and
     /// answers [`Tried::BuildAgain`], and the call builds a new value. Only such
     /// a value gives that answer; the default never does.
-    fn apply_or_build_again<'a>(
+    ///
+    /// The answer goes into `answer`, so the future does not name its type. A try that gives
+    /// no answer leaves `answer` as it is.
+    fn apply_once_into<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
-    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        answer: &'a mut Option<Self::Answer>,
+    ) -> OperationFuture<'a, Tried<()>> {
         let applied = self.apply(on, mode);
-        Box::pin(async move { applied.await.map(Tried::Answered) })
+        Box::pin(async move { Ok(Tried::Answered(applied.await?).keep_in(answer)) })
     }
 
-    /// Borrowed counterpart of [`CoreOperation::apply_or_build_again`]: it puts the answer
-    /// into `answer`, so the future does not name the type of the answer. A try that gives no
-    /// answer leaves `answer` as it is.
+    /// Borrowed counterpart of [`CoreOperation::apply_once_into`].
     fn apply_into<'a>(
         &'a self,
         on: &'a Connected,

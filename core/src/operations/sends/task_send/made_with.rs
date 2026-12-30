@@ -12,7 +12,7 @@
 //! statement compared, the statement wrote nothing for another cause, and the transaction
 //! sends the same items. When the registry gives other facts, the send writes nothing and
 //! asks its call for a new build, which reads the registry
-//! (`CoreOperation::apply_or_build_again`). A registration that changes any stored option
+//! (`CoreOperation::apply_once_into`). A registration that changes any stored option
 //! of the task is such a change: the statement compares the id of the stored options.
 //! A repeat looks for the first copy with the options of its record ([`repeated`]). Only
 //! when it finds none and must write, it reads the registry and compares the options that

@@ -90,7 +90,6 @@ impl<O: CoreOperation> BuiltOperation<O> {
     }
 
     /// The source of a call that has its operation already.
-    #[cfg(test)]
     pub(crate) const fn given() -> Self {
         Self(None)
     }

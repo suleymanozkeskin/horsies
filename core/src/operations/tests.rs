@@ -25,8 +25,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_for_test_url;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{
-    AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, HeldFence,
-    LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
+    AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, HeldFence, LostReplyArm,
+    RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{
@@ -195,10 +195,10 @@ impl sealed::Sealed for Hooks {}
 impl TestFaultHooks for Hooks {
     fn guard_crash<'a>(
         &'a self,
-        apply: OperationFuture<'a, AnyAnswer>,
-    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        apply: OperationFuture<'a, ()>,
+    ) -> OperationFuture<'a, CrashOr<()>> {
         Box::pin(async move {
-            let answer = apply.await?;
+            apply.await?;
             let _count = self.applies.fetch_add(1, Ordering::SeqCst);
             match self
                 .crash_next
@@ -207,7 +207,7 @@ impl TestFaultHooks for Hooks {
                 .take()
             {
                 Some(point) => Ok(CrashOr::Crashed(point)),
-                None => Ok(CrashOr::Completed(answer)),
+                None => Ok(CrashOr::Completed(())),
             }
         })
     }
