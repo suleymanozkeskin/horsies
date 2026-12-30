@@ -392,13 +392,13 @@ faults/run --all --i-understand-this-drops-databases
 
 ### Guarantee Ids
 
-The `guarantee` of an entry is a promise id of `spec/model/promises.toml`, which has the text of the promise. The `cell` is `<guarantee>/<what the entry does>`. A few guarantees have a name in the place of an id, because no promise states them; `WITHOUT_A_PROMISE` in `tests_unit/test_fault_runner.py` lists them. A promise id and a row id can look alike: `L4` in `--guarantee L4` is the promise, and `L4` in the table above is a row.
+The `guarantee` of an entry is a promise id of `spec/model/promises.toml`, which has the text of the promise. The `cell` is `<guarantee>/<what the entry does>`. A promise id and a row id can look alike: `L4` in `--guarantee L4` is the promise, and `L4` in the table above is a row.
 
 ### Entry Forms
 
 | Runner | `id` | Notes |
 | --- | --- | --- |
-| `pytest` | `<repo-relative file>::<node id>` | A parametrized test matches by prefix. |
+| `pytest` | `<repo-relative file>::<node id>`, or `<repo-relative file>` | A parametrized test matches by prefix. A file with no node id runs all its tests, and one that fails makes the entry `RED`. |
 | `cargo` | `<crate> --exact <test path>` | `cargo_target` is `lib` or a test file name. A crate of the root workspace is selected with `-p`. A crate outside it (`clients/rust/tests/worker`, `clients/rust/tests/e2e`) names `cargo_manifest`, the repo-relative path of its `Cargo.toml`, and is selected with `--manifest-path`. `cargo_target` is required to resolve. |
 | `ts-e2e`, `ts-unit` | `<repo-relative *.test.ts file>::<test title>` | The title is the string or template literal of the `test(` call. A template title may be written as in the source (its `${...}` holes match anything) or as its static text before the first hole (a test made once per mode). `--ts-runtime bun` runs `bun test`; `--ts-runtime node` runs `node --test` and reports `NOT_EXERCISED` for a file that imports `bun:test`. |
 
@@ -424,3 +424,14 @@ It does not evaluate `cfg` and does not compile. A name that passes and is no te
 - **`0`**: Default mode when every selected entry finishes `GREEN`, `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`; `--baseline` when no entry is `SETUP_FAILED`; `--resolve-only` when all runnable entries resolve.
 - **`1`**: Default mode when any entry is `RED` or `SETUP_FAILED`; `--assert-all-green` when any entry is not `GREEN` (including `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`); `--baseline` when any entry is `SETUP_FAILED`; `--resolve-only` when any entry fails resolution.
 - **`2`**: Usage error, invalid manifest (including `kind="LINK"` paired with `runner="missing"`), unknown guarantee, missing opt-in, missing required database/pooler URL, invalid `PERENNIAL_TEST_DATABASE_PREFIX`, or server disposability refusal.
+
+## The Evidence of the Guarantees Page
+
+A person writes the claims in `spec/model/guarantees.toml`. `faults/evidence_page` writes the results into the marked blocks of `website/src/content/docs/concepts/guarantees.md`.
+
+1. `faults/evidence_page collect <report.json>...` joins the reports of one commit into `faults/evidence/results.json`. It reads the reports of `faults/run` and of the fault jobs of `group-verify`. It refuses reports of different commits.
+2. `faults/evidence_page write` writes the page. `--out FILE` writes to another file, and `--check` only compares.
+
+A claimed proof must be `GREEN`. An `AMBER` row passes only when its entry has `amber_allowed`, and the page shows it as `AMBER`. A fault row must have passed in the profile `default-bounds`. When one claimed proof did not pass, the program writes nothing and names each one.
+
+In a tree without git, give `faults/run` the commit with `--commit`. Each report records the git blob id of every file of `core`, `clients`, `faults`, `spec`, `webui` and `.cargo`, and of the Cargo files of the root. `collect` compares them with the commit and refuses a run of another source, with the names of the files. It allows files that git ignores, such as build outputs. It does not check from which source an installed wheel or addon was built. A fault job of `group-verify` records no files, because CI checks out the commit.

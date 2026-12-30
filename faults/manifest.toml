@@ -19,15 +19,10 @@ guarantees = [
   "R28p", "G4", "G6", "G8", "R38p", "G9", "W5", "G15", "SC2", "SC3", "SC5", "SC9",
   "O20p", "K12", "H2", "H1", "S9", "C4", "R08p", "O13", "O3", "K10", "K11", "K4",
   "D26p", "P11", "P12", "P13", "S23",
-  # No promise of spec/model/promises.toml states these. Their entries say what the tests check.
-  "async-failover-loss-bounded",
-  "fencing-token",
-  "cancel",
-  "db-clock",
-  "retention-horizons",
-  "liveness-after-failover",
-  "connection-bounds",
-  "type-contract",
+  "C24", "R21", "P14", "H15", "L18", "P15", "L19", "K16", "P16",
+  "C1", "C25p", "C5", "D04p", "D15p", "D43p", "D44p", "D45p", "G1", "G7",
+  "O04p", "O06p", "O07p", "O16p", "O17p", "O19p", "P8-1", "P8-10", "P8-7", "R07p",
+  "R44p", "SC11", "W13", "W2", "W8",
 ]
 
 [[entry]]
@@ -106,8 +101,8 @@ cargo_target = "lib"
 note = "A live output chunk written after a post-commit reset takes the number after the committed chunk, a stale attempt fence is refused after lease loss, and bigint bytes_through tracks cumulative stored bytes"
 
 [[entry]]
-cell = "async-failover-loss-bounded/task-end-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-task-end"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -473,8 +468,8 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "async-failover-loss-bounded/crash-at-most-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-crash"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -994,8 +989,8 @@ requires = ["docker-toxiproxy"]
 kind = "ROW"
 
 [[entry]]
-cell = "async-failover-loss-bounded/no-overlapping-attempts-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-attempt-overlap"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -1063,8 +1058,8 @@ kind = "LINK"
 note = "Live workers, isolated and shared async: a worker is stopped with SIGSTOP in its body, its attempt ends as lost, and an operator reruns the task. The late write of the frozen attempt has the same attempt number as the rerun and a smaller token, and the store refuses it."
 
 [[entry]]
-cell = "fencing-token/not-in-a-run"
-guarantee = "fencing-token"
+cell = "C24/not-in-a-run"
+guarantee = "C24"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact host::running_body::run_work::tests::a_token_read_outside_a_run_is_refused"
@@ -1074,8 +1069,8 @@ cargo_target = "lib"
 note = "The core refuses a fencing token read outside a run (FencingTokenRefused::NotInARun). A Rust Attempt exists only inside a body, so no client call reads a token outside a run: the guarantee is the core refusal."
 
 [[entry]]
-cell = "fencing-token/not-in-a-run"
-guarantee = "fencing-token"
+cell = "C24/not-in-a-run"
+guarantee = "C24"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact host::running_body::run_work::tests::work_started_with_plain_tokio_spawn_reads_no_token"
@@ -1085,8 +1080,8 @@ cargo_target = "lib"
 note = "Work that a body starts with a plain tokio::spawn has no run: it reads no token."
 
 [[entry]]
-cell = "fencing-token/not-in-a-run"
-guarantee = "fencing-token"
+cell = "C24/not-in-a-run"
+guarantee = "C24"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact host::running_body::run_work::tests::the_attempt_facts_read_outside_a_run_are_refused"
@@ -1898,8 +1893,8 @@ cargo_target = "lib"
 note = "State-5 stop request resolves final cancellation against racing worker end write"
 
 [[entry]]
-cell = "cancel/lost-reply"
-guarantee = "cancel"
+cell = "R21/lost-reply"
+guarantee = "R21"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/integration/test_task_cancel_lost_reply.py::test_a_cancel_whose_reply_is_lost_once_is_repaired_in_the_call_and_answers_applied_and_the_run_ends_cancelled_once"
@@ -1908,8 +1903,8 @@ kind = "LINK"
 note = "A cancel whose reply is lost once answers Applied (the repair gives the stored answer, not a refusal of a second cancel) and the run ends Cancelled once. Fails with the repair of a lost reply off."
 
 [[entry]]
-cell = "cancel/lost-reply"
-guarantee = "cancel"
+cell = "R21/lost-reply"
+guarantee = "R21"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact operations::commands::run_commands::tests::a_lost_reply_of_a_cancel_names_the_same_call_and_the_same_command_answers_the_stored_answer"
@@ -1919,8 +1914,8 @@ cargo_target = "lib"
 note = "Core: a lost cancel names the same call, and the same command answers the stored answer."
 
 [[entry]]
-cell = "cancel/lost-reply"
-guarantee = "cancel"
+cell = "R21/lost-reply"
+guarantee = "R21"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::repeat_fault_tests::a_run_command_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repeat_answers_already_applied"
@@ -1987,8 +1982,8 @@ kind = "ROW"
 note = "libfaketime +/-10 min on workers, schedulers and producers (test_l8_clock_skew.py): leases, retries, schedules and key windows use the DB clock; absolute deadline drift matches the stated producer skew"
 
 [[entry]]
-cell = "db-clock/worker-skew"
-guarantee = "db-clock"
+cell = "P14/worker-skew"
+guarantee = "P14"
 client = "python"
 runner = "harness-row"
 id = "L8"
@@ -2394,11 +2389,11 @@ runner = "ts-unit"
 id = "clients/typescript/tests/integration/writes.test.ts::loseReplyUntilGiveUp: the app sees MAYBE_SENT with the run of the lost send"
 requires = ["postgres-createdb"]
 kind = "LINK"
-note = "The send retry is the retry of the shared core under giveUpAfter (not 4 enqueues and waits of 200, 400, 800 ms of 0.8.2): a reply lost until giveUpAfter gives MAYBE_SENT."
+note = "The send retry is the retry of the shared core under giveUpAfter: a reply lost until giveUpAfter gives MAYBE_SENT."
 
 [[entry]]
-cell = "async-failover-loss-bounded/send-resend-same-task-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-repeated-send"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3152,19 +3147,8 @@ cargo_target = "lib"
 note = "A start whose commit reply is lost on the wire answers OutcomeUnknown; the repeat of its parsed text returns Repaired with the first call committed and the first start's run, and writes no second run"
 
 [[entry]]
-cell = "retention-horizons/after-retention"
-guarantee = "retention-horizons"
-client = "core"
-runner = "cargo"
-id = "perennial-core --exact broker::workflow_start::tests::a_root_start_whose_id_range_is_closed_is_refused_and_writes_nothing"
-requires = ["postgres-createdb"]
-kind = "LINK"
-cargo_target = "lib"
-note = "A root workflow start whose id falls in a closed id range is refused with IdRangeNotOpen that names the range and writes no run, no wake-up and no feed event; a start of an open class still starts. Fails with the closed-range refusal off."
-
-[[entry]]
-cell = "async-failover-loss-bounded/workflow-start-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-workflow-start"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3277,8 +3261,8 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "async-failover-loss-bounded/node-advance-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-node-advance"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3728,8 +3712,8 @@ fast_inconclusive_reasons = ["producer_waiters_not_proven"]
 note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves every tracked worker end-write and producer SyncRep waiter cancels within [stated deadline - tolerance, deadline + E] on the server clock (worker end-write deadline from profile; producer call bound 30 s), producer and worker calls return typed outcomes after the standby returns, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
 
 [[entry]]
-cell = "async-failover-loss-bounded/negative"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-control"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3759,8 +3743,8 @@ kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PostgreSQL failover past exit_upper_bound_s: a worker that holds only ended bodies stops with exit code 5 in the derived [exit_lower, exit_upper]; the repointed peer reaper declares it dead after death_span and ends both attempts with ATTEMPT_LOST_WITH_WORKER, strictly after that exit and after pg_promoted_epoch + death_span"
 
 [[entry]]
-cell = "liveness-after-failover/no-claim-before-regain"
-guarantee = "liveness-after-failover"
+cell = "L18/no-claim-before-regain"
+guarantee = "L18"
 client = "python"
 runner = "harness-row"
 id = "L39B"
@@ -3852,14 +3836,14 @@ kind = "ROW"
 note = "PostgreSQL max_connections exhaustion (SQLSTATE 53300): retryable send errors, ride-through below W, fail-closed past W, recovery after release"
 
 [[entry]]
-cell = "connection-bounds/silent-socket"
-guarantee = "connection-bounds"
+cell = "P15/silent-socket"
+guarantee = "P15"
 client = "python"
 runner = "harness-row"
 id = "L44-socket"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Direct Python Perennial client docker network disconnect; active write (~30s) and idle socket (~40s) detection bounds"
+note = "The Python client only. Direct Python Perennial client docker network disconnect; active write (~30s) and idle socket (~40s) detection bounds"
 
 [[entry]]
 cell = "K12/refused-settings"
@@ -3892,8 +3876,8 @@ kind = "LINK"
 note = "give_up_after outside 0 to the 64-bit microseconds is refused at create."
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L19/core-fit"
+guarantee = "L19"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::connection_fit::tests::formula_counts_listener_and_worker_beat_without_liveness_lock"
@@ -3902,8 +3886,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L19/core-fit"
+guarantee = "L19"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::connection_fit::tests::workload_sizing_gives_zero_child_db_conns_for_tasks_only_and_full_wake_up_pools_for_workflows"
@@ -3912,8 +3896,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L19/core-fit"
+guarantee = "L19"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::connection_fit::tests::database_step_connections_are_counted_per_shared_child"
@@ -3922,8 +3906,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L5/silent-peer"
+guarantee = "L5"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::liveness::fault_tests::fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly"
@@ -4199,15 +4183,15 @@ cargo_target = "lib"
 note = "Idempotency key outlives dropped task history leaf and replays cleanly until its keep window expires"
 
 [[entry]]
-cell = "retention-horizons/start-after-retention"
-guarantee = "retention-horizons"
+cell = "H15/start-after-retention"
+guarantee = "H15"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::workflow_start::tests::a_root_start_whose_id_range_is_closed_is_refused_and_writes_nothing"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "The same test as workflow-start-once/after-retention: a root start into a closed range (retention ended) is refused and writes nothing."
+note = "A root workflow start whose id is in a closed id range is refused with IdRangeNotOpen that names the range and writes no run, no wake-up and no feed event; a start of an open class still starts. Fails with the closed-range refusal off."
 
 [[entry]]
 cell = "H1/operational-sweeps-and-bounds"
@@ -4496,7 +4480,7 @@ runner = "ts-e2e"
 id = "clients/typescript/tests/e2e/notice_handler_live.test.ts::a throwing handler takes the next event"
 requires = ["postgres-createdb"]
 kind = "LINK"
-note = "Uses ops.onNotice (the handler child and onHandlerChildStart hook of 0.8.2 are not in the 0.9.0 TypeScript client)."
+note = "Uses ops.onNotice."
 
 [[entry]]
 cell = "O3/overflow"
@@ -4818,8 +4802,8 @@ kind = "LINK"
 note = "A value that does not read back ends RETURN_TYPE_MISMATCH on each execution kind and the worker serves on."
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "K16/core-schema"
+guarantee = "K16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact manifest_schema::tests::a_manifest_built_from_the_data_parses_for_every_variant_and_bound_end"
@@ -4828,8 +4812,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "K16/core-schema"
+guarantee = "K16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact manifest_schema::tests::a_value_past_a_bound_is_refused"
@@ -4838,8 +4822,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "P16/row-rules"
+guarantee = "P16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact sql_tests::v57::v57_row_rules_equivalence_proof"
@@ -4848,8 +4832,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "P16/row-rules"
+guarantee = "P16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact sql_tests::v57::v57_ddl_checks_row_rules"
@@ -4858,8 +4842,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "P16/row-rules"
+guarantee = "P16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact sql_tests::v57::v57_ddl_checks_readable"
@@ -5033,8 +5017,8 @@ kind = "ROW"
 note = "SIGKILL of the synchronous primary after six accepted signals to suspended durable runs, and promotion of the standby: each signal is taken once by its run on the promoted standby"
 
 [[entry]]
-cell = "async-failover-loss-bounded/signals"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-signals"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L50-signals-async"
@@ -5061,3 +5045,1028 @@ id = "L52-server-kill"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 note = "SIGKILL of the PostgreSQL server while the end statement of two tasks waits inside it behind a held row, then a start on the same data: the end was not committed at the kill, and the worker stores each result once with one attempt"
+
+[[entry]]
+cell = "L2/retried-on-another-worker"
+guarantee = "L2"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_a_killed_worker_was_running_completes_on_another_worker_when_the_loss_is_retried"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R1/budget-across-workers"
+guarantee = "R1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_uses_its_retry_budget_on_two_workers_is_attempted_by_both"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C1/two-workers-claim-ahead"
+guarantee = "C1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cluster_live.py::test_a_task_never_runs_twice_when_leases_are_short_and_two_workers_claim_ahead"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C1/two-workers-claim-ahead"
+guarantee = "C1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cluster_live.py::test_a_second_worker_that_starts_while_the_first_holds_a_claim_ahead_does_not_run_the_body_again"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14/crash-storm"
+guarantee = "R14"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_task_processes_live.py::test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_and_the_worker_survives"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R16/isolated"
+guarantee = "R16"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_fails_the_task_without_a_retry_and_the_worker_then_completes_another_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R16/subprocesses"
+guarantee = "R16"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_kill_reaches_the_subprocesses_of_the_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L11/parent-killed"
+guarantee = "L11"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_child_exits_at_once_when_its_parent_is_killed_while_the_task_runs"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C16/waits-for-a-seat"
+guarantee = "C16"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_second_set2_live.py::test_a_cancel_of_a_thread_run_that_waits_for_a_seat_ends_it_cancelled_and_its_body_never_starts"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "X12/timeout-cause"
+guarantee = "X12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_second_set2_live.py::test_the_timeout_gives_the_body_the_cause_timeout_passed_and_a_later_cancel_does_not_change_that_cause"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C19/values"
+guarantee = "C19"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py::test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C19/scenario"
+guarantee = "C19"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C5/two-workers"
+guarantee = "C5"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cluster_live.py::test_a_queue_cap_holds_the_number_of_running_tasks_of_that_queue_across_two_workers"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L4/worker-stays"
+guarantee = "L4"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_whose_database_does_not_answer_keeps_running_logs_that_it_tries_again_and_stops_at_sigterm"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G1/fanout"
+guarantee = "G1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_graph_fanout"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "RR1/graph-recovery"
+guarantee = "RR1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_the_last_task_ended_still_completes_the_graph_with_its_result_and_runs_no_task_twice"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "RR1/graph-recovery"
+guarantee = "RR1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_a_task_failed_still_fails_the_graph_with_the_stored_error_and_skips_the_rest"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "W8/recovery"
+guarantee = "W8"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_lost_worker_while_a_child_is_open_lets_the_child_and_the_parent_complete_after_the_recovery"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G9/paused"
+guarantee = "G9"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_paused_graph_can_be_cancelled_and_the_task_that_was_still_waiting_is_skipped"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "W2/nested-child"
+guarantee = "W2"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_child_workflows.py::test_a_failure_in_a_nested_child_fails_every_parent_and_each_step_names_its_own_child_run"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "W13/refused-at-create"
+guarantee = "W13"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_start_and_keys.py::test_two_graphs_that_name_each_other_as_children_are_refused_at_create_as_unbounded_nesting"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R03p/replay-and-conflict"
+guarantee = "R03p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_flow_start_and_keys.py::test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_another_input_is_a_key_conflict"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R44p/live"
+guarantee = "R44p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_durable_order_and_operator_repair"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D01p/durable-order"
+guarantee = "D01p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_spec_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/invoice-live"
+guarantee = "R14p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_acme_billing_invoice_lifecycle"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C25p/replay-clean"
+guarantee = "C25p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_replay_determinism_and_ops_replay_test"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D45p/refusal-on-replay"
+guarantee = "D45p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_refused_new_segment_gives_the_same_refusal_on_replay"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D15p/parallel-steps"
+guarantee = "D15p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_inline_step_parallel_wait_all_and_stop_steps"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/dedup-conflict"
+guarantee = "R14p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_signal_reply_dedup_conflict"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/buffer-full"
+guarantee = "R14p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_signal_buffer_full_refusal"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/second-reply"
+guarantee = "R14p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_second_reply_to_one_signal_is_a_defect_that_quarantines_the_run"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D45p/new-segment"
+guarantee = "D45p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_new_segment_and_segment_steps_left"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-7/end-request"
+guarantee = "P8-7"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_request_end_arrival_and_end_run_cancelled"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G7/lifecycle-commands"
+guarantee = "G7"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_lifecycle_commands"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-1/refused-at-create"
+guarantee = "P8-1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_wait_edges_create.py::test_create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O06p/live"
+guarantee = "O06p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_database_step_task_in_durable_workflow"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O06p/send-batch"
+guarantee = "O06p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_database_step_send_batch_in_caller_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O07p/commit-rollback"
+guarantee = "O07p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_test_runtime_and_caller_tx.py::test_database_step_caller_tx_and_context_named_wire"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O22p/aborted-transaction"
+guarantee = "O22p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_send_and_a_rerun_after_a_failed_statement_are_refused_as_an_aborted_transaction_and_write_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O22p/blocking-commit-rollback"
+guarantee = "O22p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_client_behaviours_integration.py::test_blocking_caller_transaction_commit_and_rollback"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "SC11/restart"
+guarantee = "SC11"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_flow_live.py::test_a_scheduler_that_starts_again_keeps_the_fires_it_made_and_fires_on_with_later_times"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "SC11/paused"
+guarantee = "SC11"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_flow_live.py::test_a_paused_schedule_makes_no_run_while_a_running_schedule_of_the_same_scheduler_does"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-9/keep-window"
+guarantee = "P8-9"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_execution_class_and_key_storage.py::test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_zero_frees_the_key_at_the_end"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P11/refused-send"
+guarantee = "P11"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_install_and_admission.py::test_a_send_to_an_installed_database_that_is_in_another_state_is_refused_with_its_deploy_code_and_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O17p/app-database"
+guarantee = "O17p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O16p/held-answer"
+guarantee = "O16p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O04p/install"
+guarantee = "O04p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_caller_transactions_live.py::test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_an_old_table"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O19p/relay-notice"
+guarantee = "O19p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R07p/start"
+guarantee = "R07p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O15p/keyed-send"
+guarantee = "O15p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O15p/signal"
+guarantee = "O15p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_caller_transactions_live.py::test_signal_in_a_caller_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D04p/worker-kill"
+guarantee = "D04p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D04p/commit-points"
+guarantee = "D04p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_faults.py::test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D44p/reorder"
+guarantee = "D44p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ver_02_claims.py::test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restore_them"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-10/move-to-version"
+guarantee = "P8-10"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ver_03_pricing.py::test_ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D43p/patch-across-a-deploy"
+guarantee = "D43p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ver_01_loans.py::test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D01p/composition-worker-kill"
+guarantee = "D01p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_composition.py::test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D60p/poison-wake-up"
+guarantee = "D60p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "K12/config-problems"
+guarantee = "K12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/unit/test_pu_config_checks.py"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "K12/definition-problems"
+guarantee = "K12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/unit/test_pu_definition_checks.py"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "K12/bounds-at-create"
+guarantee = "K12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L2/worker-kill"
+guarantee = "L2"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task that ran when its worker was killed fails as a lost attempt"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L2/retried-on-another-worker"
+guarantee = "L2"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task that a killed worker was running completes on another worker when the loss is retried"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R1/budget-across-workers"
+guarantee = "R1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task that uses its retry budget on two workers is attempted by both"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R7/stale-claim"
+guarantee = "R7"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead by a killed worker is taken by a live worker and runs once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C1/two-workers-claim-ahead"
+guarantee = "C1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead and a task with two workers and short leases never run a body twice"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R16/shared-thread"
+guarantee = "R16"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/thread_seats_live.test.ts::a timed-out thread task ends when its body returns, its neighbour keeps its value, and the next task runs in a new child"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C4/hard-cap-race"
+guarantee = "C4"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::the cluster cap holds the number of running tasks across two workers"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C5/two-workers"
+guarantee = "C5"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a queue cap holds across two workers and two queues run at the same time each at its cap"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C4/hard-cap-race"
+guarantee = "C4"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact test_cluster_cap_holds_across_two_workers"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "layer2_cluster"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "P8-1/refused-at-create"
+guarantee = "P8-1"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/wait_edges.test.ts::refuses two limited durable functions that run each other with RUN_LIMIT_WAIT_CYCLE"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-1/refused-at-create"
+guarantee = "P8-1"
+client = "rust"
+runner = "cargo"
+id = "perennial-engine --exact wait_edges_e2e::create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "client_integration"
+
+[[entry]]
+cell = "D44p/reorder"
+guarantee = "D44p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ver_02_claims.test.ts::ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-10/move-to-version"
+guarantee = "P8-10"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ver_03_pricing.test.ts::ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D43p/patch-across-a-deploy"
+guarantee = "D43p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ver_01_loans.test.ts::ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D01p/composition-worker-kill"
+guarantee = "D01p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_cmp_01_composition.test.ts::cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D60p/poison-wake-up"
+guarantee = "D60p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_06_poison_wake_up.test.ts::flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O17p/app-database"
+guarantee = "O17p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_txn_02_storefront.test.ts::txn_02_storefront_on_its_own_database"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O16p/held-answer"
+guarantee = "O16p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ctl_02_03_payouts.test.ts::ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P12/scenarios"
+guarantee = "P12"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L4/worker-stays"
+guarantee = "L4"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/database_topologies_live.test.ts::a worker whose database does not answer keeps running, logs that it tries again, and stops at SIGTERM"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L4/worker-stays"
+guarantee = "L4"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact a_worker_whose_database_does_not_answer_tries_again_and_stops_at_sigterm"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "database_topologies_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "C19/values"
+guarantee = "C19"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::each execution seat gives the fencing token of the first attempt of its run"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D44p/reorder"
+guarantee = "D44p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ver_02_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ver_02_claims"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "P8-10/move-to-version"
+guarantee = "P8-10"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ver_03_pricing"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D43p/patch-across-a-deploy"
+guarantee = "D43p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ver_01_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ver_01_loans"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D01p/composition-worker-kill"
+guarantee = "D01p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "cmp_01_composition"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D60p/poison-wake-up"
+guarantee = "D60p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact flt_06_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "flt_06_poison_wake_up"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "O17p/app-database"
+guarantee = "O17p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact txn_02_storefront_on_its_own_database"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "txn_02_storefront"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "O16p/held-answer"
+guarantee = "O16p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ctl_03_payouts"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "R07p/start"
+guarantee = "R07p"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact a_start_and_a_start_batch_in_a_transaction_run_after_its_commit_and_never_after_a_rollback"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "caller_transaction_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "D04p/worker-kill"
+guarantee = "D04p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D04p/worker-kill"
+guarantee = "D04p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ctl_06_fleet"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "R14p/dedup-conflict"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sig_01_tickets.test.ts::sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/buffer-full"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/dedup-conflict"
+guarantee = "R14p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sig_01_tickets"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "R14p/buffer-full"
+guarantee = "R14p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sig_03_approvals"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "SC11/restart"
+guarantee = "SC11"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sch_02_operations.test.ts::sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "SC11/restart"
+guarantee = "SC11"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sch_02_operations"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D15p/parallel-steps"
+guarantee = "D15p"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: runStep (ok, declared error, retry, system failure), startStep, waitAll, stopSteps"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D45p/new-segment"
+guarantee = "D45p"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O07p/commit-rollback"
+guarantee = "O07p"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::DatabaseStepTask: atomic app SQL + step record + tx.now.send commit, and savepoint rollback on declared error"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G1/fanout"
+guarantee = "G1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::graph_fanout: a graph run of two good files and one corrupt file completes on the live worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G1/fanout"
+guarantee = "G1"
+client = "rust"
+runner = "cargo"
+id = "standard-programs --exact a_batch_runs_on_a_live_worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "graph_fanout"
+cargo_manifest = "clients/rust/tests/programs/Cargo.toml"
+
+[[entry]]
+cell = "R14p/invoice-live"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::acme-billing: invoice_lifecycle takes a finance approval with a reply and cancels in its charge-notice sleep"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O22p/aborted-transaction"
+guarantee = "O22p"
+client = "rust"
+runner = "cargo"
+id = "perennial-engine --exact caller_transaction_e2e::a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "client_integration"
+cargo_features = ["sqlx", "tokio-postgres"]
+
+[[entry]]
+cell = "O22p/commit-rollback"
+guarantee = "O22p"
+client = "rust"
+runner = "cargo"
+id = "perennial-engine --exact caller_transaction_e2e::a_send_on_a_healthy_caller_transaction_commits_with_the_caller"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "client_integration"
+cargo_features = ["sqlx", "tokio-postgres"]
+
+[[entry]]
+cell = "R44p/live"
+guarantee = "R44p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::durable_order: the live worker takes the order to the payment wait, takes the signal and replies"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R44p/live"
+guarantee = "R44p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G7/lifecycle-commands"
+guarantee = "G7"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands"
+requires = ["postgres-createdb"]
+kind = "LINK"
