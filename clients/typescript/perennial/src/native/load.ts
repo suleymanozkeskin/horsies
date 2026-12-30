@@ -20,7 +20,7 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { openPlatformPackage } from "#native/platform-open";
 
 import { describeThrown, platformPackageName } from "./addon-file.ts";
-import type { AddonOpen, NativePlatform } from "./addon-file.ts";
+import type { AddonOpen, NativePlatform, PlatformPackageOpen } from "./addon-file.ts";
 import { BUILD_TEXT } from "./build_text.ts";
 import { impossibleValueDefect } from "./call/impossible-value.ts";
 
@@ -101,11 +101,44 @@ function loadFromPlatformPackage(): AddonLoad {
     case "supported": {
       const packageName = platformPackageName(lookup.platform);
 
-      return loadedFrom({ kind: "platformPackage", packageName }, openPlatformPackage(lookup.platform));
+      const opened = withHostAdvice(lookup.platform, openPlatformPackage(lookup.platform));
+
+      return loadedFrom({ kind: "platformPackage", packageName }, opened);
     }
 
     default:
       return unreachable(lookup);
+  }
+}
+
+/** What a user of a musl host does while the release publishes no musl package (`release` in `.github/release-platforms.json`). */
+const MUSL_ADVICE =
+  "this release has no platform package for Linux with musl (for example Alpine Linux); use an image with glibc, for example node:26-trixie-slim or oven/bun:debian";
+
+/** The open of the platform package of `platform`, where the cause of a package that is not installed says what to do. Pure. */
+export function withHostAdvice(platform: NativePlatform, opened: PlatformPackageOpen): AddonOpen {
+  switch (opened.kind) {
+    case "opened":
+    case "openFailed":
+      return opened;
+    case "notInstalled":
+      return { kind: "openFailed", cause: notInstalledCause(platform, opened.cause) };
+    default:
+      return unreachable(opened);
+  }
+}
+
+function notInstalledCause(platform: NativePlatform, cause: string): string {
+  switch (platform) {
+    case "linux-arm64-musl":
+    case "linux-x64-musl":
+      return `${MUSL_ADVICE}. ${cause}`;
+    case "darwin-arm64":
+    case "linux-arm64-gnu":
+    case "linux-x64-gnu":
+      return cause;
+    default:
+      return unreachable(platform);
   }
 }
 

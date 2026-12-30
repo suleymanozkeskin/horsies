@@ -1,10 +1,11 @@
 //! One call of the app, from its checks to its answer.
 //!
-//! [`ClientCore::run_call`] is the one path of every call of the app. A call
+//! [`ClientCalls::run_call`] is the one path of every call of the app. A call
 //! gives its operation in one of two ways ([`OperationSource`]): the operation
-//! is built already ([`ClientCore::run`]), or the request of the call builds it
-//! on the connected client ([`ClientCore::run_wire`],
-//! [`ClientCore::run_request`]).
+//! is built already ([`ClientCore::run`](crate::client::ClientCore::run)), or the
+//! request of the call builds it on the connected client
+//! ([`ClientCore::run_wire`](crate::client::ClientCore::run_wire),
+//! [`ClientCore::run_request`](crate::client::ClientCore::run_request)).
 //!
 //! One bound (`give_up_after`) holds the whole call. The connect of the client
 //! and the build of the operation write nothing, so a transient refusal of one
@@ -23,7 +24,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::ClientCore;
+use super::ClientCalls;
 use crate::client::connect_stage::{connected_stage_for, ConnectWait, NotConnected};
 use crate::client::{CallForm, CallGiveUp, Connected, GiveUpAfter};
 use crate::operations::dispatch::{new_build_asked_where_none_follows, Dispatched};
@@ -71,7 +72,7 @@ pub(crate) trait OperationSource: Send {
     /// Errors: the refusal of the build.
     fn operation_on<'a>(
         &'a mut self,
-        core: &'a ClientCore,
+        core: &'a ClientCalls,
         connected: &'a Connected,
         defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, Self::Operation>;
@@ -108,7 +109,7 @@ impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
     /// nothing that this source reads.
     fn operation_on<'a>(
         &'a mut self,
-        _core: &'a ClientCore,
+        _core: &'a ClientCalls,
         _connected: &'a Connected,
         _defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, O> {
@@ -123,7 +124,7 @@ impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
 /// The answer of the operation that the source `S` gives.
 type AnswerOf<S> = <<S as OperationSource>::Operation as CoreOperation>::Answer;
 
-impl ClientCore {
+impl ClientCalls {
     /// Runs one call of the app with the operation of `source`, as `terms`
     /// says. Steps, in order:
     ///
@@ -160,7 +161,7 @@ impl ClientCore {
         result
     }
 
-    /// The steps of [`ClientCore::run_call`].
+    /// The steps of [`ClientCalls::run_call`].
     async fn run_steps_of_call<S: OperationSource>(
         &self,
         source: S,
@@ -213,7 +214,7 @@ impl ClientCore {
     /// `give_up_after` of the app; a call that waits for its connect as
     /// `wait` says keeps its own length when that is shorter.
     fn bound_of_call(&self, wait: ConnectWait, give_up: CallGiveUp) -> GiveUpAfter {
-        let base = give_up.bound_given(self.shared.checked.config().give_up_after());
+        let base = give_up.bound_given(self.settings().config().give_up_after());
         match wait {
             ConnectWait::ForConnectBound => base,
             ConnectWait::UpTo(length) => base.shortened_to(length),

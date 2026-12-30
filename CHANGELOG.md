@@ -15,6 +15,13 @@ and there is no migration contract between pre-1.0 versions.
   `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
+- **`perennial-core`: the live check and the replay test run through
+  `ClientCore::run_app_code_request`**, for the new trait
+  `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
+  more. `CheckLive::of_client`, `InstallOutbox::of_client`, `resolve_database`,
+  `expected_perennial_name` and `BuildCaller::App` take the checked settings of
+  the client in place of `CheckedClient`, and the field
+  `CallerWireRequest.core` is private to the crate.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

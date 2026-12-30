@@ -15,108 +15,39 @@
     clippy::unused_result_ok
 )]
 
-pub(crate) mod app_call;
-
 use std::sync::{Arc, Mutex, PoisonError};
 
-use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::ops::check_live::oldest_transaction::{
     oldest_transaction_line, read_oldest_transaction, OldestTransaction,
 };
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
-use crate::catalog::{DeployCode, TransientCode};
-use crate::check::{format_lost_worker_line, CheckProblem, CheckedClient, LostWorkerLine};
-use crate::client::attempt::{AttemptApp, AttemptAppFacts};
-use crate::client::config::CheckedWorker;
-use crate::client::connect_stage::{
-    connected_for, ClientShared, ClientStage, ConnectWait, NotConnected, StageCell,
+use crate::check::{
+    format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
 };
-use crate::client::connected::{Connected, OwnPoolsClosed, SchemaCheckRefused};
-use crate::client::creating::{run_creation_of, RunCreation};
-use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
-use crate::client::guards::{check_call_guards, GuardFacts};
-use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
+use crate::client::attempt::{AttemptApp, AttemptAppFacts};
+use crate::client::checked_settings::CheckedSettings;
+use crate::client::client_calls::app_call::{BuiltOperation, CallTerms};
+use crate::client::client_calls::ClientCalls;
+use crate::client::config::CheckedWorker;
+use crate::client::connect_stage::{ClientStage, ConnectWait};
+use crate::client::connected::OwnPoolsClosed;
+use crate::client::give_up::{CallGiveUp, RepairCountsSnapshot};
+use crate::client::guarded_call::raise_defect;
+use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
-use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, CoreOperation};
-use crate::refusal::convert::connect::schema_stop_failure;
+use crate::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::refusal::{
-    BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    PerennialDefect, Refusal, RefusalDetail, RefusalKind, RefusalSubject,
+    CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
-use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
+use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
 use crate::worker::liveness::LostWorkerTimes;
 use crate::worker::served_app::{ServedApp, ServedDefinitions};
 use crate::worker_manifest::EventHandlers;
-
-/// The subject of the call, after the guards, the check that the client of
-/// `shared` is open and the check of turned-off sends and starts.
-///
-/// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
-pub(crate) fn guarded_subject(
-    shared: &ClientShared,
-    call: CallName,
-    target: crate::refusal::SubjectTarget,
-    form: CallForm,
-) -> Result<RefusalSubject, Refusal> {
-    if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
-        raise_defect(DefectSubject::Call(call), cause);
-    }
-    check_open(&shared.stage, call);
-    admitted_subject(shared.checked.config().sends_and_starts(), call, target)
-}
-
-/// Checks that the client at `stage` is open. A call after its close raises
-/// the defect `ClientUsedAfterClose`.
-pub(crate) fn check_open(stage: &StageCell, call: CallName) {
-    if stage.is_closed() {
-        raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
-    }
-}
-
-/// The subject of the call, after the check of turned-off sends and starts.
-/// Pure.
-///
-/// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
-pub(crate) fn admitted_subject(
-    sends_and_starts: SendsAndStarts,
-    call: CallName,
-    target: crate::refusal::SubjectTarget,
-) -> Result<RefusalSubject, Refusal> {
-    let subject = RefusalSubject { call, target };
-    match (sends_and_starts, run_creation_of(call)) {
-        (SendsAndStarts::TurnedOff, RunCreation::CreatesRuns) => Err(Refusal::new(
-            RefusalKind::Deploy(DeployCode::SendsAndStartsTurnedOff),
-            subject,
-            RefusalDetail::new("this client turned off sends and starts"),
-        )),
-        (SendsAndStarts::Allowed, _) | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => {
-            Ok(subject)
-        }
-    }
-}
-
-/// The stored value limit that the definitions of `checked` declare. The check
-/// refuses a limit outside the bound of its type, so such a limit here is a
-/// defect.
-fn stored_value_limit_of(checked: &CheckedClient) -> StoredValueLimitBytes {
-    let bytes = checked.definitions().cluster_settings.stored_value_limit;
-    match u64::try_from(bytes).map(StoredValueLimitBytes::new) {
-        Ok(Some(limit)) => limit,
-        Ok(None) | Err(_) => raise_defect(
-            DefectSubject::Component(CoreComponent::ClientHandle),
-            DefectCause::ContractBroken {
-                what: ContractDefect::ConstantOutsideItsBound,
-            },
-        ),
-    }
-}
 
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {
@@ -129,11 +60,11 @@ pub(crate) enum NoticeRegistration {
 
 /// The core part of one client.
 pub struct ClientCore {
-    shared: Arc<ClientShared>,
+    /// What the calls of the client run on.
+    calls: ClientCalls,
+    /// The code of the app and its declaration.
+    app: CheckedApp,
     notices: Mutex<NoticeRegistration>,
-    faults: FaultSeam,
-    ids: IdClock,
-    repairs: RepairCounts,
 }
 
 impl ClientCore {
@@ -157,35 +88,34 @@ impl ClientCore {
         {
             crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
         }
+        let (settings, app) = checked.into_parts();
         ClientCore {
-            shared: Arc::new(ClientShared::of(checked)),
+            calls: ClientCalls::new(settings, faults, ids),
+            app,
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
-            faults,
-            ids,
-            repairs: RepairCounts::default(),
         }
     }
 
     /// How many retries, repairs and give-ups the calls of this client made
     /// since it was created.
     pub fn repair_counts(&self) -> RepairCountsSnapshot {
-        self.repairs.snapshot()
+        self.calls.repairs.snapshot()
     }
 
     /// The client family of this client.
     pub fn family(&self) -> ClientFamily {
-        self.shared.checked.family()
+        self.settings().family()
     }
 
     /// The format of the log lines that the telemetry settings of this
     /// client name (`Telemetry.logs`).
     pub fn log_format(&self) -> crate::client::LogFormat {
-        self.shared.checked.config().telemetry.logs
+        self.settings().config().telemetry.logs
     }
 
     /// What `check` prints about a lost worker of this client. Does no I/O.
     pub fn lost_worker_line(&self) -> LostWorkerLine {
-        match &self.shared.checked.config().worker {
+        match &self.settings().config().worker {
             CheckedWorker::NoWorker => LostWorkerLine::NoWorker,
             CheckedWorker::Worker(manifest) => {
                 let recovery = manifest.recovery.to_config();
@@ -209,6 +139,7 @@ impl ClientCore {
     /// Reads the oldest open transaction of the server. Errors: the text of the cause.
     async fn oldest_transaction(&self, form: CallForm) -> Result<OldestTransaction, String> {
         let connected = self
+            .calls
             .connected_for_wire(
                 CallName::CheckLive,
                 crate::refusal::SubjectTarget::NoTarget,
@@ -227,27 +158,38 @@ impl ClientCore {
     /// The findings of the check of the config of this client, which `check`
     /// lists beside the findings of its definitions. Does no I/O.
     pub fn config_findings(&self) -> &[CheckProblem] {
-        self.shared.checked.config_findings()
+        &self.app.config_findings
     }
 
     /// Whether `close` ran on this client.
     pub(crate) fn is_closed(&self) -> bool {
-        self.shared.stage.is_closed()
+        self.calls.shared.stage.is_closed()
     }
 
     /// Where the run ids of this client come from.
     pub fn id_clock(&self) -> IdClock {
-        self.ids
+        self.calls.ids
     }
 
-    /// The fault seam of this client.
-    pub(crate) fn faults(&self) -> &FaultSeam {
-        &self.faults
+    /// What the calls of this client run on.
+    pub(crate) fn calls(&self) -> &ClientCalls {
+        &self.calls
     }
 
-    /// The checked inputs of this client.
-    pub(crate) fn checked(&self) -> &CheckedClient {
-        &self.shared.checked
+    /// The checked settings of this client.
+    pub(crate) fn settings(&self) -> &CheckedSettings {
+        self.calls.settings()
+    }
+
+    /// The code of the app and its declaration, after the check.
+    pub(crate) fn app(&self) -> &CheckedApp {
+        &self.app
+    }
+
+    /// The connected client, after its first call connected it.
+    #[cfg(test)]
+    pub(crate) fn connected_in_test(&self) -> Arc<crate::client::Connected> {
+        self.calls.connected_in_test()
     }
 
     /// Runs `op` as a call of the app. Steps, in order: the guards; the
@@ -283,7 +225,7 @@ impl ClientCore {
             give_up: CallGiveUp::AppDefault,
             copy,
         };
-        self.run_call(BuiltOperation::new(op), terms).await
+        self.calls.run_call(BuiltOperation::new(op), terms).await
     }
 
     /// [`ClientCore::run`] for a call with a bound of its own: the call waits
@@ -302,7 +244,7 @@ impl ClientCore {
             give_up,
             copy: CallCopy::First,
         };
-        self.run_call(BuiltOperation::new(op), terms).await
+        self.calls.run_call(BuiltOperation::new(op), terms).await
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of
@@ -319,7 +261,10 @@ impl ClientCore {
         caller: &mut T,
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
-        let result = self.run_caller_leaving_transaction(op, caller, form).await;
+        let result = self
+            .calls
+            .run_caller_leaving_transaction(op, caller, form)
+            .await;
         self.close_failed_call(&result, caller).await;
         result
     }
@@ -346,7 +291,8 @@ impl ClientCore {
             .map_err(lift_refusal)
         {
             Ok(operation) => {
-                self.run_caller_leaving_transaction(operation, caller, form)
+                self.calls
+                    .run_caller_leaving_transaction(operation, caller, form)
                     .await
             }
             Err(refusal) => Err(refusal),
@@ -390,104 +336,19 @@ impl ClientCore {
         let _confirmed = end_failed_call(caller, &subject).await;
     }
 
-    /// [`ClientCore::run_caller`] without the end of a failed call: the
-    /// transaction stays as the call left it.
-    pub(crate) async fn run_caller_leaving_transaction<O: CallerOperation, T: CallerTransaction>(
-        &self,
-        op: O,
-        caller: &mut T,
-        form: CallForm,
-    ) -> Result<O::Answer, Refusal> {
-        let subject = self.guarded_subject(O::CALL, op.target(), form)?;
-        let connected = if op.is_outbox_call() {
-            self.detached_connected()
-        } else {
-            self.connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
-                .await
-                .map_err(lift_refusal)?
-        };
-        dispatch_caller(&connected, op, caller, &self.faults).await
-    }
-
-    /// The connected client for a call that the wire builds from its
-    /// metadata: the guards, the check of turned-off sends and starts and the
-    /// lazy connect of [`ClientCore::run`], with no operation yet (so the
-    /// subject names the `target` that the request gives).
-    ///
-    /// Errors: the refusals of those steps for the subject of `call` and
-    /// `target`.
-    pub(crate) async fn connected_for_wire(
-        &self,
-        call: CallName,
-        target: crate::refusal::SubjectTarget,
-        allowed: &[crate::refusal::RefusalCode],
-        form: CallForm,
-        wait: ConnectWait,
-    ) -> Result<Arc<crate::client::Connected>, Refusal> {
-        let subject = self.guarded_subject(call, target, form)?;
-        self.connected(call, &subject, allowed, wait).await
-    }
-
-    /// The connected client, after its first call connected it.
-    #[cfg(test)]
-    pub(crate) fn connected_in_test(&self) -> Arc<crate::client::Connected> {
-        use crate::client::connect_stage::ClientStage;
-        match &*self.shared.stage.lock() {
-            ClientStage::Connected(connected) => Arc::clone(connected),
-            ClientStage::NotConnected | ClientStage::Connecting(_) | ClientStage::Closed => {
-                panic!("the client is connected after its first call")
-            }
-        }
-    }
-
-    /// The facts of this client that the builds of its calls read.
-    fn build_facts(&self) -> BuildFacts {
-        BuildFacts {
-            stored_value_limit: stored_value_limit_of(&self.shared.checked),
-            sends_and_starts: self.shared.checked.config().sends_and_starts(),
-            ids: self.ids,
-        }
-    }
-
-    /// What the build of a call reads that the app makes on `connected`.
-    pub(crate) fn build_context<'a>(&'a self, connected: &'a Connected) -> BuildContext<'a> {
-        BuildContext {
-            connected,
-            facts: self.build_facts(),
-            caller: BuildCaller::App(&self.shared.checked),
-            defaults: DefaultsFrom::TheRegistry,
-        }
-    }
-
-    /// The subject of the call, after the guards and the check of turned-off
-    /// sends and starts.
-    ///
-    /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
-    pub(crate) fn guarded_subject(
-        &self,
-        call: CallName,
-        target: crate::refusal::SubjectTarget,
-        form: CallForm,
-    ) -> Result<RefusalSubject, Refusal> {
-        guarded_subject(&self.shared, call, target, form)
-    }
-
-    /// The one connected value of the outbox calls of this client
-    /// ([`ClientShared::detached`]).
-    pub(crate) fn detached_connected(&self) -> Arc<Connected> {
-        self.shared.detached()
-    }
-
     /// The facts of this client that the attempts of its test runtime read for
     /// `attempt.app`.
     pub(crate) fn attempt_app_facts(&self) -> AttemptAppFacts {
-        AttemptAppFacts::of_test_client(self.build_facts(), Arc::clone(&self.shared.stage))
+        AttemptAppFacts::of_test_client(
+            self.calls.build_facts(),
+            Arc::clone(&self.calls.shared.stage),
+        )
     }
 
     /// The `attempt.app` of the attempts of the worker of this client. A close
     /// of this client while the worker drains does not end it.
     pub(crate) fn attempt_app(&self) -> AttemptApp {
-        AttemptApp::OfClient(AttemptAppFacts::of_worker(self.build_facts()))
+        AttemptApp::OfClient(AttemptAppFacts::of_worker(self.calls.build_facts()))
     }
 
     /// The app that this client serves: its definitions. The worker process
@@ -495,65 +356,8 @@ impl ClientCore {
     /// facts.
     pub fn served_app(&self) -> ServedApp {
         ServedApp::OfClient(Arc::new(ServedDefinitions::of(
-            self.checked().definitions(),
+            self.settings().definitions(),
         )))
-    }
-
-    /// The connected client for the call `call`.
-    ///
-    /// Errors: the refusal of the connect for the subject `subject`, when the
-    /// call may answer it (`allowed`), or when the bound of the call passed.
-    /// A connect that `close` ended is a defect.
-    async fn connected(
-        &self,
-        call: CallName,
-        subject: &RefusalSubject,
-        allowed: &[crate::refusal::RefusalCode],
-        wait: ConnectWait,
-    ) -> Result<Arc<crate::client::Connected>, Refusal> {
-        match connected_for(&self.shared, call, wait).await {
-            Ok(connected) => Ok(connected),
-            Err(NotConnected::AttemptFailed(failure) | NotConnected::NeverInstalled(failure)) => {
-                Err(refusal_of_failure(failure, subject.clone(), allowed))
-            }
-            Err(NotConnected::SchemaCheck(SchemaCheckRefused::Stopped(stop))) => Err(
-                refusal_of_failure(schema_stop_failure(&stop), subject.clone(), allowed),
-            ),
-            Err(NotConnected::SchemaCheck(SchemaCheckRefused::NoConnection { waited })) => {
-                Err(refusal_of_failure(
-                    Failure::refused(
-                        RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),
-                        &format!(
-                            "no connection of the pool became free within {waited:?} for the \
-                             schema check of the call"
-                        ),
-                    ),
-                    subject.clone(),
-                    allowed,
-                ))
-            }
-            Err(NotConnected::BoundPassed) => Err(refusal_of_failure(
-                Failure::refused(
-                    RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),
-                    "the call's own bound passed while the client connected",
-                ),
-                subject.clone(),
-                allowed,
-            )),
-            Err(NotConnected::Closed) => raise_defect(
-                DefectSubject::Call(call),
-                DefectCause::ClientClosedDuringCall,
-            ),
-            Err(NotConnected::Defect(defect)) => defect.raise(),
-            Err(NotConnected::AttemptLost) => raise_defect(
-                DefectSubject::Component(CoreComponent::ClientHandle),
-                DefectCause::CorePanicked {
-                    message: BoundedText::new(
-                        "the connect task of the client ended with no result",
-                    ),
-                },
-            ),
-        }
     }
 
     /// Registers an event handler for the notices of the worker: `register`
@@ -573,7 +377,7 @@ impl ClientCore {
     ) -> Result<(), EventHandlerRefused> {
         let subject = DefectSubject::Component(CoreComponent::ClientHandle);
         let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
-        match (&mut *notices, self.shared.checked.config().worker()) {
+        match (&mut *notices, self.settings().config().worker()) {
             (_, CheckedWorker::NoWorker) => {
                 raise_defect(subject, DefectCause::NoticeHandlerWithoutWorker)
             }
@@ -611,7 +415,7 @@ impl ClientCore {
     /// pools. A call that is still in flight then gets the defect
     /// `CLIENT_USED_AFTER_CLOSE` at its next checkout of a connection.
     pub async fn close(&self) -> CloseOutcome {
-        let outcome = match self.shared.stage.take_for_close() {
+        let outcome = match self.calls.shared.stage.take_for_close() {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,
             ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
@@ -634,11 +438,6 @@ impl ClientCore {
         crate::telemetry::hierarchy::flush();
         outcome
     }
-}
-
-/// Raises the defect `cause` at `subject`.
-pub(crate) fn raise_defect(subject: DefectSubject, cause: DefectCause) -> ! {
-    PerennialDefect { subject, cause }.raise()
 }
 
 #[cfg(test)]

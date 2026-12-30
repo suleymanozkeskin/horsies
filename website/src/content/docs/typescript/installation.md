@@ -59,11 +59,13 @@ Importing `perennial` loads no native code. The first call that needs the core l
 unsupported platform <host>
 ```
 
-`<host>` is the platform and the CPU of the process, for example `darwin-x64` or `win32-x64`; on Linux it also names the C library, for example `linux-x64-undetected`, when the package cannot find the C library. A musl host maps to the package `perennial-engine-linux-x64-musl`, which does not exist: the call gets the "failed to load" cause below. When the platform package of the host is supported but missing or does not load, the cause is:
+`<host>` is the platform and the CPU of the process, for example `darwin-x64` or `win32-x64`; on Linux it also names the C library, for example `linux-x64-undetected`, when the package cannot find the C library. When the platform package of the host is supported but missing or does not load, the cause is:
 
 ```text
 failed to load native addon: <cause>
 ```
+
+A musl host gets this cause too, and `<cause>` names the glibc images to use. Do not install `perennial-engine-linux-x64-musl` or `perennial-engine-linux-arm64-musl` by name: the registry has only an empty placeholder for these names.
 
 ## TypeScript Setup
 
