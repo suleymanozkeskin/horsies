@@ -456,7 +456,7 @@ pub enum CheckProblemCode {
     SentRunNotInDefinitions,
     /// The check problem `END_HOOK_CYCLE`.
     #[code_catalog(
-        remedy = "Break the cycle: a run end hook must not lead back to its own workflow."
+        remedy = "Break the cycle: an end hook of a run or of a graph node must not lead back to its own workflow."
     )]
     EndHookCycle,
     /// The check problem `END_HOOK_TARGET_MAXIMUM_REACHED`.
