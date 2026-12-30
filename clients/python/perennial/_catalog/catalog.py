@@ -1628,6 +1628,8 @@ class BuiltInCode(Enum):
 
     ATTEMPT_LOST_WITH_WORKER = 'ATTEMPT_LOST_WITH_WORKER'
 
+    ATTEMPT_LOST_NOT_HELD_BY_WORKER = 'ATTEMPT_LOST_NOT_HELD_BY_WORKER'
+
     ATTEMPT_LOST_AT_WORKER_SHUTDOWN = 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN'
 
     ATTEMPT_LOST_SEAT_LEASE_EXPIRED = 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED'
@@ -2228,6 +2230,8 @@ class SeatEndCode(Enum):
 
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
 
+    NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
+
 
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended."""
@@ -2306,6 +2310,9 @@ class WakeUpEndCode(Enum):
 
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
     """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
+    """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
 
 
 class StateChangeCause(Enum):
