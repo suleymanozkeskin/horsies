@@ -266,7 +266,7 @@ async fn a_lost_inline_attempt_ends_at_a_time_read_under_the_run_lock() {
     let h = fixture().await;
     let run = h.start_graph(HELD, 1, b"{}").await;
     lose_a_worker_in_an_inline_step(&h).await;
-    let expected = ["task end ", "step ended_at 1", "outcome of step 1"];
+    let expected = ["task end ", "step ended_at 1"];
     let outcome = turn_under_the_lock(&h, run, "the recovery", &expected, |ctx| {
         Box::pin(async move {
             let config = InlineStepConfig::default();

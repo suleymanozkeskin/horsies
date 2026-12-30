@@ -1991,10 +1991,12 @@ BEGIN
             c.final_ended_by,
             c.retention_class_id,
             c.origin,
-            -- A cancelled step has no value. A completed step always has one: a result of no value is the stored null.
-            CASE WHEN c.state = 5 OR (c.origin = 4 AND c.final_outcome = 3) THEN NULL ELSE c.req_error_message END,
-            CASE WHEN c.state = 5 THEN NULL
-                 WHEN c.origin = 4 AND c.final_outcome = 1 THEN coalesce(p_results[c.ord], '\x006e756c6c'::bytea)
+            -- A step (origin 4) stores what its outcome has, as in the early branch: a completed one its result, where a
+            -- result of no value is the stored null; a failed or expired one its message; a cancelled one nothing.
+            CASE WHEN c.state = 5 OR (c.origin = 4 AND c.final_outcome NOT IN (2, 4)) THEN NULL
+                 ELSE c.req_error_message END,
+            CASE WHEN c.state = 5 OR (c.origin = 4 AND c.final_outcome <> 1) THEN NULL
+                 WHEN c.origin = 4 THEN coalesce(p_results[c.ord], '\x006e756c6c'::bytea)
                  ELSE p_results[c.ord] END,
             CASE WHEN c.state = 5 OR (c.origin = 4 AND c.final_outcome <> 2) THEN NULL ELSE p_error_datas[c.ord] END
         FROM (SELECT * FROM classified WHERE NOT will_retry ORDER BY task_run_id) c
