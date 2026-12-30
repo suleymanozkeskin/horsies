@@ -12,7 +12,7 @@
 
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, one_row, query_on, StatementLog,
+    checkout_batch, column, count_column, one_row, read_on, StatementLog,
 };
 use crate::broker::ops::worker_facts::{WorkerFacts, WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::outbox::{
@@ -233,7 +233,7 @@ async fn lock_table_findings(
         .sum();
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_TABLE_SIZE, deadline).await?;
-    let rows = query_on(&mut conn, log, &LOCK_TABLE_SIZE.bind().finish(), deadline)
+    let rows = read_on(&mut conn, log, &LOCK_TABLE_SIZE.bind().finish(), deadline)
         .await
         .map_err(crate::broker::error::BrokerError::from)?;
     let row = one_row(rows, &LOCK_TABLE_SIZE).map_err(crate::broker::error::BrokerError::from)?;

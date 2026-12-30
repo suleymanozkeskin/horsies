@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_unnamed_in, read_on,
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
@@ -2034,7 +2034,7 @@ async fn wait_for_replication_autocommit(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), ScheduleError> {
-    let _ = query_on(
+    let _ = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
@@ -3543,7 +3543,7 @@ pub(crate) async fn get_schedule(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_SCHEDULE_RECORD_BY_NAME, deadline).await?;
 
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &READ_SCHEDULE_RECORD_BY_NAME.bind().value(&name).finish(),
@@ -3555,7 +3555,7 @@ pub(crate) async fn get_schedule(
         return decode_schedule_record(&row, &READ_SCHEDULE_RECORD_BY_NAME);
     }
 
-    let name_rows = query_on(
+    let name_rows = read_on(
         &mut conn,
         log,
         &LOOKUP_SCHEDULE_NAME.bind().value(&name).finish(),
@@ -3591,7 +3591,7 @@ pub(crate) async fn list_schedules(
     let after_id = request.after.as_ref().map(|c| c.schedule_name_id);
     let limit_plus_one = (request.size as i64) + 1;
 
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_SCHEDULES_PAGE
@@ -3811,11 +3811,11 @@ async fn load_task_fire_metadata_in_tx(
         column(&row, &LOAD_TASK_FIRE_METADATA, "task_name").map_err(BrokerError::from)?;
     let queue_priority: i16 =
         column(&row, &LOAD_TASK_FIRE_METADATA, "queue_priority").map_err(BrokerError::from)?;
-    let task_options_bytes: Vec<u8> =
+    let task_options_bytes: &[u8] =
         column(&row, &LOAD_TASK_FIRE_METADATA, "task_options").map_err(BrokerError::from)?;
     // The registration checked the stored options; options that do not read
     // are a corrupt record, never a task without retries.
-    let max_retries = std::str::from_utf8(&task_options_bytes)
+    let max_retries = std::str::from_utf8(task_options_bytes)
         .map_err(|cause| cause.to_string())
         .and_then(|text| stored_max_retries(Some(text)).map_err(|cause| cause.to_string()))
         .map_err(|cause| {

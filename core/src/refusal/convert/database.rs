@@ -76,6 +76,7 @@ pub(crate) fn database_failure(failure: &StatementFailure, site: &CallSite) -> F
                 UnknownOutcomeCause::ConnectionLost(_)
                 | UnknownOutcomeCause::DriverFailed(_)
                 | UnknownOutcomeCause::NoReplyWithinBound { .. }
+                | UnknownOutcomeCause::CommitNotAnswered { .. }
                 | UnknownOutcomeCause::ReplicationWaitCancelled => None,
             };
             classified(Reach::MayHaveWritten(sqlstate), site, &detail)

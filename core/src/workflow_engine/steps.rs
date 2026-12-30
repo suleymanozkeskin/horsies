@@ -35,8 +35,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
-    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
+    query_unnamed_in, read_on, read_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -58,7 +58,7 @@ use crate::db::{
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_plain_null_bytes, encode_step_error_envelope,
-    NodeInputBinding, StepInputEncoding, UpstreamStepOutcome,
+    plain_null_stored, NodeInputBinding, StepInputEncoding, UpstreamOutcomeRef,
 };
 use crate::workflow_engine::child_cascade::{
     deliver_child_cascades, is_pause_of_the_parent, write_change_by_parent_in, ChangeByParent,
@@ -351,19 +351,6 @@ static LOAD_ERROR_CODES_BY_NAME: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
-static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
-    "graph_steps_call_run_limit_arrive_locked",
-    "SELECT status, due_at, wait_seq \
-     FROM perennial.perennial_run_limit_arrive_locked($1, $2, $3, $4, $5)",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-    ],
-);
-
 static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "graph_steps_owe_run_change",
     "SELECT perennial.perennial_owe_run_change($1)",
@@ -562,18 +549,67 @@ struct WorkflowRunLeafRow {
     ending_task_policy: Option<i16>,
     /// The cause code of the ending that the run is in.
     ending_cause: Option<i16>,
-    input: Vec<u8>,
     result_or_error: Option<Vec<u8>>,
     /// The trace of the run's start; every step of the run copies it.
     trace_id: Option<Uuid>,
     trace_carrier: Option<String>,
-    /// The name of the schedule that fired the run (origin 2).
+}
+
+/// Scalar control columns read before deciding Stage 2 build vs Stage 1 slice.
+#[derive(Debug, Clone, Copy)]
+struct RunStageProbe {
+    state: i16,
+    wake_up_state: i16,
+    wake_up_generation: Option<i64>,
+    wake_up_worker_id: Option<i32>,
+    workflow_version_id: i32,
+    build_stage: Option<i16>,
+    intended_end: Option<i16>,
+    ending_task_policy: Option<i16>,
+}
+
+impl RunStageProbe {
+    fn ending_facts(&self, run_id: Uuid) -> Result<EndingFacts, BrokerError> {
+        EndingFacts::of_run(
+            PROBE_RUN_STAGE,
+            run_id,
+            self.state,
+            self.intended_end,
+            self.ending_task_policy,
+        )
+        .map_err(BrokerError::from)
+    }
+}
+
+/// Build-only columns read once on Stage 2 before running the `GraphBuilder`.
+#[derive(Debug)]
+struct Stage2BuildRow {
+    id: Uuid,
+    root_workflow_run_id: Uuid,
+    parent_workflow_run_id: Option<Uuid>,
+    depth: i16,
+    origin: i16,
+    input: Vec<u8>,
     schedule_name: Option<String>,
     lineage: crate::workflow_engine::durable::origin::RunLineage,
 }
 
+/// Minimal columns read from an ended child run when recording its parent step outcome.
+#[derive(Debug)]
+struct EndedChildRow {
+    id: Uuid,
+    state: i16,
+    result_or_error: Option<Vec<u8>>,
+}
+
+/// The statement that probes control columns before Stage 2 vs Stage 1.
+const PROBE_RUN_STAGE: &str = "graph_steps_probe_run_stage_on";
+/// The statement that loads Stage 2 build columns (input, origin lineage, schedule name).
+const LOAD_STAGE2_BUILD_ROW: &str = "graph_steps_load_build_run_on";
 /// The statement that reads a [`WorkflowRunLeafRow`].
 const LOAD_RUN_LEAF: &str = "graph_steps_load_run_leaf";
+/// The statement that reads state and stored output/error of an ended child run.
+const LOAD_ENDED_CHILD_ROW: &str = "graph_steps_load_ended_child_in";
 /// The statement that reads every step row of a graph run.
 const LOAD_ALL_STEPS: &str = "graph_steps_load_all_steps";
 
@@ -1046,8 +1082,9 @@ async fn build_or_run_slice(
         meta,
     )?;
 
-    // Quick unlocked read of the run row + version metadata to decide Stage 2 vs Stage 1.
-    let initial_run = match load_run_row_on(
+    // Quick unlocked probe of scalar control columns to decide Stage 2 vs Stage 1
+    // without fetching `input`, `result_or_error`, lineage, or schedule name.
+    let Some(probe) = load_run_stage_probe_on(
         &mut conn,
         log,
         &run_leaf,
@@ -1056,25 +1093,22 @@ async fn build_or_run_slice(
         deadline,
     )
     .await?
-    {
-        RunRowProbe::Found(r) => r,
-        RunRowProbe::Absent => {
-            return Ok(GraphWakeUpReport::with_no_step(
-                GraphWakeUpOutcome::RunAbsent,
-            ))
-        }
+    else {
+        return Ok(GraphWakeUpReport::with_no_step(
+            GraphWakeUpOutcome::RunAbsent,
+        ));
     };
 
-    if let Some(st) = WorkflowRunState::from_db_code(initial_run.state) {
+    if let Some(st) = WorkflowRunState::from_db_code(probe.state) {
         if st.is_terminal() {
             return Ok(GraphWakeUpReport::with_no_step(
                 GraphWakeUpOutcome::AlreadyEnded { state: st },
             ));
         }
     }
-    if initial_run.wake_up_state != 2
-        || initial_run.wake_up_generation != Some(begun.claim_generation)
-        || initial_run.wake_up_worker_id != Some(begun.worker_id)
+    if probe.wake_up_state != 2
+        || probe.wake_up_generation != Some(begun.claim_generation)
+        || probe.wake_up_worker_id != Some(begun.worker_id)
     {
         return Ok(GraphWakeUpReport::with_no_step(
             GraphWakeUpOutcome::LostClaim,
@@ -1082,21 +1116,20 @@ async fn build_or_run_slice(
     }
 
     let version_meta =
-        load_workflow_version_meta_on(&mut conn, log, initial_run.workflow_version_id, deadline)
-            .await?;
+        load_workflow_version_meta_on(&mut conn, log, probe.workflow_version_id, deadline).await?;
 
     // Determine whether we must build the graph (stage 2 -> 1) first.
-    if initial_run.build_stage == Some(2) {
+    if probe.build_stage == Some(2) {
         // A run that is ending (a cancel or a fail moved it there) or that a parent's
         // cascade cancels is never built: it ends at once.
         let pre_inbox = load_inbox_on(&mut conn, log, begun.workflow_run_id, deadline).await?;
         let cascade_cancel_policy =
             widest_cascade_cancel_policy(begun.workflow_run_id, &pre_inbox)?;
-        let unbuilt_end = match (initial_run.state, cascade_cancel_policy) {
+        let unbuilt_end = match (probe.state, cascade_cancel_policy) {
             // The ending event was written when the run entered ending: the run
             // ends with its stored end and policy.
             (4, _) => {
-                let ending = initial_run.ending_facts()?;
+                let ending = probe.ending_facts(begun.workflow_run_id)?;
                 Some(GraphRunEnd {
                     end_state: ending.intended_end().to_db_code(),
                     result_or_error: None,
@@ -1136,7 +1169,7 @@ async fn build_or_run_slice(
         // is applied. A run that is paused afterwards is not built yet; its inbox is
         // consumed whole, so that no item makes its wake-up entry due again.
         let pre_has_commands = pre_inbox.iter().any(|item| item.kind == 4);
-        let paused_with_items = initial_run.state == 2 && !pre_inbox.is_empty();
+        let paused_with_items = probe.state == 2 && !pre_inbox.is_empty();
         let pre_outcome = if pre_has_commands || paused_with_items {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
             let applied = Box::pin(apply_stage2_commands_in(
@@ -1155,7 +1188,7 @@ async fn build_or_run_slice(
                     ));
                 }
             }
-        } else if initial_run.state == 2 {
+        } else if probe.state == 2 {
             Stage2PreOutcome::Paused
         } else {
             Stage2PreOutcome::Continue
@@ -1185,58 +1218,73 @@ async fn build_or_run_slice(
             );
         };
 
-        let plain_input =
-            match build_input_on(&mut conn, log, codec, &initial_run, deadline).await? {
-                Ok(plain) => plain,
-                Err(refusal) => {
-                    drop(conn);
-                    let stopped = stop_build(pool, log, begun, &run_leaf, refusal, notice_pump);
-                    return Box::pin(stopped).await;
-                }
-            };
+        let Some(build_row) = load_stage2_build_row_on(
+            &mut conn,
+            log,
+            &run_leaf,
+            begun.workflow_run_id,
+            begun.retention_class_id,
+            deadline,
+        )
+        .await?
+        else {
+            return Ok(GraphWakeUpReport::with_no_step(
+                GraphWakeUpOutcome::RunAbsent,
+            ));
+        };
 
-        let Some(origin_code) = WorkflowOrigin::from_db_code(initial_run.origin) else {
+        let plain_input = match build_input_on(&mut conn, log, codec, &build_row, deadline).await? {
+            Ok(plain) => plain,
+            Err(refusal) => {
+                drop(conn);
+                let stopped = stop_build(pool, log, begun, &run_leaf, refusal, notice_pump);
+                return Box::pin(stopped).await;
+            }
+        };
+
+        let Some(origin_code) = WorkflowOrigin::from_db_code(build_row.origin) else {
             return Err(RowDecodeError::Shape {
-                statement: LOAD_RUN_LEAF,
+                statement: LOAD_STAGE2_BUILD_ROW,
                 reason: format!(
                     "workflow run {} has origin {}, outside its CHECK (1 to 7)",
-                    initial_run.id, initial_run.origin
+                    build_row.id, build_row.origin
                 ),
             }
             .into());
         };
         let origin = crate::workflow_engine::durable::origin::OriginFacts {
-            run: initial_run.id,
+            run: build_row.id,
             origin: origin_code,
-            schedule_name: initial_run.schedule_name.as_deref(),
-            parent_workflow_run_id: initial_run.parent_workflow_run_id,
-            lineage: initial_run.lineage,
+            schedule_name: build_row.schedule_name.as_deref(),
+            parent_workflow_run_id: build_row.parent_workflow_run_id,
+            lineage: build_row.lineage,
         }
         .origin()?;
-        let root_origin = if initial_run.root_workflow_run_id == initial_run.id {
+        let root_workflow_run_id = build_row.root_workflow_run_id;
+        let root_origin = if root_workflow_run_id == build_row.id {
             origin.clone()
         } else {
             crate::workflow_engine::durable::origin::load_root_origin_on(
                 &mut conn,
                 log,
                 &run_leaf,
-                (initial_run.root_workflow_run_id, begun.retention_class_id),
+                (root_workflow_run_id, begun.retention_class_id),
                 deadline,
             )
             .await?
         };
 
         let build_ctx = GraphBuildContext {
-            workflow_run_id: initial_run.id,
-            root_workflow_run_id: initial_run.root_workflow_run_id,
-            parent_workflow_run_id: initial_run.parent_workflow_run_id,
+            workflow_run_id: build_row.id,
+            root_workflow_run_id,
+            parent_workflow_run_id: build_row.parent_workflow_run_id,
             workflow_name: version_meta.workflow_name.clone(),
             version: version_meta.version,
             origin,
             root_origin,
-            depth: initial_run.depth,
+            depth: build_row.depth,
             plain_input: Some(plain_input),
-            stored_input: initial_run.input.clone(),
+            stored_input: build_row.input,
         };
 
         let build_result = crate::caught_future::caught(builder.build(&build_ctx)).await;
@@ -1293,7 +1341,7 @@ async fn build_or_run_slice(
         let not_listed = nodes_outside_step_definitions_on(
             &mut conn,
             log,
-            initial_run.workflow_version_id,
+            probe.workflow_version_id,
             &blueprint,
             deadline,
         )
@@ -1343,7 +1391,7 @@ async fn build_or_run_slice(
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
-        let tree_root = CodecRoot::workflow_run(initial_run.root_workflow_run_id);
+        let tree_root = CodecRoot::workflow_run(root_workflow_run_id);
         let encoding = StepInputEncoding { codec, tree_root };
         let pinned_blueprint = match encode_static_inputs(pinned_blueprint, encoding) {
             Ok(encoded) => encoded,
@@ -1821,7 +1869,7 @@ async fn pin_child_workflow_versions_on(
         return Ok(ChildVersionPins::Pinned(pinned));
     }
     let name_list: Vec<String> = names.into_iter().collect();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS
@@ -2010,6 +2058,9 @@ fn graph_step_hook_lists(
 
 enum DispatchStepResult {
     Started,
+    /// A limited root is validated and queued for the pass's batched run-limit
+    /// arrival statement.
+    PendingArrival,
     FailedImmediately,
     /// The step stays ready: its start learned a limit key that this slice did
     /// not lock. The next slice locks the key first and starts the step.
@@ -2086,17 +2137,18 @@ fn end_join_not_completed(
         .collect()
 }
 
-/// The outcomes of the steps that `bindings` name, for the input of one node.
+/// The outcomes of the steps that `bindings` name, for the input of one node,
+/// borrowing stored bytes and node ids directly without cloning.
 /// `outcomes` holds the stored outcome of each of them that has ended.
-fn build_upstream_outcome_map(
-    shape: &DecodedGraphShape,
+fn build_upstream_outcome_map<'a>(
+    shape: &'a DecodedGraphShape,
     steps: &BTreeMap<i32, StepRow>,
-    outcomes: &StepOutcomes,
-    signal_payloads: &HashMap<i32, Vec<u8>>,
+    outcomes: &'a StepOutcomes,
+    signal_payloads: &'a HashMap<i32, Vec<u8>>,
     cancelled_causes: &HashMap<i32, CancelCause>,
     rank_bound: i32,
     bindings: &[NodeInputBinding],
-) -> Result<HashMap<i32, UpstreamStepOutcome>, QuarantineDetail> {
+) -> Result<HashMap<i32, UpstreamOutcomeRef<'a>>, QuarantineDetail> {
     let bound: BTreeSet<i32> = bindings
         .iter()
         .flat_map(NodeInputBinding::source_step_seqs)
@@ -2108,24 +2160,24 @@ fn build_upstream_outcome_map(
         };
         let visible_ended = step.state >= 4 && step.ended_rank.is_some_and(|r| r < rank_bound);
         let val = if !visible_ended {
-            UpstreamStepOutcome::NotEnded {
-                node_id: node.node_id.clone(),
+            UpstreamOutcomeRef::NotEnded {
+                node_id: node.node_id.as_str(),
                 step_seq: node.step_seq,
             }
         } else {
             match step.state {
                 4 => {
-                    let stored = outcomes
+                    let stored: &'a [u8] = outcomes
                         .of_step(node.step_seq)
                         .and_then(|o| {
                             if o.signal_seq.is_some() {
-                                signal_payloads.get(&node.step_seq).cloned()
+                                signal_payloads.get(&node.step_seq).map(Vec::as_slice)
                             } else {
-                                o.envelope.clone()
+                                o.envelope.as_deref()
                             }
                         })
-                        .unwrap_or_else(encode_plain_null_bytes);
-                    UpstreamStepOutcome::Succeeded {
+                        .unwrap_or(plain_null_stored());
+                    UpstreamOutcomeRef::Succeeded {
                         stored_value: stored,
                         role: upstream_value_role(shape, node.step_seq),
                     }
@@ -2135,7 +2187,7 @@ fn build_upstream_outcome_map(
                     // error envelope (CHECK perennial_workflow_run_step_outcomes_code_by_kind).
                     let Some(env) = outcomes
                         .of_step(node.step_seq)
-                        .and_then(|o| o.envelope.clone())
+                        .and_then(|o| o.envelope.as_deref())
                     else {
                         return Err(QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
@@ -2145,26 +2197,26 @@ fn build_upstream_outcome_map(
                             ),
                         ));
                     };
-                    let decoded = decode_step_error_envelope(&env).ok();
+                    let decoded = decode_step_error_envelope(env).ok();
                     let cancel_cause = decoded
                         .as_ref()
                         .and_then(|e| CancelCause::from_str_code(&e.code));
                     let deadline_cause = decoded
                         .as_ref()
                         .and_then(|e| crate::catalog::DeadlineCause::from_str_code(&e.code));
-                    UpstreamStepOutcome::Failed {
+                    UpstreamOutcomeRef::Failed {
                         error_envelope: env,
                         ended_at: step.ended_at,
                         cancel_cause,
                         deadline_cause,
                     }
                 }
-                6 => UpstreamStepOutcome::Skipped {
-                    node_id: node.node_id.clone(),
+                6 => UpstreamOutcomeRef::Skipped {
+                    node_id: node.node_id.as_str(),
                     step_seq: node.step_seq,
                 },
-                7 => UpstreamStepOutcome::Cancelled {
-                    node_id: node.node_id.clone(),
+                7 => UpstreamOutcomeRef::Cancelled {
+                    node_id: node.node_id.as_str(),
                     step_seq: node.step_seq,
                     ended_at: step.ended_at,
                     cancel_cause: cancelled_causes.get(&node.step_seq).copied(),
@@ -2182,8 +2234,8 @@ fn build_upstream_outcome_map(
                             ),
                         ));
                     };
-                    UpstreamStepOutcome::KeptRunning {
-                        node_id: node.node_id.clone(),
+                    UpstreamOutcomeRef::KeptRunning {
+                        node_id: node.node_id.as_str(),
                         step_seq: node.step_seq,
                         child_run,
                         parent_ended_at,
@@ -2681,48 +2733,36 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
             .try_get("ending_task_policy")
             .map_err(col("ending_task_policy"))?,
         ending_cause: row.try_get("ending_cause").map_err(col("ending_cause"))?,
-        input: row.try_get("input").map_err(col("input"))?,
         result_or_error: row
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
         trace_id: row.try_get("trace_id").map_err(col("trace_id"))?,
         trace_carrier: row.try_get("trace_carrier").map_err(col("trace_carrier"))?,
-        schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
-        lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(row, LOAD_RUN_LEAF)?,
     })
 }
 
-fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
-    let lock_suffix = if for_update { " FOR UPDATE" } else { "" };
-    let lineage = crate::workflow_engine::durable::origin::LINEAGE_COLUMNS;
+fn build_run_stage_probe_sql(leaf: &str) -> String {
     format!(
-        "SELECT \
-             r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.workflow_version_id, \
-             r.shape_id, r.open_steps, r.failed_steps, r.next_ended_rank, \
-             r.state, r.pause_reason, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
-             r.wake_up_generation, r.wake_up_worker_id, r.intended_end, \
-             r.ending_task_policy, r.ending_cause, r.input, \
-             r.result_or_error, r.trace_id, r.trace_carrier, {lineage}, \
-             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
-              WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM perennial.{leaf} r \
-         WHERE r.id = $1 AND r.retention_class_id = $2{lock_suffix}"
+        "SELECT state, wake_up_state, wake_up_generation, wake_up_worker_id, \
+                workflow_version_id, build_stage, intended_end, ending_task_policy \
+         FROM perennial.{leaf} \
+         WHERE id = $1 AND retention_class_id = $2"
     )
 }
 
-async fn load_run_row_on(
+async fn load_run_stage_probe_on(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
     leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
     deadline: WorkDeadline,
-) -> Result<RunRowProbe, BrokerError> {
-    let sql = build_run_select_sql(leaf, false);
-    let rows = match crate::broker::core_rows::query_unnamed_on(
+) -> Result<Option<RunStageProbe>, BrokerError> {
+    let sql = build_run_stage_probe_sql(leaf);
+    let rows = match read_unnamed_on(
         conn,
         log,
-        "graph_steps_load_run_leaf_on",
+        PROBE_RUN_STAGE,
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&workflow_run_id, &retention_class_id],
@@ -2731,13 +2771,170 @@ async fn load_run_row_on(
     .await
     {
         Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => return Ok(RunRowProbe::Absent),
+        Err(err) if is_undefined_table(&err) => return Ok(None),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
-    match first_row(rows) {
-        Some(row) => Ok(RunRowProbe::Found(Box::new(decode_run_row(&row)?))),
-        None => Ok(RunRowProbe::Absent),
-    }
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let col = |name: &'static str| {
+        move |cause| RowDecodeError::Column {
+            statement: PROBE_RUN_STAGE,
+            column: name,
+            cause,
+        }
+    };
+    Ok(Some(RunStageProbe {
+        state: row.try_get("state").map_err(col("state"))?,
+        wake_up_state: row.try_get("wake_up_state").map_err(col("wake_up_state"))?,
+        wake_up_generation: row
+            .try_get("wake_up_generation")
+            .map_err(col("wake_up_generation"))?,
+        wake_up_worker_id: row
+            .try_get("wake_up_worker_id")
+            .map_err(col("wake_up_worker_id"))?,
+        workflow_version_id: row
+            .try_get("workflow_version_id")
+            .map_err(col("workflow_version_id"))?,
+        build_stage: row.try_get("build_stage").map_err(col("build_stage"))?,
+        intended_end: row.try_get("intended_end").map_err(col("intended_end"))?,
+        ending_task_policy: row
+            .try_get("ending_task_policy")
+            .map_err(col("ending_task_policy"))?,
+    }))
+}
+
+fn build_stage2_build_row_sql(leaf: &str) -> String {
+    let lineage = crate::workflow_engine::durable::origin::LINEAGE_COLUMNS;
+    format!(
+        "SELECT \
+             r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.depth, r.origin, \
+             r.input, {lineage}, \
+             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
+              WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
+         FROM perennial.{leaf} r \
+         WHERE r.id = $1 AND r.retention_class_id = $2"
+    )
+}
+
+async fn load_stage2_build_row_on(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    leaf: &str,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<Option<Stage2BuildRow>, BrokerError> {
+    let sql = build_stage2_build_row_sql(leaf);
+    let rows = match read_unnamed_on(
+        conn,
+        log,
+        LOAD_STAGE2_BUILD_ROW,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&workflow_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) if is_undefined_table(&err) => return Ok(None),
+        Err(err) => return Err(BrokerError::Statement(err)),
+    };
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let col = |name: &'static str| {
+        move |cause| RowDecodeError::Column {
+            statement: LOAD_STAGE2_BUILD_ROW,
+            column: name,
+            cause,
+        }
+    };
+    Ok(Some(Stage2BuildRow {
+        id: row.try_get("id").map_err(col("id"))?,
+        root_workflow_run_id: row
+            .try_get("root_workflow_run_id")
+            .map_err(col("root_workflow_run_id"))?,
+        parent_workflow_run_id: row
+            .try_get("parent_workflow_run_id")
+            .map_err(col("parent_workflow_run_id"))?,
+        depth: row.try_get("depth").map_err(col("depth"))?,
+        origin: row.try_get("origin").map_err(col("origin"))?,
+        input: row.try_get("input").map_err(col("input"))?,
+        schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
+        lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(
+            &row,
+            LOAD_STAGE2_BUILD_ROW,
+        )?,
+    }))
+}
+
+fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
+    let lock_suffix = if for_update { " FOR UPDATE" } else { "" };
+    format!(
+        "SELECT \
+             r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.workflow_version_id, \
+             r.shape_id, r.open_steps, r.failed_steps, r.next_ended_rank, \
+             r.state, r.pause_reason, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
+             r.wake_up_generation, r.wake_up_worker_id, r.intended_end, \
+             r.ending_task_policy, r.ending_cause, \
+             r.result_or_error, r.trace_id, r.trace_carrier \
+         FROM perennial.{leaf} r \
+         WHERE r.id = $1 AND r.retention_class_id = $2{lock_suffix}"
+    )
+}
+
+fn build_ended_child_sql(leaf: &str) -> String {
+    format!(
+        "SELECT state, result_or_error \
+         FROM perennial.{leaf} \
+         WHERE id = $1 AND retention_class_id = $2"
+    )
+}
+
+/// Reads only the terminal `state` and `result_or_error` of an ended child run.
+async fn load_ended_child_row_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaf: &str,
+    child_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<LeafAnswer<Option<EndedChildRow>>, BrokerError> {
+    let sql = build_ended_child_sql(leaf);
+    let rows = match query_unnamed_in(
+        tx,
+        log,
+        LOAD_ENDED_CHILD_ROW,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&child_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
+        Err(err) => return Err(BrokerError::Statement(err)),
+    };
+    let Some(row) = first_row(rows) else {
+        return Ok(LeafAnswer::Answered(None));
+    };
+    let col = |name: &'static str| {
+        move |cause| RowDecodeError::Column {
+            statement: LOAD_ENDED_CHILD_ROW,
+            column: name,
+            cause,
+        }
+    };
+    Ok(LeafAnswer::Answered(Some(EndedChildRow {
+        id: child_id,
+        state: row.try_get("state").map_err(col("state"))?,
+        result_or_error: row
+            .try_get("result_or_error")
+            .map_err(col("result_or_error"))?,
+    })))
 }
 
 /// Reads the graph run `workflow_run_id` from `leaf` in `tx`; with `for_update` it
@@ -2783,7 +2980,7 @@ async fn load_workflow_version_meta_on(
     workflow_version_id: i32,
     deadline: WorkDeadline,
 ) -> Result<WorkflowVersionMeta, BrokerError> {
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_WORKFLOW_VERSION_META
@@ -2811,7 +3008,7 @@ async fn build_input_on(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    run: &WorkflowRunLeafRow,
+    run: &Stage2BuildRow,
     deadline: WorkDeadline,
 ) -> Result<Result<Vec<u8>, ValueRefusal>, BrokerError> {
     let Some(origin) = WorkflowOrigin::from_db_code(run.origin) else {
@@ -2899,7 +3096,7 @@ async fn load_inbox_on(
     workflow_run_id: Uuid,
     deadline: WorkDeadline,
 ) -> Result<Vec<InboxRow>, BrokerError> {
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &LOAD_INBOX_ITEMS.bind().value(&workflow_run_id).finish(),
@@ -4605,19 +4802,23 @@ mod upstream_outcome_tests {
         BTreeMap::from([(1, step)])
     }
 
-    fn outcomes_of(
+    fn outcomes_of<'a>(
+        shape: &'a DecodedGraphShape,
         steps: &BTreeMap<i32, StepRow>,
-    ) -> Result<HashMap<i32, UpstreamStepOutcome>, QuarantineDetail> {
+        outcomes: &'a StepOutcomes,
+        signal_payloads: &'a HashMap<i32, Vec<u8>>,
+        cancelled: &HashMap<i32, CancelCause>,
+    ) -> Result<HashMap<i32, UpstreamOutcomeRef<'a>>, QuarantineDetail> {
         let binding = NodeInputBinding::NodeOutcome {
             field: "child".to_owned(),
             source_step_seq: 1,
         };
         build_upstream_outcome_map(
-            &shape(),
+            shape,
             steps,
-            &StepOutcomes::that_found_no_row_of(1),
-            &HashMap::new(),
-            &HashMap::new(),
+            outcomes,
+            signal_payloads,
+            cancelled,
             1,
             &[binding],
         )
@@ -4627,12 +4828,23 @@ mod upstream_outcome_tests {
     fn a_released_step_is_an_upstream_outcome_with_its_child_run_and_release_time() {
         let child_run = Uuid::from_u128(9);
         let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let shape = shape();
         let steps = released_step(Some(child_run), Some(parent_ended_at));
-        let map = outcomes_of(&steps).expect("readable");
+        let empty_outcomes = StepOutcomes::that_found_no_row_of(1);
+        let empty_signals = HashMap::new();
+        let empty_cancelled = HashMap::new();
+        let map = outcomes_of(
+            &shape,
+            &steps,
+            &empty_outcomes,
+            &empty_signals,
+            &empty_cancelled,
+        )
+        .expect("readable");
         assert_eq!(
             map[&1],
-            UpstreamStepOutcome::KeptRunning {
-                node_id: "child".to_owned(),
+            UpstreamOutcomeRef::KeptRunning {
+                node_id: "child",
                 step_seq: 1,
                 child_run,
                 parent_ended_at,
@@ -4644,12 +4856,23 @@ mod upstream_outcome_tests {
     #[test]
     fn a_failed_step_without_its_error_envelope_is_an_unreadable_record_not_step_failed() {
         let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let shape = shape();
         let mut steps = released_step(None, Some(ended_at));
         let step = steps.get_mut(&1).expect("the step");
         step.kind = 1;
         step.state = 5;
         step.state_in_leaf = 5;
-        let refused = outcomes_of(&steps).expect_err("a refusal");
+        let empty_outcomes = StepOutcomes::that_found_no_row_of(1);
+        let empty_signals = HashMap::new();
+        let empty_cancelled = HashMap::new();
+        let refused = outcomes_of(
+            &shape,
+            &steps,
+            &empty_outcomes,
+            &empty_signals,
+            &empty_cancelled,
+        )
+        .expect_err("a refusal");
         match refused {
             QuarantineDetail::RecordUnreadable {
                 record: UnreadableRecord::StepOutcome,
@@ -4663,14 +4886,110 @@ mod upstream_outcome_tests {
         }
     }
 
+    /// `build_upstream_outcome_map` borrows stored envelopes, signal payloads,
+    /// and node ids directly (0 bytes copied, 0 `String` clones).
+    #[test]
+    fn build_upstream_outcome_map_borrows_envelopes_and_node_ids_without_copying() {
+        let shape = shape();
+        let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let mut steps = released_step(None, Some(ended_at));
+        let step = steps.get_mut(&1).expect("step 1");
+        step.kind = 1;
+        step.state = 4;
+        step.state_in_leaf = 4;
+
+        let mut payload = vec![0x00, b'"'];
+        payload.extend(std::iter::repeat_n(b'a', 64 * 1024));
+        payload.push(b'"');
+        let expected_ptr = payload.as_ptr();
+        let mut outcomes = StepOutcomes::default();
+        outcomes.insert(
+            1,
+            StepOutcomeRow {
+                signal_seq: None,
+                envelope: Some(payload),
+            },
+        );
+        let signals = HashMap::new();
+        let cancelled = HashMap::new();
+        let map = outcomes_of(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
+        match map[&1] {
+            UpstreamOutcomeRef::Succeeded { stored_value, .. } => {
+                assert_eq!(
+                    stored_value.as_ptr(),
+                    expected_ptr,
+                    "succeeded outcome bytes must be borrowed without copying"
+                );
+            }
+            other => panic!("expected Succeeded, got {other:?}"),
+        }
+
+        // Skipped step borrows node_id directly from shape without cloning String.
+        steps.get_mut(&1).expect("step 1").state = 6;
+        let expected_node_id_ptr = shape.node(1).expect("node 1").node_id.as_ptr();
+        let skipped = outcomes_of(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
+        match skipped[&1] {
+            UpstreamOutcomeRef::Skipped { node_id, .. } => {
+                assert_eq!(
+                    node_id.as_ptr(),
+                    expected_node_id_ptr,
+                    "node_id must be borrowed directly from shape"
+                );
+            }
+            other => panic!("expected Skipped, got {other:?}"),
+        }
+    }
+
+    /// Stage 1 run reads and ended-child reads omit `input`, origin lineage,
+    /// and the correlated `perennial_schedule_names` subquery.
+    #[test]
+    fn stage1_and_ended_child_queries_omit_input_lineage_and_schedule_subquery() {
+        let probe_sql = build_run_stage_probe_sql("perennial_workflow_runs_p0");
+        let slice_sql = build_run_select_sql("perennial_workflow_runs_p0", true);
+        let child_sql = build_ended_child_sql("perennial_workflow_runs_p0");
+        for (name, sql) in [
+            ("probe", probe_sql.as_str()),
+            ("slice", slice_sql.as_str()),
+            ("ended_child", child_sql.as_str()),
+        ] {
+            assert!(
+                !sql.contains("input"),
+                "{name} must not select input: {sql}"
+            );
+            assert!(
+                !sql.contains("perennial_schedule_names"),
+                "{name} must not run schedule_name subquery: {sql}"
+            );
+            assert!(
+                !sql.contains("hook_of_workflow_run_id"),
+                "{name} must not select Stage 2 lineage columns: {sql}"
+            );
+        }
+        assert!(
+            !probe_sql.contains("result_or_error"),
+            "probe must not select result_or_error"
+        );
+    }
+
     #[test]
     fn a_released_step_without_its_child_run_or_release_time_is_an_unreadable_record() {
         let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let shape = shape();
+        let empty_outcomes = StepOutcomes::that_found_no_row_of(1);
+        let empty_signals = HashMap::new();
+        let empty_cancelled = HashMap::new();
         for steps in [
             released_step(None, Some(parent_ended_at)),
             released_step(Some(Uuid::from_u128(9)), None),
         ] {
-            let refused = outcomes_of(&steps).expect_err("a refusal");
+            let refused = outcomes_of(
+                &shape,
+                &steps,
+                &empty_outcomes,
+                &empty_signals,
+                &empty_cancelled,
+            )
+            .expect_err("a refusal");
             assert!(
                 matches!(
                     refused,

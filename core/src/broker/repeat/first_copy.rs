@@ -21,7 +21,7 @@
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
@@ -76,7 +76,7 @@ pub(crate) async fn first_copy_of_call(
         .value(first)
         .finish();
     let row = one_row(
-        query_on(connection, log, &bound, deadline).await?,
+        read_on(connection, log, &bound, deadline).await?,
         &TRY_CALL_LOCK,
     )?;
     let is_free: bool = column(&row, &TRY_CALL_LOCK, "is_free")?;

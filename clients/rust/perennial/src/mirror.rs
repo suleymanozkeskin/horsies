@@ -2164,6 +2164,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::SynchronousReplicationOff => {
             perennial_core::check::CheckProblemCode::SynchronousReplicationOff
         }
+        CheckProblemCode::StatementTimeoutOff => {
+            perennial_core::check::CheckProblemCode::StatementTimeoutOff
+        }
         CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
             perennial_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted
         }
@@ -2622,6 +2625,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         perennial_core::check::CheckProblemCode::SynchronousReplicationOff => {
             Some(CheckProblemCode::SynchronousReplicationOff)
+        }
+        perennial_core::check::CheckProblemCode::StatementTimeoutOff => {
+            Some(CheckProblemCode::StatementTimeoutOff)
         }
         perennial_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
             Some(CheckProblemCode::ServerDefaultIsolationNotReadCommitted)

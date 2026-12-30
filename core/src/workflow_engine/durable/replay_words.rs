@@ -79,7 +79,7 @@ impl<'a> Call<'a> {
         }
     }
 
-    fn live(op: &'a DurableReplayOp) -> Self {
+    fn live(op: &'a DurableReplayOp<'a>) -> Self {
         use DurableRecordSubtype as Subtype;
         use DurableStepKind as Kind;
         match op {
@@ -205,7 +205,7 @@ fn step_list(steps: &[i32]) -> String {
 }
 
 /// The record has one call at the step, and the code makes another there.
-pub(super) fn another_call(recorded: &RecordedStepRow, op: &DurableReplayOp) -> String {
+pub(super) fn another_call(recorded: &RecordedStepRow, op: &DurableReplayOp<'_>) -> String {
     format!(
         "the record has {}, and the code now has {}",
         Call::recorded(recorded).words(),
@@ -224,7 +224,7 @@ pub(super) fn returned_at(recorded: &RecordedStepRow) -> String {
 
 /// What the code does with the call `op`, as its record would name it: the facts
 /// of [`Call::live`] for the detail of a quarantine.
-pub(super) fn code_at_step(op: &DurableReplayOp) -> CodeAtStep {
+pub(super) fn code_at_step(op: &DurableReplayOp<'_>) -> CodeAtStep {
     let names = match op {
         DurableReplayOp::TaskStep { task_name, .. }
         | DurableReplayOp::InlineStep { task_name, .. }
@@ -259,7 +259,7 @@ pub(super) fn code_at_step(op: &DurableReplayOp) -> CodeAtStep {
 
 /// The code makes the recorded call with something else in it. The sentence
 /// has its end, so the names of the changed fields can follow it.
-pub(super) fn another_input(op: &DurableReplayOp) -> String {
+pub(super) fn another_input(op: &DurableReplayOp<'_>) -> String {
     let call = Call::live(op).words();
     match op {
         DurableReplayOp::TaskStep { .. }
@@ -323,9 +323,9 @@ mod tests {
         }
     }
 
-    fn task(name: &str) -> DurableReplayOp {
+    fn task(name: &str) -> DurableReplayOp<'_> {
         DurableReplayOp::TaskStep {
-            task_name: name.to_owned(),
+            task_name: name,
             input_digest: Uuid::nil(),
         }
     }
@@ -354,7 +354,7 @@ mod tests {
             )),
         );
         let next = DurableReplayOp::ChildWorkflow {
-            workflow_name: "ship_order".to_owned(),
+            workflow_name: "ship_order",
             version: Some(2),
             input_digest: Uuid::nil(),
         };
@@ -368,7 +368,7 @@ mod tests {
     /// The live call has the names that the record of the same call holds.
     #[test]
     fn the_code_at_a_step_names_its_call_as_a_record_does() {
-        let makes = |op: &DurableReplayOp, kind, names| {
+        let makes = |op: &DurableReplayOp<'_>, kind, names| {
             assert_eq!(code_at_step(op), CodeAtStep::makes(kind, names), "{op:?}");
         };
         makes(
@@ -377,7 +377,7 @@ mod tests {
             LiveCallNames::name("review_claim"),
         );
         let child = |version| DurableReplayOp::ChildWorkflow {
-            workflow_name: "ship_order".to_owned(),
+            workflow_name: "ship_order",
             version,
             input_digest: Uuid::nil(),
         };
@@ -401,7 +401,7 @@ mod tests {
         );
         makes(
             &DurableReplayOp::StopSteps {
-                member_step_seqs: vec![3, 4],
+                member_step_seqs: &[3, 4],
             },
             DurableStepKind::StopSteps,
             LiveCallNames::steps(&[3, 4]),
@@ -431,7 +431,7 @@ mod tests {
             another_call(
                 &value(DurableRecordSubtype::Patch, "new-tax"),
                 &DurableReplayOp::Patch {
-                    patch_id: "newer-tax".to_owned()
+                    patch_id: "newer-tax",
                 }
             ),
             "the record has the patch \"new-tax\", and the code now has the patch \"newer-tax\""
@@ -444,7 +444,7 @@ mod tests {
             another_call(
                 &stop,
                 &DurableReplayOp::StopSteps {
-                    member_step_seqs: vec![3]
+                    member_step_seqs: &[3],
                 }
             ),
             "the record has the stop of steps 3, 4 and 5, and the code now has the stop of step 3"
@@ -463,7 +463,7 @@ mod tests {
         );
         assert_eq!(
             another_input(&DurableReplayOp::DatabaseStep {
-                task_name: "record_batch".to_owned(),
+                task_name: "record_batch",
                 input_digest: Uuid::nil(),
             }),
             "the database step \"record_batch\" has another input than in the record."

@@ -20,8 +20,9 @@ use uuid::Uuid;
 
 use super::execute_graph_wake_up;
 use super::root_dispatch::{
-    ROOT_ATTEMPT_QUEUE_INSERT, ROOT_CHILD_RUNS_INSERT, ROOT_ROUTE_NOTICES_OWE,
-    ROOT_ROUTE_PRIORITIES_UPSERT, ROOT_TASK_RUNS_INSERT, ROOT_WAKE_UP_QUEUE_INSERT,
+    ROOT_ATTEMPT_QUEUE_INSERT, ROOT_CHILD_RUNS_INSERT, ROOT_LIMIT_ARRIVE_BATCH,
+    ROOT_ROUTE_NOTICES_OWE, ROOT_ROUTE_PRIORITIES_UPSERT, ROOT_TASK_RUNS_INSERT,
+    ROOT_WAKE_UP_QUEUE_INSERT,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
@@ -830,4 +831,205 @@ async fn a_node_with_a_deadline_that_no_client_reads_quarantines_its_run() {
         assert_eq!(row.get::<_, i64>(1), 0, "{workflow}: the node started");
         h.teardown().await;
     }
+}
+
+const LIMITED_BATCH_GRAPH: &str = "wf.limited_batch";
+const LIMITED_BATCH_CHILD: &str = "wf.child_refuse_batch";
+
+fn limited_batch_blueprint() -> GraphBlueprint {
+    let mut nodes = Vec::new();
+    let mut end = Vec::new();
+    for step in 1..=5 {
+        nodes.push(GraphNodeSpec::task(
+            step,
+            format!("wait{step}"),
+            GraphTaskNodeSpec::new("t.lim_wait"),
+            vec![],
+        ));
+        end.push(GraphEdge::ended(step));
+    }
+    for step in 6..=8 {
+        nodes.push(GraphNodeSpec::task(
+            step,
+            format!("refuse_task{step}"),
+            GraphTaskNodeSpec::new("t.lim_refuse"),
+            vec![],
+        ));
+        end.push(GraphEdge::ended(step));
+    }
+    for step in 9..=10 {
+        nodes.push(GraphNodeSpec::child(
+            step,
+            format!("refuse_child{step}"),
+            GraphChildNodeSpec::new(LIMITED_BATCH_CHILD),
+            vec![],
+        ));
+        end.push(GraphEdge::ended(step));
+    }
+    GraphBlueprint {
+        nodes,
+        end: GraphEndRule::all_of(None, end),
+    }
+}
+
+async fn limited_batch_harness() -> GraphTestHarness {
+    use crate::broker::registries::{
+        RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    };
+
+    const WAIT_LIMIT: &str = "lim.wait_batch";
+    const REFUSE_LIMIT: &str = "lim.refuse_batch";
+    const CHILD_REFUSE_LIMIT: &str = "lim.child_refuse_batch";
+
+    let wait_binding = RunLimitBinding {
+        limit_name: WAIT_LIMIT.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    };
+    let refuse_binding = RunLimitBinding {
+        limit_name: REFUSE_LIMIT.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    };
+    let child_refuse_binding = RunLimitBinding {
+        limit_name: CHILD_REFUSE_LIMIT.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    };
+    let cfg = HarnessConfig::default()
+        .with_run_limit(RunLimitDeclaration {
+            name: WAIT_LIMIT.to_owned(),
+            initial_max_open: 2,
+            place_reuse: None,
+            when_full: RunLimitWhenFull::Wait,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        })
+        .with_run_limit(RunLimitDeclaration {
+            name: REFUSE_LIMIT.to_owned(),
+            initial_max_open: 1,
+            place_reuse: None,
+            when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        })
+        .with_run_limit(RunLimitDeclaration {
+            name: CHILD_REFUSE_LIMIT.to_owned(),
+            initial_max_open: 1,
+            place_reuse: None,
+            when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        })
+        .with_task("t.lim_wait", Some(wait_binding))
+        .with_task("t.lim_refuse", Some(refuse_binding))
+        .with_workflow(
+            WorkflowSpecConfig::graph(LIMITED_BATCH_CHILD).with_run_limit(child_refuse_binding),
+        )
+        .with_workflow(WorkflowSpecConfig::graph(LIMITED_BATCH_GRAPH));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.register_builder(LIMITED_BATCH_GRAPH, 1, |_| Ok(limited_batch_blueprint()));
+    h
+}
+
+/// Ten limited roots (tasks and child workflows across WAIT and REFUSE limits)
+/// arrive in one batched statement instead of ten sequential calls.
+#[tokio::test]
+async fn many_limited_roots_arrive_in_one_batch_statement() {
+    let h = limited_batch_harness().await;
+    let run = h.start_graph(LIMITED_BATCH_GRAPH, 1, b"{}").await;
+    let events = logged_wake_up(&h, LIMITED_BATCH_GRAPH).await;
+    assert_eq!(
+        runs_of(&events, ROOT_LIMIT_ARRIVE_BATCH),
+        1,
+        "all 10 limited roots must arrive in 1 batched statement (was 10)"
+    );
+    let observer = h.db.connect().await;
+    let row = observer
+        .query_one(
+            "SELECT count(*) FILTER (WHERE state = 1), count(*) FILTER (WHERE state = 6) \
+             FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("count attempt queue states");
+    assert_eq!(
+        row.get::<_, i64>(0),
+        3,
+        "2 from WAIT limit + 1 from task REFUSE limit"
+    );
+    assert_eq!(row.get::<_, i64>(1), 3, "3 queued on WAIT limit");
+    let started_children: i64 = observer
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs \
+             WHERE parent_workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("count started child runs")
+        .get(0);
+    assert_eq!(
+        started_children, 1,
+        "1 child admitted on child REFUSE limit"
+    );
+    let failed_steps: i64 = observer
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND state = 5",
+            &[&run],
+        )
+        .await
+        .expect("count refused steps")
+        .get(0);
+    assert_eq!(
+        failed_steps, 3,
+        "2 tasks + 1 child refused on their REFUSE limits"
+    );
+    h.teardown().await;
+}
+
+/// A Stage 1 graph wake-up after build reads no `input` column, no lineage, and
+/// no `perennial_schedule_names` subquery on either the probe or the slice lock.
+#[tokio::test]
+async fn stage1_graph_wake_up_skips_run_input_and_schedule_subquery() {
+    let mut h = harness().await;
+    h.wake_up_options.max_starts_per_slice = 1;
+    let mut big_input = Vec::with_capacity(64 * 1024 + 16);
+    big_input.extend_from_slice(br#"{"pad":""#);
+    big_input.extend(std::iter::repeat_n(b'x', 64 * 1024));
+    big_input.extend_from_slice(br#""}"#);
+    let _run = h.start_graph(FEW_ROOTS, 1, &big_input).await;
+    // First wake-up runs Stage 2 build and starts 1 of 4 roots.
+    let _stage2 = logged_wake_up(&h, FEW_ROOTS).await;
+    // Second wake-up runs Stage 1 slice for the next root.
+    let stage1 = logged_wake_up(&h, FEW_ROOTS).await;
+    assert_eq!(
+        runs_of(&stage1, "graph_steps_probe_run_stage_on"),
+        1,
+        "Stage 1 probes scalar control columns once"
+    );
+    assert_eq!(
+        runs_of(&stage1, "graph_steps_load_build_run_on"),
+        0,
+        "Stage 1 must not load the Stage 2 build row"
+    );
+    let run_reads_with_input = stage1
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.field("statement"),
+                Some("graph_steps_probe_run_stage_on" | "graph_steps_load_run_leaf_in")
+            )
+        })
+        .filter(|event| {
+            event.message.contains("r.input") || event.message.contains("perennial_schedule_names")
+        })
+        .count();
+    assert_eq!(
+        run_reads_with_input, 0,
+        "Stage 1 run reads must omit r.input and perennial_schedule_names"
+    );
+    assert_eq!(
+        runs_of(&stage1, "graph_steps_peek_open_task_attempts"),
+        0,
+        "an active Stage 1 slice with a started task step must not run PEEK_OPEN_TASK_ATTEMPTS"
+    );
+    h.teardown().await;
 }

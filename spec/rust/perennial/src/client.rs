@@ -660,6 +660,7 @@ pub enum CheckProblemCode {
     ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
+    StatementTimeoutOff,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,

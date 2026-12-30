@@ -39,14 +39,12 @@ def _bounds() -> SyncReplicationLoadBounds:
 def _phase() -> SyncReplicationWaiterPhaseObservation:
     return SyncReplicationWaiterPhaseObservation(
         worker_samples=240,
-        worker_cancelled_bounded=2,
-        worker_cancelled_too_early=0,
-        worker_exceeded_deadline=0,
+        worker_ended=0,
+        worker_waits_past_bound=2,
         producer_samples=240,
-        producer_cancelled_bounded=17,
-        producer_cancelled_too_early=0,
-        producer_exceeded_deadline=0,
-        max_waiter_wait_s=1.04,
+        producer_ended=0,
+        producer_waits_past_bound=17,
+        max_waiter_wait_s=41.04,
     )
 
 
@@ -142,23 +140,23 @@ _SYNC_LOAD_CASES: tuple[tuple[Verdict, SyncReplicationLoadReason, Mutate], ...] 
     ),
     (
         Verdict.RED,
-        SyncReplicationLoadReason.WAITER_EXCEEDED_STATED_DEADLINE,
-        lambda obs: _stop_phase(obs, worker_exceeded_deadline=1),
+        SyncReplicationLoadReason.COMMIT_ENDED_WITHOUT_STANDBY,
+        lambda obs: _stop_phase(obs, worker_ended=1),
     ),
     (
         Verdict.RED,
-        SyncReplicationLoadReason.WAITER_CANCELLED_TOO_EARLY,
-        lambda obs: _cut_phase(obs, producer_cancelled_too_early=1),
+        SyncReplicationLoadReason.COMMIT_ENDED_WITHOUT_STANDBY,
+        lambda obs: _cut_phase(obs, producer_ended=1),
     ),
     (
         Verdict.INCONCLUSIVE,
         SyncReplicationLoadReason.END_WRITE_WAITERS_NOT_PROVEN,
-        lambda obs: _stop_phase(obs, worker_cancelled_bounded=1),
+        lambda obs: _stop_phase(obs, worker_waits_past_bound=0),
     ),
     (
         Verdict.INCONCLUSIVE,
         SyncReplicationLoadReason.PRODUCER_WAITERS_NOT_PROVEN,
-        lambda obs: _stop_phase(obs, producer_cancelled_bounded=0),
+        lambda obs: _stop_phase(obs, producer_waits_past_bound=0),
     ),
     (
         Verdict.RED,

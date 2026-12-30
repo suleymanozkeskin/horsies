@@ -114,12 +114,6 @@ static INSERT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
-    "stmt_test_count_slow_commit",
-    "SELECT count(*) AS total FROM public.stmt_slow_commit WHERE id = $1",
-    &[ParameterType::Int4],
-);
-
 static WARN: TypedStatement =
     TypedStatement::new("stmt_test_warn", "SELECT public.stmt_warn()", &[]);
 
@@ -682,7 +676,7 @@ async fn a_backend_killed_during_a_statement_leaves_the_outcome_unknown() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_statement_past_its_bound_is_cancelled_and_refused() {
+async fn a_read_past_its_bound_is_cancelled_and_refused() {
     let database = TestDatabase::create().await;
     let pool = database.pool(
         PoolRole::Main,
@@ -697,7 +691,7 @@ async fn a_statement_past_its_bound_is_cancelled_and_refused() {
     let pid = backend_pid(&mut connection).await;
     let seconds: f64 = 30.0;
     let failure = connection
-        .query(
+        .read(
             &SLEEP.bind().value(&seconds).finish(),
             WorkDeadline::caller_work(Duration::from_millis(300)),
         )
@@ -840,8 +834,10 @@ async fn a_commit_and_a_rollback_past_their_deadline_discard_the_connection() {
     database.remove().await;
 }
 
+/// A `COMMIT` past its deadline gets no cancel request: its outcome is unknown, and
+/// its row is there when the work inside the `COMMIT` has ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_commit_still_running_at_its_deadline_is_cancelled_and_commits_nothing() {
+async fn a_commit_still_running_at_its_deadline_is_not_cancelled_and_still_commits() {
     let database = TestDatabase::create().await;
     let pool = database.pool(
         PoolRole::Main,
@@ -868,44 +864,42 @@ async fn a_commit_still_running_at_its_deadline_is_cancelled_and_commits_nothing
     let failure = transaction
         .commit(WorkDeadline::caller_work(Duration::from_millis(300)))
         .await
-        .expect_err("the COMMIT is cancelled");
+        .expect_err("the COMMIT has no answer at its deadline");
     match &failure {
-        StatementFailure::StatementRefused {
-            cause: RefusalCause::CancelledAfterBound { error, .. },
+        StatementFailure::OutcomeUnknown {
+            cause: UnknownOutcomeCause::CommitNotAnswered { bound },
             ..
-        } => assert_eq!(error.code(), &SqlState::QUERY_CANCELED),
-        other => panic!("expected CancelledAfterBound, got {other}"),
+        } => assert_eq!(*bound, Duration::from_millis(300)),
+        other => panic!("expected CommitNotAnswered, got {other}"),
     }
     assert_eq!(
         FailedTransactionOutcome::of(&failure),
-        FailedTransactionOutcome::NotCommitted
+        FailedTransactionOutcome::Unknown
     );
-    match connection
-        .query(&PID.bind().finish(), test_deadline())
-        .await
-    {
-        Err(StatementFailure::NotSent {
-            cause: NotSentCause::ConnectionDiscarded,
-            ..
-        }) => {}
-        other => panic!("expected NotSent ConnectionDiscarded, got {other:?}"),
-    }
+    assert_discarded(&mut connection).await;
     drop(connection);
-    // The table shows it: the row of the cancelled COMMIT is not there.
-    let rows = pool
-        .query(
-            CheckoutClass::Reserved,
-            &COUNT_SLOW_COMMIT.bind().value(&id).finish(),
-            test_deadline(),
-        )
-        .await
-        .expect("count the rows of the cancelled COMMIT");
-    let [row] = rows.as_slice() else {
-        panic!("expected one row, got {}", rows.len());
-    };
-    let committed: i64 = row.try_get("total").expect("total column");
-    assert_eq!(committed, 0, "the cancelled COMMIT committed its row");
     pool.close();
+    // The table shows it: the server committed the row after the deadline.
+    let (reader, reader_driver) = connect_direct(&database.url("")).await;
+    let committed = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let row = reader
+                .query_one(
+                    "SELECT count(*) FROM public.stmt_slow_commit WHERE id = $1",
+                    &[&id],
+                )
+                .await
+                .expect("count the rows of the late COMMIT");
+            if row.get::<_, i64>(0) == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(committed.is_ok(), "the COMMIT did not end by itself");
+    drop(reader);
+    reader_driver.abort();
     database.remove().await;
 }
 
@@ -965,7 +959,7 @@ async fn a_statement_not_sent_in_a_transaction_discards_the_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_whose_future_is_dropped_discards_its_connection() {
+async fn a_read_whose_future_is_dropped_discards_its_connection() {
     let database = TestDatabase::create().await;
     let pool = database.pool(
         PoolRole::Main,
@@ -982,7 +976,7 @@ async fn a_run_whose_future_is_dropped_discards_its_connection() {
     let caller_bound = Duration::from_millis(200);
     let dropped = tokio::time::timeout(
         caller_bound,
-        connection.query(&SLEEP.bind().value(&seconds).finish(), test_deadline()),
+        connection.read(&SLEEP.bind().value(&seconds).finish(), test_deadline()),
     )
     .await;
     assert!(dropped.is_err(), "the caller's timeout drops the run");
@@ -2009,13 +2003,13 @@ async fn sync_standby_rows(client: &Client, id: Uuid) -> i64 {
     row.try_get(0).expect("count column")
 }
 
-fn assert_replication_wait_cancelled(failure: &StatementFailure, statement: &str) {
+fn assert_commit_not_answered(failure: &StatementFailure, statement: &str) {
     match failure {
         StatementFailure::OutcomeUnknown {
             statement: failed,
-            cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+            cause: UnknownOutcomeCause::CommitNotAnswered { .. },
         } => assert_eq!(*failed, statement),
-        other => panic!("expected OutcomeUnknown ReplicationWaitCancelled, got {other:?}"),
+        other => panic!("expected OutcomeUnknown CommitNotAnswered, got {other:?}"),
     }
     assert_eq!(failure.transience(), Transience::Transient);
 }
@@ -2061,17 +2055,15 @@ fn sync_standby_pool(url: &str, protocol: StatementProtocol) -> CorePool {
     )
 }
 
-/// An autocommit write whose commit waits for the absent standby: the core
-/// cancels the wait at the deadline, the server answers success after the
-/// replication-wait warning, and the core reports the outcome as unknown.
-/// The row is on the primary. Under the extended protocol the commit runs at
-/// `Sync`, after `CommandComplete`, so the warning comes between the two.
+/// An autocommit write whose commit waits for the absent standby: the core does
+/// not cancel the wait. The outcome is unknown at the deadline, and no other
+/// session reads the row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg_attr(
     not(feature = "sync-standby-fixture-tests"),
     ignore = "needs a server with an absent synchronous standby, PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
 )]
-async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
+async fn an_autocommit_write_that_waits_for_a_standby_is_unknown_and_nobody_reads_it() {
     let url = required_sync_standby_url();
     let (reader, reader_driver) = local_commit_session(&url).await;
     for protocol in [
@@ -2091,12 +2083,12 @@ async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
             )
             .await
             .expect_err("the write is not a confirmed commit");
-        assert_replication_wait_cancelled(&failure, "stmt_test_insert_sync_standby_item");
+        assert_commit_not_answered(&failure, "stmt_test_insert_sync_standby_item");
         assert_discarded(&mut connection).await;
         assert_eq!(
             sync_standby_rows(&reader, id).await,
-            1,
-            "{protocol:?}: the write committed on the primary",
+            0,
+            "{protocol:?}: a write that no standby has was read",
         );
         drop(connection);
         pool.close();
@@ -2105,15 +2097,15 @@ async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
     reader_driver.abort();
 }
 
-/// A `COMMIT` that waits for the absent standby: the core cancels the wait
-/// at the deadline, the server answers `COMMIT` after the warning, and the
-/// transaction outcome is unknown, not committed.
+/// A `COMMIT` that waits for the absent standby: the core does not cancel the
+/// wait. The outcome is unknown at the deadline, no other session reads the row,
+/// and the connection keeps its place in the pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg_attr(
     not(feature = "sync-standby-fixture-tests"),
     ignore = "needs a server with an absent synchronous standby, PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
 )]
-async fn a_commit_whose_replication_wait_is_cancelled_is_unknown() {
+async fn a_commit_that_waits_for_a_standby_is_unknown_and_nobody_reads_it() {
     let url = required_sync_standby_url();
     let (reader, reader_driver) = local_commit_session(&url).await;
     let pool = sync_standby_pool(&url, StatementProtocol::PreparedPerConnection);
@@ -2137,7 +2129,7 @@ async fn a_commit_whose_replication_wait_is_cancelled_is_unknown() {
         .commit(WorkDeadline::caller_work(SYNC_STANDBY_WRITE_BOUND))
         .await
         .expect_err("the COMMIT is not confirmed");
-    assert_replication_wait_cancelled(&failure, perennial_core::db::COMMIT_STATEMENT_NAME);
+    assert_commit_not_answered(&failure, perennial_core::db::COMMIT_STATEMENT_NAME);
     assert_eq!(
         FailedTransactionOutcome::of(&failure),
         FailedTransactionOutcome::Unknown
@@ -2145,10 +2137,18 @@ async fn a_commit_whose_replication_wait_is_cancelled_is_unknown() {
     assert_discarded(&mut connection).await;
     assert_eq!(
         sync_standby_rows(&reader, id).await,
-        1,
-        "the transaction committed on the primary",
+        0,
+        "a commit that no standby has was read",
     );
     drop(connection);
+    match pool
+        .checkout_within(CheckoutClass::Reserved, Duration::from_millis(300))
+        .await
+    {
+        Err(CheckoutFailure::TimedOut { .. }) => {}
+        Err(other) => panic!("expected TimedOut, got {other}"),
+        Ok(_connection) => panic!("the place of the waiting commit was free"),
+    }
     pool.close();
     drop(reader);
     reader_driver.abort();

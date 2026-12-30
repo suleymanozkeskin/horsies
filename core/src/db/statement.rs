@@ -20,6 +20,7 @@
 
 use std::borrow::Cow;
 use std::error::Error;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -128,6 +129,20 @@ impl ParameterType {
             ParameterType::JsonbArray => "jsonb[]",
         }
     }
+}
+
+/// What the commit at the end of a run shows to others. It decides whether the
+/// core may cancel the run at its deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitOfRun {
+    /// The run is inside an open transaction, or it writes no row. A cancel
+    /// request can end nothing but the work of the run.
+    ShowsNothing,
+    /// The run is a `COMMIT`, or one statement that writes with no transaction
+    /// around it. A cancel request can end the wait of its commit for a
+    /// synchronous standby, and others then read what a failover takes back. So
+    /// the core never cancels it.
+    ShowsItsWrites,
 }
 
 /// One SQL statement with the types of its parameters (`$1` is the first
@@ -298,6 +313,12 @@ impl TypedStatement {
 
     pub const fn parameter_types(&self) -> &'static [ParameterType] {
         self.parameter_types
+    }
+
+    /// The text, for a read that outlives the borrow of this statement
+    /// ([`super::read_ahead::AheadRead`]). A copy only of a text that is made at run time.
+    pub(super) fn text(&self) -> Cow<'static, str> {
+        self.sql.clone()
     }
 
     /// Starts binding parameter values, in order.
@@ -933,6 +954,11 @@ impl FirstAnswer {
         assert!(put.is_ok(), "the first statement of a pair answered twice");
     }
 
+    /// Whether the answer of the statement came: its commit has ended then.
+    pub(crate) fn is_there(&self) -> bool {
+        self.0.get().is_some()
+    }
+
     /// The answer of the statement, when it came.
     pub(crate) fn take(self) -> Option<Result<Vec<Row>, AttemptError>> {
         self.0.into_inner()
@@ -1001,6 +1027,82 @@ async fn run_prepared(
         .await
         .map(|answer| answer.rows)
         .map_err(at(Stage::Run))
+}
+
+/// One read of a group that goes to the server in one write ([`query_rows_together`]).
+pub(crate) struct TogetherRead<'a> {
+    pub(crate) sql: &'a str,
+    pub(crate) values: &'a [&'a dyn SizedValue],
+    pub(crate) prepared: Statement,
+    pub(crate) sent: &'a ParameterBytes,
+    pub(crate) read: &'a LargestRow,
+}
+
+/// Runs `reads` in their order: each request is written before an answer of any is read. Gives
+/// one answer for each, in the same order. The server runs them one after the other, and
+/// each has its own `Sync`. After a refusal in a transaction it refuses the later ones too.
+pub(crate) async fn query_rows_together(
+    client: &ClientWrapper,
+    reads: Vec<TogetherRead<'_>>,
+) -> Vec<Result<CountedRows, AttemptError>> {
+    // On the heap: a group holds the runs of all its statements.
+    let mut runs: Vec<_> = reads
+        .into_iter()
+        .map(|read| Box::pin(run_together_read(client, read)))
+        .collect();
+    let mut answers: Vec<Option<Result<CountedRows, AttemptError>>> =
+        runs.iter().map(|_run| None).collect();
+    // The first poll of each run writes its whole request, so the order of the first polls
+    // is the order on the server.
+    std::future::poll_fn(|context| {
+        let mut all_answered = true;
+        for (run, answer) in runs.iter_mut().zip(&mut answers) {
+            if answer.is_some() {
+                continue;
+            }
+            match run.as_mut().poll(context) {
+                std::task::Poll::Ready(ended) => *answer = Some(ended),
+                std::task::Poll::Pending => all_answered = false,
+            }
+        }
+        match all_answered {
+            true => std::task::Poll::Ready(()),
+            false => std::task::Poll::Pending,
+        }
+    })
+    .await;
+    answers.into_iter().flatten().collect()
+}
+
+/// Runs one read of a group. The first poll writes the whole request.
+async fn run_together_read(
+    client: &ClientWrapper,
+    read: TogetherRead<'_>,
+) -> Result<CountedRows, AttemptError> {
+    let rows = client
+        .query_raw(
+            &read.prepared,
+            metered_iter(read.values.iter().copied(), read.sent),
+        )
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, read.sql, read.read)
+        .await
+        .map_err(at(Stage::Run))
+}
+
+/// The prepared form of the text `sql` on the connection of `client`: of its cache, or
+/// prepared now.
+pub(crate) async fn prepared_text(
+    client: &ClientWrapper,
+    sql: &str,
+    parameter_types: &[ParameterType],
+) -> Result<Statement, AttemptError> {
+    let postgres_types = InlineTypes::from_parameter_types(parameter_types);
+    client
+        .prepare_typed_cached(sql, &postgres_types)
+        .await
+        .map_err(at(Stage::Prepare))
 }
 
 /// The prepared form of `statement` on the connection of `client`: of its

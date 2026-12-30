@@ -66,7 +66,7 @@ use crate::broker::client_family::{
     recorded_family_from, ClientFamily, RecordedFamily, RECORD_CLIENT_FAMILY,
 };
 use crate::broker::core_rows::{
-    column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
+    column, execute_in, one_row, query_in, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::core::length::postgres_millis_setting;
@@ -872,7 +872,7 @@ async fn read_catalog(
 ) -> Result<SchemaCatalog, SchemaInstallError> {
     let statement = &READ_SCHEMA_CATALOG;
     let schema = PERENNIAL_SCHEMA;
-    let rows = query_on(
+    let rows = read_on(
         connection,
         log,
         &statement.bind().value(&schema).finish(),
@@ -915,7 +915,7 @@ async fn read_bookkeeping(
         FamilyTable::Absent => &READ_BOOKKEEPING,
     };
     let limit = CATALOG_ROW_LIMIT;
-    let rows = query_on(
+    let rows = read_on(
         connection,
         log,
         &statement.bind().value(&limit).finish(),
@@ -977,7 +977,7 @@ async fn read_server_version_on(
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout(pool, &READ_SERVER_VERSION, deadline).await?;
     let statement = &READ_SERVER_VERSION;
-    let rows = query_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
+    let rows = read_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     column(&row, statement, "server_version_num").map_err(SchemaInstallError::from)
 }
@@ -1628,7 +1628,7 @@ async fn confirm_ready_install(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), StatementFailure> {
-    let _rows = query_on(
+    let _rows = read_on(
         connection,
         log,
         &CONFIRM_READY_INSTALL.bind().finish(),
@@ -1726,7 +1726,7 @@ async fn release_lock(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<bool, SchemaInstallError> {
-    let rows = query_on(
+    let rows = read_on(
         connection,
         log,
         &RELEASE_INSTALL_LOCK.bind().value(&key).finish(),

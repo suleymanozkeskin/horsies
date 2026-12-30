@@ -171,33 +171,6 @@ const KNOWN_SITES: &[Known] = &[
     },
     Known {
         file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredChangeAnswer::decode_member_answer",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredRecordedRead::decode",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredRecordedWaitAnswer::decode",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
         item: "TaskStateMeta",
         kind: SiteKind::DeserializeField,
         count: 5,
@@ -219,15 +192,6 @@ const KNOWN_SITES: &[Known] = &[
         item: "WorkflowStateMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "decode_framed",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
         allowed: Allowed::NotUserValue(
             "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
         ),
@@ -1305,7 +1269,7 @@ fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
         .iter()
         .map(|one| format!("{}/", relative_text(&root, &one.source())))
         .collect();
-    assert_eq!(KNOWN_SITES.len(), 25);
+    assert_eq!(KNOWN_SITES.len(), 21);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

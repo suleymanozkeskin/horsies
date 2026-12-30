@@ -11,7 +11,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
@@ -108,7 +108,7 @@ pub(crate) async fn waiting_isolated_route(
         .value(&wake_up_routes)
         .value(&wake_up_queues)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     match rows.first() {
         Some(row) => Ok(Some(column(row, &WAITING_ISOLATED_ROUTE, "route_id")?)),
         None => Ok(None),

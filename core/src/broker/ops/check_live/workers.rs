@@ -15,7 +15,7 @@
 use uuid::Uuid;
 
 use super::{bound, count_of, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::registries::{
@@ -172,7 +172,7 @@ pub(super) async fn registration_findings(
         .value(&names)
         .value(&limit)
         .finish();
-    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let rows = read_on(&mut conn, log, &read, deadline).await?;
     let mut findings = Vec::new();
     for row in &rows {
         let registered = RegisteredTask {
@@ -186,7 +186,7 @@ pub(super) async fn registration_findings(
             findings.extend(task_disagreements(&registered, declared));
         }
     }
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &CLUSTER_REGISTRATION.bind().finish(),
@@ -271,7 +271,7 @@ pub(super) async fn orphaned_task_run_findings(
         .bind()
         .value(&limit)
         .finish();
-    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let rows = read_on(&mut conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let task_runs: i64 = column(row, &WAITING_RUNS_OF_DEAD_REGISTRANTS, "task_runs")?;

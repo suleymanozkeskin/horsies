@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::broker::core_rows::{column, query_on, StatementLog};
+use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -72,7 +72,7 @@ pub(crate) async fn read_payloads(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let rows = query_on(
+    let rows = read_on(
         &mut connection,
         log,
         &READ_INCIDENT_SUSPECTS.bind().value(&ids).finish(),

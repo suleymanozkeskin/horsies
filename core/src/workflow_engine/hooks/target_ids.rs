@@ -32,7 +32,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, StatementLog,
+    checkout_batch, column, execute_in, one_row, query_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
@@ -435,7 +435,7 @@ async fn read_target_on(
                 .value(&stored.0)
                 .value(&stored.1)
                 .finish();
-            let rows = query_on(conn, log, &bound, deadline).await?;
+            let rows = read_on(conn, log, &bound, deadline).await?;
             decode_task_lookup(rows.first(), stored)
         }
         HookTargetSpec::WorkflowVersion {
@@ -447,7 +447,7 @@ async fn read_target_on(
                 .value(workflow_name)
                 .value(version)
                 .finish();
-            let rows = query_on(conn, log, &bound, deadline).await?;
+            let rows = read_on(conn, log, &bound, deadline).await?;
             decode_workflow_lookup(rows.first())
         }
     }

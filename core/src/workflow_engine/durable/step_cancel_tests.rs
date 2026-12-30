@@ -351,8 +351,9 @@ async fn deliver_the_request_in_the_end_write(
 }
 
 /// A cancel request names a session and not a statement. One that arrives after
-/// the statement that it was for ends a statement of the attempt's end: the end
-/// is written all the same, and the connection leaves its pool.
+/// the statement that it was for meets no statement and no commit of the
+/// attempt's end: the end is written on another connection, and the connection of
+/// the body leaves its pool.
 #[tokio::test]
 async fn a_cancel_request_that_comes_late_costs_no_end_of_the_attempt() {
     let fx = DurableFixture::new().await;
@@ -387,7 +388,7 @@ async fn a_cancel_request_that_comes_late_costs_no_end_of_the_attempt() {
     assert_timeout_recorded(&fx, run, &outcome).await;
     assert_eq!(
         proxied.status().open,
-        0,
-        "a cancelled session serves no later work"
+        1,
+        "the connection of the end stays, and the one of the body is gone"
     );
 }

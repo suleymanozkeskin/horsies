@@ -246,7 +246,7 @@ pub(super) async fn send_one_item(
         .value(&SEND_DOORBELL_PAYLOAD)
         .finish();
     let rows = match doorbells {
-        Doorbells::RungWithTheSend => send_and_ring(pool, log, &bound, item, deadline).await,
+        Doorbells::RungWithTheWrite => send_and_ring(pool, log, &bound, item, deadline).await,
         Doorbells::OwedInTheOutbox => send_alone(pool, log, &bound, item, deadline).await,
     };
     rows.map(|rows| (&SEND_ONE_ITEM, rows))
@@ -328,6 +328,7 @@ mod tests {
         let answer = connection
             .query_unnamed(
                 "test_read_synchronous_commit",
+                crate::db::CommitOfRun::ShowsNothing,
                 "SELECT current_setting('synchronous_commit')",
                 &[],
                 &[],
@@ -376,6 +377,7 @@ mod tests {
         let _set = connection
             .execute_unnamed(
                 "test_set_synchronous_commit",
+                crate::db::CommitOfRun::ShowsNothing,
                 "SET synchronous_commit = on",
                 &[],
                 &[],

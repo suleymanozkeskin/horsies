@@ -181,9 +181,27 @@ struct StepStateColumns {
 }
 
 impl StepStateColumns {
-    /// The columns of `steps`, in their order. Pure.
-    fn of<'s>(steps: impl Iterator<Item = &'s StepRow>) -> Self {
-        let mut columns = Self::default();
+    /// Pre-sized empty columns for `capacity` steps (1 allocation per column). Pure.
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            step_seqs: Vec::with_capacity(capacity),
+            states: Vec::with_capacity(capacity),
+            task_run_ids: Vec::with_capacity(capacity),
+            child_workflow_run_ids: Vec::with_capacity(capacity),
+            due_ats: Vec::with_capacity(capacity),
+            started_ats: Vec::with_capacity(capacity),
+            ended_ats: Vec::with_capacity(capacity),
+            ended_ranks: Vec::with_capacity(capacity),
+            input_rank_bounds: Vec::with_capacity(capacity),
+            remaining_dependencies: Vec::with_capacity(capacity),
+            succeeded_dependencies: Vec::with_capacity(capacity),
+            failed_dependencies: Vec::with_capacity(capacity),
+        }
+    }
+
+    /// The columns of `steps`, in their order, pre-allocated for `capacity`. Pure.
+    fn of_with_capacity<'s>(steps: impl Iterator<Item = &'s StepRow>, capacity: usize) -> Self {
+        let mut columns = Self::with_capacity(capacity);
         for step in steps {
             columns.step_seqs.push(step.step_seq);
             columns.states.push(step.state);
@@ -207,20 +225,29 @@ impl StepStateColumns {
         columns
     }
 
+    /// The columns of `steps`, in their order. Pure.
+    fn of<'s>(steps: impl ExactSizeIterator<Item = &'s StepRow>) -> Self {
+        let capacity = steps.len();
+        Self::of_with_capacity(steps, capacity)
+    }
+
     /// The columns of every step of `steps` that the slice changed. Pure.
     fn of_changed(steps: &BTreeMap<i32, StepRow>) -> Self {
-        Self::of(steps.values().filter(|step| step.dirty))
+        let changed = steps.values().filter(|step| step.dirty).count();
+        Self::of_with_capacity(steps.values().filter(|step| step.dirty), changed)
     }
 
     /// The steps that are not ready: their ready step rows go. Pure.
     fn not_ready_step_seqs(&self) -> Vec<i32> {
         let ready = WorkflowStepState::Ready as i16;
-        self.step_seqs
-            .iter()
-            .zip(&self.states)
-            .filter(|(_, state)| **state != ready)
-            .map(|(step_seq, _)| *step_seq)
-            .collect()
+        let count = self.states.iter().filter(|state| **state != ready).count();
+        let mut seqs = Vec::with_capacity(count);
+        for (&step_seq, &state) in self.step_seqs.iter().zip(&self.states) {
+            if state != ready {
+                seqs.push(step_seq);
+            }
+        }
+        seqs
     }
 }
 
@@ -238,9 +265,20 @@ struct StepDefinitionColumns<'s> {
 }
 
 impl<'s> StepDefinitionColumns<'s> {
+    /// Pre-sized empty columns for `capacity` steps (1 allocation per column). Pure.
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            kinds: Vec::with_capacity(capacity),
+            static_inputs: Vec::with_capacity(capacity),
+            signal_name_ids: Vec::with_capacity(capacity),
+            match_key_digests: Vec::with_capacity(capacity),
+            limit_key_digests: Vec::with_capacity(capacity),
+        }
+    }
+
     /// The columns of every step of `steps`, in step order. Pure.
     fn of_every(steps: &'s BTreeMap<i32, StepRow>) -> Self {
-        let mut columns = Self::default();
+        let mut columns = Self::with_capacity(steps.len());
         for step in steps.values() {
             columns.kinds.push(step.kind);
             columns
@@ -646,6 +684,23 @@ async fn record_step_changes(
 /// build updates the run row once.
 ///
 /// Errors: the statement failed; the transaction is aborted then.
+const RUN_COUNTERS_UPDATE_TYPES: [ParameterType; 5] = [
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Int4,
+    ParameterType::Int4,
+    ParameterType::Int4,
+];
+
+const RUN_BUILD_FLUSH_TYPES: [ParameterType; 6] = [
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Int4,
+    ParameterType::Int4,
+    ParameterType::Int4,
+    ParameterType::Int4,
+];
+
 async fn update_run_counters_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -653,42 +708,145 @@ async fn update_run_counters_in(
     counters: &WorkflowRunLeafRow,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let (name, frozen_build, shape_id) = match run.step_rows {
-        StepRowsInLeaf::NoneYet { shape_id } => (
-            "graph_build_flush_run",
-            ", build_stage = 1::smallint, shape_id = $6",
-            Some(shape_id),
-        ),
-        StepRowsInLeaf::EveryStep => ("graph_steps_flush_run_counters", "", None),
-    };
-    let sql = format!(
-        "UPDATE perennial.{} \
-         SET open_steps = $3, \
-             failed_steps = $4, \
-             next_ended_rank = $5{frozen_build} \
-         WHERE id = $1 AND retention_class_id = $2",
-        run.run_leaf
-    );
-    let mut types = vec![
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-    ];
-    let mut values: Vec<&dyn crate::db::SizedValue> = vec![
-        &run.workflow_run_id,
-        &run.retention_class_id,
-        &counters.open_steps,
-        &counters.failed_steps,
-        &counters.next_ended_rank,
-    ];
-    if let Some(shape_id) = &shape_id {
-        types.push(ParameterType::Int4);
-        values.push(shape_id);
+    match run.step_rows {
+        StepRowsInLeaf::NoneYet { shape_id } => {
+            let sql = format!(
+                "UPDATE perennial.{} \
+                 SET open_steps = $3, \
+                     failed_steps = $4, \
+                     next_ended_rank = $5, build_stage = 1::smallint, shape_id = $6 \
+                 WHERE id = $1 AND retention_class_id = $2",
+                run.run_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "graph_build_flush_run",
+                &sql,
+                &RUN_BUILD_FLUSH_TYPES,
+                &[
+                    &run.workflow_run_id,
+                    &run.retention_class_id,
+                    &counters.open_steps,
+                    &counters.failed_steps,
+                    &counters.next_ended_rank,
+                    &shape_id,
+                ],
+                deadline,
+            )
+            .await?;
+        }
+        StepRowsInLeaf::EveryStep => {
+            let sql = format!(
+                "UPDATE perennial.{} \
+                 SET open_steps = $3, \
+                     failed_steps = $4, \
+                     next_ended_rank = $5 \
+                 WHERE id = $1 AND retention_class_id = $2",
+                run.run_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "graph_steps_flush_run_counters",
+                &sql,
+                &RUN_COUNTERS_UPDATE_TYPES,
+                &[
+                    &run.workflow_run_id,
+                    &run.retention_class_id,
+                    &counters.open_steps,
+                    &counters.failed_steps,
+                    &counters.next_ended_rank,
+                ],
+                deadline,
+            )
+            .await?;
+        }
     }
-    execute_unnamed_in(tx, log, name, &sql, &types, &values, deadline).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod column_allocation_tests {
+    use super::*;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use crate::workflow_engine::steps::StaticInput;
+
+    fn sample_steps(total: i32, dirty_count: i32) -> BTreeMap<i32, StepRow> {
+        let mut steps = BTreeMap::new();
+        for seq in 0..total {
+            let state = if seq % 3 == 0 {
+                WorkflowStepState::Ready as i16
+            } else {
+                WorkflowStepState::Pending as i16
+            };
+            steps.insert(
+                seq,
+                StepRow {
+                    step_seq: seq,
+                    kind: DurableStepKind::QueuedTask.to_db_code(),
+                    state,
+                    state_in_leaf: state,
+                    task_run_id: None,
+                    child_workflow_run_id: None,
+                    due_at: None,
+                    started_at: None,
+                    ended_at: None,
+                    ended_rank: None,
+                    input_rank_bound: None,
+                    remaining_dependencies: 0,
+                    succeeded_dependencies: 0,
+                    failed_dependencies: 0,
+                    static_input: StaticInput::Held(None),
+                    limit_key_digest: None,
+                    signal_wait: None,
+                    dirty: seq < dirty_count,
+                },
+            );
+        }
+        steps
+    }
+
+    #[test]
+    fn step_flush_columns_preallocate_exact_capacity_for_100_steps() {
+        let steps = sample_steps(100, 60);
+
+        let before_all = alloc_count_of_this_thread();
+        let all_state = StepStateColumns::of(steps.values());
+        let allocs_all = alloc_count_of_this_thread() - before_all;
+        assert_eq!(all_state.step_seqs.len(), 100);
+        assert_eq!(
+            allocs_all, 12,
+            "StepStateColumns::of must allocate once per column (12 total, 0 reallocs)"
+        );
+
+        let before_changed = alloc_count_of_this_thread();
+        let changed = StepStateColumns::of_changed(&steps);
+        let allocs_changed = alloc_count_of_this_thread() - before_changed;
+        assert_eq!(changed.step_seqs.len(), 60);
+        assert_eq!(
+            allocs_changed, 12,
+            "StepStateColumns::of_changed must allocate once per column (12 total, 0 reallocs)"
+        );
+
+        let before_defs = alloc_count_of_this_thread();
+        let defs = StepDefinitionColumns::of_every(&steps);
+        let allocs_defs = alloc_count_of_this_thread() - before_defs;
+        assert_eq!(defs.kinds.len(), 100);
+        assert_eq!(
+            allocs_defs, 5,
+            "StepDefinitionColumns::of_every must allocate once per column (5 total, 0 reallocs)"
+        );
+
+        let before_not_ready = alloc_count_of_this_thread();
+        let not_ready = all_state.not_ready_step_seqs();
+        let allocs_not_ready = alloc_count_of_this_thread() - before_not_ready;
+        assert_eq!(not_ready.len(), 66);
+        assert_eq!(
+            allocs_not_ready, 1,
+            "not_ready_step_seqs must allocate once (0 reallocs)"
+        );
+    }
 }
 
 #[cfg(test)]

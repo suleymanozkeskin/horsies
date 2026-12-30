@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, first_row, read_on, StatementLog};
 use crate::broker::history_reads::read_task_run_definition;
 use crate::broker::outbox::{
     call_answer_outbox, call_answer_perennial, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
@@ -355,7 +355,7 @@ async fn run_limit_of(
     let mut connection = checkout_batch(pool, &RUN_LIMIT_BY_ID, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let rows = query_on(
+    let rows = read_on(
         &mut connection,
         log,
         &RUN_LIMIT_BY_ID.bind().value(&run_limit_id).finish(),

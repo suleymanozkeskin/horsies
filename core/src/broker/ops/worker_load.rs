@@ -20,7 +20,7 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
@@ -144,7 +144,7 @@ pub async fn read_worker_load(
         .value(&window_seconds)
         .value(&LOAD_BUCKETS)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let Some(first) = rows.first() else {
         return Err(BrokerError::from(RowDecodeError::NoRow {
             statement: READ_WORKER_LOAD.name(),

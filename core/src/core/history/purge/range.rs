@@ -13,7 +13,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, query_on, StatementLog};
+use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::errors::HistoryError;
@@ -72,7 +72,7 @@ pub(super) async fn list_purge_ranges(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, PURGE_CANDIDATE_RANGES.name(), deadline).await?;
     let bound = PURGE_CANDIDATE_RANGES.bind().finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);
 
     let statement = &PURGE_CANDIDATE_RANGES;

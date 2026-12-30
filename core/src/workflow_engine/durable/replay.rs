@@ -23,6 +23,7 @@
 //!   segment triggers [`QuarantineReason::JournalMismatch`] (`2`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -48,7 +49,7 @@ use crate::workflow_engine::quarantine::{
     render_quarantine_detail, NextCall, QuarantineDetail, UnreadableRecord,
 };
 
-const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:durable_input:v1";
+pub(super) const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:durable_input:v1";
 const DURABLE_SLEEP_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:durable_sleep:v1";
 
 // ---------------------------------------------------------------------------
@@ -231,13 +232,47 @@ pub struct RecordedStepRow {
 }
 
 /// Persisted outcome row loaded from `perennial_workflow_run_step_outcomes_<leaf>`.
+/// Immutable shared byte buffer for recorded step outcomes so linger turns
+/// clone a reference count rather than copying multi-kilobyte payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedBytes(std::sync::Arc<Vec<u8>>);
+
+impl SharedBytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(std::sync::Arc::new(bytes))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+}
+
+impl std::ops::Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedStepOutcomeRow {
     pub step_seq: i32,
     pub outcome_kind: i16,
     pub error_code_id: Option<i32>,
     pub error_code: Option<String>,
-    pub envelope: Option<Vec<u8>>,
+    pub envelope: Option<SharedBytes>,
     /// The signal that answered the wait; `None` for an outcome in `envelope`.
     pub signal: Option<OutcomeSignal>,
 }
@@ -247,7 +282,7 @@ pub struct RecordedStepOutcomeRow {
 pub enum OutcomeSignal {
     /// Read together with the outcome row, in the statement that loads the
     /// record of the segment, or by the write that took it from the buffer.
-    Read(Box<StoredSignal>),
+    Read(std::sync::Arc<StoredSignal>),
     /// Only its sequence is known: the load found no signal row of this sequence, so
     /// the record is unreadable.
     Named { signal_seq: i64 },
@@ -270,15 +305,16 @@ pub struct StoredSignal {
 // ---------------------------------------------------------------------------
 
 /// Operation descriptor presented to [`ReplayCursor::advance`] by each durable
-/// context call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DurableReplayOp {
+/// context call. Borrows target names and step lists so replayed steps allocate
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurableReplayOp<'a> {
     TaskStep {
-        task_name: String,
+        task_name: &'a str,
         input_digest: Uuid,
     },
     ChildWorkflow {
-        workflow_name: String,
+        workflow_name: &'a str,
         version: Option<i16>,
         input_digest: Uuid,
     },
@@ -286,28 +322,28 @@ pub enum DurableReplayOp {
         input_digest: Uuid,
     },
     InlineStep {
-        task_name: String,
+        task_name: &'a str,
         input_digest: Uuid,
     },
     DatabaseStep {
-        task_name: String,
+        task_name: &'a str,
         input_digest: Uuid,
     },
     /// A recorded value of `record`: it has no name.
     Record,
     Patch {
-        patch_id: String,
+        patch_id: &'a str,
     },
     Now,
     NewId,
     /// The recorded refusal of a `new_segment` call.
     SegmentRefusal,
     Publish {
-        name: String,
+        name: &'a str,
         input_digest: Uuid,
     },
     StopSteps {
-        member_step_seqs: Vec<i32>,
+        member_step_seqs: &'a [i32],
     },
     /// Extensible replay slots for multi-member waits, signal operations, and
     /// recorded cross-run calls.
@@ -319,12 +355,12 @@ pub enum DurableReplayOp {
     },
     RecordedCall {
         kind: DurableStepKind,
-        target: String,
+        target: &'a str,
         input_digest: Option<Uuid>,
     },
 }
 
-impl DurableReplayOp {
+impl DurableReplayOp<'_> {
     pub const fn step_kind(&self) -> DurableStepKind {
         match self {
             Self::TaskStep { .. } => DurableStepKind::QueuedTask,
@@ -392,7 +428,7 @@ pub enum PatchAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayDecision {
     /// Matched the persisted step at `step.step_seq`; do NOT re-execute side effects.
-    Replayed(Box<RecordedStepRow>),
+    Replayed(Arc<RecordedStepRow>),
     /// Past the recorded frontier; execute live and persist at `step_seq`.
     NewStep { step_seq: i32 },
 }
@@ -511,7 +547,7 @@ pub struct ReplayCursor {
     /// The steps that the body is told of ([`Self::segment_steps_left`]): the
     /// same number in each replay of the segment.
     told_step_limit: i32,
-    recorded_steps: BTreeMap<i32, RecordedStepRow>,
+    recorded_steps: BTreeMap<i32, Arc<RecordedStepRow>>,
     recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
     cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
     /// The answer of each patch that the body asked for in this wake-up. The
@@ -538,7 +574,7 @@ impl ReplayCursor {
         let mut recorded_steps = BTreeMap::new();
         for step in steps {
             if step.step_seq > segment_first_seq {
-                recorded_steps.insert(step.step_seq, step);
+                recorded_steps.insert(step.step_seq, Arc::new(step));
             }
         }
         let mut recorded_outcomes = HashMap::with_capacity(outcomes.len());
@@ -625,12 +661,12 @@ impl ReplayCursor {
 
     /// Looks up a step row in the active segment by sequence number.
     pub fn step(&self, step_seq: i32) -> Option<&RecordedStepRow> {
-        self.recorded_steps.get(&step_seq)
+        self.recorded_steps.get(&step_seq).map(Arc::as_ref)
     }
 
     /// Iterates over all loaded steps in the active segment in sequence order.
     pub fn steps(&self) -> impl Iterator<Item = &RecordedStepRow> {
-        self.recorded_steps.values()
+        self.recorded_steps.values().map(Arc::as_ref)
     }
 
     /// Looks up a raw step outcome row in the active segment.
@@ -711,14 +747,14 @@ impl ReplayCursor {
     }
 
     /// Advances the cursor for the next live durable operation.
-    pub fn advance(&mut self, op: &DurableReplayOp) -> Result<ReplayDecision, ReplayMismatch> {
+    pub fn advance(&mut self, op: &DurableReplayOp<'_>) -> Result<ReplayDecision, ReplayMismatch> {
         self.guard_not_suspended()?;
 
         let seq = self.next_seq;
         if let Some(recorded) = self.recorded_steps.get(&seq) {
             verify_replay_match(seq, op, recorded)?;
             self.next_seq = seq.saturating_add(1);
-            return Ok(ReplayDecision::Replayed(Box::new(recorded.clone())));
+            return Ok(ReplayDecision::Replayed(Arc::clone(recorded)));
         }
 
         // New live step beyond the recorded journal: check segment step cap.
@@ -768,6 +804,16 @@ impl ReplayCursor {
         step: RecordedStepRow,
         outcome: Option<RecordedStepOutcomeRow>,
     ) {
+        self.register_persisted_step_shared(Arc::new(step), outcome);
+    }
+
+    /// Records a shared newly persisted step (and optional outcome) without
+    /// cloning the step row.
+    pub(super) fn register_persisted_step_shared(
+        &mut self,
+        step: Arc<RecordedStepRow>,
+        outcome: Option<RecordedStepOutcomeRow>,
+    ) {
         let seq = step.step_seq;
         self.recorded_steps.insert(seq, step);
         if let Some(out) = outcome {
@@ -787,6 +833,7 @@ impl ReplayCursor {
         outcome: Option<RecordedStepOutcomeRow>,
     ) {
         if let Some(step) = self.recorded_steps.get_mut(&step_seq) {
+            let step = Arc::make_mut(step);
             step.state = new_state;
             step.ended_at = ended_at;
             step.ended_rank = ended_rank;
@@ -1057,7 +1104,7 @@ fn is_patch_marker_of(recorded: &RecordedStepRow, patch_id: &str) -> bool {
 /// [`super::replay_words`].
 fn verify_replay_match(
     seq: i32,
-    op: &DurableReplayOp,
+    op: &DurableReplayOp<'_>,
     recorded: &RecordedStepRow,
 ) -> Result<(), ReplayMismatch> {
     if !is_recorded_call(seq, op, recorded)? {
@@ -1083,7 +1130,7 @@ fn verify_replay_match(
 /// Errors: `RecordUnreadable` for a recorded value with no metadata.
 fn is_recorded_call(
     seq: i32,
-    op: &DurableReplayOp,
+    op: &DurableReplayOp<'_>,
     recorded: &RecordedStepRow,
 ) -> Result<bool, ReplayMismatch> {
     if recorded.kind != op.step_kind() {
@@ -1106,7 +1153,7 @@ fn is_recorded_call(
         | DurableReplayOp::WaitFirst { .. }
         | DurableReplayOp::WaitAll { .. } => Ok(true),
         DurableReplayOp::StopSteps { member_step_seqs } => {
-            Ok(recorded.wait_member_step_seqs.as_ref() == Some(member_step_seqs))
+            Ok(recorded.wait_member_step_seqs.as_deref() == Some(*member_step_seqs))
         }
         DurableReplayOp::Record => is_record_of(
             seq,
