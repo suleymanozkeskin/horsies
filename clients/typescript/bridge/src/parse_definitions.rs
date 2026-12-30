@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use perennial_core::catalog::BuiltInCode;
 use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
-    ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
+    ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredStoredValueLimit,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
     DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
@@ -156,6 +156,25 @@ pub struct DeclaredDefinitionsDto {
     pub cluster_settings: ClusterSettingsDto,
     #[serde(default)]
     pub site: Option<SiteDto>,
+}
+
+/// The size limit of one stored value.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum StoredValueLimitDto {
+    #[serde(rename = "AT_MOST_BYTES")]
+    AtMostBytes { bytes: WideNumber },
+    #[serde(rename = "LARGEST_STORABLE")]
+    LargestStorable,
+}
+
+fn convert_stored_value_limit(dto: StoredValueLimitDto) -> DeclaredStoredValueLimit {
+    match dto {
+        StoredValueLimitDto::AtMostBytes { bytes } => {
+            DeclaredStoredValueLimit::AtMostBytes(bytes.declared())
+        }
+        StoredValueLimitDto::LargestStorable => DeclaredStoredValueLimit::LargestStorable,
+    }
 }
 
 /// A cap of running tasks, of a queue or of the cluster.
@@ -453,7 +472,7 @@ pub struct ScheduleSetDto {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterSettingsDto {
-    pub stored_value_limit: WideNumber,
+    pub stored_value_limit: StoredValueLimitDto,
     pub cluster_cap: CapDto,
     pub worker_snapshot_days: WideNumber,
     pub incident_record_days: WideNumber,
@@ -1114,7 +1133,7 @@ fn convert_record_union(dto: RecordUnionDto) -> Result<RecordUnionDeclaration, S
 
 fn convert_cluster_settings(dto: ClusterSettingsDto) -> Result<DeclaredClusterSettings, String> {
     Ok(DeclaredClusterSettings {
-        stored_value_limit: dto.stored_value_limit.declared(),
+        stored_value_limit: convert_stored_value_limit(dto.stored_value_limit),
         cluster_cap: convert_cap(dto.cluster_cap),
         worker_snapshot_days: dto.worker_snapshot_days.declared(),
         incident_record_days: dto.incident_record_days.declared(),
@@ -1228,7 +1247,7 @@ mod tests {
     use super::*;
 
     const CLUSTER_SETTINGS: &str = r#"{
-        "stored_value_limit": 1048576, "cluster_cap": {"kind": "UNLIMITED"},
+        "stored_value_limit": {"kind": "AT_MOST_BYTES", "bytes": 1048576}, "cluster_cap": {"kind": "UNLIMITED"},
         "worker_snapshot_days": 7, "incident_record_days": 30,
         "request_record_days": 30, "batches_at_once": 100,
         "lock_entries_for_other_apps": 0

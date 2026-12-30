@@ -178,7 +178,7 @@ static RESOLVE_PUBLISHED_VALUE_SLOT: TypedStatement = TypedStatement::new(
            AND vn.workflow_id IS NULL \
            AND vn.task_name_id = tr.task_name_id \
            AND vn.name = $3 \
-     WHERE tr.id = $1 AND tr.retention_class_id = $2",
+     WHERE tr.id = $1 AND tr.retention_class_id = $2"),
     &[
         ParameterType::Uuid,
         ParameterType::Int2,

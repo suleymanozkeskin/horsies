@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity,
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
-    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
+    DeclaredCancelGrace, DeclaredStoredValueLimit, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
     DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
     DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
@@ -1043,6 +1043,19 @@ fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleT
     }
 }
 
+/// The stored value limit that the client declares.
+fn parse_stored_value_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredStoredValueLimit> {
+    match req_str(dict, "kind")?.as_str() {
+        "AT_MOST_BYTES" => Ok(DeclaredStoredValueLimit::AtMostBytes(req_number(
+            dict, "bytes",
+        )?)),
+        "LARGEST_STORABLE" => Ok(DeclaredStoredValueLimit::LargestStorable),
+        other => Err(PyValueError::new_err(format!(
+            "unknown stored value limit kind {other:?}"
+        ))),
+    }
+}
+
 fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterSettings> {
     let cluster_cap = match opt_dict(dict, "cluster_cap")? {
         None => DeclaredClusterCap::Unlimited,
@@ -1052,7 +1065,7 @@ fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterS
         },
     };
     Ok(DeclaredClusterSettings {
-        stored_value_limit: req_number(dict, "stored_value_limit")?,
+        stored_value_limit: parse_stored_value_limit(&req_dict(dict, "stored_value_limit")?)?,
         cluster_cap,
         worker_snapshot_days: req_duration(dict, "worker_snapshot_days")?,
         incident_record_days: req_duration(dict, "incident_record_days")?,

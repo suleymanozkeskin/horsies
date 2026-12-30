@@ -17,6 +17,7 @@ import {
   h,
   implement,
   ok,
+  StoredValueLimit,
 } from "../../perennial/src/index.ts";
 import { assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -178,7 +179,7 @@ const DEFINITIONS = Definitions({
       }
     }),
   ],
-  cluster: { storedValueLimitBytes: LIMIT_BYTES },
+  cluster: { storedValueLimit: StoredValueLimit.atMostBytes(LIMIT_BYTES) },
 });
 
 describe("an input that is too large to store", () => {

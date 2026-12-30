@@ -70,7 +70,7 @@ def program() -> Program:
     definitions = perennial.Definitions(
         tasks=(echo, echo_in_transaction),
         workflows=(large_steps,),
-        cluster=perennial.Cluster(stored_value_limit_bytes=DECLARED_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(DECLARED_LIMIT_BYTES)),
     )
     return Program(definitions=definitions, large_steps=large_steps)
 

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok } from "../../perennial/src/index.ts";
+import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok, StoredValueLimit } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -70,7 +70,7 @@ const definitions = Definitions({
       return ok(ends.map(endText));
     }),
   ],
-  cluster: { storedValueLimitBytes: ${String(declaredLimitBytes)} },
+  cluster: { storedValueLimit: StoredValueLimit.atMostBytes(${String(declaredLimitBytes)}) },
 });
 
 const created = Perennial.create(definitions, {

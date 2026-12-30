@@ -3859,6 +3859,21 @@ export type OutputLimitApi = {
   atMost(limit: number): OutputLimit;
 };
 
+/** The size limit of one stored value: an input, a result, a signal payload or a published value.
+ * `StoredValueLimit.atMostBytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+ * `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. */
+export interface StoredValueLimit {
+  readonly [brand]: "StoredValueLimit";
+}
+export type StoredValueLimitApi = {
+  /** The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+   * follows the release when a later one can store more. A large value costs memory: several copies of it exist at once
+   * in the worker, in the child process and in PostgreSQL. */
+  readonly LARGEST_STORABLE: StoredValueLimit;
+  /** At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value. */
+  atMostBytes(limit: number): StoredValueLimit;
+};
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export interface Queue {
@@ -5283,7 +5298,7 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
 /** Settings of the whole database, given once in `Definitions`. Defaults:
- * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 255 MiB).
+ * - `storedValueLimit`: `StoredValueLimit.atMostBytes(8_388_608)` (8 MiB), max encoded size of one stored input, output, payload, or published value.
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
  * - `workerSnapshots`: 7 days, retention window for worker health snapshots (whole days, 1 to 1,825).
  * - `incidentRecords`: 30 days, retention window for child-process crash incident records (whole days, 1 to 1,825).
@@ -5292,7 +5307,7 @@ export type RelayWake =
  * - `lockEntriesForOtherApps`: 1,000, lock-table headroom reserved for non-perennial queries in live checks.
  * - `clusterCap`: `Cap.UNLIMITED` (default; no cluster-wide cap on concurrently claimed/running task attempts). */
 export interface Cluster {
-  readonly storedValueLimitBytes?: number | undefined;
+  readonly storedValueLimit?: StoredValueLimit | undefined;
   readonly repeatRecords?: Duration | undefined;
   readonly workerSnapshots?: Duration | undefined;
   readonly incidentRecords?: Duration | undefined;

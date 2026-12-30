@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use perennial::{
+use perennial::{StoredValueLimit, 
     AttemptStop, ChildAtParentEnd, Cluster, Definitions, DurableFunction, DurableFunctionSpec,
     Execution, NoError, RunDeadline, RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime,
     TestSettings, WaitAnswer, WorkflowContext, sets::TestRuntimeReason,
@@ -150,7 +150,7 @@ macro_rules! output_of {
                 .durable_function::<ChildTakesText>()
                 .durable_function::<GivesLargeInputs>()
                 .durable_function::<RollsWithALargeInput>()
-                .cluster(Cluster::new().stored_value_limit_bytes(LIMIT_BYTES)),
+                .cluster(Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(LIMIT_BYTES))),
             TestSettings::new(database.url().to_owned()),
             async |runtime| {
                 let run = started(runtime.app().start($call).await);

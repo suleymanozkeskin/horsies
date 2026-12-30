@@ -1878,7 +1878,7 @@ impl WorkflowContext {
         )
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
-    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
+    /// (`Cluster::stored_value_limit`) quarantines the run.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime.run(
             "WorkflowContext::publish",

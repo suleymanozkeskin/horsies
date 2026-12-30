@@ -187,6 +187,18 @@ pub enum OutputLimit {
     Unlimited,
 }
 
+/// The size limit of one stored value: an input, a result, a signal payload or a published value. A call above the limit
+/// is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredValueLimit {
+    /// At most this many bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value.
+    AtMostBytes(u64),
+    /// The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the
+    /// limit follows the release when a later one can store more. A large value costs memory: several copies of it exist
+    /// at once in the worker, in the child process and in PostgreSQL.
+    LargestStorable,
+}
+
 /// What an isolated task body does at a stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OnStopRequest {

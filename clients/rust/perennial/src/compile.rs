@@ -13,7 +13,7 @@ use std::time::Duration;
 use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
-    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
+    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredStoredValueLimit,
     DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
@@ -40,14 +40,14 @@ use perennial_core::refusal::RegisteredName;
 use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{
-    BodyRead, Cap, ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Retention, WhenFull,
+    BodyRead, Cap, ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Retention, StoredValueLimit, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::{InputShape, MemberKind};
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
     ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry,
-    ScheduleTargetKind, ScopeData, StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry,
+    ScheduleTargetKind, ScopeData, CallValueLimit, TaskEntry, WaitTargetData, WorkflowEntry,
     WorkflowKindEntry,
 };
 
@@ -1774,7 +1774,12 @@ fn retention_classes(
 /// The settings of the cluster as declared: each number as given, each window as a number of days.
 fn declared_cluster_settings(cluster: &Cluster) -> DeclaredClusterSettings {
     DeclaredClusterSettings {
-        stored_value_limit: declared_whole(u128::from(cluster.stored_value_limit_bytes)),
+        stored_value_limit: match cluster.stored_value_limit {
+            StoredValueLimit::AtMostBytes(bytes) => {
+                DeclaredStoredValueLimit::AtMostBytes(declared_whole(u128::from(bytes)))
+            }
+            StoredValueLimit::LargestStorable => DeclaredStoredValueLimit::LargestStorable,
+        },
         cluster_cap: match cluster.cluster_cap {
             Cap::Unlimited => DeclaredClusterCap::Unlimited,
             Cap::AtMost(limit) => DeclaredClusterCap::AtMost {
@@ -1906,14 +1911,16 @@ fn task_bodies(
 }
 
 /// The stored value limit of `cluster` as the bodies of an app read it. A declared limit that does not fit `usize` is
-/// `StoredValueLimit::AboveUsize`: it is above `STORED_VALUE_MAXIMUM`, which the check refuses, so no body of the app
+/// `CallValueLimit::AboveUsize`: it is above `STORED_VALUE_MAXIMUM`, which the check refuses, so no body of the app
 /// runs with it. Pure.
-pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> StoredValueLimit {
-    match usize::try_from(cluster.stored_value_limit_bytes) {
-        Ok(bytes) => StoredValueLimit::Bytes(bytes),
-        Err(_above_usize) => StoredValueLimit::AboveUsize {
-            declared_bytes: cluster.stored_value_limit_bytes,
-        },
+pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> CallValueLimit {
+    let declared_bytes = match cluster.stored_value_limit {
+        StoredValueLimit::AtMostBytes(bytes) => bytes,
+        StoredValueLimit::LargestStorable => return CallValueLimit::Bytes(STORED_VALUE_MAXIMUM),
+    };
+    match usize::try_from(declared_bytes) {
+        Ok(bytes) => CallValueLimit::Bytes(bytes),
+        Err(_above_usize) => CallValueLimit::AboveUsize { declared_bytes },
     }
 }
 
