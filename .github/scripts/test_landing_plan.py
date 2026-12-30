@@ -43,6 +43,8 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/quarantine.toml', 'README.md'], set[str]()),
+        (['faults/manifest.toml'], {'fault_harness'}),
+        (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
         (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
@@ -129,11 +131,12 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
     assert 'run: bun run build' not in job
 
 
-def test_a_change_of_a_core_crate_runs_the_unit_tests_of_the_fault_harness() -> None:
+def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     for path, runs in [
         ('core/src/worker/liveness.rs', 'true'),
         ('core/store/src/broker/pools.rs', 'true'),
+        ('faults/tier1/harness/verdicts.py', 'true'),
         ('clients/rust/perennial/src/lib.rs', 'false'),
         ('README.md', 'false'),
     ]:

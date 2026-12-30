@@ -64,11 +64,11 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/'),
     # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
-    'fault_harness': ('core/',),
+    'fault_harness': ('core/', 'faults/'),
 }
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
-    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/', 'faults/',
+    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/',
 )
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
