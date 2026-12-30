@@ -463,11 +463,6 @@ impl LivenessState {
         self.0.mark_drain_requested(requested_at)
     }
 
-    /// Returns the drain request timestamp if drain has been requested.
-    pub fn drain_requested_at(&self) -> Option<DateTime<Utc>> {
-        self.0.drain_requested_at()
-    }
-
     /// Returns a clone of the graceful drain [`CancellationToken`].
     pub fn drain_token(&self) -> CancellationToken {
         self.0.drain_token()

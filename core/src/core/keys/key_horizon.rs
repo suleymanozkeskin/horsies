@@ -162,12 +162,6 @@ impl KeyHorizon {
     pub const fn as_duration(self) -> Duration {
         Duration::from_micros(self.0)
     }
-
-    /// The horizon as the microseconds that the statement binds.
-    pub(crate) const fn micros_as_i64(self) -> i64 {
-        // The const assertion on KEY_HORIZON_MAX_MICROS keeps the cast exact.
-        self.0 as i64
-    }
 }
 
 impl fmt::Display for KeyHorizon {
@@ -276,24 +270,6 @@ impl EffectiveKeyHorizon {
 
     pub const fn source(self) -> KeyHorizonSource {
         self.source
-    }
-}
-
-/// The key of one send: no key, or a key with its resolved horizon
-/// ([`EffectiveKeyHorizon::horizon`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendKey<'a> {
-    Unkeyed,
-    Keyed { key: &'a str, horizon: KeyHorizon },
-}
-
-impl<'a> SendKey<'a> {
-    /// The key text, or `None` for no key.
-    pub const fn text(self) -> Option<&'a str> {
-        match self {
-            Self::Unkeyed => None,
-            Self::Keyed { key, .. } => Some(key),
-        }
     }
 }
 

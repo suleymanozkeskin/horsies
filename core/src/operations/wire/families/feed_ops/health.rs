@@ -17,10 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::kit::{
-    bounded_text, catalog_choice, closed_choice, count, cut_text, raise_unwritable, SignedNumber,
-    UnsignedCount,
-};
+use super::kit::{bounded_text, count, cut_text, raise_unwritable, SignedNumber, UnsignedCount};
 use crate::broker::installation::InstallationId;
 use crate::broker::ops::child_exits::{WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMUM};
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthReport, HealthStatus};
@@ -56,7 +53,7 @@ use crate::worker::worker_state::{
     AppDatabaseWithoutListen, ChildDrainClock, ChildState, HandlerChildSnapshotState,
     TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
 };
-use crate::{wire_answer_rw, wire_union_rw};
+use crate::{catalog_choice, closed_choice, wire_answer_rw, wire_union_rw};
 
 /// The checks of a health report: one of each [`HealthCheckName`].
 const HEALTH_CHECKS_MAXIMUM: usize = HealthCheckName::ALL.len();

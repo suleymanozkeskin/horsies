@@ -55,12 +55,6 @@ pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
 /// Operator command kind for `set_max_open` (`perennial_operator_commands.kind`).
 pub const OPERATOR_COMMAND_SET_MAX_OPEN: i16 = 19;
 
-/// Closed answer code written to `perennial_operator_commands.answer` when applied.
-pub const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
-
-/// Record kind for operator commands in `perennial_sweep_marks`.
-pub const SWEEP_MARK_OPERATOR_COMMANDS: i16 = 2;
-
 static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
     "run_limit_acquire_key_locks",
     "WITH sorted AS MATERIALIZED ( \

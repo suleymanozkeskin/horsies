@@ -31,8 +31,8 @@ use crate::core::defaults::{
 };
 use crate::operations::sends::keyed::CallAnswerState;
 use crate::operations::wire::families::sends::answers::{
-    int2_of, raise_unwritable, replayed_end_of, u32_of, unit_union, wire_end_of, BatchCount,
-    ClassId, Int8, U32_HIGHEST,
+    int2_of, raise_unwritable, replayed_end_of, u32_of, wire_end_of, BatchCount, ClassId, Int8,
+    U32_HIGHEST,
 };
 use crate::operations::wire::families::sends::requests::WorkflowVersion;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
@@ -40,7 +40,7 @@ use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::workflow_engine::signals::{SentSignalRef, SignalDelivery, SignalSendAnswer};
-use crate::{wire_answer, wire_answer_rw, wire_union_rw};
+use crate::{unit_union, wire_answer, wire_answer_rw, wire_union_rw};
 
 wire_union_rw!(KeyedTaskRunRead, "kind", {
     KeyedTaskRunRead::Found { task_run_id, end_kind, kept_until } => "found" {

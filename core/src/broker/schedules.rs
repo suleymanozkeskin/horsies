@@ -638,16 +638,6 @@ impl ScheduleListPageRequest {
             firing_state: None,
         })
     }
-
-    pub fn with_owner(mut self, owner: ScheduleOwner) -> Self {
-        self.owner = Some(owner);
-        self
-    }
-
-    pub fn with_firing_state(mut self, firing_state: ScheduleFiringState) -> Self {
-        self.firing_state = Some(firing_state);
-        self
-    }
 }
 
 /// One page of live schedules returned by [`list_schedules`].

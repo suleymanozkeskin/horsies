@@ -36,14 +36,14 @@ pub mod sends;
 pub mod site;
 pub mod wire;
 
+pub(crate) use crate::core::operation_form::sealed;
+pub use crate::core::operation_form::OperationFuture;
 pub use call_name::CallName;
 pub(crate) use caller::dispatch_caller;
 pub use caller::CallerOperation;
 pub(crate) use dispatch::dispatch;
-pub(crate) use operation::sealed;
 pub use operation::{
-    AttemptOwnOperation, CoreOperation, NoWaitOperation, OperationFuture, RelayAnswerReader,
-    RelayedCall,
+    AttemptOwnOperation, CoreOperation, NoWaitOperation, RelayAnswerReader, RelayedCall,
 };
 // The fences of the origins of a call.
 pub use crate::core::lifecycle::attempt::{AttemptFence, AttemptFenceError};

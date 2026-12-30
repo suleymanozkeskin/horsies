@@ -103,11 +103,6 @@ impl TaskWaitOptions {
         self
     }
 
-    pub fn with_codec_root(mut self, codec_root: CodecRoot) -> Self {
-        self.codec_root_override = Some(codec_root);
-        self
-    }
-
     pub fn with_expected_task_name(mut self, name: impl Into<String>) -> Self {
         self.expected_task_name = Some(name.into());
         self
@@ -115,11 +110,6 @@ impl TaskWaitOptions {
 
     pub fn with_good_reads(mut self, good_reads: GoodReads) -> Self {
         self.good_reads = good_reads;
-        self
-    }
-
-    pub fn with_wait_while_may_still_commit(mut self, wait: bool) -> Self {
-        self.wait_while_may_still_commit = wait;
         self
     }
 

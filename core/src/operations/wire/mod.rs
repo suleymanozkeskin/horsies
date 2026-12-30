@@ -35,6 +35,7 @@ pub(crate) mod shared;
 pub(crate) mod test_support;
 pub mod write;
 
+pub mod code;
 pub mod context;
 pub mod families;
 pub(crate) mod frame_bounds;

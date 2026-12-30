@@ -68,9 +68,7 @@ use crate::worker::worker_state::{ChildState, TelemetryState};
 
 const LOG: StatementLog = StatementLog::Off;
 
-/// The most rows that one count of the fleet reads. A count that finds more
-/// stops at this value: a gauge never grows with the rows of a table.
-pub const FLEET_COUNT_LIMIT: i64 = 100_000;
+pub use crate::core::defaults::FLEET_COUNT_LIMIT;
 
 /// The time between two reads of the database. A scrape between two reads
 /// renders the last read, so scrapes add no load on the database.

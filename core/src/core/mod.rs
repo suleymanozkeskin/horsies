@@ -14,6 +14,7 @@ pub(crate) mod id_texts;
 pub(crate) mod keys;
 pub(crate) mod length;
 pub mod lifecycle;
+pub(crate) mod operation_form;
 pub(crate) mod periods;
 pub mod python_text;
 pub mod registry;
@@ -47,10 +48,9 @@ pub use task::{
     DeclaredErrorCodes, ErrorCodeLabel, ExceptionRecord, ExecutionMode, InvocationKind,
     OperationalCode, OutcomeCode, RegisteredTask, ReportedExecution, ResultSlot, RetryPolicy,
     RetryPolicyError, SendOnce, SendOnceError, StoredErrorRefused, SubWorkflowFailure,
-    SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind,
-    TaskInfo, TaskOptions, TaskResult, TaskRunOrigin, TaskSendErrorCode,
-    DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
-    UNDECLARED_LABEL,
+    TaskAttemptInfo, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskResult,
+    TaskRunOrigin, TaskSendErrorCode, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,
+    MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, UNDECLARED_LABEL,
 };
 pub use types::{TaskAttemptOutcome, TaskStatus, TASK_TERMINAL_STATES, TASK_TERMINAL_VALUES};
 pub use value_codec::{
