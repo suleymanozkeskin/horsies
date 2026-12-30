@@ -522,6 +522,19 @@ fn a_rust_record_carries_the_perennial_logger_name_of_its_target() {
     );
 }
 
+/// The prefix of a name matches only at the end of a module or of a crate.
+#[test]
+fn a_target_that_only_begins_like_a_crate_of_the_core_has_no_logger() {
+    assert_eq!(logger_name("perennial_core"), Some("perennial.core"));
+    assert_eq!(logger_name("perennial_core_store"), Some("perennial.core"));
+    assert_eq!(
+        logger_name("perennial_core::workers"),
+        Some("perennial.core")
+    );
+    assert_eq!(logger_name("perennial_core_stores::broker"), None);
+    assert_eq!(logger_name("perennial_cores::broker"), None);
+}
+
 /// A target of another crate is not a log record of Perennial.
 #[test]
 fn a_target_of_another_crate_writes_no_line() {

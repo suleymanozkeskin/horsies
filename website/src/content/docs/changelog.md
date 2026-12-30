@@ -31,6 +31,12 @@ and there is no migration contract between pre-1.0 versions.
   default settings).
 
 ### Changed
+- **Rust: a log filter that names a module of the core names its crate.** The
+  core is divided into several crates, and the target of a log event begins with
+  the name of its crate. `perennial_core=debug` still covers every event of the
+  core. `perennial_core::worker=debug` covers none any more: write
+  `perennial_core_worker::worker=debug`. The logger names, such as
+  `perennial.worker`, do not change in any client.
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
   closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:

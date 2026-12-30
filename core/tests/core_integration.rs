@@ -10,6 +10,7 @@ mod layer_rule;
 mod leaf_lock_order;
 mod listener_contract;
 mod log_message_errors;
+mod logger_of_each_crate;
 mod partition_seed_guard;
 mod permit_return_order;
 mod public_surface;
