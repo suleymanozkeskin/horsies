@@ -26,9 +26,9 @@ Write a range that takes each patch release and no other minor release:
 
 | Client | Where | Range |
 |--------|-------|-------|
-| Python | `pyproject.toml` or `requirements.txt` | `perennial-engine~=0.9.0` |
-| TypeScript | `package.json` | `"perennial-engine": "~0.9.0"` |
-| Rust | `Cargo.toml` | `perennial-engine = "~0.9.0"` |
+| Python | `pyproject.toml` or `requirements.txt` | `perennial-engine~=0.10.0` |
+| TypeScript | `package.json` | `"perennial-engine": "~0.10.0"` |
+| Rust | `Cargo.toml` | `perennial-engine = "~0.10.0"` |
 
 For the line 1.1, the ranges are `perennial-engine~=1.1.0`, `"~1.1.0"` and `"~1.1.0"`.
 
@@ -36,9 +36,9 @@ The range that an install command writes is wider:
 
 | Command | Range that it writes | It accepts |
 |---------|----------------------|------------|
-| `uv add perennial-engine` | `>=0.9.0` | Every later release. |
-| `npm install perennial-engine`, `bun add perennial-engine` | `^0.9.0` | Before 1.0, the line 0.9. From 1.0 on, every 1.x release. |
-| `cargo add perennial-engine` | `0.9.0` | Before 1.0, the line 0.9. From 1.0 on, every 1.x release. |
+| `uv add perennial-engine` | `>=0.10.0` | Every later release. |
+| `npm install perennial-engine`, `bun add perennial-engine` | `^0.10.0` | Before 1.0, the line 0.10. From 1.0 on, every 1.x release. |
+| `cargo add perennial-engine` | `0.10.0` | Before 1.0, the line 0.10. From 1.0 on, every 1.x release. |
 
 ## Where a Release Says What Breaks
 

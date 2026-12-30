@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-db"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-derive"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-durable"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "perennial-core-db",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-model"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-operations"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "perennial-core-db",
@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-store"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "perennial-core-db",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-telemetry"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-core-worker"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-derive"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "perennial-engine"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "chrono-tz",

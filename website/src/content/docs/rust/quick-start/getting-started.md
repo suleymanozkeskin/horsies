@@ -23,7 +23,7 @@ cargo add tokio --features rt-multi-thread,macros
 cargo add serde --features derive
 ```
 
-Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 A schedule takes a `chrono_tz::Tz` zone, which Perennial does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
 

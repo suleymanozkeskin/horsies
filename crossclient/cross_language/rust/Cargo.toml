@@ -1,6 +1,6 @@
 [package]
 name = "perennial-xlang"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.95"
 description = "The Rust side of the cross-language boundary tests"

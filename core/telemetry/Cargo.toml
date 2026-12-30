@@ -20,8 +20,8 @@ test-support = ["perennial-core-model/test-support"]
 metrics-endpoint = ["dep:axum", "dep:hyper", "dep:hyper-util", "tokio/net"]
 
 [dependencies]
-perennial-core-model = { version = "0.9.0", path = "../model" }
-perennial-core-derive = { version = "0.9.0", path = "../derive" }
+perennial-core-model = { version = "0.10.0", path = "../model" }
+perennial-core-derive = { version = "0.10.0", path = "../derive" }
 axum = { version = "0.8", optional = true }
 hyper = { version = "1", optional = true, features = ["server", "http1"] }
 hyper-util = { version = "0.1", optional = true, features = ["tokio", "server", "service", "http1"] }
@@ -40,5 +40,5 @@ opentelemetry-otlp = { version = "=0.33.1", default-features = false, features =
 workspace = true
 
 [dev-dependencies]
-perennial-core-model = { version = "0.9.0", path = "../model", features = ["test-support"] }
+perennial-core-model = { version = "0.10.0", path = "../model", features = ["test-support"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
