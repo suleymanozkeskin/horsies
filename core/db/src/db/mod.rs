@@ -107,8 +107,8 @@ pub use failure::{
     classify_transient_or_deploy, error_scope, is_undefined_table, sqlstate_code_transience,
     sqlstate_transience, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
     ConnectFailure, DbErrorText, ErrorScope, NotSentCause, PoolingCheckFailure, RefusalCause,
-    SqlStateClassification, StatementFailure, Transience, UnknownOutcomeCause,
-    TRANSIENT_SQLSTATE_CLASSES,
+    SessionCheckUnfinished, SqlStateClassification, StatementFailure, Transience,
+    UnknownOutcomeCause, TRANSIENT_SQLSTATE_CLASSES,
 };
 pub use feed_tap::{FeedTap, TappedGroup, TAP_BYTES_MAXIMUM, TAP_GROUPS_MAXIMUM};
 pub use leaf_statements::LEAVES_IN_DROP_ORDER;
@@ -136,6 +136,7 @@ pub use pool::{
     POSTGRES_MAX_BACKENDS,
 };
 pub use pool::{Followed, FollowerEnd, Growth, IntervalShare, NeedRule};
+pub use pool::{SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_CHANNEL_PREFIX};
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;
 pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,

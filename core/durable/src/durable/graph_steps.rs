@@ -51,6 +51,7 @@ use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode, QuarantineReason,
     WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::declarations::{WorkflowForm, WorkflowRunDeadline};
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
@@ -1007,6 +1008,7 @@ pub async fn execute_graph_wake_up(
 /// or closed then.
 ///
 /// Errors: the first failure, when every leaf of the run is there or the read failed.
+#[compiled_once]
 pub async fn run_graph_wake_up(
     pool: &CorePool,
     log: StatementLog,

@@ -24,6 +24,7 @@ use perennial_core_db::db::read_ahead::AheadRead;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::refusal::RegisteredName;
@@ -115,6 +116,7 @@ pub(crate) fn lock_statement() -> &'static TypedStatement {
 }
 
 /// Takes the exclusive workflow run lock X(R) of one run.
+#[compiled_once]
 pub async fn lock_run_exclusive_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -201,6 +203,7 @@ pub struct WorkflowRunLeaves {
 /// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
 /// its class is not registered or its run leaf no longer exists (the range was
 /// dropped by retention).
+#[compiled_once]
 pub async fn workflow_run_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -314,6 +317,7 @@ pub enum RunBegin {
 }
 
 /// Reads the facts of one run from its leaf. `None`: no row.
+#[compiled_once]
 pub async fn read_target_run_facts_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -507,6 +511,7 @@ pub(crate) async fn reroute_waiting_entry_in_tx(
 ///
 /// Errors: a version with no wake-up route; a run that never began and has no
 /// entry (its start writes one).
+#[compiled_once]
 pub async fn arm_run_wake_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -624,6 +629,7 @@ static WORKFLOW_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
 /// Finds the retention class and already-held leaves of a workflow run inside a
 /// transaction: each workflow class whose leaf for this id exists is probed
 /// once. `None`: no row.
+#[compiled_once]
 pub(crate) async fn locate_run_with_leaves_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

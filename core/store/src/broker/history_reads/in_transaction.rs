@@ -57,6 +57,7 @@ use crate::workflow_engine::hooks::resolve::StoredHookInput;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::{ParameterType, Row, SizedValue, Transaction, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
@@ -358,6 +359,7 @@ enum RunRowLook {
 }
 
 /// Looks for the row of the run of `read` in the leaf of `class`.
+#[compiled_once]
 async fn run_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -520,6 +522,7 @@ enum EndRowLook {
 }
 
 /// Looks for the end row of the task run `task_run_id` in the leaf of `class`.
+#[compiled_once]
 async fn end_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

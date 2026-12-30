@@ -117,7 +117,8 @@ impl EngineFailure {
             StatementFailure::NotSent { statement, cause } => match cause {
                 NotSentCause::Checkout(_)
                 | NotSentCause::ConnectionClosed
-                | NotSentCause::ConnectionDiscarded => Self::DatabaseFailed,
+                | NotSentCause::ConnectionDiscarded
+                | NotSentCause::StatementNameLost(_) => Self::DatabaseFailed,
                 NotSentCause::PrepareFailed(error) => match error.as_db_error() {
                     Some(server) => Self::of_refusal(statement, server),
                     None => Self::DatabaseFailed,

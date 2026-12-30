@@ -828,7 +828,10 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             ..
         }
         | StatementFailure::NotSent {
-            cause: NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded,
+            cause:
+                NotSentCause::ConnectionClosed
+                | NotSentCause::ConnectionDiscarded
+                | NotSentCause::StatementNameLost(_),
             ..
         } => SqlStateOf::ConnectionLost,
         StatementFailure::NotSent {

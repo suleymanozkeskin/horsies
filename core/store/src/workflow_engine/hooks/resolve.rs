@@ -48,6 +48,7 @@ use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, WorkflowOrigin, WorkflowRunState};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
@@ -272,6 +273,7 @@ pub async fn resolve_end_hook_input(
 /// hook run subjects longer than [`HOOK_SUBJECT_CHAIN_MAXIMUM`], which the
 /// depth rule of the hook start never lets grow
 /// ([`BrokerError::ReadContract`]); a reference that names no ended subject.
+#[compiled_once]
 pub(crate) async fn resolve_end_hook_input_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -439,6 +441,7 @@ pub async fn resolve_end_hook_input_text(
 /// Errors: a failed statement, or a reference or a row of the subject that
 /// breaks its contract ([`BrokerError::ReadContract`]) (outer); a value that
 /// the codec cannot decode or erased (inner).
+#[compiled_once]
 pub async fn resolve_end_hook_input_text_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
