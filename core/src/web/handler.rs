@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
 use crate::client::ClientCore;
+use crate::own_frame::EntryFuture;
 
 use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
@@ -336,7 +337,16 @@ impl WebHandler {
     /// causes that a request can make are answers instead: a stored row that
     /// does not read back (500) and a command id used for another command
     /// (409).
-    pub async fn handle(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
+    pub fn handle(
+        &self,
+        request: RequestParts,
+        grant: AccessGrant,
+    ) -> EntryFuture<'_, ResponseParts> {
+        Box::pin(self.answer(request, grant))
+    }
+
+    /// The body of [`Self::handle`].
+    async fn answer(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
         let access = self.route_access(&request.method, &request.path);
         assert!(
             grant.fits(access.need),

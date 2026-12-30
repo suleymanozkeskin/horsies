@@ -89,6 +89,7 @@
 
 use crate::client::IdClock;
 use crate::core::length::millis_rounded_up;
+use crate::own_frame::EntryFuture;
 use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::collections::BTreeSet;
@@ -546,7 +547,16 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// ([`DatabaseStepTx::refuse_commit`]); a call that the client refused
     /// itself does the same and answers nothing.
     /// A defect panics with a [`crate::refusal::PerennialDefect`] payload.
-    pub async fn run_caller_wire(
+    pub fn run_caller_wire(
+        &mut self,
+        call: crate::operations::wire::WireCall,
+        family: crate::broker::client_family::ClientFamily,
+    ) -> EntryFuture<'_, crate::operations::wire::WireReply> {
+        Box::pin(self.reply_of_caller_call(call, family))
+    }
+
+    /// The body of [`Self::run_caller_wire`].
+    pub(crate) async fn reply_of_caller_call(
         &mut self,
         call: crate::operations::wire::WireCall,
         family: crate::broker::client_family::ClientFamily,

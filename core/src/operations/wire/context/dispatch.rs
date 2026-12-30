@@ -46,6 +46,7 @@ use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::shape::WireShape;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply};
+use crate::own_frame::EntryFuture;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, WirePath,
 };
@@ -152,7 +153,12 @@ impl DurableContextHandle {
     /// value bytes of the answer); every other reply is [`WireReply::Refused`]
     /// with its record (`{"reply": ...}`). A metadata that does not have the
     /// shape of its call answers the defect `CallShapeRefused` with its path.
-    pub async fn dispatch_wire_bytes(&self, call: WireCall) -> WireReply {
+    pub fn dispatch_wire_bytes(&self, call: WireCall) -> EntryFuture<'_, WireReply> {
+        Box::pin(self.reply_of_context_call(call))
+    }
+
+    /// The body of [`Self::dispatch_wire_bytes`].
+    async fn reply_of_context_call(&self, call: WireCall) -> WireReply {
         let wire_call = match read_call(self, &call) {
             Ok(wire_call) => wire_call,
             Err(unread) => return unanswered_reply(self.reply_of_unread(unread)),

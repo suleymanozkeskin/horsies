@@ -90,6 +90,7 @@ use super::reported_work::{
 use crate::core::task::fencing::{
     AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
+use crate::own_frame::EntryFuture;
 
 /// The most pieces of work one run holds alive at once.
 pub const MAX_RUN_WORK: usize = 10_000;
@@ -865,7 +866,12 @@ impl RunCancelSignal {
     /// The stop request of the run, once one reached it; at once when one
     /// reached it before. A run that no stop reaches never ends this wait,
     /// also after its body returned: the caller drops the future.
-    pub async fn wait_stop_request(&self) -> RequestedStop {
+    pub fn wait_stop_request(&self) -> EntryFuture<'_, RequestedStop> {
+        Box::pin(self.first_stop_request())
+    }
+
+    /// The body of [`Self::wait_stop_request`].
+    async fn first_stop_request(&self) -> RequestedStop {
         loop {
             let woken = self.shared.woken.notified();
             tokio::pin!(woken);
