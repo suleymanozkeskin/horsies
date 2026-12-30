@@ -80,6 +80,7 @@ import type {
   MatchKey,
   Schema,
   ValueCodec,
+  StoredValueLimit,
 } from "./types.ts";
 
 /** What each fault of the members of a `ctx.waitFirst` says. */
