@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::catalog::{ChildProcessExitKind, SeatEndCode, TaskRunStateCode};
-use crate::db::Row;
 
 /// Maximum attempts permitted for a single task run (`attempt BETWEEN 1 AND 32767`,
 /// PostgreSQL `smallint` ceiling).
@@ -259,23 +258,6 @@ impl AttemptEndOutcome {
                 "unknown write_status {other:?}"
             ))),
         }
-    }
-
-    /// Decode a row returned directly by `SELECT * FROM perennial_end_task_run(...)`.
-    pub fn decode_row(row: &Row) -> Result<Self, AttemptEndDecodeError> {
-        let write_status: String = row
-            .try_get("write_status")
-            .map_err(|e| AttemptEndDecodeError(format!("column write_status: {e}")))?;
-        let ended_at: Option<DateTime<Utc>> = row
-            .try_get("ended_at")
-            .map_err(|e| AttemptEndDecodeError(format!("column ended_at: {e}")))?;
-        let next_attempt: Option<i16> = row
-            .try_get("next_attempt")
-            .map_err(|e| AttemptEndDecodeError(format!("column next_attempt: {e}")))?;
-        let retry_due_at: Option<DateTime<Utc>> = row
-            .try_get("retry_due_at")
-            .map_err(|e| AttemptEndDecodeError(format!("column retry_due_at: {e}")))?;
-        Self::from_raw(&write_status, ended_at, next_attempt, retry_due_at)
     }
 }
 
@@ -674,7 +656,7 @@ mod tests {
                         NULL::smallint AS next_attempt, NULL::timestamptz AS retry_due_at";
 
         assert!(matches!(
-            AttemptEndOutcome::decode_row(&row(complete).await),
+            crate::broker::terminalization::attempt_end_of_row(&row(complete).await),
             Ok(AttemptEndOutcome::Applied {
                 next_attempt: None,
                 ..
@@ -700,7 +682,7 @@ mod tests {
                 "populated together",
             ),
         ] {
-            let refused = AttemptEndOutcome::decode_row(&row(select).await)
+            let refused = crate::broker::terminalization::attempt_end_of_row(&row(select).await)
                 .expect_err("the decoder refuses the row");
             assert!(refused.0.contains(cause), "{case}: {}", refused.0);
         }

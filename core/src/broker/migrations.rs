@@ -68,15 +68,15 @@ use crate::broker::client_family::{
     recorded_family_from, ClientFamily, RecordedFamily, RECORD_CLIENT_FAMILY,
 };
 use crate::broker::core_rows::{
-    column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
+    column, execute_in, one_row, query_in, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
     IsolationLevel, NotSentCause, ParameterType, PooledConnection, RefusalCause, RollbackOutcome,
-    Row, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
-    PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
+    Row, SchemaChangeText, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
 };
 
 pub(crate) mod chain;
@@ -137,71 +137,54 @@ const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
 /// Description stored in [`MIGRATIONS_TABLE`] for the readable baseline install.
 const READABLE_BASELINE_DESCRIPTION: &str = "baseline schema (readable CHECK form)";
 
-/// Declares the default baseline SQL files once so file names,
-/// `(name, text)` pairs, and concatenated migration text cannot diverge.
-macro_rules! baseline_sql_files {
-    ($($file:literal),+ $(,)?) => {
-        /// The file names of the default baseline migration, in apply order.
-        #[cfg(test)]
-        pub(crate) const BASELINE_SQL_FILES: &[&str] = &[$($file),+];
-
-        /// The files of the default baseline migration as
-        /// `(file name, text)` pairs, in apply order.
-        pub const BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
-            $(($file, include_str!(concat!("../../baseline/", $file)))),+
-        ];
-
-        /// The default baseline migration: all files concatenated with no
-        /// separator.
-        const BASELINE_SQL: &str = concat!(
-            $(include_str!(concat!("../../baseline/", $file))),+
-        );
-    };
-}
-
-baseline_sql_files!(
+// One constant for each baseline file, as a `(file name, text)` pair: the two lists
+// below name the same texts.
+const BOOKKEEPING_FILE: (&str, &str) = (
     "0000_bookkeeping.sql",
-    "0001_schema.sql",
-    "0002_row_rules.sql",
-    "0003_bookkeeping_helpers.sql",
-    "0004_task_functions.sql",
-    "0005_workflow_functions.sql",
+    include_str!("../../baseline/0000_bookkeeping.sql"),
 );
+const SCHEMA_FILE: (&str, &str) = (
+    "0001_schema.sql",
+    include_str!("../../baseline/0001_schema.sql"),
+);
+const ROW_RULES_FILE: (&str, &str) = (
+    "0002_row_rules.sql",
+    include_str!("../../baseline/0002_row_rules.sql"),
+);
+const BOOKKEEPING_HELPERS_FILE: (&str, &str) = (
+    "0003_bookkeeping_helpers.sql",
+    include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
+);
+const TASK_FUNCTIONS_FILE: (&str, &str) = (
+    "0004_task_functions.sql",
+    include_str!("../../baseline/0004_task_functions.sql"),
+);
+const WORKFLOW_FUNCTIONS_FILE: (&str, &str) = (
+    "0005_workflow_functions.sql",
+    include_str!("../../baseline/0005_workflow_functions.sql"),
+);
+
+/// The files of the default baseline migration as `(file name, text)` pairs, in
+/// apply order. A `static`, because the client libraries read it: a `const` would
+/// store the texts again in each crate that names it.
+pub static BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
+    BOOKKEEPING_FILE,
+    SCHEMA_FILE,
+    ROW_RULES_FILE,
+    BOOKKEEPING_HELPERS_FILE,
+    TASK_FUNCTIONS_FILE,
+    WORKFLOW_FUNCTIONS_FILE,
+];
 
 /// The files of the baseline migration in readable CHECK form (without
 /// `0002_row_rules.sql`), as `(file name, text)` pairs in apply order.
-pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
-    (
-        "0000_bookkeeping.sql",
-        include_str!("../../baseline/0000_bookkeeping.sql"),
-    ),
-    (
-        "0001_schema.sql",
-        include_str!("../../baseline/0001_schema.sql"),
-    ),
-    (
-        "0003_bookkeeping_helpers.sql",
-        include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
-    ),
-    (
-        "0004_task_functions.sql",
-        include_str!("../../baseline/0004_task_functions.sql"),
-    ),
-    (
-        "0005_workflow_functions.sql",
-        include_str!("../../baseline/0005_workflow_functions.sql"),
-    ),
+pub static READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
+    BOOKKEEPING_FILE,
+    SCHEMA_FILE,
+    BOOKKEEPING_HELPERS_FILE,
+    TASK_FUNCTIONS_FILE,
+    WORKFLOW_FUNCTIONS_FILE,
 ];
-
-/// The baseline migration (readable form): bookkeeping, readable schema,
-/// helpers and functions concatenated with no separator.
-const READABLE_BASELINE_SQL: &str = concat!(
-    include_str!("../../baseline/0000_bookkeeping.sql"),
-    include_str!("../../baseline/0001_schema.sql"),
-    include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
-    include_str!("../../baseline/0004_task_functions.sql"),
-    include_str!("../../baseline/0005_workflow_functions.sql"),
-);
 
 /// Which CHECK-constraint form of the baseline schema to install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,11 +202,14 @@ pub enum BaselineForm {
 const CHECKSUM_BYTES: usize = 48;
 
 /// Materialized baseline migration metadata for one [`BaselineForm`].
-#[derive(Debug)]
 struct EmbeddedBaseline {
     version: i64,
     description: &'static str,
-    script: SqlScript,
+    /// Names the migration in errors and logs.
+    name: &'static str,
+    /// The files of the migration, in apply order. They run as one text, with no
+    /// separator; the text is joined only when the migration runs.
+    files: &'static [(&'static str, &'static str)],
     checksum: [u8; CHECKSUM_BYTES],
     /// The migrations after the baseline, versions ascending.
     later: Vec<EmbeddedLater>,
@@ -260,24 +246,29 @@ impl EmbeddedBaseline {
 
     /// The baseline in `form`, followed by the migrations `later`.
     fn build_with(form: BaselineForm, later: &[LaterMigration]) -> EmbeddedBaseline {
-        let (name, description, sql) = match form {
+        let (name, description, files) = match form {
             BaselineForm::RowRules => (
                 "migration_1_baseline_row_rules",
                 DEFAULT_BASELINE_DESCRIPTION,
-                BASELINE_SQL,
+                BASELINE_SQL_FILE_TEXTS,
             ),
             BaselineForm::Readable => (
                 "migration_1_baseline_readable",
                 READABLE_BASELINE_DESCRIPTION,
-                READABLE_BASELINE_SQL,
+                READABLE_BASELINE_SQL_FILE_TEXTS,
             ),
         };
         let mut checksum = [0_u8; CHECKSUM_BYTES];
-        checksum.copy_from_slice(Sha384::digest(sql.as_bytes()).as_slice());
+        let mut digest = Sha384::new();
+        for (_name, text) in files {
+            digest.update(text.as_bytes());
+        }
+        checksum.copy_from_slice(digest.finalize().as_slice());
         EmbeddedBaseline {
             version: BASELINE_MIGRATION_VERSION,
             description,
-            script: SqlScript::new(name, sql),
+            name,
+            files,
             checksum,
             later: later.iter().map(EmbeddedLater::build).collect(),
         }
@@ -920,7 +911,7 @@ async fn read_catalog(
 ) -> Result<SchemaCatalog, SchemaInstallError> {
     let statement = &READ_SCHEMA_CATALOG;
     let schema = PERENNIAL_SCHEMA;
-    let rows = query_on(
+    let rows = read_on(
         connection,
         log,
         &statement.bind().value(&schema).finish(),
@@ -963,7 +954,7 @@ async fn read_bookkeeping(
         FamilyTable::Absent => &READ_BOOKKEEPING,
     };
     let limit = CATALOG_ROW_LIMIT;
-    let rows = query_on(
+    let rows = read_on(
         connection,
         log,
         &statement.bind().value(&limit).finish(),
@@ -1025,7 +1016,7 @@ async fn read_server_version_on(
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout(pool, &READ_SERVER_VERSION, deadline).await?;
     let statement = &READ_SERVER_VERSION;
-    let rows = query_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
+    let rows = read_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     column(&row, statement, "server_version_num").map_err(SchemaInstallError::from)
 }
@@ -1322,7 +1313,9 @@ async fn apply_baseline_transaction(
     }
 
     let started = Instant::now();
-    if let Err(failure) = transaction.run_schema_change(&baseline.script, held).await {
+    let texts = baseline.files.iter().map(|(_name, text)| *text);
+    let change = SchemaChangeText::of_parts(baseline.name, texts);
+    if let Err(failure) = transaction.run_schema_change(&change, held).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(baseline.version, lock_wait, failure));
     }
@@ -1467,7 +1460,8 @@ async fn apply_later_transaction(
         )));
     }
     let started = Instant::now();
-    if let Err(failure) = transaction.run_schema_change(&later.script, held).await {
+    let change = SchemaChangeText::of_parts(later.script.name(), [later.script.sql()].into_iter());
+    if let Err(failure) = transaction.run_schema_change(&change, held).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(later.version, lock_wait, failure));
     }
@@ -1674,7 +1668,7 @@ async fn confirm_ready_install(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), StatementFailure> {
-    let _rows = query_on(
+    let _rows = read_on(
         connection,
         log,
         &CONFIRM_READY_INSTALL.bind().finish(),
@@ -1772,7 +1766,7 @@ async fn release_lock(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<bool, SchemaInstallError> {
-    let rows = query_on(
+    let rows = read_on(
         connection,
         log,
         &RELEASE_INSTALL_LOCK.bind().value(&key).finish(),

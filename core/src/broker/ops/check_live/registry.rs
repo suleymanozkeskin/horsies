@@ -14,7 +14,7 @@
 use super::{
     bound, count_of, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM, OPEN_RUN_COUNT_MAXIMUM,
 };
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     RegistrationRequest, RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
@@ -202,7 +202,7 @@ async fn dropped_versions(
         .value(&count_bound)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let open_runs: i64 = column(row, &DROPPED_VERSIONS, "open_runs")?;
@@ -240,7 +240,7 @@ async fn awaited_signals(
         .value(&reserved)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let awaiting: i64 = column(row, &AWAITED_SIGNALS, "awaiting_runs")?;
@@ -277,7 +277,7 @@ async fn changed_signal_rules(
         .value(&rules)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let rule_of =
         |row: &tokio_postgres::Row, name: &'static str| -> Result<MatchKeyRule, BrokerError> {
             let code: i16 = column(row, &SIGNAL_RULES, name)?;
@@ -326,7 +326,7 @@ async fn referenced_tasks(
         .collect();
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
     let read = REFERENCED_TASKS.bind().value(&tasks).value(&limit).finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let reference: i16 = column(row, &REFERENCED_TASKS, "reference")?;
@@ -362,7 +362,7 @@ async fn unbuilt_graphs(
         .value(&count_bound)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         let unbuilt: i64 = column(row, &UNBUILT_GRAPHS, "unbuilt_runs")?;
@@ -393,7 +393,7 @@ async fn limit_seeds(
         .value(&seeds)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
+    let rows = read_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
         findings.push(LiveFinding::RunLimitMaxOpenDiffersFromSeed {

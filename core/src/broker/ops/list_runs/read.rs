@@ -22,7 +22,7 @@ use super::statements::{
     STEPS_OF, TASK_RERUNS, WORKFLOW_RERUNS,
 };
 use super::summary::{decode_summary, RunForm, RunState, RunSummary};
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunState};
@@ -144,7 +144,6 @@ fn name_of_workflow(target: &WorkflowTarget) -> (Option<&str>, Option<i16>) {
 type RunPlace = (Uuid, i16);
 
 const ABOVE_EVERY_RUN: RunPlace = (Uuid::max(), i16::MAX);
-const BELOW_EVERY_RUN: RunPlace = (Uuid::nil(), i16::MIN);
 
 /// The place below which each run has an id time before `before`. Pure.
 fn place_before(before: RunsBefore) -> RunPlace {
@@ -167,7 +166,7 @@ async fn fetch_page(
 ) -> Result<RunPage, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or(RowDecodeError::Shape {
         statement: statement.name(),
         reason: "no feed counter row: the feed was never seeded".to_owned(),

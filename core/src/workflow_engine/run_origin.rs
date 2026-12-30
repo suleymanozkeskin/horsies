@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{first_row, read_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
@@ -240,7 +240,7 @@ pub(crate) async fn load_root_origin_on(
                  WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM perennial.{run_leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
     );
-    let rows = query_unnamed_on(
+    let rows = read_unnamed_on(
         conn,
         log,
         READ_ROOT_ORIGIN,

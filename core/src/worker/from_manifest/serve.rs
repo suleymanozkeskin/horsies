@@ -99,6 +99,7 @@ use super::seat_places::{PlacesHeld, SeatPlaces, WakeUpsWait};
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
 use super::step_rest::{AfterStep, ChosenTurns, ClaimTurn, ClusterPermits, StepRest};
+use super::stop_report::log_unfinished_parts;
 use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     SettleTasks, Supervision,
@@ -112,6 +113,7 @@ use super::{WorkerRunEnd, WorkerStopped};
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
+use crate::own_frame::in_own_frame;
 use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
@@ -251,19 +253,21 @@ pub(super) async fn serve_until_stopped(
             OwnStopPolicy::LeaveToTheReaper
         }
     };
-    let stopped = stop_serving(
-        booted,
-        settle_tasks,
-        services,
-        &wake_ups,
-        ahead.as_ref(),
-        own_stop,
-    )
+    let stopped = in_own_frame(|| {
+        stop_serving(
+            booted,
+            settle_tasks,
+            services,
+            &wake_ups,
+            ahead.as_ref(),
+            own_stop,
+        )
+    })
     .await;
     // A settle task can panic while the worker stops.
     let death = deaths.first();
     match (schema_stop, children, death) {
-        (Some(stop), _, _) => WorkerRunEnd::SchemaStopped { stop, stopped },
+        (Some(stop), _, _) => WorkerRunEnd::SchemaStopped { stop },
         (None, ChildrenAtServeStop::Failed(failure), _) => {
             WorkerRunEnd::ChildrenFailed { failure, stopped }
         }
@@ -2239,8 +2243,7 @@ async fn stop_serving(
     };
     drop(coordinator);
     let pools = connection.close().await;
-    crate::telemetry::hierarchy::flush();
-    WorkerStopped {
+    let stopped = WorkerStopped {
         wake_ups,
         app_outbox_relays: services.app_outbox_relays,
         held_command_relay: services.held_command_relay,
@@ -2252,7 +2255,10 @@ async fn stop_serving(
         spawner,
         pools,
         own_stop,
-    }
+    };
+    log_unfinished_parts(&stopped);
+    crate::telemetry::hierarchy::flush();
+    stopped
 }
 
 /// Writes the stop of the worker. When an entry of the worker keeps the stop
@@ -2325,14 +2331,17 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         held_command_relay: HeldCommandRelayEnd::NotRun,
         linger_wakes: LingerWakeEnd::NotRun,
     };
-    stop_serving(
-        booted,
-        SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
-        services,
-        &WakeUpService::NotServed,
-        &ClaimedAhead::default(),
-        OwnStopPolicy::WriteWhenHoldingNothing,
-    )
+    let (wake_ups, ahead) = (WakeUpService::NotServed, ClaimedAhead::default());
+    in_own_frame(|| {
+        stop_serving(
+            booted,
+            SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
+            services,
+            &wake_ups,
+            &ahead,
+            OwnStopPolicy::WriteWhenHoldingNothing,
+        )
+    })
     .await
 }
 

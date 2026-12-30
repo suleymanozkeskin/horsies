@@ -88,13 +88,13 @@ pub(crate) use crate::core::{
     PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError, ResultSlot,
     RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError, RetryPolicy,
     RetryPolicyError, RunState, ScheduleConfig, SchedulePattern, SendOnce, SendOnceError,
-    SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SupersededAttemptFacts,
-    TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind,
-    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule,
-    TaskSendErrorCode, TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkflowMetadata,
-    WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,
-    MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES, UNDECLARED_LABEL,
-    WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, TaskAttemptInfo,
+    TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions,
+    TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendErrorCode, TaskStatus,
+    ValidationReport, Weekday, WeeklySchedule, WorkflowMetadata, WorkflowNodeStatus,
+    DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
+    WORKFLOW_TERMINAL_STATES,
 };
 pub(crate) use crate::core::{AppConfig, PerennialError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -110,9 +110,7 @@ pub(crate) use crate::core::value_codec::{
 };
 
 // broker re-exports
-pub(crate) use crate::broker::attempt_writes::{
-    FinishAttemptFailure, FinishAttemptSuccess, RetryPlacement,
-};
+pub(crate) use crate::broker::attempt_writes::{FinishAttemptFailure, FinishAttemptSuccess};
 pub(crate) use crate::broker::enqueue_task::{RerunLineage, ScheduleFireLineage, SendTaskLineage};
 pub(crate) use crate::broker::history_reads::TaskReadError;
 pub(crate) use crate::broker::lifecycle_operations::{
@@ -154,9 +152,9 @@ pub(crate) use crate::broker::terminalization::{
     EndTaskRunItemOutcome, EndTaskRunKind, EndTaskRunRetry, TerminalizationError,
 };
 pub(crate) use crate::broker::{
-    BrokerError, CheckInterruption, DatabaseErrorCode, ExpiredTaskRow, HeartbeatRow, ListenError,
+    BrokerError, CheckInterruption, DatabaseErrorCode, HeartbeatRow, ListenError,
     ListenerPlanError, PoolProfile, PoolSettingsError, RowDecodeError, SessionCheckFailure,
-    StaleTaskRow, StoredEnvelopeRefused, StoredEnvelopeText, TaskAttemptRow, TaskInfoRow,
+    StoredEnvelopeRefused, StoredEnvelopeText, TaskInfoRow,
 };
 // The wait limit of a result wait; a client checks it before the read.
 pub(crate) use crate::broker::wait_limit::WaitLimit;
@@ -199,8 +197,8 @@ pub(crate) use crate::core::history::identity::keys::{
 // against the retention of the send's class.
 pub(crate) use crate::core::history::identity::key_horizon::{
     check_key_horizon, retention_cap, EffectiveKeyHorizon, KeyHorizon, KeyHorizonAboveRetention,
-    KeyHorizonInvalid, KeyHorizonSource, KeyKeepWindow, KeyKeepWindowError, SendKey,
-    KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS, KEY_HORIZON_MIN_MICROS,
+    KeyHorizonInvalid, KeyHorizonSource, KeyKeepWindow, KeyKeepWindowError, KEY_HORIZON_MAX_DAYS,
+    KEY_HORIZON_MAX_MICROS, KEY_HORIZON_MIN_MICROS,
 };
 
 pub(crate) use crate::broker::client_family::{ClientFamily, FamilyCheckFailure, RecordedFamily};
@@ -276,7 +274,6 @@ pub(crate) use crate::broker::outbox::{
     DeferredCallStorage, HeldSignalCallError, OutboxError, OutboxNotice, OutcomeUnknowableReason,
     SignalRefusedAtApply, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_NOTICE_CHANNEL, APP_OUTBOX_TABLE,
     CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
-    SWEEP_MARK_CALLER_COMMANDS,
 };
 pub(crate) use crate::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
@@ -325,19 +322,18 @@ pub(crate) use crate::worker::scheduler::state::{
     DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
 };
 pub(crate) use crate::workflow_engine::durable::{
-    check_segment_capacity, compute_durable_input_digest, compute_sleep_input_digest,
-    decode_recorded_id, decode_recorded_now, encode_recorded_id, encode_recorded_now,
-    is_patch_marker_payload, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
-    DatabaseStepRequest, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle,
-    DurableRecordSubtype, DurableReplayOp, DurableSleepRequest, DurableStepKind,
-    DurableStepMetadata, DurableStepOutcome, DurableStepState, DurableSuspendReason,
-    DurableSuspendSignal, DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
-    HeldRunNotActive, InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
-    LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest, RecordedStepOutcomeRow,
-    RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
-    SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
-    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+    compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
+    decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
+    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableRecordSubtype,
+    DurableReplayOp, DurableSleepRequest, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
+    DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTaskRequest,
+    DurableTurnOutcome, DurableWakeUpReport, HeldRunNotActive, InlineStepBodyError,
+    InlineStepConfig, InlineStepOutcome, InlineStepRequest, LostInlineRecoveryReport,
+    NewSegmentError, NewSegmentRequest, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
+    ReplayDecision, ReplayMismatch, SegmentLoad, SegmentTransitionOutcome,
+    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 pub(crate) use crate::workflow_engine::error::WorkflowError;
 pub(crate) use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};

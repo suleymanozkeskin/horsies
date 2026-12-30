@@ -29,7 +29,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use crate::broker::claims::NextDue;
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::{
@@ -119,7 +119,7 @@ impl WaitingWork {
         let statement = &READ_WAITING_WORK;
         let deadline = pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(pool, statement, deadline).await?;
-        let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+        let rows = read_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
         let answered_at = Instant::now();
         let row = one_row(rows, statement)?;
         let seconds_away: Option<f64> = column(&row, statement, "next_arrival_seconds")?;

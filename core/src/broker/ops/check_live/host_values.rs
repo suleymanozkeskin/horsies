@@ -24,7 +24,7 @@ use super::samples::{
 };
 use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
@@ -106,7 +106,7 @@ impl StoredIds {
             .collect();
         let read = TASK_NAME_IDS.bind().value(&names).finish();
         let mut tasks = BTreeMap::new();
-        for row in &query_on(&mut conn, log, &read, deadline).await? {
+        for row in &read_on(&mut conn, log, &read, deadline).await? {
             let name: String = column(row, &TASK_NAME_IDS, "name")?;
             let id: i32 = column(row, &TASK_NAME_IDS, "task_name_id")?;
             let _new = tasks.insert(name, id);
@@ -122,7 +122,7 @@ impl StoredIds {
             .value(&numbers)
             .finish();
         let mut versions = BTreeMap::new();
-        for row in &query_on(&mut conn, log, &read, deadline).await? {
+        for row in &read_on(&mut conn, log, &read, deadline).await? {
             let workflow: String = column(row, &VERSION_IDS, "workflow")?;
             let version: i16 = column(row, &VERSION_IDS, "version")?;
             let stored = StoredVersion {
@@ -500,7 +500,7 @@ async fn schedule_input_findings(
     let limit = bound(inputs.sample.values());
     let read = DATA_SCHEDULE_INPUTS.bind().value(&limit).finish();
     let mut findings = Vec::new();
-    for row in &query_on(&mut conn, log, &read, deadline).await? {
+    for row in &read_on(&mut conn, log, &read, deadline).await? {
         let schedule: String = column(row, &DATA_SCHEDULE_INPUTS, "schedule_name")?;
         let task: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "task_name")?;
         let workflow: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "workflow_name")?;

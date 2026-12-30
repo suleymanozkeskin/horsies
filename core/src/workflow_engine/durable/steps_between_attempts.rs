@@ -138,8 +138,8 @@ async fn end_task_run_in(
     let Some(row) = first_row(rows) else {
         return Err(defect(run, step, "its task run has no row"));
     };
-    let answer =
-        AttemptEndOutcome::decode_row(&row).map_err(|refused| defect(run, step, refused))?;
+    let answer = crate::broker::terminalization::attempt_end_of_row(&row)
+        .map_err(|refused| defect(run, step, refused))?;
     match answer {
         AttemptEndOutcome::Applied { ended_at, .. } => Ok(ended_at),
         other @ (AttemptEndOutcome::AlreadyApplied { .. }

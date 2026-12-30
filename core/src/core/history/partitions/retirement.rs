@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in, run_ddl_in,
+    column, execute_in, first_row, one_row, query_in, query_unnamed_in, read_on, run_ddl_in,
     run_ddl_on, StatementLog,
 };
 use crate::broker::registries::RetentionFamily;
@@ -319,7 +319,7 @@ pub(crate) async fn close_ranges(
     let skew_secs = options.max_id_skew.as_secs_f64();
     let mut conn = checkout_maintenance(pool, CLOSE_CANDIDATES.name(), deadline).await?;
     let bound = CLOSE_CANDIDATES.bind().value(&skew_secs).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);
 
     let mut candidates = Vec::with_capacity(rows.len());
@@ -533,7 +533,7 @@ pub async fn drop_expired_ranges(
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, DROP_CANDIDATES.name(), deadline).await?;
-    let rows = query_on(&mut conn, log, &DROP_CANDIDATES.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &DROP_CANDIDATES.bind().finish(), deadline).await?;
     drop(conn);
 
     let mut candidates = Vec::with_capacity(rows.len());
@@ -955,7 +955,7 @@ pub async fn drop_expired_feed_leaves(
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, LIST_DETACHING_FEED_LEAVES.name(), deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_DETACHING_FEED_LEAVES.bind().finish(),

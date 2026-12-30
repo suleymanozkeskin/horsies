@@ -26,7 +26,7 @@ use std::sync::{Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, read_on, RowDecodeError, StatementLog};
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
@@ -460,7 +460,7 @@ async fn rows_of(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    query_on(
+    read_on(
         &mut connection,
         log,
         &statement.bind().value(&ids).finish(),

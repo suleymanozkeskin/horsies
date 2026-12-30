@@ -98,7 +98,7 @@ async fn a_breaking_migration_while_the_worker_serves_stops_it_with_the_schema_s
     record_migration(&database, 3, 3).await;
     let end = worker.end_by_itself().await;
 
-    let WorkerRunEnd::SchemaStopped { stop, .. } = end else {
+    let WorkerRunEnd::SchemaStopped { stop } = end else {
         panic!("the worker ends with the schema stop: {end:?}");
     };
     assert_eq!(stop.newest_version, 3);

@@ -26,7 +26,7 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::broker::core_rows::{checkout_batch, query_leaf_on, query_on, roll_back, StatementLog};
+use crate::broker::core_rows::{checkout_batch, read_leaf_on, read_on, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{
     BoundStatement, CorePool, IsolationLevel, ParameterType, PooledConnection, Row,
@@ -410,7 +410,7 @@ impl ReadConnection {
         statement: &BoundStatement<'_>,
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
-        query_on(&mut self.0, log, statement, deadline).await
+        read_on(&mut self.0, log, statement, deadline).await
     }
 
     /// The rows of `read`. The connection holds the statement prepared for its leaf
@@ -429,6 +429,6 @@ impl ReadConnection {
             types,
             values,
         } = read;
-        query_leaf_on(&mut self.0, log, label, sql, types, values, deadline).await
+        read_leaf_on(&mut self.0, log, label, sql, types, values, deadline).await
     }
 }

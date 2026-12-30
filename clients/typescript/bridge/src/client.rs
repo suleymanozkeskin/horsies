@@ -430,9 +430,7 @@ async fn dispatch_wire_on_target(
     give_up: CallGiveUp,
 ) -> WireReply {
     match target {
-        ClientTarget::Standalone(client) => {
-            Box::pin(client.run_app_call_of(call, form, give_up)).await
-        }
+        ClientTarget::Standalone(client) => client.run_app_call_of(call, form, give_up).await,
         ClientTarget::TestRuntime(slot) => {
             let guard_rt = slot
                 .try_read()
@@ -440,7 +438,7 @@ async fn dispatch_wire_on_target(
             let Some(rt) = guard_rt.as_ref() else {
                 test_runtime_closed_defect()
             };
-            Box::pin(rt.app().run_app_call_of(call, form, give_up)).await
+            rt.app().run_app_call_of(call, form, give_up).await
         }
     }
 }
@@ -450,7 +448,7 @@ async fn serve_on_target(
     token: CancellationToken,
 ) -> Result<ServeStopped, Refusal> {
     match target {
-        ClientTarget::Standalone(client) => Box::pin(client.serve(token)).await,
+        ClientTarget::Standalone(client) => client.serve(token).await,
         ClientTarget::TestRuntime(slot) => {
             let guard_rt = slot
                 .try_read()
@@ -458,7 +456,7 @@ async fn serve_on_target(
             let Some(rt) = guard_rt.as_ref() else {
                 test_runtime_closed_defect()
             };
-            Box::pin(rt.app().serve(token)).await
+            rt.app().serve(token).await
         }
     }
 }

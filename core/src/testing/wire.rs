@@ -42,6 +42,7 @@ use crate::operations::wire::{
     ReadFailure, Reader, ShapeCause, ValueArea, WireAnswer, WireCall, WireReply,
 };
 use crate::operations::CallName;
+use crate::own_frame::EntryFuture;
 use crate::refusal::Refusal;
 use crate::test_runtime::{CrashPoint, TestRuntime, RUN_UNTIL_IDLE_ITEMS_MAXIMUM};
 use crate::testing::refusal::{
@@ -164,7 +165,12 @@ impl TestRuntime {
     /// Runs one call of a test runtime operation from its wire form. A
     /// refusal is a [`WireReply::Refused`]. A defect panics with a
     /// [`PerennialDefect`](crate::refusal::PerennialDefect) payload.
-    pub async fn run_wire(&self, call: WireCall) -> WireReply {
+    pub fn run_wire(&self, call: WireCall) -> EntryFuture<'_, WireReply> {
+        Box::pin(self.reply_of_test_call(call))
+    }
+
+    /// The body of [`Self::run_wire`].
+    async fn reply_of_test_call(&self, call: WireCall) -> WireReply {
         let meta = parse_meta(&call.meta, TEST_WIRE_META_MAXIMUM);
         let (op, args) = meta.op_and_args();
         let Some(operation) = TestOperation::of_name(op) else {

@@ -79,68 +79,88 @@ const LOGGER_NAMES: [&str; 19] = [
     "perennial.workflow.recovery",
 ];
 
-/// Target prefixes and their logger names. A prefix matches a target that
-/// equals it or continues with `::`. The first match wins.
-const TARGET_ROUTES: [(&str, &str); 20] = [
+/// The crates below `perennial_core` that hold its layers, by the end of their names. An event
+/// with no target of its own has its module path as target, which begins with the name of its
+/// crate. A crate that is missing here loses all its log lines, with no error.
+const LAYER_CRATES: [&str; 7] = [
+    "model",
+    "telemetry",
+    "db",
+    "store",
+    "operations",
+    "durable",
+    "worker",
+];
+
+/// Modules of the core and their logger names. A module is named without its crate, so it keeps
+/// its logger in another crate. An entry matches its module and the modules below it. The first
+/// match wins, so a module comes before the one above it. A module with no entry has the logger
+/// `perennial.core`.
+const MODULE_ROUTES: [(&str, &str); 23] = [
+    ("broker::process_listener", "perennial.listener"),
+    ("broker::listener", "perennial.listener"),
+    ("broker::caller_transaction", "perennial.core"),
+    ("broker", "perennial.broker"),
+    ("live_check::findings", "perennial.broker"),
+    ("core::lifecycle", "perennial.lifecycle"),
+    ("core::codec", "perennial.codec"),
+    ("core::config", "perennial.app"),
+    ("monitoring", "perennial.monitoring"),
+    ("web", "perennial.web"),
+    ("worker::scheduler::state", "perennial.scheduler.state"),
+    ("worker::scheduler", "perennial.scheduler"),
+    ("worker::cli", "perennial.cli"),
+    ("worker::telemetry", "perennial.core"),
+    ("worker::otlp", "perennial.core"),
+    ("worker::start_refusals", "perennial.core"),
+    ("worker", "perennial.worker"),
+    ("workflow_engine::recovery", "perennial.workflow.recovery"),
     (
-        "perennial_core::broker::process_listener",
-        "perennial.listener",
-    ),
-    ("perennial_core::broker::listener", "perennial.listener"),
-    ("perennial_core::broker", "perennial.broker"),
-    ("perennial_core::core::lifecycle", "perennial.lifecycle"),
-    ("perennial_core::core::codec", "perennial.codec"),
-    ("perennial_core::core::config", "perennial.app"),
-    ("perennial_core::monitoring", "perennial.monitoring"),
-    ("perennial_core::web", "perennial.web"),
-    (
-        "perennial_core::worker::scheduler::state",
-        "perennial.scheduler.state",
-    ),
-    ("perennial_core::worker::scheduler", "perennial.scheduler"),
-    ("perennial_core::worker::cli", "perennial.cli"),
-    ("perennial_core::worker", "perennial.worker"),
-    (
-        "perennial_core::workflow_engine::recovery",
+        "workflow_engine::recovery_limit",
         "perennial.workflow.recovery",
     ),
     (
-        "perennial_core::workflow_engine::recovery_limit",
+        "workflow_engine::phase2_recovery",
         "perennial.workflow.recovery",
     ),
-    (
-        "perennial_core::workflow_engine::phase2_recovery",
-        "perennial.workflow.recovery",
-    ),
-    (
-        "perennial_core::workflow_engine::query",
-        "perennial.workflow.handle",
-    ),
-    (
-        "perennial_core::workflow_engine",
-        "perennial.workflow.engine",
-    ),
-    ("perennial::claim", "perennial.worker"),
-    ("perennial.listener", "perennial.listener"),
-    ("perennial_core", "perennial.core"),
+    ("workflow_engine::query", "perennial.workflow.handle"),
+    ("workflow_engine", "perennial.workflow.engine"),
+    ("durable", "perennial.workflow.engine"),
 ];
 
 /// The logger name of an event target: a `perennial.*` name, or `None` for a
-/// target of another crate. Pure.
+/// target of another crate. The Python and the TypeScript client choose their
+/// loggers with it too. Pure.
 pub fn logger_name(target: &str) -> Option<&'static str> {
     if let Some(name) = LOGGER_NAMES.into_iter().find(|name| *name == target) {
         return Some(name);
     }
-    TARGET_ROUTES
+    // The explicit target of the claim pass of the worker.
+    if below("perennial::claim", target).is_some() {
+        return Some("perennial.worker");
+    }
+    let module = module_of_the_core(target)?;
+    let route = MODULE_ROUTES
         .iter()
-        .find(|(prefix, _)| prefix_matches(prefix, target))
-        .map(|(_, name)| *name)
+        .find(|(prefix, _)| below(prefix, module).is_some());
+    Some(route.map_or("perennial.core", |(_, name)| *name))
 }
 
-fn prefix_matches(prefix: &str, target: &str) -> bool {
-    match target.strip_prefix(prefix) {
-        Some(rest) => rest.is_empty() || rest.starts_with("::"),
-        None => false,
+/// The module path of `target` inside its crate, when that is a crate of the core: empty for the
+/// crate itself. `None`: a target of another crate. Pure.
+fn module_of_the_core(target: &str) -> Option<&str> {
+    below("perennial_core", target).or_else(|| {
+        let layered = target.strip_prefix("perennial_core_")?;
+        LAYER_CRATES.iter().find_map(|name| below(name, layered))
+    })
+}
+
+/// The part of `path` below `prefix`: empty when they are the same. `None`: `path` does not
+/// stand below `prefix`. Pure.
+fn below<'p>(prefix: &str, path: &'p str) -> Option<&'p str> {
+    match path.strip_prefix(prefix)? {
+        "" => Some(""),
+        rest => rest.strip_prefix("::"),
     }
 }
 

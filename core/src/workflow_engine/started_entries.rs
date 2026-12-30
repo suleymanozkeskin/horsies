@@ -55,7 +55,6 @@ pub(crate) async fn owe_start_notices_on_routes_in(
     if routes.is_empty() {
         return Ok(());
     }
-    let routes = routes.to_vec();
     let _owed = query_in(
         tx,
         log,

@@ -12,7 +12,7 @@
 
 use std::fmt;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
 
@@ -94,7 +94,7 @@ pub(super) async fn read_value_compression(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_VALUE_COMPRESSION, deadline).await?;
     let statement = READ_VALUE_COMPRESSION.bind().finish();
-    let rows = query_on(&mut conn, log, &statement, deadline).await?;
+    let rows = read_on(&mut conn, log, &statement, deadline).await?;
     let row = one_row(rows, &READ_VALUE_COMPRESSION)?;
     let columns: i64 = column(&row, &READ_VALUE_COMPRESSION, "columns_without_lz4")?;
     Ok(compression_of(

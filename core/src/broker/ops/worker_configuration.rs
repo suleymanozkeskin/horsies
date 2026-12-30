@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
@@ -131,7 +131,7 @@ pub async fn read_worker_start(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_WORKER_START, deadline).await?;
     let bound = READ_WORKER_START.bind().value(&worker_id).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     match rows.first() {
         Some(row) => Ok(WorkerStartRead::Registered(Box::new(registered_of(row)?))),
         None => Ok(WorkerStartRead::NotRegistered),

@@ -550,12 +550,13 @@ pub(super) fn schedule_input_field_key_json(
 ) -> Result<Vec<u8>, ScheduleError> {
     use crate::core::history::identity::fingerprint::schedule_codec_root;
     use crate::core::history::identity::key_text::canonical_key_text;
-    use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
+    use crate::core::value_codec::{decode_stored_bytes_borrowed, CodecContext, CodecRole};
     let context = CodecContext::new(
         CodecRole::StoredScheduleInput,
         schedule_codec_root(schedule_name),
     );
-    let plain = decode_stored_bytes(codec, stored_input, &context).map_err(ScheduleError::Codec)?;
+    let plain = decode_stored_bytes_borrowed(codec, stored_input, &context)
+        .map_err(ScheduleError::Codec)?;
     let plain_text = std::str::from_utf8(&plain).map_err(|_| ScheduleError::InvalidInput {
         reason: format!("the stored input of schedule {schedule_name:?} is not valid UTF-8"),
     })?;

@@ -25,7 +25,7 @@ use super::{
 };
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::catalog::RunEndKind;
@@ -209,7 +209,7 @@ pub(super) async fn read_step_outcome_on(
         meta,
     )?;
     let sql = build_step_outcome_sql(&leaf);
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         log,
         STEP_OUTCOME_STATEMENT,

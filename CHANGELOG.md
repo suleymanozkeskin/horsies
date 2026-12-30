@@ -22,6 +22,9 @@ and there is no migration contract between pre-1.0 versions.
   the code: a retry policy retries it only when it names the code itself.
 - **The wake-up end code `NOT_HELD_BY_WORKER`**, in the three clients: the
   same state for a turn of a workflow run.
+- **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
+  the client goes through a transaction pooler and `statement_timeout` is 0.
+  Then nothing ends a statement whose caller waits no more.
 
 ### Changed
 - **An inline step in this state ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
@@ -29,6 +32,12 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **Rust: a log filter that names a module of the core names its crate.** The
+  core is divided into several crates, and the target of a log event begins with
+  the name of its crate. `perennial_core=debug` still covers every event of the
+  core. `perennial_core::worker=debug` covers none any more: write
+  `perennial_core_worker::worker=debug`. The logger names, such as
+  `perennial.worker`, do not change in any client.
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
   closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
@@ -48,6 +57,15 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **A commit that waits for a synchronous standby is never cancelled.** At its
+  deadline the outcome is unknown, and the connection stays in its place of the
+  pool until the server answers. Before, the core cancelled the wait: the commit
+  was then visible on the primary, and a failover could lose it after
+  `app.wait` had given `Completed`. A single statement that writes follows the
+  same rule. The server ends one that still waits for a lock at the
+  `statement_timeout` that the core now sets for each session (40 s with the
+  default settings). After a failover that leaves the connections to the old
+  server open, such a connection closes when the URL leads to the new server.
 - **A failover to an asynchronous standby no longer leaves an attempt open
   while its worker lives.** When the failover lost the commit of an end, the
   new primary showed the attempt as running on a worker that had already ended
@@ -70,6 +88,14 @@ and there is no migration contract between pre-1.0 versions.
   `.log_statements(true)`), a worker logged its own statements only. The
   statements of a durable function and of its steps are on `perennial.sql`
   now too.
+- **A run whose partition is missing does not hold back the deadlines of the
+  other runs.** One waiting task run with a missing partition stopped the
+  deadline of every waiting task run in the database. The pass now ends the
+  others and logs one warning for each missing partition, with the count of
+  its runs. The run waits, and ends at the next pass after the partition is
+  there. The deadline passes also read on behind a full batch of runs that
+  they cannot end, for task runs, for workflow runs that wait at a run limit,
+  and for workflow runs on a paused queue.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

@@ -92,6 +92,8 @@ pub mod replay;
 mod replay_test_op_tests;
 mod replay_words;
 #[cfg(test)]
+mod return_encode_count_tests;
+#[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]
 mod run_end_tests;
@@ -221,9 +223,7 @@ pub use replay::{
     ReplayMismatch, USER_RECORD_NAME,
 };
 pub(crate) use segments::commit_new_segment;
-pub use segments::{
-    check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
-};
+pub use segments::{NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome};
 pub use version_move::MoveDifference;
 
 pub(crate) use crate::catalog::{

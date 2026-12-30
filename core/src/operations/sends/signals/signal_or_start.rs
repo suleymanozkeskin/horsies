@@ -114,11 +114,6 @@ impl SignalOrStartWorkflow {
     pub(crate) fn prepared(&self) -> &PreparedSignalOrStart {
         &self.prepared
     }
-
-    /// The prepared call, by value.
-    pub(crate) fn into_prepared(self) -> PreparedSignalOrStart {
-        self.prepared
-    }
 }
 
 fn prepare_site() -> CallSite {

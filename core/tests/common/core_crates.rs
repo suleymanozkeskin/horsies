@@ -10,6 +10,8 @@ use crate::production_sources::{production_sources, ProductionSource};
 
 /// One crate of the core.
 pub struct CoreCrate {
+    /// The name of the package of the crate.
+    pub package: String,
     /// The folder of the crate.
     pub root: PathBuf,
 }
@@ -43,6 +45,10 @@ pub fn core_crates() -> Vec<CoreCrate> {
         .expect("a list of crates")
         .iter()
         .map(|entry| CoreCrate {
+            package: entry["package"]
+                .as_str()
+                .expect("the package of a crate")
+                .to_owned(),
             root: repository.join(entry["folder"].as_str().expect("the folder of a crate")),
         })
         .collect();

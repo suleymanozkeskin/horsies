@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
 
@@ -78,7 +78,7 @@ pub(crate) async fn read_oldest_transaction(
     let statement = &OLDEST_OPEN_TRANSACTION;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     let database: Option<String> = column(&row, statement, "database")?;
     let open_microseconds: Option<i64> = column(&row, statement, "open_microseconds")?;

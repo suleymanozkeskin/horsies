@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, query_on, StatementLog};
+use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::core::history::ddl::classes::{class_partition_name, ClassPartitionPlan};
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::errors::HistoryError;
@@ -89,7 +89,7 @@ impl StandingPartitions {
             .value(&schema)
             .finish();
         let mut parent_of = HashMap::with_capacity(names.len());
-        for row in &query_on(&mut conn, log, &bound, deadline).await? {
+        for row in &read_on(&mut conn, log, &bound, deadline).await? {
             let _same_name: Option<String> = parent_of.insert(
                 column(row, &READ_ATTACHED_PARTITIONS, "partition_name")?,
                 column(row, &READ_ATTACHED_PARTITIONS, "parent_name")?,
@@ -109,7 +109,7 @@ impl StandingPartitions {
             .value(&lower_ids)
             .finish();
         let mut ranges_with_leaves = HashSet::with_capacity(windows.len());
-        for row in &query_on(&mut conn, log, &bound, deadline).await? {
+        for row in &read_on(&mut conn, log, &bound, deadline).await? {
             let range = decode_partition_range_row(row, &READ_RANGES_OF_WINDOWS)?;
             match range.state {
                 RangeState::Open | RangeState::Pinned { .. } => {

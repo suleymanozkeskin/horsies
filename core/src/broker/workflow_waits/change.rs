@@ -36,7 +36,7 @@ use uuid::Uuid;
 use super::{DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE, MIN_WORKFLOW_WAIT_REPOLL_SLICE};
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_on, query_unnamed_on, StatementLog,
+    checkout_batch, column, first_row, read_on, read_unnamed_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::good_reads::GoodReads;
@@ -443,7 +443,7 @@ async fn read_state_once(watch: &Watch<'_>, sql: &str) -> Result<Read, ChangeWai
     let class = watch.run.retention_class_id;
     let deadline = watch.pool.caller_work_deadline();
     let mut conn = checkout_batch(watch.pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
-    let rows = query_unnamed_on(
+    let rows = read_unnamed_on(
         &mut conn,
         watch.log,
         READ_STATE,
@@ -565,7 +565,7 @@ async fn resolve_value_name(
         .value(&run.retention_class_id)
         .value(&value_name)
         .finish();
-    let rows = query_on(&mut conn, log, &statement, deadline)
+    let rows = read_on(&mut conn, log, &statement, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {

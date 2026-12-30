@@ -76,6 +76,7 @@ async fn run_leaf(
     let answer = connection
         .query_leaf(
             "test_leaf_statement",
+            CommitOfRun::ShowsNothing,
             sql,
             &[ParameterType::Int8],
             &[&value],
@@ -109,6 +110,7 @@ async fn held_on_the_server(
     let answer = connection
         .query_unnamed(
             "test_prepared_statements_of_the_session",
+            CommitOfRun::ShowsNothing,
             "SELECT count(*), coalesce(sum(generic_plans + custom_plans), 0)::int8 \
              FROM pg_prepared_statements WHERE statement = $1",
             &[ParameterType::Text],
@@ -124,7 +126,14 @@ async fn held_on_the_server(
 /// Runs the command `sql`, which has no parameter and no row.
 pub(super) async fn command(connection: &mut PooledConnection, pool: &CorePool, sql: &str) {
     let _rows = connection
-        .execute_unnamed("test_command", sql, &[], &[], pool.caller_work_deadline())
+        .execute_unnamed(
+            "test_command",
+            CommitOfRun::ShowsItsWrites,
+            sql,
+            &[],
+            &[],
+            pool.caller_work_deadline(),
+        )
         .await
         .expect("run the command of the test");
 }
@@ -194,6 +203,7 @@ async fn a_statement_that_leaves_the_held_ones_is_closed_on_the_server() {
     let held: i64 = connection
         .query_unnamed(
             "test_count_of_the_prepared_statements",
+            CommitOfRun::ShowsNothing,
             "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE $1",
             &[ParameterType::Text],
             &[&"SELECT $1::int8 + % + 1000"],

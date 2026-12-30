@@ -34,7 +34,7 @@ use super::{
     CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
@@ -294,7 +294,7 @@ pub(super) async fn call_answer_inline_workflow_rerun(
         .value(&classes)
         .value(&runs)
         .finish();
-    let rows = query_on(&mut conn, log, &statement, deadline)
+    let rows = read_on(&mut conn, log, &statement, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = rows.first() else {
