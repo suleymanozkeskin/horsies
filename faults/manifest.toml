@@ -4889,3 +4889,145 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
 note = "Both at once, 200 rounds."
+
+[[entry]]
+cell = "C19/across-reruns"
+guarantee = "C19"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact the_fencing_token_of_a_rerun_is_above_every_attempt_before_it_in_the_chain"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "layer1_tasks"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+note = "Live worker, isolated: a sent run, its rerun and the rerun of that rerun have one operation key, and the token of each body start is greater than all before it."
+
+[[entry]]
+cell = "C19/across-reruns"
+guarantee = "C19"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_tok_01_rerun_tokens.test.ts::tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Live worker, isolated and shared async: the chain of a run and two reruns, and a fenced store that refuses the late write of each earlier attempt."
+
+[[entry]]
+cell = "P12/scenarios"
+guarantee = "P12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: a send, a start, a keyed start, a signal and a keyed send in a caller transaction, committed and rolled back."
+
+[[entry]]
+cell = "P12/scenarios"
+guarantee = "P12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: a signal that meets the suspend of its run."
+
+[[entry]]
+cell = "P12/scenarios"
+guarantee = "P12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: database steps of a durable function, and a worker kill in the open transaction."
+
+[[entry]]
+cell = "P12/scenarios"
+guarantee = "P12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ctl_04_reviews.py::test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: the cancel of a waiting and of a running task."
+
+[[entry]]
+cell = "E3/end-write-boundaries"
+guarantee = "E3"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_sent_again_beside_its_first_statement_that_still_runs_is_stored_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The connection dies while the server is inside the end statement; the worker sends the end again beside it."
+
+[[entry]]
+cell = "E3/end-write-boundaries"
+guarantee = "E3"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_whose_answer_is_lost_twice_is_stored_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The end commits and its answer is lost; the answer to the repeat is lost too."
+
+[[entry]]
+cell = "L5/return-around-the-self-stop"
+guarantee = "L5"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_of_the_two_ends"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The database comes back 0.5 s to 4 s after the cut, around the self-stop of the worker: the end is stored, or the attempt is lost and the next one runs, never both; the first and the last time reach one side each."
+
+[[entry]]
+cell = "L2/lost-recovery-answer"
+guarantee = "L2"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_recovery_that_loses_the_answer_to_its_own_write_ends_the_lost_attempt_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The recovering worker commits the end of a lost attempt and loses the answer."
+
+[[entry]]
+cell = "P13/signals"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L50-signals"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "SIGKILL of the synchronous primary after six accepted signals to suspended durable runs, and promotion of the standby: each signal is taken once by its run on the promoted standby"
+
+[[entry]]
+cell = "async-failover-loss-bounded/signals"
+guarantee = "async-failover-loss-bounded"
+client = "python"
+runner = "harness-row"
+id = "L50-signals-async"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "The control of L50-signals: replication is asynchronous and cut before the signals, the same calls are accepted, and after the promotion each run still waits"
+
+[[entry]]
+cell = "P13/two-primaries"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L51-two-primaries"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "The standby is promoted while the old primary lives, takes local writes and serves a worker: no end is acknowledged on the old primary, its worker stops itself, and each run ends once on the new primary"
+
+[[entry]]
+cell = "L4/server-kill"
+guarantee = "L4"
+client = "python"
+runner = "harness-row"
+id = "L52-server-kill"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGKILL of the PostgreSQL server while the end statement of two tasks waits inside it behind a held row, then a start on the same data: the end was not committed at the kill, and the worker stores each result once with one attempt"

@@ -254,7 +254,7 @@ async fn the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_reg
     let lost = (StartWorkflow::CALL, START);
     let args = start_with_no_retention(input);
     let text = text_of_the_lost_call(&client, &hooks, lost, args, input).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     h.db.client()
         .batch_execute(
             "ALTER TABLE perennial.perennial_workflow_versions \
@@ -321,7 +321,7 @@ async fn start_made_with_the_class_of_now(
 async fn the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more() {
     let (h, deployed) = harness().await;
     h.install_test_clock().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let start = start_made_with_the_class_of_now(&h, &on, None).await;
     let run = start.prepared().workflow_run_id;
     deploy_the_class(&h, deployed).await;
@@ -364,7 +364,7 @@ async fn the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_mor
 #[tokio::test]
 async fn a_start_made_with_a_remembered_class_writes_nothing_where_no_call_builds_it_again() {
     let (h, deployed) = harness().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let start = start_made_with_the_class_of_now(&h, &on, None).await;
     let run = start.prepared().workflow_run_id;
     deploy_the_class(&h, deployed).await;
@@ -393,7 +393,7 @@ async fn a_start_made_with_a_remembered_class_writes_nothing_where_no_call_build
 #[tokio::test]
 async fn a_start_with_a_remembered_class_whose_key_exists_is_answered_by_its_transaction() {
     let (h, _deployed) = harness().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let no_faults = FaultSeam::Production;
     let warm = start_made_with_the_class_of_now(&h, &on, None).await;
     let _knows_the_class = dispatch(&on, warm, CallMode::FIRST_FROM_APP, &no_faults)

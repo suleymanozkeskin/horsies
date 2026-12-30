@@ -19,8 +19,9 @@ use serde_json::{json, Value};
 use super::answer_fixtures::fixture_path;
 use super::request_round_trip::resolved;
 use crate::broker::repeat::decode_base64url_nopad;
+use crate::client::app_code;
 use crate::operations::list::OPERATION_SCHEMAS;
-use crate::operations::wire::families::{caller, commands, feed_ops, reads, repeat, sends};
+use crate::operations::wire::families::{caller, commands, feed_ops, outbox, reads, repeat, sends};
 use crate::operations::wire::schema::Rewrite;
 use crate::operations::wire::shape::{WireField, WireType};
 
@@ -65,6 +66,8 @@ fn rewrites() -> BTreeMap<&'static str, Rewrite> {
         reads::ANSWER_REWRITES,
         commands::ANSWER_REWRITES,
         feed_ops::ANSWER_REWRITES,
+        app_code::ANSWER_REWRITES,
+        outbox::ANSWER_REWRITES,
         repeat::ANSWER_REWRITES,
     ]
     .into_iter()

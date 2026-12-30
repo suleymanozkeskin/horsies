@@ -14,6 +14,7 @@ import * as harness from "./harness.ts";
 import { ofKind, rowsOf } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import { Paid, program, type Done, type OrderRef, type Program } from "./programs/intake.ts";
+import { applicationUrl } from "./topology.ts";
 
 const STEP_BOUND = harness.STEP_BOUND;
 /** How long a held call, a run or an answer may take to show its state on a loaded machine. */
@@ -118,7 +119,7 @@ async function placeOrder(
 ): Promise<Placed> {
   /** One application transaction: the order row, a send, a held keyed start, a held signal to that start, a start of a
    * graph that the transaction writes, a keyed send; then the commit or the rollback of the application. */
-  const connection = new Client({ connectionString: url });
+  const connection = new Client({ connectionString: applicationUrl(url) });
 
   await connection.connect();
 
@@ -409,7 +410,7 @@ const KEEP_THE_TRANSACTION_OPEN = "SET LOCAL idle_in_transaction_session_timeout
 
 /** `body` inside one application transaction on the database at `url`, committed when `body` returns. */
 async function committed<T>(app: H.Perennial, url: string, body: (tx: H.CallerTransaction<Client>) => Promise<T>): Promise<T> {
-  const connection = new Client({ connectionString: url });
+  const connection = new Client({ connectionString: applicationUrl(url) });
 
   await connection.connect();
 

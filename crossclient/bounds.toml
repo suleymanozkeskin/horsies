@@ -982,9 +982,9 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest OTLP trace endpoint text of the telemetry settings."
-reason_source = "core/src/client/config.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
+reason_source = "core/src/client/settings.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
 uses = [
-  { language = "core", file = "core/src/client/config.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "core", file = "core/src/client/settings.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
 ]

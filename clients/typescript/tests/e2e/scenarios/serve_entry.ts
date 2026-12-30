@@ -23,6 +23,7 @@ import { program as fleetChurnProgram, workerName as fleetChurnWorkerName, worke
 import { program as parkedStepProgram, workerName as parkedStepWorkerName, workerProfile as parkedStepWorkerProfile } from "./programs/parked_step.ts";
 import { mixedSurfaceWorker, program as surfaceOpsProgram } from "./programs/surface_ops.ts";
 import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
+import { program as rerunTokensProgram, workerName as rerunTokensWorkerName, workerProfile as rerunTokensWorkerProfile } from "./programs/rerun_tokens.ts";
 import { program as refundsProgram, workerName as refundsWorkerName, workerProfile as refundsWorkerProfile } from "./programs/refunds.ts";
 import { program as reviewsProgram, workerName as reviewsWorkerName, workerProfile as reviewsWorkerProfile } from "./programs/reviews.ts";
 import { program as mixClaimsProgram, workerName as mixClaimsWorkerName, workerProfile as mixClaimsWorkerProfile } from "./programs/claims.ts";
@@ -124,6 +125,7 @@ import { PROFILE as manyOpenStepsProfile, WORKER_NAME as manyOpenStepsWorkerName
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
 import { installNoticeHandlers } from "./programs/console.ts";
+import { scenarioDatabase } from "./topology.ts";
 import { BUILD_VARIABLE as DEPLOY_CHECK_BUILD_VARIABLE, PERMIT_BUILD as DEPLOY_CHECK_PERMIT_BUILD, SHARED_WORKER_BUILD as DEPLOY_CHECK_SHARED_WORKER_BUILD, URL_VARIABLE as DEPLOY_CHECK_URL_VARIABLE, program as deployCheckProgram, registrarWorker as deployCheckRegistrarWorker, sharedAsyncWorker as deployCheckSharedAsyncWorker } from "./programs/deploy_check.ts";
 import { program as fulfilmentProgram, uniform as fulfilmentUniform, workerProfile as fulfilmentWorkerProfile } from "./programs/fulfilment.ts";
 import { BUILD_VARIABLE as LOANS_BUILD_VARIABLE, program as loansProgram, workerName as loansWorkerName, workerProfile as loansWorkerProfile } from "./programs/loans.ts";
@@ -1238,6 +1240,15 @@ function build(locator: string): Built {
       break;
     }
 
+    case "rerun_tokens": {
+      const ported = portedMode(mode);
+
+      definitions = rerunTokensProgram(ported).definitions;
+      profile = rerunTokensWorkerProfile(ported);
+      workerName = rerunTokensWorkerName(ported);
+      break;
+    }
+
     case "refunds": {
       const prog = refundsProgram();
 
@@ -1368,7 +1379,7 @@ const databaseUrl = scenarioName === "deploy_check"
   : (process.env["DATABASE_URL"] ?? "");
 
 const created = Perennial.create(definitions, {
-  database: { url: databaseUrl },
+  database: scenarioDatabase(databaseUrl),
   ...(built.worker === undefined ? {} : { worker: built.worker }),
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
   ...(built.telemetry === undefined ? {} : { telemetry: built.telemetry }),

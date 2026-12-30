@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::InvalidCallCode;
 use crate::check::{format_warning_line, CheckProblem};
-use crate::client::client_core::raise_defect;
 use crate::client::config::CheckedWorker;
+use crate::client::guarded_call::raise_defect;
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, ClientCore};
 use crate::operations::prepare::refusal_at_prepare;
@@ -183,7 +183,7 @@ impl ClientCore {
         if self.is_closed() {
             raise_defect(call, DefectCause::ClientUsedAfterClose);
         }
-        let mut manifest = match self.checked().config().worker() {
+        let mut manifest = match self.settings().config().worker() {
             CheckedWorker::Worker(manifest) => (**manifest).clone(),
             CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
@@ -192,17 +192,15 @@ impl ClientCore {
             handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }
         warn_of_findings(self.config_findings());
-        let config = self.checked().config();
+        let config = self.settings().config();
         let start = WorkerStart {
             manifest,
-            definitions: (**self.checked().definitions()).clone(),
+            definitions: (**self.settings().definitions()).clone(),
             family: self.family(),
             codec: config.codec.clone(),
             self_stop: Arc::new(ProcessExitSelfStopHook(config.process_exit.clone())),
             app: self.attempt_app(),
             served_app: self.served_app(),
-            #[cfg(test)]
-            loop_fault: Default::default(),
         };
         match run_worker(start, stop.clone()).await {
             Ok(end) => stopped_answer(end, &stop),
