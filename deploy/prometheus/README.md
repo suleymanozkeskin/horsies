@@ -36,6 +36,7 @@ scrape_configs:
 | `PerennialScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
 | `PerennialHeldEndsRefused` | the held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `PerennialReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |
+| `PerennialRunsWaitForPartition` | runs whose timer passed wait for a missing partition | 2m | warning |
 | `PerennialSeriesDropped` | a metric of a worker holds its greatest number of series | none | warning |
 | `PerennialFeedSequencerStalled` | the oldest pending feed group waits more than 60 s | 1m | critical |
 | `PerennialWorkerBeatsFailing` | a beat of a worker failed in the last 5 minutes | none | warning |

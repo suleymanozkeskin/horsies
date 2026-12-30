@@ -14,7 +14,9 @@
 # perennial_fleet_workers at each read, 0 for a state with no live worker.
 #
 # The fleet series are aggregated with `max`, so two web processes give
-# one alert. The worker series are added up with `sum` over the workers.
+# one alert. The worker series are added up with `sum` over the workers. One
+# worker gauge is not: every worker counts the same runs in
+# perennial_recovery_runs_waiting_for_partition, so it takes the `max`.
 #
 # The thresholds are starting points. Change them for your queues; see
 # README.md for a threshold per queue.
@@ -139,6 +141,19 @@ groups:
         annotations:
           summary: "A reaper pass stopped at a failure in {{ $labels.step }}."
           description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
+
+      # A worker runs a recovery turn at least every 30 s, and the turn makes a
+      # missing partition of a window that maintenance covers. So a gauge above 0
+      # after two turns and one scrape (1 minute, the default of Prometheus) is
+      # a partition that does not come back by itself.
+      - alert: PerennialRunsWaitForPartition
+        expr: max by (step) (perennial_recovery_runs_waiting_for_partition) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} runs whose timer passed wait for a missing partition ({{ $labels.step }})."
+          description: "A partition of these runs is missing in the database, and partition maintenance did not make it again. They do not end before it is there. The log of the worker names the partition: restore it."
 
       - alert: PerennialFeedSequencerStalled
         expr: max(perennial_feed_sequencer_stalled_for_seconds) > 60

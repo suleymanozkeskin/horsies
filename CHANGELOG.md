@@ -17,6 +17,8 @@ and there is no migration contract between pre-1.0 versions.
   partition of the run is missing. Its label `step` is `task_deadlines` or
   `wake_up_deadlines`. It goes back to 0 at the first pass after the partition is
   there. Each worker counts the same runs, so take the maximum over the workers.
+  The alert `PerennialRunsWaitForPartition` in `deploy/prometheus` fires when it
+  stays above 0 for 2 minutes.
 
 ### Fixed
 - **A commit that waits for a synchronous standby is never cancelled.** At its
