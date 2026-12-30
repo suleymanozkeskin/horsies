@@ -12,11 +12,11 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use perennial::{StoredValueLimit, 
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, ChangeOf, ChangeToken, Cluster, DefinitionRef,
     Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
-    Execution, NoError, PublishedValue, RunEndAnswer, RunStop, StepError, Task, TaskRunId,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Execution, NoError, PublishedValue, RunEndAnswer, RunStop, StepError, StoredValueLimit, Task,
+    TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -342,7 +342,11 @@ macro_rules! async_program {
                     .task::<PersistTask>()
                     .durable_function::<PriceWatch>()
                     .durable_function::<Peer>()
-                    .cluster(Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT_BYTES)))
+                    .cluster(
+                        Cluster::new().stored_value_limit(StoredValueLimit::AtMostBytes(
+                            STORED_VALUE_LIMIT_BYTES,
+                        )),
+                    )
             }
 
             pub fn price_watch_call(
