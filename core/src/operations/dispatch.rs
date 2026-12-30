@@ -15,12 +15,15 @@
 )]
 
 use crate::broker::connected::Connected;
+use crate::operations::call_in_place::{AppCall, CallOf};
 use crate::operations::operation::Tried;
 use crate::operations::repair::beside_earlier_call;
-use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
+use crate::operations::{
+    CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
 use perennial_core_model::catalog::{CodeEnum, DeployCode, TransientCode};
 use perennial_core_model::core::crash_points::CrashPoint;
-use perennial_core_model::core::fault_seam::{AnyAnswer, CrashOr, FaultSeam, LostReplyArm};
+use perennial_core_model::core::fault_seam::{CrashOr, FaultSeam, LostReplyArm};
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
@@ -106,13 +109,13 @@ pub(crate) trait SettleMeta: Send {
     fn into_lost_kind(self) -> RefusalKind;
 }
 
-/// Lazy [`SettleMeta`] backed directly by a [`CoreOperation`].
-pub(crate) struct OpSettleMeta<O>(pub(crate) O);
+/// Lazy [`SettleMeta`] of a call that still has its operation.
+pub(crate) struct CallSettleMeta<'a>(pub(crate) &'a mut dyn AppCall);
 
-impl<O: CoreOperation> SettleMeta for OpSettleMeta<O> {
+impl SettleMeta for CallSettleMeta<'_> {
     fn subject(&self) -> RefusalSubject {
         RefusalSubject {
-            call: O::CALL,
+            call: self.0.facts().call,
             target: self.0.target(),
         }
     }
@@ -173,14 +176,14 @@ fn dispatch_defect(cause: DefectCause) -> ! {
 /// The end of a try that gave `tried`. A crash point that the plan of `faults`
 /// arms after the commit of the call takes the place of an answer. A try that
 /// asks for a new build committed nothing, so no such point follows it.
-fn end_of_try<O: CoreOperation>(tried: Tried<O::Answer>, faults: &FaultSeam) -> TryEnd<O::Answer> {
+fn end_of_try(tried: Tried<()>, call: CallName, faults: &FaultSeam) -> TryEnd<()> {
     match (tried, faults) {
         (Tried::BuildAgain, _) => TryEnd::BuildAgain,
         (Tried::Answered(answer), FaultSeam::Production) => {
             TryEnd::Applied(Applied::Answered(answer))
         }
         (Tried::Answered(answer), FaultSeam::TestRuntime(hooks)) => {
-            match hooks.crash_after_commit(O::CALL) {
+            match hooks.crash_after_commit(call) {
                 Some(point) => TryEnd::Applied(Applied::Crashed(point)),
                 None => TryEnd::Applied(Applied::Answered(answer)),
             }
@@ -188,42 +191,40 @@ fn end_of_try<O: CoreOperation>(tried: Tried<O::Answer>, faults: &FaultSeam) -> 
     }
 }
 
-/// Runs `op` once, under the fault seam. A crash is caught by the seam and
-/// reported as [`Applied::Crashed`].
-pub(crate) async fn apply_under_seam<O: CoreOperation>(
-    on: &Connected,
-    op: O,
-    mode: CallMode,
+/// Runs the try `future` of `call` ([`AppCall::run_try`], [`AppCall::run_once`]) under the fault
+/// seam. A crash is caught by the seam and reported as [`Applied::Crashed`].
+pub(crate) async fn apply_future_under_seam(
+    future: OperationFuture<'_, Tried<()>>,
+    call: CallName,
     faults: &FaultSeam,
-) -> TryEnd<O::Answer> {
-    apply_future_under_seam::<O>(op.apply_or_build_again(on, mode), faults).await
-}
-
-/// Runs a borrowed try future `future` under the fault seam without cloning
-/// the operation.
-pub(crate) async fn apply_future_under_seam<O: CoreOperation>(
-    future: crate::operations::OperationFuture<'_, Tried<O::Answer>>,
-    faults: &FaultSeam,
-) -> TryEnd<O::Answer> {
+) -> TryEnd<()> {
     match faults {
         FaultSeam::Production => match future.await {
-            Ok(tried) => end_of_try::<O>(tried, faults),
+            Ok(tried) => end_of_try(tried, call, faults),
             Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
-            let erased = Box::pin(async move { future.await.map(AnyAnswer::new) });
-            match hooks.guard_crash(erased).await {
-                Ok(CrashOr::Completed(erased)) => match erased.downcast::<Tried<O::Answer>>() {
-                    Ok(tried) => end_of_try::<O>(tried, faults),
-                    Err(_) => dispatch_defect(DefectCause::ContractBroken {
-                        what: ContractDefect::FaultSeamChangedAnswer,
-                    }),
-                },
-                Ok(CrashOr::Crashed(point)) => TryEnd::Applied(Applied::Crashed(point)),
-                Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
+            let mut tried = None;
+            let run = Box::pin(async {
+                tried = Some(future.await?);
+                Ok(())
+            });
+            let ran = hooks.guard_crash(run).await;
+            match (ran, tried) {
+                (Ok(CrashOr::Completed(())), Some(tried)) => end_of_try(tried, call, faults),
+                (Ok(CrashOr::Completed(())), None) => raise_try_not_run(),
+                (Ok(CrashOr::Crashed(point)), _) => TryEnd::Applied(Applied::Crashed(point)),
+                (Err(failure), _) => TryEnd::Applied(Applied::Failed(failure)),
             }
         }
     }
+}
+
+/// The defect of a hook that reports a completed call and did not run it.
+pub(crate) fn raise_try_not_run() -> ! {
+    dispatch_defect(DefectCause::ContractBroken {
+        what: ContractDefect::FaultSeamRanNoCall,
+    })
 }
 
 /// Applies an armed test-runtime lost reply to the outcome of a try.
@@ -353,9 +354,9 @@ async fn recover_after_crash(point: CrashPoint, faults: &FaultSeam) {
 /// `meta` is evaluated only when a reply is lost, a crash occurs, or the
 /// operation fails — never on an unarmed happy-path answer.
 ///
-/// Every operation has a copy of this function, so it only takes the answer apart and moves
-/// it. The judgement of a call with no answer is in [`refusal_of_call`] and
-/// [`record_unkept_progress_write`].
+/// Every call keeps its answer itself, so the shared steps judge an `Applied<()>`, and no
+/// operation has a copy of this function. The judgement of a call with no answer is in
+/// [`refusal_of_call`] and [`record_unkept_progress_write`].
 pub(crate) async fn settle<A, M: SettleMeta>(
     applied: Applied<A>,
     call: CallName,
@@ -481,34 +482,54 @@ pub(crate) async fn dispatch<O: CoreOperation>(
     mode: CallMode,
     faults: &FaultSeam,
 ) -> Result<O::Answer, Refusal> {
+    let mut call = CallOf::built(op);
+    let answered = dispatch_once(on, &mut call, mode, faults)
+        .await
+        .map(|()| call.into_answer());
+    #[cfg(test)]
+    crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
+    answered
+}
+
+/// The steps of [`dispatch`]. They name no type of an operation, so they are compiled once.
+/// After `Ok(())` the call has its answer ([`CallOf::into_answer`]).
+async fn dispatch_once(
+    on: &Connected,
+    call: &mut dyn AppCall,
+    mode: CallMode,
+    faults: &FaultSeam,
+) -> Result<(), Refusal> {
+    let facts = call.facts();
+    // The one try takes the operation, so these are read before it.
     let subject = RefusalSubject {
-        call: O::CALL,
-        target: op.target(),
+        call: facts.call,
+        target: call.target(),
     };
-    let repair = op.lost_reply();
-    let earlier = op.earlier_call();
-    let applied = match apply_under_seam(on, op, mode, faults).await {
+    let repair = call.lost_reply();
+    let earlier = call.earlier_call();
+    let applied = match apply_future_under_seam(call.run_once(on, mode), facts.call, faults).await {
         TryEnd::BuildAgain => new_build_asked_where_none_follows(),
         TryEnd::Applied(applied) => {
-            first_copy_of_a_clock_behind(applied, O::CALL, mode, || repair.clone())
+            first_copy_of_a_clock_behind(applied, facts.call, mode, || repair.clone())
         }
     };
-    let answered = settle(
+    if !matches!(applied, Applied::Answered(())) {
+        // The process crashed after the commit.
+        call.drop_answer();
+    }
+    settle(
         applied,
-        O::CALL,
+        facts.call,
         ReadySettleMeta {
             subject,
             lost_kind: lost_reply_kind(repair),
         },
-        AllowedRefusals::of_slice(O::REFUSALS),
+        AllowedRefusals::of_slice(facts.refusals),
         faults,
-        O::PROGRESS_WRITE_ANSWER,
+        facts.on_failure.progress(),
     )
     .await
-    .map_err(|refusal| beside_earlier_call(refusal, &earlier));
-    #[cfg(test)]
-    crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
-    answered
+    .map_err(|refusal| beside_earlier_call(refusal, &earlier))
 }
 
 /// The defect of a new build that an operation asked for in a call that builds

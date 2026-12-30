@@ -69,14 +69,17 @@ use crate::broker::connected::Connected;
 use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::client_calls::give_up::GiveUpAfter;
 use crate::client_calls::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
+#[cfg(test)]
+use crate::operations::call_in_place::CallOf;
+use crate::operations::call_in_place::{AppCall, TryOf};
 use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
     apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
-    new_build_asked_where_none_follows, settle, AllowedRefusals, Applied, Dispatched, OpSettleMeta,
-    TryEnd,
+    new_build_asked_where_none_follows, settle, AllowedRefusals, Applied, CallSettleMeta,
+    Dispatched, TryEnd,
 };
-use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
-use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, OperationFuture};
+use crate::operations::operation::{EarlierCall, OutsideWait, WaitTry};
+use crate::operations::{CallCopy, CallMode, CoreOperation};
 use perennial_core_model::catalog::{CodeEnum, RetryCondition, TransientCode};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::refusal::WhyUnknown;
@@ -467,26 +470,16 @@ impl CallClock {
     }
 }
 
-/// Builds the future for one try of `&op` without cloning `op`.
-fn try_future<'a, O: CoreOperation>(
-    op: &'a O,
-    on: &'a Connected,
-    mode: CallMode,
-    clock: &CallClock,
-    within: &CallBound<'_>,
-) -> OperationFuture<'a, Tried<O::Answer>> {
+/// What the next try of a call does, by its `clock`.
+fn next_try(clock: &CallClock, within: &CallBound<'_>) -> TryOf {
     match clock {
-        CallClock::Work => op.apply_or_build_again_ref(on, mode),
+        CallClock::Work => TryOf::Work,
         CallClock::Wait {
             length, good_reads, ..
-        } => {
-            let wait_try = WaitTry {
-                left: length.saturating_sub(within.started.elapsed()),
-                good_reads: good_reads.clone(),
-            };
-            let waited = op.apply_try_of_wait_ref(on, mode, wait_try);
-            Box::pin(async move { waited.await.map(Tried::Answered) })
-        }
+        } => TryOf::Wait(WaitTry {
+            left: length.saturating_sub(within.started.elapsed()),
+            good_reads: good_reads.clone(),
+        }),
     }
 }
 
@@ -511,7 +504,8 @@ fn record_step(counts: &RepairCounts, event: RepairEvent, subject: &RefusalSubje
     );
 }
 
-/// Runs `op` under `faults` and answers the final try.
+/// Runs `call` under `faults` and answers the final try. When that try answered, `call`
+/// keeps its answer; after every other end `call` has none.
 ///
 /// Steps: apply; judge the try; when the call may run again and time is
 /// left, count and log the step, pause with jitter and run the next copy
@@ -521,58 +515,59 @@ fn record_step(counts: &RepairCounts, event: RepairEvent, subject: &RefusalSubje
 ///
 /// A try that asks for a new build ends the tries of this value
 /// ([`TryEnd::BuildAgain`]): no try of it wrote, and none is left open.
-pub(crate) async fn apply_within_bound<O: CoreOperation>(
+async fn apply_within_bound(
     on: &Connected,
-    op: O,
+    call: &mut dyn AppCall,
     mode: CallMode,
     faults: &FaultSeam,
     within: &CallBound<'_>,
-) -> (O, TryEnd<O::Answer>) {
-    let (mut reach, mut lost) = before_the_first_try(op.earlier_call());
+) -> TryEnd<()> {
+    let facts = call.facts();
+    let (mut reach, mut lost) = before_the_first_try(call.earlier_call());
     let mut copy = mode.copy;
     let mut tries: u32 = 0;
-    let mut clock = CallClock::of(op.outside_wait(), within.started);
+    let mut clock = CallClock::of(call.outside_wait(), within.started);
     let mut subject: Option<RefusalSubject> = None;
     loop {
         let run_mode = CallMode {
             origin: mode.origin,
             copy,
         };
-        let next = try_future(&op, on, run_mode, &clock, within);
-        let raw = apply_future_under_seam::<O>(next, faults).await;
-        let applied =
-            match lose_armed_reply(raw, O::CALL, faults, || lost_reply_kind(op.lost_reply())) {
-                TryEnd::BuildAgain => return (op, new_build_after(copy, reach)),
-                TryEnd::Applied(applied) => {
-                    first_copy_of_a_clock_behind(applied, O::CALL, run_mode, || op.lost_reply())
-                }
-            };
+        let next = call.run_try(on, run_mode, next_try(&clock, within));
+        let raw = apply_future_under_seam(next, facts.call, faults).await;
+        let try_end = lose_armed_reply(raw, facts.call, faults, || {
+            lost_reply_kind(call.lost_reply())
+        });
+        let applied = match try_end {
+            TryEnd::BuildAgain => return new_build_after(copy, reach),
+            TryEnd::Applied(applied) => {
+                first_copy_of_a_clock_behind(applied, facts.call, run_mode, || call.lost_reply())
+            }
+        };
+        if !matches!(applied, Applied::Answered(())) {
+            // The process crashed after the commit, or the reply is lost.
+            call.drop_answer();
+        }
         tries = tries.saturating_add(1);
-        let again = match judge(applied, copy, reach, O::SAME_CALL_AGAIN_RUNS) {
-            Judged::Finished(applied) => return (op, TryEnd::Applied(applied)),
+        let again = match judge(applied, copy, reach, facts.same_call_again_runs) {
+            Judged::Finished(applied) => return TryEnd::Applied(applied),
             Judged::Again(again) => again,
         };
         lost = lost_after(&again, lost);
         let subject = subject.get_or_insert_with(|| RefusalSubject {
-            call: O::CALL,
-            target: op.target(),
+            call: facts.call,
+            target: call.target(),
         });
         let left = match clock.left_after_fault(within) {
             TimeLeft::Left(left) => left,
             TimeLeft::Passed => {
-                return (
-                    op,
-                    TryEnd::Applied(end_call(again, lost, within, subject, tries)),
-                );
+                return TryEnd::Applied(end_call(again, lost, within, subject, tries));
             }
         };
         record_step(within.counts, again.event, subject, tries);
         let pause = jittered_pause(tries - 1, left);
         if !pause_unless_closed(on, pause).await {
-            return (
-                op,
-                TryEnd::Applied(end_call(again, lost, within, subject, tries)),
-            );
+            return TryEnd::Applied(end_call(again, lost, within, subject, tries));
         }
         copy = again.copy;
         reach = again.reach;
@@ -648,7 +643,7 @@ fn as_answer_of_the_call<A>(
 ///
 /// The caller built `op` with no remembered option of the registry, so a try
 /// that asks for a new build is the defect `NewBuildAskedWhereNoneFollows`. A
-/// caller that can build again takes [`dispatch_within_bound_or_build_again`]:
+/// caller that can build again takes [`dispatch_call`]:
 /// every call of the app does, so only a test that dispatches a built
 /// operation takes this form.
 #[cfg(test)]
@@ -665,12 +660,13 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
     }
 }
 
-/// Runs `op` on `on` as [`dispatch_within_bound`] does, for a caller that can
-/// build its operation again from its request.
+/// Runs `op` on `on` as [`dispatch_within_bound`] does, and gives a try that asks for a new
+/// build back. A call of the app takes [`dispatch_call`]; only a test has a built operation.
 ///
 /// [`Dispatched::BuildAgain`]: no try of `op` wrote, and none is left open; the
 /// caller builds the operation with a read of the registry and dispatches that
 /// value inside the same bound.
+#[cfg(test)]
 pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     on: &Connected,
     op: O,
@@ -678,21 +674,42 @@ pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     faults: &FaultSeam,
     within: &CallBound<'_>,
 ) -> Dispatched<O::Answer> {
-    let allowed = AllowedRefusals::of_copy(mode.copy, O::REFUSALS);
-    let (op, try_end) = apply_within_bound(on, op, mode, faults, within).await;
-    let applied = match try_end {
+    let mut call = CallOf::built(op);
+    match dispatch_call(on, &mut call, mode, faults, within).await {
+        Dispatched::BuildAgain => Dispatched::BuildAgain,
+        Dispatched::Ended(Ok(())) => Dispatched::Ended(Ok(call.into_answer())),
+        Dispatched::Ended(Err(refusal)) => Dispatched::Ended(Err(refusal)),
+    }
+}
+
+/// The tries of `call`, which is built, inside `within`, and the judgement of the last one. It
+/// names no type of an operation, so it is compiled once. After `Ended(Ok(()))` the call has its
+/// answer ([`CallOf::into_answer`](crate::operations::call_in_place::CallOf::into_answer)).
+///
+/// [`Dispatched::BuildAgain`]: no try of this build wrote, and none is left open; the caller
+/// builds `call` with a read of the registry and dispatches it inside the same bound.
+pub(crate) async fn dispatch_call(
+    on: &Connected,
+    call: &mut dyn AppCall,
+    mode: CallMode,
+    faults: &FaultSeam,
+    within: &CallBound<'_>,
+) -> Dispatched<()> {
+    let facts = call.facts();
+    let allowed = AllowedRefusals::of_copy(mode.copy, facts.refusals);
+    let applied = match apply_within_bound(on, call, mode, faults, within).await {
         TryEnd::BuildAgain => return Dispatched::BuildAgain,
         TryEnd::Applied(applied) => {
-            as_answer_of_the_call(applied, || lost_reply_kind(op.lost_reply()), allowed)
+            as_answer_of_the_call(applied, || lost_reply_kind(call.lost_reply()), allowed)
         }
     };
     let answered = settle(
         applied,
-        O::CALL,
-        OpSettleMeta(op),
+        facts.call,
+        CallSettleMeta(call),
         allowed,
         faults,
-        O::PROGRESS_WRITE_ANSWER,
+        facts.on_failure.progress(),
     )
     .await;
     Dispatched::Ended(answered)
