@@ -209,36 +209,7 @@ fn left_by_begin(
             due: ReleaseDue::AtOnce,
             reason: ClaimReleaseReason::NotDue,
         },
-        // The cause is not of the run: its claim goes back, as in a claim pass.
-        Ok(AttemptConfirmationBegin::NotBegun(BeginAttemptOutcome::MissingLeaf { leaf_name })) => {
-            tracing::warn!(
-                task_run_id = %claimed.task_run_id,
-                attempt = log.attempt.get(),
-                workflow_run_id = log.step.run_field(),
-                step_seq = log.step.seq_field(),
-                trace_id = log.trace_id.log_field(),
-                partition = leaf_name.as_str(),
-                "the partition perennial.{leaf_name} is missing, and the fresh-process \
-                 confirmation of the attempt needs it; the attempt waits again after the release \
-                 delay until the partition is there"
-            );
-            BeginLeft::ClaimHeld {
-                due: due_after_a_failure(Duration::ZERO),
-                reason: ClaimReleaseReason::PartitionMissing,
-            }
-        }
-        Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
-            tracing::info!(
-                task_run_id = %claimed.task_run_id,
-                attempt = log.attempt.get(),
-                workflow_run_id = log.step.run_field(),
-                step_seq = log.step.seq_field(),
-                trace_id = log.trace_id.log_field(),
-                outcome = ?outcome,
-                "the fresh-process confirmation of the attempt has nothing to run"
-            );
-            BeginLeft::Settled(Settlement::NotHeld)
-        }
+        Ok(AttemptConfirmationBegin::NotBegun(outcome)) => left_by_no_attempt(read, &outcome),
         Err(error) => {
             tracing::warn!(
                 task_run_id = %claimed.task_run_id,
@@ -252,6 +223,41 @@ fn left_by_begin(
             left_by_failed_begin(&error)
         }
     }
+}
+
+/// What `outcome`, an answer of the begin of `read` that began no attempt, leaves. A
+/// missing partition is no cause of the run: the worker still holds the claim, and it
+/// goes back, due again after the release delay, as in a claim pass. After every other
+/// answer the worker holds no claim. Logs the answer.
+fn left_by_no_attempt(read: &ReadAttempt, outcome: &BeginAttemptOutcome) -> BeginLeft {
+    let log = read.log();
+    if let BeginAttemptOutcome::MissingLeaf { leaf_name } = outcome {
+        tracing::warn!(
+            task_run_id = %read.claimed.task_run_id,
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
+            partition = leaf_name.as_str(),
+            "the partition perennial.{leaf_name} is missing, and the fresh-process confirmation \
+             of the attempt needs it; the attempt waits again after the release delay until the \
+             partition is there"
+        );
+        return BeginLeft::ClaimHeld {
+            due: due_after_a_failure(Duration::ZERO),
+            reason: ClaimReleaseReason::PartitionMissing,
+        };
+    }
+    tracing::info!(
+        task_run_id = %read.claimed.task_run_id,
+        attempt = log.attempt.get(),
+        workflow_run_id = log.step.run_field(),
+        step_seq = log.step.seq_field(),
+        trace_id = log.trace_id.log_field(),
+        outcome = ?outcome,
+        "the fresh-process confirmation of the attempt has nothing to run"
+    );
+    BeginLeft::Settled(Settlement::NotHeld)
 }
 
 /// What the failed begin `error` leaves. A refused begin wrote nothing, so the
@@ -402,4 +408,42 @@ async fn release_unreached(
          with no attempt row"
     );
     paths.writer.release_unreached(claimed, due, reason).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::claimed_ahead::tests::attempt;
+    use super::*;
+    use crate::broker::registries::ExecutionMode;
+    use crate::test_support::LogCapture;
+
+    /// The begin of a confirmation finds a partition missing: the claim goes back after
+    /// the release delay, and the log names the partition. A lost claim leaves nothing to
+    /// give back.
+    #[test]
+    fn a_confirmation_whose_partition_is_missing_gives_its_claim_back() {
+        let read = attempt(ExecutionMode::Isolated).read;
+        let leaf_name = "perennial_task_run_ends_c1".to_owned();
+        let capture = LogCapture::new();
+        let guard = capture.set_default();
+
+        let left = left_by_no_attempt(&read, &BeginAttemptOutcome::MissingLeaf { leaf_name });
+        let lost = left_by_no_attempt(&read, &BeginAttemptOutcome::LostClaim);
+
+        drop(guard);
+        let BeginLeft::ClaimHeld { due, reason } = left else {
+            panic!("the claim is held and goes back, got {left:?}");
+        };
+        assert_eq!(due, due_after_a_failure(Duration::ZERO));
+        assert_eq!(reason, ClaimReleaseReason::PartitionMissing);
+        let lines = capture.lines_starting(
+            tracing::Level::WARN,
+            "the partition perennial.perennial_task_run_ends_c1 is missing",
+        );
+        assert_eq!(lines.len(), 1, "{:?}", capture.events());
+        assert!(
+            matches!(lost, BeginLeft::Settled(Settlement::NotHeld)),
+            "{lost:?}"
+        );
+    }
 }
