@@ -28,7 +28,7 @@ use crate::broker::claims::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::step_value_home::step_value_joins;
+use crate::broker::step_value_home::{step_value_is_on_the_end_row, step_value_joins};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::history::partitions::drop_order::leaves_in_drop_order;
 use crate::workflow_engine::stored_run::DurableStepKind;
@@ -62,6 +62,9 @@ pub enum RunPublishedValue {
     NotNewerThanToken { publish_count: i32 },
     /// The value is published with a count past the asked count.
     Past(WorkflowPublishedValue),
+    /// The value is published with a count past the asked count, and the end row of the
+    /// task run `task_run_id`, which held it, is gone.
+    WorkEndGone { task_run_id: Uuid },
 }
 
 /// One read of a published value of a workflow run, with the state of the run at the same
@@ -96,6 +99,11 @@ pub enum ReadWorkflowPublishedValueOutcome {
     /// The run's workflow declares no published value of this name
     /// (`PUBLISHED_VALUE_NOT_DECLARED`).
     ValueNameNotDeclared,
+    /// The run published the value, and the end row of the task run `task_run_id`, which
+    /// held it, is gone.
+    WorkEndGone {
+        task_run_id: Uuid,
+    },
     /// The run's leaf holds no row of the run.
     RunNotFound,
     /// The run's leaf does not exist (`42P01`).
@@ -131,7 +139,8 @@ fn read_sql(leaves: &RunLeaves) -> String {
         "{in_drop_order}\
          SELECT r.root_workflow_run_id, r.state, r.state_change_seq, vn.value_name_id, pv.step_seq, \
                 pv.publish_count, s.kind AS step_kind, \
-                {PUBLISHED_STEP_VALUE} AS stored_value \
+                {PUBLISHED_STEP_VALUE} AS stored_value, \
+                {PUBLISHED_WORK_WITHOUT_END} AS work_without_end \
          FROM perennial.{runs} r \
          JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
          LEFT JOIN perennial.perennial_value_names vn \
@@ -157,6 +166,14 @@ fn read_sql(leaves: &RunLeaves) -> String {
 /// The stored value that a step published, from the joins of
 /// [`publishing_step_joins`]. NULL: no row holds it.
 pub(crate) const PUBLISHED_STEP_VALUE: &str = "coalesce(e.result, s.envelope, sg.payload)";
+
+/// The task run of the step that published, when its end row holds the value and is gone;
+/// NULL for every other step. A step publishes when it succeeds, so its end was stored.
+pub(crate) const PUBLISHED_WORK_WITHOUT_END: &str = concat!(
+    "CASE WHEN ",
+    step_value_is_on_the_end_row!("s"),
+    " AND e.outcome IS NULL THEN s.task_run_id END"
+);
 
 /// The joins from the published value row `pv` to the step `s` that published
 /// it and to the parts of its value: the joins of [`step_value_joins`], and the
@@ -192,6 +209,9 @@ pub async fn read_workflow_published_value(
     Ok(match outcome {
         WorkflowPublishedSnapshotOutcome::Read(snapshot) => match snapshot.published {
             RunPublishedValue::Past(found) => ReadWorkflowPublishedValueOutcome::Found(found),
+            RunPublishedValue::WorkEndGone { task_run_id } => {
+                ReadWorkflowPublishedValueOutcome::WorkEndGone { task_run_id }
+            }
             RunPublishedValue::ValueNameNotDeclared => {
                 ReadWorkflowPublishedValueOutcome::ValueNameNotDeclared
             }
@@ -307,6 +327,9 @@ fn published_of_row(
         .ok_or_else(|| ContractBreach::fact_missing(&step, "publish count"))?;
     if publish_count <= after_publish_count {
         return Ok(RunPublishedValue::NotNewerThanToken { publish_count });
+    }
+    if let Some(task_run_id) = column::<Option<Uuid>>(row, "work_without_end")? {
+        return Ok(RunPublishedValue::WorkEndGone { task_run_id });
     }
     let kind_code: Option<i16> = column(row, "step_kind")?;
     let stored: Option<&[u8]> = column(row, "stored_value")?;

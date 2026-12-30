@@ -105,13 +105,6 @@ macro_rules! step_value_is_on_the_end_row {
 
 pub use step_value_is_on_the_end_row;
 
-/// The condition of the join from the step row `s` to the end row `e` that holds
-/// its value. It matches no row for a step whose value is on the step row.
-const END_ROW_HOLDS_THE_VALUE: &str = concat!(
-    step_value_is_on_the_end_row!("s"),
-    " AND e.task_run_id = s.task_run_id AND e.retention_class_id = s.retention_class_id"
-);
-
 /// The columns that [`StepValueRead::of_row`] reads, from the step row `s` and
 /// the joins of [`step_value_joins`].
 pub const STEP_VALUE_COLUMNS: &str = "s.kind AS value_step_kind, s.state AS value_step_state, \
@@ -138,14 +131,26 @@ pub const END_ROW_VALUE_COLUMNS: &str = "e.outcome AS value_end_outcome, \
 /// The joins from the step row `s` to the parts of its value: the end row `e` of
 /// `ends_leaf`, and the error code `vc`.
 ///
+/// The end row is one probe of its whole primary key (a `LATERAL` subquery with
+/// `OFFSET 0`): as a plain join, a plan of a leaf with no statistics can read every end
+/// row of the leaf. A step whose value is on the step row gets no row `e`.
+///
 /// The statement names two leaves, so it follows the lock order of
 /// `history/partitions/drop_order.rs`: the end leaf comes before the step leaf.
 /// Pure.
 pub fn step_value_joins(ends_leaf: &str) -> String {
     format!(
-        "LEFT JOIN perennial.{ends_leaf} e ON {END_ROW_HOLDS_THE_VALUE} \
+        "LEFT JOIN LATERAL ( \
+             SELECT w.outcome, w.ended_by, w.result, w.error_message, w.error_data, \
+                    w.error_code_id \
+             FROM perennial.{ends_leaf} w \
+             WHERE {on_the_end_row} AND w.task_run_id = s.task_run_id \
+               AND w.retention_class_id = s.retention_class_id \
+             OFFSET 0 \
+         ) e ON true \
          LEFT JOIN perennial.perennial_error_codes vc \
-           ON vc.error_code_id = coalesce(s.outcome_error_code_id, e.error_code_id)"
+           ON vc.error_code_id = coalesce(s.outcome_error_code_id, e.error_code_id)",
+        on_the_end_row = step_value_is_on_the_end_row!("s"),
     )
 }
 
@@ -280,10 +285,7 @@ impl<'row> StepValueRead<'row> {
     /// writes (a completed end with no result, an error with no code, a
     /// malformed error envelope).
     pub fn of_row(row: &'row Row, statement: &'static str) -> Result<Self, BrokerError> {
-        let kind_code: i16 = read(row, statement, "value_step_kind")?;
-        let kind = WorkflowStepKind::from_db_code(kind_code)
-            .ok_or_else(|| shape(statement, format!("unknown workflow step kind {kind_code}")))?;
-        match StepValueHome::of(kind, read(row, statement, "value_task_run_id")?) {
+        match home_of_row(row, statement)? {
             StepValueHome::OnTheEndRow { task_run_id } => {
                 match read::<Option<i16>>(row, statement, "value_end_outcome")? {
                     Some(_) => Self::of_end_row(row, statement, task_run_id),
@@ -313,6 +315,30 @@ impl<'row> StepValueRead<'row> {
     pub fn of_step_row(row: &'row Row, statement: &'static str) -> Result<Self, BrokerError> {
         value_of_the_step_row(row, statement)
     }
+}
+
+/// The task run whose end row must hold the value of the step of `row` and is not there;
+/// none for every other step. `row` is as for [`StepValueRead::of_row`]. Decodes no value.
+///
+/// Errors: a column does not decode.
+pub fn missing_end_row(row: &Row, statement: &'static str) -> Result<Option<Uuid>, BrokerError> {
+    let StepValueHome::OnTheEndRow { task_run_id } = home_of_row(row, statement)? else {
+        return Ok(None);
+    };
+    if read::<Option<i16>>(row, statement, "value_end_outcome")?.is_some() {
+        return Ok(None);
+    }
+    match without_an_end_row(row, statement, task_run_id)? {
+        StepValueRead::EndRowMissing { task_run_id } => Ok(Some(task_run_id)),
+        StepValueRead::NoneStored | StepValueRead::Stored(_) => Ok(None),
+    }
+}
+
+fn home_of_row(row: &Row, statement: &'static str) -> Result<StepValueHome, BrokerError> {
+    let kind_code: i16 = read(row, statement, "value_step_kind")?;
+    let kind = WorkflowStepKind::from_db_code(kind_code)
+        .ok_or_else(|| shape(statement, format!("unknown workflow step kind {kind_code}")))?;
+    Ok(StepValueHome::of(kind, read(row, statement, "value_task_run_id")?))
 }
 
 fn value_of_the_end_row<'row>(

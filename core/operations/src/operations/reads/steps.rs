@@ -182,7 +182,7 @@ fn step_value_present(record: &WorkflowStepRecord) -> Result<(), Failure> {
             WorkflowStepOutcomeRead::SystemFailure { .. }
             | WorkflowStepOutcomeRead::Cancelled { .. }
             | WorkflowStepOutcomeRead::DeadlinePassed { .. }
-            | WorkflowStepOutcomeRead::CauseRemoved(_)
+            | WorkflowStepOutcomeRead::WorkEndRemoved(_)
             | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
             | WorkflowStepOutcomeRead::NodeSkipped { .. }
             | WorkflowStepOutcomeRead::ChildStepKeptRunning { .. },
@@ -295,7 +295,7 @@ fn step_with_no_definition(record: &WorkflowStepRecord) -> Failure {
             | WorkflowStepOutcomeRead::SignalConsumed { .. }
             | WorkflowStepOutcomeRead::Cancelled { .. }
             | WorkflowStepOutcomeRead::DeadlinePassed { .. }
-            | WorkflowStepOutcomeRead::CauseRemoved(_)
+            | WorkflowStepOutcomeRead::WorkEndRemoved(_)
             | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
             | WorkflowStepOutcomeRead::EndJoinNotMetErased(_)
             | WorkflowStepOutcomeRead::NodeSkipped { .. }

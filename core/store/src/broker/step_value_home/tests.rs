@@ -68,7 +68,7 @@ async fn tables(database: &TestDatabase) -> Client {
                  retention_class_id int2, envelope bytea, outcome_error_code_id int4, \
                  outcome_signal_seq int8); \
              CREATE TABLE perennial.ends (task_run_id uuid, retention_class_id int2, \
-                 outcome int2, result bytea, error_message text, error_data bytea, \
+                 outcome int2, ended_by int2, result bytea, error_message text, error_data bytea, \
                  error_code_id int4); \
              CREATE TABLE perennial.perennial_error_codes (error_code_id int4, code text); \
              INSERT INTO perennial.perennial_error_codes VALUES (3, 'TIMED_OUT')",
@@ -101,7 +101,7 @@ async fn row_of(client: &Client, step: Step, end: Option<End>) -> Row {
     if let Some(end) = end {
         let _inserted = client
             .execute(
-                "INSERT INTO perennial.ends VALUES ($1, 1, $2, $3, $4, $5, $6)",
+                "INSERT INTO perennial.ends VALUES ($1, 1, $2, 1, $3, $4, $5, $6)",
                 &[
                     &WORK,
                     &end.outcome,
@@ -221,6 +221,11 @@ async fn a_missing_end_row_is_told_only_for_a_step_that_ended_with_a_value() {
         assert_eq!(
             StepValueRead::of_row(&row, STATEMENT).expect("an answer"),
             expected,
+            "{state:?}"
+        );
+        assert_eq!(
+            missing_end_row(&row, STATEMENT).expect("an answer"),
+            matches!(expected, StepValueRead::EndRowMissing { .. }).then_some(WORK),
             "{state:?}"
         );
     }

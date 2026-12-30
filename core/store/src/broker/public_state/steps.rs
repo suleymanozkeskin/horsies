@@ -124,7 +124,7 @@ impl TryFrom<&WorkflowStepOutcomeRead> for PublicStepOutcome {
             WorkflowStepOutcomeRead::DeadlinePassed { cause } => {
                 Self::DeadlinePassed { cause: *cause }
             }
-            WorkflowStepOutcomeRead::CauseRemoved(end) => return Err(*end),
+            WorkflowStepOutcomeRead::WorkEndRemoved(end) => return Err(*end),
             WorkflowStepOutcomeRead::EndJoinNotMet {
                 not_completed,
                 total,
