@@ -3234,7 +3234,7 @@ find = '''        (None, GraphNodeKind::Sleep(_) | GraphNodeKind::Join) => Ok(pl
 replace = '''        (None, _) => Ok(plain_null_stored()),
         #[allow(unreachable_patterns)]
         (None, _) => Err('''
-command = 'cargo test -p perennial-core-durable --lib -- a_succeeded_task_step_without_its_value_is_an_unreadable_record_and_not_null'
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::upstream_outcome_tests::a_succeeded_task_step_without_its_value_is_an_unreadable_record_and_not_null --exact'
 expect = "fail"
 timeout_minutes = 45
 

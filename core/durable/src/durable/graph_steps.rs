@@ -4797,7 +4797,8 @@ mod upstream_outcome_tests {
     #[test]
     fn a_succeeded_task_step_without_its_value_is_an_unreadable_record_and_not_null() {
         let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
-        let shape = shape();
+        let mut shape = shape();
+        shape.nodes[0].kind = GraphNodeKind::Task(GraphTaskNodeSpec::new("t.a"));
         let mut steps = released_step(None, Some(ended_at));
         let step = steps.get_mut(&1).expect("the step");
         step.kind = 1;
