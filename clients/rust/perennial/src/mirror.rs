@@ -238,6 +238,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::DatabaseSchemaNotOwnChain => {
             perennial_core::catalog::DeployCode::DatabaseSchemaNotOwnChain
         }
+        DeployCode::DatabaseSchemaHasNoUpgradePath => {
+            perennial_core::catalog::DeployCode::DatabaseSchemaHasNoUpgradePath
+        }
         DeployCode::DatabaseSchemaVersionDiffersFromClient => {
             perennial_core::catalog::DeployCode::DatabaseSchemaVersionDiffersFromClient
         }
@@ -457,6 +460,9 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         }
         perennial_core::catalog::DeployCode::DatabaseSchemaNotOwnChain => {
             DeployCode::DatabaseSchemaNotOwnChain
+        }
+        perennial_core::catalog::DeployCode::DatabaseSchemaHasNoUpgradePath => {
+            DeployCode::DatabaseSchemaHasNoUpgradePath
         }
         perennial_core::catalog::DeployCode::DatabaseSchemaVersionDiffersFromClient => {
             DeployCode::DatabaseSchemaVersionDiffersFromClient
@@ -3002,6 +3008,9 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::DatabaseSchemaNotOwnChain => {
             Some(perennial_core::refusal::RefusalCode::DatabaseSchemaNotOwnChain)
         }
+        ReasonCode::DatabaseSchemaHasNoUpgradePath => {
+            Some(perennial_core::refusal::RefusalCode::DatabaseSchemaHasNoUpgradePath)
+        }
         ReasonCode::DatabaseSchemaVersionDiffersFromClient => {
             Some(perennial_core::refusal::RefusalCode::DatabaseSchemaVersionDiffersFromClient)
         }
@@ -3528,6 +3537,9 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::DatabaseSchemaNotOwnChain => {
             Some(ReasonCode::DatabaseSchemaNotOwnChain)
+        }
+        perennial_core::refusal::RefusalCode::DatabaseSchemaHasNoUpgradePath => {
+            Some(ReasonCode::DatabaseSchemaHasNoUpgradePath)
         }
         perennial_core::refusal::RefusalCode::DatabaseSchemaVersionDiffersFromClient => {
             Some(ReasonCode::DatabaseSchemaVersionDiffersFromClient)

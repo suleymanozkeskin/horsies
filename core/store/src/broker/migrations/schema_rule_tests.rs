@@ -109,7 +109,7 @@ async fn migration_rows(database: &TestDatabase) -> Vec<(i64, i64)> {
 #[tokio::test]
 async fn the_baseline_row_serves_every_build_and_the_check_bounds_the_minimum() {
     let (database, pool) = installed_database().await;
-    assert_eq!(migration_rows(&database).await, vec![(1, 1)]);
+    assert_eq!(migration_rows(&database).await, vec![(2, 2)]);
 
     let insert = |version: i64, minimum: i64| {
         let client = database.client();
@@ -125,16 +125,16 @@ async fn the_baseline_row_serves_every_build_and_the_check_bounds_the_minimum() 
                 .await
         }
     };
-    assert!(insert(2, 0).await.is_err(), "a minimum below 1 is refused");
+    assert!(insert(3, 0).await.is_err(), "a minimum below 1 is refused");
     assert!(
-        insert(2, 3).await.is_err(),
+        insert(3, 4).await.is_err(),
         "a minimum above the version is refused"
     );
     assert!(
-        insert(2, 2).await.is_ok(),
+        insert(3, 3).await.is_ok(),
         "a minimum at its version is accepted"
     );
-    assert!(insert(3, 1).await.is_ok(), "a minimum of 1 is accepted");
+    assert!(insert(4, 1).await.is_ok(), "a minimum of 1 is accepted");
     pool.close();
     database.drop().await;
 }
@@ -161,17 +161,17 @@ async fn a_worker_row_carries_a_schema_version_that_cannot_be_null() {
 #[tokio::test]
 async fn a_later_migration_applies_when_no_live_worker_is_below_its_minimum() {
     let (database, pool) = installed_database().await;
-    insert_worker(&database, 1, 1, true).await;
-    insert_worker(&database, 2, 2, false).await;
+    insert_worker(&database, 1, 2, true).await;
+    insert_worker(&database, 2, 3, false).await;
 
-    let ran = install_with(&pool, &[later(2, 2)])
+    let ran = install_with(&pool, &[later(3, 3)])
         .await
         .expect("the migration applies");
 
     assert_eq!(ran, InstallRan::Migrations);
-    assert_eq!(migration_rows(&database).await, vec![(1, 1), (2, 2)]);
+    assert_eq!(migration_rows(&database).await, vec![(2, 2), (3, 3)]);
     assert!(later_table_exists(&database).await);
-    let again = install_with(&pool, &[later(2, 2)])
+    let again = install_with(&pool, &[later(3, 3)])
         .await
         .expect("a second install");
     assert_eq!(again, InstallRan::NoMigration);
@@ -182,7 +182,7 @@ async fn a_later_migration_applies_when_no_live_worker_is_below_its_minimum() {
 #[tokio::test]
 async fn a_later_migration_applies_beside_a_stopped_worker_of_an_older_schema_version() {
     let (database, pool) = installed_database().await;
-    insert_worker(&database, 7, 1, false).await;
+    insert_worker(&database, 7, 2, false).await;
     database
         .client()
         .execute(
@@ -192,7 +192,7 @@ async fn a_later_migration_applies_beside_a_stopped_worker_of_an_older_schema_ve
         .await
         .expect("stop the worker");
 
-    let ran = install_with(&pool, &[later(2, 2)])
+    let ran = install_with(&pool, &[later(3, 3)])
         .await
         .expect("a stopped worker does not block the migration");
 
@@ -204,13 +204,13 @@ async fn a_later_migration_applies_beside_a_stopped_worker_of_an_older_schema_ve
 #[tokio::test]
 async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_version() {
     let (database, pool) = installed_database().await;
-    insert_worker(&database, 7, 1, false).await;
-    insert_worker(&database, 8, 1, true).await;
-    insert_worker(&database, 9, 2, false).await;
+    insert_worker(&database, 7, 2, false).await;
+    insert_worker(&database, 8, 2, true).await;
+    insert_worker(&database, 9, 3, false).await;
 
-    let error = install_with(&pool, &[later(2, 2)])
+    let error = install_with(&pool, &[later(3, 3)])
         .await
-        .expect_err("a live worker of schema version 1 blocks the migration");
+        .expect_err("a live worker of schema version 2 blocks the migration");
 
     let SchemaInstallError::Refused(refusal) = &error else {
         panic!("expected Refused, got {error:?}");
@@ -222,9 +222,9 @@ async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_v
     assert_eq!(
         refusal.schema_versions(),
         Some(perennial_core_model::refusal::SchemaVersions {
-            found: 1,
-            build: 2,
-            oldest_served: Some(2),
+            found: 2,
+            build: 3,
+            oldest_served: Some(3),
         })
     );
     let SchemaRefusal::LiveWorkersBelowMinimum {
@@ -237,17 +237,17 @@ async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_v
     else {
         panic!("expected LiveWorkersBelowMinimum, got {error:?}");
     };
-    assert_eq!((*stored, *build, *version, *minimum), (1, 2, 2, 2));
+    assert_eq!((*stored, *build, *version, *minimum), (2, 3, 3, 3));
     assert_eq!(workers.total, 1);
     assert_eq!(workers.named.len(), 1);
     assert_eq!(workers.named[0].worker_id, 7);
     assert_eq!(workers.named[0].hostname, "host-7");
-    assert_eq!(workers.named[0].schema_version, 1);
+    assert_eq!(workers.named[0].schema_version, 2);
     assert!(error.to_string().contains("worker 7 on host-7"), "{error}");
     assert!(!error.is_retryable());
     assert_eq!(
         migration_rows(&database).await,
-        vec![(1, 1)],
+        vec![(2, 2)],
         "nothing was recorded"
     );
     assert!(!later_table_exists(&database).await, "the text did not run");
@@ -258,14 +258,14 @@ async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_v
 #[tokio::test]
 async fn a_later_migration_that_every_build_serves_applies_beside_a_live_older_worker() {
     let (database, pool) = installed_database().await;
-    insert_worker(&database, 1, 1, false).await;
+    insert_worker(&database, 1, 2, false).await;
 
-    let ran = install_with(&pool, &[later(2, 1)])
+    let ran = install_with(&pool, &[later(3, 2)])
         .await
         .expect("an expanding migration applies");
 
     assert_eq!(ran, InstallRan::Migrations);
-    assert_eq!(migration_rows(&database).await, vec![(1, 1), (2, 1)]);
+    assert_eq!(migration_rows(&database).await, vec![(2, 2), (3, 2)]);
     pool.close();
     database.drop().await;
 }
@@ -275,10 +275,10 @@ async fn the_refusal_names_at_most_the_named_maximum_and_states_the_total() {
     let (database, pool) = installed_database().await;
     let total = LIVE_WORKERS_NAMED_MAXIMUM + 3;
     for id in 1..=i32::try_from(total).expect("a small count") {
-        insert_worker(&database, id, 1, false).await;
+        insert_worker(&database, id, 2, false).await;
     }
 
-    let error = install_with(&pool, &[later(2, 2)])
+    let error = install_with(&pool, &[later(3, 3)])
         .await
         .expect_err("blocked");
 
@@ -303,7 +303,7 @@ async fn the_refusal_names_at_most_the_named_maximum_and_states_the_total() {
 #[tokio::test]
 async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_that_does_not() {
     let (database, pool) = installed_database().await;
-    let newer = install_with(&pool, &[later(2, 1)])
+    let newer = install_with(&pool, &[later(3, 2)])
         .await
         .expect("a newer build migrates");
     assert_eq!(newer, InstallRan::Migrations);
@@ -312,7 +312,7 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
         .await
         .expect("the older build runs on the compatible newer database");
     assert_eq!(ran, InstallRan::NoMigration);
-    assert_eq!(migration_rows(&database).await, vec![(1, 1), (2, 1)]);
+    assert_eq!(migration_rows(&database).await, vec![(2, 2), (3, 2)]);
 
     database
         .client()
@@ -320,7 +320,7 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
+             VALUES (4, 'breaking', now(), '\\x00'::bytea, 0, 4)",
             &[],
         )
         .await
@@ -332,9 +332,9 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
         matches!(
             refused,
             SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
-                stored: 3,
-                own: 1,
-                minimum: 3
+                stored: 4,
+                own: 2,
+                minimum: 4
             })
         ),
         "{refused:?}"
@@ -367,7 +367,7 @@ async fn an_older_build_runs_on_sixty_nine_versions_and_the_seventieth_refuses_i
             refused,
             SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
                 stored: 70,
-                own: 1,
+                own: 2,
                 minimum: 70
             })
         ),
@@ -381,10 +381,10 @@ async fn an_older_build_runs_on_sixty_nine_versions_and_the_seventieth_refuses_i
 #[tokio::test]
 async fn a_build_of_seventy_migrations_installs_them_once() {
     let (database, pool) = installed_database().await;
-    let migrations: Vec<LaterMigration> = (2..=70)
+    let migrations: Vec<LaterMigration> = (3..=70)
         .map(|version| LaterMigration {
             version,
-            min_compatible_version: 1,
+            min_compatible_version: BASELINE_MIN_COMPATIBLE_VERSION,
             description: "a later migration of the test",
             sql: "SELECT 1;",
         })
@@ -532,7 +532,7 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
                  capabilities, schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
                  42, 0, perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, NULL, NULL, \
-                 4242, 'race-host', 'race-worker', '\\x00'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
+                 4242, 'race-host', 'race-worker', '\\x00'::bytea, 2, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              )",
             &[],
         )
@@ -541,7 +541,7 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
 
     let mig_pool = core_pool_for_test_url(database.url());
     let mig_task = tokio::spawn(async move {
-        let outcome = install_with(&mig_pool, &[later(2, 2)]).await;
+        let outcome = install_with(&mig_pool, &[later(3, 3)]).await;
         mig_pool.close();
         outcome
     });
@@ -560,14 +560,14 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
     assert!(matches!(
         refused,
         SchemaInstallError::Refused(SchemaRefusal::LiveWorkersBelowMinimum {
-            stored: 1,
-            build: 2,
-            version: 2,
-            minimum: 2,
+            stored: 2,
+            build: 3,
+            version: 3,
+            minimum: 3,
             ..
         })
     ));
-    assert_eq!(migration_rows(&database).await, vec![(1, 1)]);
+    assert_eq!(migration_rows(&database).await, vec![(2, 2)]);
     pool.close();
     database.drop().await;
 }
@@ -578,11 +578,11 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
 async fn an_install_into_an_empty_database_applies_the_later_migrations_too() {
     let database = TestDatabase::create_empty().await;
     let pool = core_pool_for_test_url(database.url());
-    let chain = [later(2, 2)];
+    let chain = [later(3, 3)];
 
     let first = install_with(&pool, &chain).await.expect("the install runs");
     assert_eq!(first, InstallRan::Migrations);
-    assert_eq!(migration_rows(&database).await, vec![(1, 1), (2, 2)]);
+    assert_eq!(migration_rows(&database).await, vec![(2, 2), (3, 3)]);
     assert!(later_table_exists(&database).await);
 
     let second = install_with(&pool, &chain)
