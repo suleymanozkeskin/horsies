@@ -216,6 +216,9 @@ core/src/check/inputs.rs	CHECK_INPUT_LIST_MAXIMUM	usize	1_000	no
 core/src/check/inputs.rs	CHILD_NESTING_WALK_DEPTH_MAXIMUM	u32	32	yes
 core/src/check/inputs.rs	DEFINITION_LIST_MAXIMUM	usize	10_000	yes
 core/src/check/inputs.rs	GRAPH_CHECK_INPUT_MAXIMUM	usize	100	yes
+core/src/check/problem.rs	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
+core/src/check/problem.rs	CHECK_REMEDY_MAXIMUM_BYTES	usize	240	no
+core/src/check/problem.rs	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
 core/src/check/rules/modes.rs	DEFINITION_NAMES_LISTED	usize	3	no
 core/src/check/rules/parse.rs	CAP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
 core/src/check/rules/parse.rs	CATCH_UP_BOUND	(i64, i64)	(1, i32::MAX as i64)	yes
@@ -223,14 +226,11 @@ core/src/check/rules/parse.rs	DEADLINE_LENGTH_BOUND	(i64, i64)	(1, DEADLINE_LENG
 core/src/check/rules/parse.rs	PRIORITY_BOUND	(i64, i64)	(MIN_PRIORITY as i64, MAX_PRIORITY as i64)	no
 core/src/check/rules/parse.rs	VERSION_BOUND	(i64, i64)	(MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64)	no
 core/src/check/rules/parse_task.rs	DATABASE_STEP_TIMEOUT_BOUND	(i64, i64)	(MIN_TASK_TIMEOUT_MICROS as i64, i64::MAX)	no
-core/src/check/types.rs	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
-core/src/check/types.rs	CHECK_REMEDY_MAXIMUM_BYTES	usize	240	no
-core/src/check/types.rs	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
-core/src/client/config.rs	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
 core/src/client/defaults.rs	DAY_SECONDS	u64	86_400	no
 core/src/client/give_up.rs	RETRY_PAUSE_CEILING	Duration	Duration::from_millis(500)	no
 core/src/client/give_up.rs	RETRY_PAUSE_DOUBLINGS_LIMIT	u32	5	no
 core/src/client/give_up.rs	RETRY_PAUSE_INITIAL	Duration	Duration::from_millis(25)	no
+core/src/client/settings.rs	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
 core/src/core/boot_failure.rs	MAX_BOOT_FAILURE_DETAIL_CHARS	usize	2400	no
 core/src/core/codec/strict.rs	HIGH_BITS	u64	ONES << 7	no
 core/src/core/codec/strict.rs	KEYS_COMPARED_ONE_BY_ONE	usize	32	no
@@ -272,6 +272,7 @@ core/src/core/config/broker.rs	POOL_IDLE_CLOSE_DEFAULT_SECONDS	u32	600	no
 core/src/core/config/byte_size.rs	BYTES_PER_GIBIBYTE	u64	1_024 * BYTES_PER_MEBIBYTE	no
 core/src/core/config/byte_size.rs	BYTES_PER_KIBIBYTE	u64	1_024	no
 core/src/core/config/byte_size.rs	BYTES_PER_MEBIBYTE	u64	1_024 * BYTES_PER_KIBIBYTE	no
+core/src/core/config/child_sizing.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER	usize	8	no
 core/src/core/config/child_sizing.rs	DEFAULT_DATABASE_STEP_CONNECTIONS	u32	0	no
 core/src/core/config/child_sizing.rs	DEFAULT_ISOLATED_POOL_CONNECTIONS	u32	1	no
 core/src/core/config/child_sizing.rs	EXECUTOR_THREADS_FLOOR	u32	2	no
@@ -712,8 +713,6 @@ core/src/operations/commands/types.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/ops/check_live.rs	LIVE_CHECK_BUILDERS_RUN	u32	0	no
 core/src/operations/ops/replay_test.rs	LIVE_RUN_STATES	[i16; 2]	[1, 2]	no
 core/src/operations/ops/replay_test.rs	REPLAY_GROUP_SAMPLE	usize	100	no
-core/src/operations/ops/replay_test.rs	REPLAY_RUNS_MAXIMUM	u32	1_000_000	no
-core/src/operations/ops/replay_test.rs	REPLAY_RUNS_MINIMUM	u32	1	no
 core/src/operations/reads/paging.rs	CURSOR_VERSION	u8	1	no
 core/src/operations/reads/paging.rs	HISTORY_CURSOR_TAG	u8	7	no
 core/src/operations/reads/task_wait.rs	OUTPUT_RETRY_PAUSE	Duration	Duration::from_millis(100)	no
@@ -882,7 +881,6 @@ core/src/worker/executor/placement.rs	MAX_CPU_ID	u32	65_535	no
 core/src/worker/executor/placement.rs	MAX_SIBLING_LIST_BYTES	u64	4_096	no
 core/src/worker/executor/placement.rs	MAX_WORKER_THREADS	usize	4_096	no
 core/src/worker/executor/protocol/attempt_frames.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
-core/src/worker/executor/protocol/attempt_frames.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER	usize	8	no
 core/src/worker/executor/protocol/attempt_frames.rs	FIRST	Self	Self(1)	no
 core/src/worker/executor/protocol/bounds.rs	MAX_BOOT_DETAIL_CHARS	usize	2000	no
 core/src/worker/executor/protocol/bounds.rs	MAX_BOOT_ERROR_NAME_CHARS	usize	200	no

@@ -37,6 +37,7 @@ impl CountedWeb {
     pub(super) async fn on(url: &str) -> Self {
         let client: Arc<ClientCore> = Arc::new(client_on(url));
         let connected = client
+            .calls()
             .connected_for_wire(
                 CallName::Health,
                 SubjectTarget::NoTarget,

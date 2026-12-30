@@ -5,6 +5,7 @@ pub mod attempts;
 pub mod caller;
 pub mod commands;
 pub mod feed_ops;
+pub(crate) mod outbox;
 pub mod reads;
 pub mod repeat;
 pub mod sends;

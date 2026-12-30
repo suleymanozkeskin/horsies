@@ -33,6 +33,7 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 /// of such a bound connects first, so that the bound covers the wait only.
 pub(crate) async fn connect(client: &ClientCore) {
     let connected = client
+        .calls()
         .connected_for_wire(
             CallName::Wait,
             SubjectTarget::NoTarget,

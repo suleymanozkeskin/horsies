@@ -29,10 +29,11 @@ use crate::broker::repeat::{
 };
 use crate::broker::schedules::{FireCursorEntry, ScheduleFiresCursor};
 use crate::broker::workflow_waits::ChangeToken;
+use crate::client::app_code;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::wire::families::{
-    attempts, caller, commands, feed_ops, reads, repeat, sends,
+    attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
 };
 use crate::operations::wire::match_key::MatchKeyWire;
 use crate::operations::wire::schema::{OperationSchema, Rewrite};
@@ -246,6 +247,8 @@ fn all_rewrites() -> Vec<(&'static str, Rewrite)> {
         reads::REWRITES,
         commands::REWRITES,
         feed_ops::REWRITES,
+        app_code::REWRITES,
+        outbox::REWRITES,
         attempts::REWRITES,
         repeat::REWRITES,
     ]

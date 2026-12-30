@@ -1,7 +1,7 @@
 //! The feed calls and the operator calls on the wire (`feed.register`,
 //! `feed.unregister`, `feed.acknowledge_and_read`, `feed.current_position`,
 //! `ops.list_runs`, `ops.health`, `ops.drain_worker`, `ops.registered_workflow`,
-//! `ops.database_time`, `ops.replay_test`, `ops.check_live`).
+//! `ops.database_time`).
 
 #![deny(
     clippy::too_many_lines,
@@ -16,13 +16,13 @@ pub(crate) mod feed;
 mod health;
 pub(crate) mod kit;
 mod ops;
-mod runs;
+pub(crate) mod runs;
 
 // The requests of the feed and ops calls.
+pub use super::outbox::InstallOutboxRequest;
 pub use kit::NoArguments;
 pub use ops::{
-    DrainWorkerRequest, InstallOutboxRequest, ReasonWire, RegisteredWorkflowRequest,
-    ReplayTestRequest, VersionWire,
+    DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
 };
 pub use runs::ListRunsRequest;
 
@@ -36,9 +36,6 @@ use crate::client::ConnectWait;
 use crate::operations::feed::{
     ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
-use crate::operations::ops::check_live::CheckLive;
-use crate::operations::ops::install_outbox::InstallOutbox;
-use crate::operations::ops::replay_test::ReplayTest;
 use crate::operations::ops::{
     DrainWorker, ListRuns, ReadDatabaseTime, ReadHealth, ReadRegisteredWorkflow,
 };
@@ -217,73 +214,6 @@ impl WireOperation for ReadDatabaseTime {
     }
 }
 
-impl WireOperation for ReplayTest {
-    const NAME: &'static str = "replay_test";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
-    type Request = ReplayTestRequest;
-    const KIND: WireCallKind = WireCallKind::Read;
-
-    fn target_of(_request: &Self::Request) -> SubjectTarget {
-        SubjectTarget::NoTarget
-    }
-
-    /// The replay runs the durable bodies of the code of the client.
-    fn build<'a>(
-        request: ReplayTestRequest,
-        context: &'a BuildContext<'a>,
-    ) -> BuildFuture<'a, Self> {
-        let operation = request
-            .max_runs()
-            .map(|max_runs| {
-                ReplayTest::new(
-                    Arc::clone(context.checked().code()),
-                    Arc::clone(context.checked().definitions()),
-                    max_runs,
-                )
-            })
-            .map_err(BuildFailure::Failed);
-        Box::pin(std::future::ready(operation))
-    }
-}
-
-impl WireOperation for CheckLive {
-    const NAME: &'static str = "check_live";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
-    type Request = NoArguments;
-    const KIND: WireCallKind = WireCallKind::Read;
-
-    fn target_of(_request: &Self::Request) -> SubjectTarget {
-        SubjectTarget::NoTarget
-    }
-
-    /// The check compares the definitions, the code and the settings of the
-    /// client with its database.
-    fn build<'a>(_request: NoArguments, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(CheckLive::of_client(context.checked()))
-    }
-}
-
-impl WireOperation for InstallOutbox {
-    const NAME: &'static str = "install_outbox";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
-    type Request = InstallOutboxRequest;
-    const KIND: WireCallKind = WireCallKind::Write;
-
-    fn target_of(_request: &Self::Request) -> SubjectTarget {
-        SubjectTarget::NoTarget
-    }
-
-    /// The call resolves the declared separate app database of the client.
-    fn build<'a>(
-        request: InstallOutboxRequest,
-        context: &'a BuildContext<'a>,
-    ) -> BuildFuture<'a, Self> {
-        let operation = InstallOutbox::of_client(context.checked(), request.database.as_str())
-            .map_err(BuildFailure::Failed);
-        Box::pin(std::future::ready(operation))
-    }
-}
-
 crate::wire_family!(
     RegisterFeedReader,
     UnregisterFeedReader,
@@ -294,7 +224,4 @@ crate::wire_family!(
     DrainWorker,
     ReadRegisteredWorkflow,
     ReadDatabaseTime,
-    ReplayTest,
-    CheckLive,
-    InstallOutbox,
 );
