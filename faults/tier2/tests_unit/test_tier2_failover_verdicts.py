@@ -562,7 +562,7 @@ def test_l24_no_loss_accepts_reaper_held_ends_and_rejects_unproven() -> None:
         ),
         ('outage_none', {'actual_outage_s': None}),
         ('outage_too_short', {'actual_outage_s': 10.0}),
-        ('outage_past_tolerance', {'actual_outage_s': 61.0}),
+        ('outage_past_survivable_outage', {'actual_outage_s': 121.0}),
         ('terminal_epochs_unproven', {'terminal_epochs_proven': False}),
         (
             'sync_burst_toxic_unverified',
@@ -702,7 +702,7 @@ def test_decide_l24_regain_and_owner_gone_fast_and_red_paths() -> None:
         {'worker_regained_new_generation': False},
         {'reaper_regained_new_generation': False},
         {'liveness_regain_elapsed_s': None},
-        {'liveness_regain_elapsed_s': 96.0},
+        {'liveness_regain_elapsed_s': 151.0},
         {'followup_healthcheck_ok': False},
     ):
         res = decide_l24_regain_verdict(replace(clean, **overrides))

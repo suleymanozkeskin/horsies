@@ -418,7 +418,7 @@ def test_decide_l26_green_on_both_profiles_and_setup_failed() -> None:
     assert 'outcome=outcome_unknown' in green.fault_proof
     assert 'held_ends_in_pause=held_through_pause(' in green.fault_proof
 
-    # Refusal after cancel (57014) is also a valid bounded outcome for Probe 1.
+    # The core sends no cancel for a statement that can write, so a send that a cancel refused (57014) is RED.
     refused = decide_l26_frozen_primary_verdict(
         replace(
             _clean_l26_obs(profile='default-bounds'),
@@ -426,7 +426,7 @@ def test_decide_l26_green_on_both_profiles_and_setup_failed() -> None:
             frozen_stmt_cause_class='CoreServerError',
         ),
     )
-    assert refused.verdict is Verdict.GREEN
+    assert refused.verdict is Verdict.RED
 
     # A clean fast run proves the same.
     fast_clean = decide_l26_frozen_primary_verdict(_clean_l26_obs(profile='fast'))
@@ -478,8 +478,8 @@ def test_decide_l26_green_on_both_profiles_and_setup_failed() -> None:
         ),
         ('held_ends_gates_not_written', {'held_ends_during_pause': L26HeldEndsGatesNotWritten()}, Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
         ('outage_none', {'actual_worker_outage_s': None}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        ('outage_too_short', {'actual_worker_outage_s': 39.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        ('outage_at_tolerance_T', {'actual_worker_outage_s': 60.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        ('outage_too_short', {'actual_worker_outage_s': 34.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        ('outage_at_survivable_outage', {'actual_worker_outage_s': 120.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
         ('probe1_succeeded_while_paused', {'frozen_stmt_succeeded': True, 'frozen_stmt_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
         ('probe2_succeeded_while_paused', {'second_send_succeeded': True, 'second_send_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
         ('probe1_failed_too_early', {'frozen_stmt_elapsed_s': 0.2}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
@@ -500,9 +500,9 @@ def test_decide_l26_inconclusive_before_red(
     assert out.fault_proof is None
 
 
-def test_outage_upper_bound_is_tolerance_not_regain_bound() -> None:
-    # On fast, T = 8.0 s while RB = 25.0 s: an outage of 9.0 s (< RB, >= T) MUST be INCONCLUSIVE.
-    obs = replace(_clean_l26_obs(profile='fast'), actual_worker_outage_s=9.0)
+def test_outage_upper_bound_is_the_survivable_outage_not_self_stop_after() -> None:
+    # On fast a worker lives through 24 s, and self_stop_after is 25 s: an outage of 24.5 s may stop it.
+    obs = replace(_clean_l26_obs(profile='fast'), actual_worker_outage_s=24.5)
     out = decide_l26_frozen_primary_verdict(obs)
     assert out.verdict is Verdict.INCONCLUSIVE
     assert out.reason == Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value
@@ -543,7 +543,7 @@ def test_outage_upper_bound_is_tolerance_not_regain_bound() -> None:
         ('reaper_restarted', {'reaper_restart_count': 1}),
         ('worker_gen_not_newer', {'post_worker_generation': 1}),
         ('reaper_gen_not_newer', {'post_reaper_generation': 2}),
-        ('regain_past_rb', {'liveness_regain_elapsed_s': 95.5}),
+        ('next_beat_past_self_stop_after', {'liveness_regain_elapsed_s': 150.5}),
     ],
 )
 def test_decide_l26_red_paths(case_name: str, overrides: dict[str, Any]) -> None:
@@ -561,7 +561,7 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
     entry = entries[0]
     assert entry.cell == 'P13/frozen-old-primary'
     assert entry.runner is RunnerKind.HARNESS_ROW
-    assert entry.requires == (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)
+    assert entry.requires == (Requirement.DOCKER_TIER2,)
 
     markers = _extract_fault_row_markers(REPO_ROOT)
     assert 'L26' in markers
@@ -590,12 +590,7 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
             assert item.tier is gv_mod.FaultTier.TIER2
             assert item.targets == ('faults/tier2/tests/test_l26_frozen_old_primary.py',)
             assert item.rows == ('L26',)
-            assert dict(item.row_judges) == {
-                'L26': gv_mod.RowJudgePolicy(
-                    gv_mod.DefaultBoundsOnly(frozenset({'profile_cannot_prove_held_ends_below_tolerance'})),
-                    gv_mod.AmberRefused(),
-                ),
-            }
+            assert dict(item.row_judges) == {}
     finally:
         sys.modules.pop(mod_name, None)
 

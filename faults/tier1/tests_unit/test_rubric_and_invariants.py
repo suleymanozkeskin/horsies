@@ -1160,10 +1160,9 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert _merge_child_state(ChildProcState.GONE, ChildProcState.RUNNING) is ChildProcState.GONE
     assert _merge_child_state(ChildProcState.RUNNING, ChildProcState.PROBE_FAILED) is ChildProcState.PROBE_FAILED
 
-    # Manifest notes for all 3 L7 entries state that only default-bounds can be GREEN, and why.
+    # The notes of all 3 L7 entries name the self-stop of both profiles.
     manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert manifest_text.count('Only default-bounds can be GREEN') == 3
-    assert manifest_text.count('on fast, self_stop_after is 25 s') == 3
+    assert manifest_text.count('self_stop_after (150 s on default-bounds, 25 s on fast)') == 3
 
 
 def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
@@ -5163,7 +5162,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     )
 
     chan_rs = (repo_root / 'core/worker/src/worker/executor/supervisor/channel.rs').read_text(encoding='utf-8')
-    assert 'pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;' in chan_rs
+    assert 'pub const CHILD_KILL_WAIT: Duration = perennial_core_model::core::worker_liveness::CHILD_KILL_WAIT;' in chan_rs
     assert (
         f'pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs({cfg.CHILD_STOP_TIMEOUT_MS // 1_000});'
         in chan_rs
@@ -8618,7 +8617,7 @@ def test_lost_attempt_end_span_follows_the_core() -> None:
     from faults.tier1.app.config import load_profile_timing
 
     liveness_rs = (
-        Path(__file__).resolve().parents[3] / 'core/worker/src/worker/liveness.rs'
+        Path(__file__).resolve().parents[3] / 'core/model/src/core/worker_liveness.rs'
     ).read_text(encoding='utf-8')
     assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
 

@@ -1150,17 +1150,17 @@ def test_past_span_layout_derivation_both_profiles() -> None:
     assert fast.session_restore_s == 6.0
 
     default = derive_l49_past_span_layout(DEFAULT_TIMING)
-    # fail_closed_window 150 - I 30 - min(5, I) 5 - C 3; the held span 95 binds the wave-two reads.
+    # fail_closed_window 150 - I 30 - min(5, I) 5 - C 3; the beat read bound binds the wave-two reads.
     assert (DEFAULT_TIMING.fail_closed_window_s, DEFAULT_TIMING.runner_heartbeat_s, DEFAULT_TIMING.held_span_s) == (
         150.0,
         30.0,
-        95.0,
+        150.0,
     )
     assert default.beat_read_bound_s == 112.0
-    assert default.wave_two_read_by_s == 95.0
-    assert default.read_budget_s == 24.0
-    assert default.wave_two_release_s == 71.0
-    assert default.outage_s == 119.0
+    assert default.wave_two_read_by_s == 112.0
+    assert default.read_budget_s == 32.5
+    assert default.wave_two_release_s == 79.5
+    assert default.outage_s == 182.5
     assert default.session_restore_s == 20.0
 
 
@@ -2492,16 +2492,16 @@ def test_past_span_self_stop_window_and_verdict_both_profiles() -> None:
     fast = derive_l49_past_span_self_stop_window(FAST_TIMING)
     assert fast.self_stop_after_s == FAST_TIMING.self_stop_after_s
     assert fast.exit_lower_bound_s == 23.0
-    assert fast.exit_upper_bound_s == 27.75
-    assert fast.outage_margin_s == 3.75
-    assert fast.outage_s == 28.75
+    assert fast.exit_upper_bound_s == 27.6
+    assert fast.outage_margin_s == 3.6
+    assert fast.outage_s == 28.6
 
     default = derive_l49_past_span_self_stop_window(DEFAULT_TIMING)
     assert default.self_stop_after_s == DEFAULT_TIMING.self_stop_after_s
     assert default.exit_lower_bound_s == 119.0
-    assert default.exit_upper_bound_s == 152.75
-    assert default.outage_margin_s == 32.75
-    assert default.outage_s == 182.75
+    assert default.exit_upper_bound_s == 152.6
+    assert default.outage_margin_s == 32.6
+    assert default.outage_s == 182.6
 
     clean = L49PastSpanSelfStopObservation(
         window=fast,

@@ -248,7 +248,8 @@ def test_decide_l27_task_end_green_and_setup_failed() -> None:
     assert green.verdict is Verdict.GREEN
     assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
     assert green.fault_proof is not None and 'standby_stopped=True' in green.fault_proof
-    assert 'c2r_s=[0.04, 0.05]' in green.fault_proof
+    # The core cancels no wait of a commit, so a green run has no cancelled waiter.
+    assert 'cancelled=0' in green.fault_proof and 'c2r_s=[]' in green.fault_proof
 
     sf = decide_l27_task_end_verdict(replace(_clean_l27_task_end_obs(), setup_failed=True))
     assert sf.verdict is Verdict.SETUP_FAILED
