@@ -19,7 +19,7 @@ use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
-    LogFormat, MetricsEndpoint, OtlpEndpoint, TelemetrySettings, WorkerChoice,
+    LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -28,7 +28,7 @@ use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
 use crate::refusal::WhyUnknown;
-use crate::refusal::{RefusalCode, SubjectTarget};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
@@ -462,15 +462,24 @@ impl InstallLockHolder {
 }
 
 fn is_connecting(client: &ClientCore) -> bool {
-    matches!(&*client.shared.stage.lock(), ClientStage::Connecting(_))
+    matches!(
+        &*client.calls.shared.stage.lock(),
+        ClientStage::Connecting(_)
+    )
 }
 
 fn is_connected(client: &ClientCore) -> bool {
-    matches!(&*client.shared.stage.lock(), ClientStage::Connected(_))
+    matches!(
+        &*client.calls.shared.stage.lock(),
+        ClientStage::Connected(_)
+    )
 }
 
 fn is_not_connected(client: &ClientCore) -> bool {
-    matches!(&*client.shared.stage.lock(), ClientStage::NotConnected)
+    matches!(
+        &*client.calls.shared.stage.lock(),
+        ClientStage::NotConnected
+    )
 }
 
 /// Polls `reached` every 20 ms until it holds, for at most 20 s.
@@ -1549,11 +1558,11 @@ impl CallerOperation for OutboxProbe {
 async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
     let client = client_on("postgresql://postgres@127.0.0.1:1/perennial_v10r_unused");
     // Held for the whole test, so no other value can get its address.
-    let detached = client.detached_connected();
+    let detached = client.calls().detached_connected();
     let expected = Arc::as_ptr(&detached) as usize;
 
     let held_before = crate::test_support::allocator::held_bytes_of_this_thread();
-    let again = client.detached_connected();
+    let again = client.calls().detached_connected();
     let held_after = crate::test_support::allocator::held_bytes_of_this_thread();
     assert!(Arc::ptr_eq(&detached, &again));
     assert_eq!(held_after - held_before, 0, "a later call builds no value");

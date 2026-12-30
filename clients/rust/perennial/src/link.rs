@@ -311,6 +311,23 @@ impl Link {
         .await
     }
 
+    /// Runs the operation `O` of `request`, which reads or runs the code of the app. The refusal is the core refusal of
+    /// the call.
+    pub(crate) async fn run_app_code<O: perennial_core::client::AppCodeOperation>(
+        &self,
+        request: O::Request,
+    ) -> Result<O::Answer, CoreRefusal> {
+        #[cfg(test)]
+        if let Some(recorded) = self.recorded_answer::<O::Answer>() {
+            return recorded;
+        }
+        with_defects(
+            self.core()
+                .run_app_code_request::<O>(request, self.form, self.give_up),
+        )
+        .await
+    }
+
     /// Makes the transaction `caller` able only to roll back, because the client refused `call` itself: the core never
     /// saw the call. A refusal of the core does the same.
     pub(crate) async fn end_call_refused_by_client<

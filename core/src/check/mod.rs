@@ -22,6 +22,7 @@ pub(crate) mod generated_defaults;
 pub mod inputs;
 pub mod merge;
 pub mod origin;
+pub(crate) mod problem;
 pub mod problem_code;
 pub mod report;
 pub(crate) mod rules;
@@ -66,6 +67,7 @@ pub use report::{
 };
 pub(crate) use report::{format_lost_worker_line, format_warning_line};
 pub use rules::{schedule_pattern_text_problems, schedule_pattern_text_problems_at};
+pub(crate) use types::CheckedApp;
 pub use types::{
     CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedClient, ClientInputs,
     DefinitionSite, InvalidConfig, LiveCheckProblems, NoSourceCause, NoSourceLocation,
