@@ -18,6 +18,7 @@
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::commands::support::record_lost_to_retention;
+use crate::operations::reads::task_absent_failure;
 use crate::operations::sends::signals::convert::send_failure;
 use crate::operations::CallSite;
 use perennial_core_model::catalog::DeployCode;
@@ -342,8 +343,8 @@ pub fn cancel_outcome(
             },
             &detail,
         )),
-        CancelTaskRunOutcome::TaskAbsent => {
-            Err(Failure::refused(RefusalKind::RunNotFound, &detail))
+        CancelTaskRunOutcome::TaskAbsent { reason } => {
+            Err(task_absent_failure(*reason, &run.uuid().to_string()))
         }
         CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
             Err(Failure::refused(

@@ -3389,3 +3389,25 @@ replace = "TRUE"
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_ddl_checks_row_rules --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-cancel-of-an-absent-task-run-gives-its-reason"
+file = "core/store/src/broker/task_run_cancel.rs"
+find = "        TaskLocateOutcome::Absent(reason) => Ok(CancelTaskRunOutcome::TaskAbsent { reason }),"
+replace = "        TaskLocateOutcome::Absent(_) => Ok(CancelTaskRunOutcome::TaskAbsent { reason: TaskAbsenceReason::RunNotFound }),"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_run_cancel::tests::a_cancel_of_an_absent_task_run_gives_the_reason_of_its_absence --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancel-of-a-running-inline-step-run-names-its-workflow-run"
+file = "core/store/src/broker/task_run_cancel.rs"
+find = '''            Some(workflow_run_id) => {
+                Ok(CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id })
+            }
+'''
+replace = '''            Some(_) => Ok(CancelTaskRunOutcome::TaskAbsent { reason: TaskAbsenceReason::RunNotFound }),
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_run_read_tests::a_cancel_of_the_task_run_of_a_running_inline_step_names_its_workflow_run --exact'
+expect = "fail"
+timeout_minutes = 45
