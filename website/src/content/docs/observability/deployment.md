@@ -69,7 +69,7 @@ scrape_configs:
 ```
 
 - Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/perennial/observability/fleet-collector/).
-- The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
+- The `access` of the web UI mount decides about the fleet route, which needs the level `VIEW`. With `WebAccess.checked_by(rule)`, the rule must give the request of the scraper `VIEW`. With `WebAccess.open_to_every_caller(hosts=[...])`, the list must hold the host name of the scrape target, for example `ops.internal`. Another host gets 421 `HOST_NOT_SERVED`, and the job has `up == 0`.
 - `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Use `localhost:<port>` as the worker target for a scraper beside the worker, and `<address>:<port>` for a worker that listens on `0.0.0.0`.
 
 ## Alert Rules
