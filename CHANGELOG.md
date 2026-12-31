@@ -116,6 +116,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: Python: a durable body cannot hide a call that the client refuses.** A
+  `ctx.sleep` or a wait with an `until` that has no time zone, a `ctx.cancel` with no scope,
+  or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the sleep or the step did not run, and the
+  run could end completed. These calls raise `PerennialDefect`, with the name of the call.
 - **A wait for an ended task run reads the database twice, however many retention
   periods the app has.** It looks first in the retention class that held the last ended
   run of the same task. Before, it looked through the classes one after the other, with
