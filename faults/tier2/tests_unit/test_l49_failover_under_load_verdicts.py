@@ -1683,10 +1683,10 @@ def test_past_span_self_stop_window_and_verdict_both_profiles() -> None:
 
     default = derive_l49_past_span_self_stop_window(DEFAULT_TIMING)
     assert default.self_stop_after_s == DEFAULT_TIMING.self_stop_after_s
-    assert default.exit_lower_bound_s == 119.0
-    assert default.exit_upper_bound_s == 152.6
+    assert default.exit_lower_bound_s == 89.0
+    assert default.exit_upper_bound_s == 122.6
     assert default.outage_margin_s == 32.6
-    assert default.outage_s == 182.6
+    assert default.outage_s == 152.6
 
     clean = L49PastSpanSelfStopObservation(
         window=fast,
