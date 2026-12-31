@@ -16,7 +16,7 @@ use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_a
 use crate::client::{FaultSeam, GiveUpAfter};
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
-use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::test_support::{LogCapture, TestDatabase};
 
 /// The module runs in a process of its own: a client call is refused in a process that an in-process child host
 /// test marked as one that runs task bodies.
@@ -192,6 +192,71 @@ async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_aga
         let detail = body["detail"].as_str().expect("a detail text");
         assert!(!detail.is_empty(), "the answer of the schema gate: {body}");
     }
+}
+
+/// The URL of the server of `database` for the database `private_db`, which it does not have.
+fn url_of_a_missing_database(database: &TestDatabase) -> String {
+    let (server, name_and_query) = database.url().rsplit_once('/').expect("a URL with a path");
+    match name_and_query.split_once('?') {
+        Some((_name, query)) => format!("{server}/private_db?{query}"),
+        None => format!("{server}/private_db"),
+    }
+}
+
+/// A database that cannot be reached, and a server that refuses with a text of its own: no
+/// answer shows a piece of the URL or that text. The log has the cause, with the password masked.
+#[tokio::test]
+async fn no_answer_on_a_failing_database_shows_its_url_or_the_text_of_the_server() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let database = TestDatabase::create_empty().await;
+    let out_of_reach =
+        "postgresql://private_user:p@PASSWORD_PIECE@127.0.0.1:1/private_db?application_name=private_app";
+    for (url, code) in [
+        (out_of_reach.to_owned(), "DATABASE_UNAVAILABLE"),
+        (url_of_a_missing_database(&database), "READ_FAILED"),
+    ] {
+        let handler = handler_with_one_try(&url, Actions::Enabled);
+        let capture = LogCapture::new();
+        let logging = capture.set_default();
+        let mut answers = Vec::new();
+        for path in ["/api/tasks", "/api/health", "/api/run-limits/load"] {
+            answers.push((path, answer(&handler, get_request(path), ALLOWED).await));
+        }
+        let meta = "/api/meta";
+        answers.push((meta, answer(&handler, get_request(meta), BOTH).await));
+        for (path, body) in ACTION_ROUTES {
+            answers.push((path, super::db_tests::post(&handler, path, body).await));
+        }
+        drop(logging);
+
+        for (path, (status, body)) in &answers {
+            assert!(status.is_server_error(), "{path}: {status} {body}");
+            assert_eq!(body["code"], code, "{path}: {body}");
+            let text = body.to_string();
+            for hidden in [
+                "PASSWORD_PIECE",
+                "private_",
+                "127.0.0.1",
+                "://",
+                "does not exist",
+            ] {
+                assert!(!text.contains(hidden), "{path} shows {hidden}: {text}");
+            }
+        }
+        let logged = capture.lines_starting(tracing::Level::WARN, "a web request was answered");
+        assert_eq!(
+            logged.len(),
+            answers.len(),
+            "one cause for each answer: {logged:?}"
+        );
+        for line in &logged {
+            assert!(line.message.contains("private_db"), "{line:?}");
+            assert!(!format!("{line:?}").contains("PASSWORD_PIECE"), "{line:?}");
+        }
+    }
+    database.drop().await;
 }
 
 #[tokio::test]

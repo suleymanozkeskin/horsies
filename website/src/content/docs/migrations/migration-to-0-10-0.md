@@ -68,12 +68,17 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).
 
+### A New Deployment Code of `serve` and of a Test Runtime
+
+`VALUE_OVER_REGISTERED_LIMIT` is a new member of the deployment codes of `serve` and of the creation of a test runtime: `ServeDeploy` and `TestCreateDeploy` of `perennial.sets` in Python and of `perennial::sets` in Rust. A worker gives it when a value codec makes the stored input of a code schedule larger than the stored value limit (see the third rule of [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses)). A match over every member needs the new case.
+
 ## Definitions That the Check Now Refuses
 
-`perennial check` and `create` run the same rules. Two rules of 0.10.0 refuse definitions that 0.9.0 took:
+`perennial check` and `create` run the same rules. Three rules of 0.10.0 refuse definitions that 0.9.0 took:
 
 - **`END_HOOK_CYCLE` finds more cycles.** An edge from a workflow W to a workflow X is a hook edge when a run hook of W, or an end hook of a node of its graph, targets X. It is a child edge when a node of the graph of W starts X. A cycle with at least one hook edge is refused, and the detail names the workflows of the cycle in their order. 0.9.0 saw only cycles of run hooks. A target that a durable function may start makes no edge: the body decides whether it starts it.
 - **Python: a decorated durable body is read like a plain one.** Under a decorator with `functools.wraps`, the check of 0.9.0 looked up the names of the body in the module of the decorator. So a clock read through an alias (`import time as t`, `t.time()`) passed, and a step target could be refused as one that the check cannot name. 0.10.0 reads the names in the module of the body. A graph builder under such a decorator is read in the same way.
+- **`SCHEDULE_INPUT_TOO_LARGE` counts the stored form of the input of a code schedule.** The stored form has one header byte before the JSON text, so an input of exactly the stored value limit is refused. 0.9.0 took it, and then refused each fire of the schedule. With a value codec that makes the input longer, the check passes and the worker does not start: it gives `VALUE_OVER_REGISTERED_LIMIT`. Make the input smaller, or raise the limit.
 
 Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](#upgrade-order)).
 

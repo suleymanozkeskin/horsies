@@ -118,7 +118,7 @@ pub struct PublishTaskValueRequest {
     /// tree ([`perennial_core_model::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the publish reads no statement for it.
     pub codec_root: CodecRoot,
-    /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
+    /// Optional cluster `stored_value_limit` cap (clamped to `STORED_VALUE_MAXIMUM`).
     pub stored_value_limit: Option<usize>,
 }
 

@@ -120,13 +120,12 @@ Select with `FAULT_PROFILE`:
   `claim_lease_ms=4000`, `max_claim_renew_age_ms=6000`, URLs with
   `connect_timeout=1`, `drain_timeout=10s`.
   `self_stop_after` is 25 s, the death span 32 s, and a worker lives through an outage of 24 s.
-- `default-bounds`: production `v0.8.2` defaults (`RecoveryConfig()`:
-  `runner_heartbeat_interval_ms=30000`, `running_stale_threshold_ms=300000` ->
-  `fail_closed_window=150.0s`, `finalizing_stale_threshold_ms=300000`,
-  `claimed_stale_threshold_ms=120000`, `check_interval_ms=30000`,
-  `crashed_worker_recovery_grace_ms=10000`, default `claim_lease_ms`,
-  `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`.
-  `self_stop_after` is 150 s, the death span 195 s, and a worker lives through an outage of 120 s.
+- `default-bounds`: the default times of a worker (`core/model/src/client_settings/defaults.rs`):
+  `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s,
+  and the default `claim_lease` and `connect_timeout`.
+  The death span is 185 s, and a worker lives through an outage of 90 s.
+  Measurements below that name `self_stop_after` 150 s or a death span of 195 s ran with the earlier
+  times of this profile.
   The calibration entries below that name exit code `79` or `WORKER_CRASHED` are measurements of
   the 0.8 line. In 0.9.0 a worker that stops itself exits with `5`, and the attempt ends with
   `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or

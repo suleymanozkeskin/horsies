@@ -5241,7 +5241,7 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
 # --------------------------------------------------------------------------- #
 
 # How long a reader asks for the result while the standby is away: three times the longest end write deadline.
-B21_READ_S: Final = 95.0
+B21_READ_S: Final = 90.0
 # Time that the worker keeps before it stops itself: the failover and its first beat on the new primary.
 B21_FAILOVER_RESERVE_S: Final = 30.0
 

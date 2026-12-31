@@ -1493,7 +1493,7 @@ promise = "A SIGSTOPped worker is recovered after its death span; its children t
 id = "L4"
 area = "Worker liveness"
 status = "released"
-promise = "An outage shorter than self_stop_after causes no recovery."
+promise = "An outage of the database causes no recovery when it is shorter than `self_stop_after` less `beat_interval` less 5 s, and less the time of one beat to connect and commit: about 85 s with the defaults. The watchdog counts `self_stop_after` from the send of the last beat that committed, and 5 s is the longest delay between two tries of a beat."
 
 [[promises]]
 id = "L5"
@@ -1505,7 +1505,7 @@ promise = "A worker whose beats cannot land stops itself with a closed exit code
 id = "L6"
 area = "Worker liveness"
 status = "released"
-promise = "A worker that cannot write runner heartbeats for half of `running_stale_threshold_ms` kills its children and exits 1. Not stopped after 120 s, it exits 77."
+promise = "A worker whose beats do not commit for `self_stop_after`, counted from the send of the last beat that committed, closes its claim gate, kills each child that holds work, and exits with code 5."
 
 [[promises]]
 id = "L7"
