@@ -125,7 +125,7 @@ fn closed(number: RawFd) -> bool {
 
 /// The body of the probe process: a worker whose fds 0, 1 and 2 are closed
 /// when it spawns a child, as a daemon can have them. The socket pair takes
-/// fds 0 and 1, and its child end moves above fd 2. The report pipe then
+/// fds 0 and 1, and its child end moves above fd 2. The report socket then
 /// gets fds 1 and 2, and the spawn puts the standard error of the child on
 /// fd 2 before the hook writes the report. The standard error of the child
 /// is a pipe that this probe reads. The probe ends with [`PROBE_CLEAN`] plus
@@ -289,21 +289,29 @@ fn bytes_that_form_no_record_are_a_report_loss() {
 }
 
 #[test]
-fn a_report_pipe_with_no_record_reads_as_empty() {
-    assert_eq!(ReportPipe::open().unwrap().read(), Err(ReportLoss::Empty));
+fn a_report_socket_with_no_record_reads_as_empty() {
+    assert_eq!(ReportSocket::open().unwrap().read(), Err(ReportLoss::Empty));
+}
+
+/// A process that another thread forked can hold a copy of the write end:
+/// the read does not wait for it.
+#[test]
+fn a_report_socket_whose_write_end_is_still_held_reads_as_empty_at_once() {
+    let report = ReportSocket::open().unwrap();
+    let _held = report.write.try_clone().unwrap();
+
+    assert_eq!(report.read(), Err(ReportLoss::Empty));
 }
 
 #[test]
-fn a_report_pipe_reads_the_record_that_it_holds() {
-    let pipe = ReportPipe::open().unwrap();
+fn a_report_socket_reads_the_record_that_it_holds() {
+    let report = ReportSocket::open().unwrap();
     let score = ChildOomScore::OpenFailed {
         errno: libc::EACCES,
     };
-    let mut writer = std::fs::File::from(pipe.write.try_clone().unwrap());
-    writer.write_all(encode(score).bytes()).unwrap();
-    drop(writer);
+    (&report.write).write_all(encode(score).bytes()).unwrap();
 
-    assert_eq!(pipe.read(), Ok(score));
+    assert_eq!(report.read(), Ok(score));
 }
 
 #[test]

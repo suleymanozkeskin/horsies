@@ -596,12 +596,12 @@ marked **Breaking** below.
   The new alert `PerennialScheduleFireDeferred` tells you after 10 minutes, and the new
   metric `perennial_schedule_fires_deferred_total` counts by schedule and cause.
 - **Linux: a worker whose standard streams are closed gets the OOM report of each
-  child.** A child reports through a pipe how it raised its OOM score. A worker that
-  started with fds 0, 1 and 2 closed could get that pipe on fds 1 and 2, and the spawn
-  put the standard error of the child on fd 2 before the child wrote its report. The
-  bytes of the report then went to the standard error of the child, and the worker
-  logged that the child gave no report. The write end of the pipe is now numbered
-  above fd 2, as the socket of the child is.
+  child.** A child reports to the worker how it raised its OOM score. A worker that
+  started with fds 0, 1 and 2 closed could get the two ends of that report on fds 1
+  and 2, and the spawn put the standard error of the child on fd 2 before the child
+  wrote its report. The bytes of the report then went to the standard error of the
+  child, and the worker logged that the child gave no report. The write end is now
+  numbered above fd 2, as the socket of the child is.
 - **Linux: a child sets its parent-death signal with every argument that `prctl`
   reads.** The C function is variadic, and musl reads four values after the option for
   every option. The call passed one, which is undefined behaviour in C. Each call now

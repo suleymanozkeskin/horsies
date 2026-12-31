@@ -11,15 +11,16 @@
 //!
 //! - A failed raise does not stop the child. The child runs with the value
 //!   that it inherited from the worker ([`ChildOomScore`]).
-//! - The forked child writes how its raise ended to a pipe, as one record
+//! - The forked child writes how its raise ended to a socket pair, as one record
 //!   of at most [`RECORD_CAPACITY`] bytes. The spawner reads the record after
 //!   the spawn, and [`OomScoreRaises`] logs the first child of the worker
 //!   whose raise failed or was not reported, once.
 
 use std::ffi::CStr;
 use std::fmt;
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
@@ -58,7 +59,7 @@ const ERRNO_BYTES: usize = std::mem::size_of::<i32>();
 const RECORD_CAPACITY: usize = 1 + ERRNO_BYTES;
 /// One byte more than a record, so a read shows a longer write.
 const READ_CAPACITY: usize = RECORD_CAPACITY + 1;
-/// A read of the pipe that a signal interrupts is tried this often.
+/// A read of the report socket that a signal interrupts is tried this often.
 const READ_ATTEMPTS: u32 = 3;
 
 /// How a child's raise of its own OOM score ended, in the forked child.
@@ -103,27 +104,27 @@ impl fmt::Display for ChildOomScore {
 /// Why the spawner has no record of a child's raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReportLoss {
-    /// The pipe held no record: the forked child wrote none.
+    /// The report socket held no record: the forked child wrote none.
     Empty,
-    /// The pipe held `length` bytes that form no record.
+    /// The report socket held `length` bytes that form no record.
     NotARecord { length: usize },
-    /// The read of the pipe failed with this errno.
+    /// The read of the report socket failed with this errno.
     ReadFailed { errno: i32 },
 }
 
 impl fmt::Display for ReportLoss {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => formatter.write_str("the report pipe held no record"),
+            Self::Empty => formatter.write_str("the report socket held no record"),
             Self::NotARecord { length } => {
                 write!(
                     formatter,
-                    "the report pipe held {length} bytes that form no record"
+                    "the report socket held {length} bytes that form no record"
                 )
             }
             Self::ReadFailed { errno } => write!(
                 formatter,
-                "the read of the report pipe failed: {}",
+                "the read of the report socket failed: {}",
                 io::Error::from_raw_os_error(*errno),
             ),
         }
@@ -157,7 +158,7 @@ impl OomScoreRaises {
     /// score, then [`prepare_child`]. After the spawn: read how the raise
     /// ended, and log it when it is the first failure of this spawner.
     ///
-    /// Errors: the report pipe could not open, or the spawn failed. A
+    /// Errors: the report socket could not open, or the spawn failed. A
     /// failed raise is no error: the child runs.
     pub fn start(
         &mut self,
@@ -165,7 +166,7 @@ impl OomScoreRaises {
         child_fd: RawFd,
         parent_pid: libc::pid_t,
     ) -> io::Result<Child> {
-        let report = ReportPipe::open()?;
+        let report = ReportSocket::open()?;
         let raise = RaiseInChild {
             report: report.write.as_raw_fd(),
             text: CHILD_OOM_SCORE_ADJ.to_string().into_bytes(),
@@ -212,27 +213,26 @@ impl OomScoreRaises {
     }
 }
 
-/// The pipe on which one forked child reports its raise. Both ends are
-/// close-on-exec and non-blocking: the child's copies close at its `exec`,
-/// and the read after the spawn never waits. The write end is numbered above
-/// the standard streams, so the stdio of the child does not take its place
-/// before the hook writes to it; the read end is used only in the worker.
-struct ReportPipe {
-    read: OwnedFd,
-    write: OwnedFd,
+/// The socket pair on which one forked child reports its raise. Both ends
+/// are close-on-exec (`UnixStream::pair` makes them so in the same call on
+/// Linux): the child's copies close at its `exec`. The read end is
+/// non-blocking, so the read after the spawn never waits, also when another
+/// thread forked a process that holds a copy of the write end. The write end
+/// is numbered above the standard streams, so the stdio of the child does not
+/// take its place before the hook writes to it; the read end is used only in
+/// the worker.
+struct ReportSocket {
+    read: UnixStream,
+    write: UnixStream,
 }
 
-impl ReportPipe {
-    /// Errors: the `io::Error` of `pipe2`, or of the duplicate of the write
-    /// end (for example `EMFILE`). No descriptor of the call stays open then.
+impl ReportSocket {
+    /// Errors: the `io::Error` of `socketpair`, of the non-blocking mode, or
+    /// of the duplicate of the write end (for example `EMFILE`). No
+    /// descriptor of the call stays open then.
     fn open() -> io::Result<Self> {
-        let mut fds: [libc::c_int; 2] = [-1, -1];
-        // SAFETY: `fds` has room for the two descriptors pipe2 writes.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: pipe2 returned two new descriptors that nothing else owns.
-        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (read, write) = UnixStream::pair()?;
+        read.set_nonblocking(true)?;
         Ok(Self {
             read,
             write: above_standard_streams(write)?,
@@ -240,26 +240,31 @@ impl ReportPipe {
     }
 
     /// The record of the child, after the spawn returned: the child has
-    /// run its hook, so its record is in the pipe or it wrote none.
+    /// run its hook, so its record is in the socket or it wrote none.
     fn read(self) -> Result<ChildOomScore, ReportLoss> {
         drop(self.write);
         let mut buffer = [0_u8; READ_CAPACITY];
         for _ in 0..READ_ATTEMPTS {
-            // SAFETY: a read into a live local buffer of its own length.
-            let returned = unsafe {
-                libc::read(
-                    self.read.as_raw_fd(),
-                    buffer.as_mut_ptr().cast::<libc::c_void>(),
-                    buffer.len(),
-                )
-            };
-            match usize::try_from(returned) {
+            match (&self.read).read(&mut buffer) {
                 Ok(count) => return decode(&buffer[..count]),
-                Err(_) => match last_errno() {
-                    libc::EINTR => continue,
-                    libc::EAGAIN => return Err(ReportLoss::Empty),
-                    errno => return Err(ReportLoss::ReadFailed { errno }),
-                },
+                Err(error) =>
+                {
+                    #[allow(
+                        clippy::wildcard_enum_match_arm,
+                        reason = "io::ErrorKind is non-exhaustive; every other error is a failed read"
+                    )]
+                    match error.kind() {
+                        io::ErrorKind::Interrupted => continue,
+                        io::ErrorKind::WouldBlock => return Err(ReportLoss::Empty),
+                        _ => {
+                            return Err(ReportLoss::ReadFailed {
+                                errno: error
+                                    .raw_os_error()
+                                    .expect("a failed read of a socket names its errno"),
+                            })
+                        }
+                    }
+                }
             }
         }
         Err(ReportLoss::ReadFailed { errno: libc::EINTR })
@@ -267,7 +272,7 @@ impl ReportPipe {
 }
 
 /// What the forked child needs for its raise: the write end of the report
-/// pipe and the text of [`CHILD_OOM_SCORE_ADJ`], made before the fork.
+/// socket and the text of [`CHILD_OOM_SCORE_ADJ`], made before the fork.
 struct RaiseInChild {
     report: RawFd,
     text: Vec<u8>,
@@ -275,12 +280,13 @@ struct RaiseInChild {
 
 impl RaiseInChild {
     /// Raise the OOM score of this process and write how it ended to the
-    /// report pipe. Async-signal-safe. A failed write of the record leaves
-    /// the pipe empty, which the spawner reads as [`ReportLoss::Empty`].
+    /// report socket. Async-signal-safe. A failed write of the record leaves
+    /// the socket empty, which the spawner reads as [`ReportLoss::Empty`].
     fn run(&self) {
         let record = encode(raise_own_score(OOM_SCORE_ADJ_PATH, &self.text));
         let bytes = record.bytes();
-        // SAFETY: a write of a live local buffer to the open report pipe.
+        // SAFETY: a write of a live local buffer to the open write end of the
+        // report socket, which is numbered above the standard streams.
         let _written = unsafe {
             libc::write(
                 self.report,

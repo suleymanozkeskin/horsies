@@ -26,8 +26,8 @@
 //!   kernel kills any child before the worker ([`oom_score`]).
 
 use std::collections::{HashMap, VecDeque};
-use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 #[cfg(not(target_os = "linux"))]
 use std::os::unix::process::CommandExt;
@@ -251,85 +251,40 @@ impl Drop for EndIntake {
     }
 }
 
-/// The self-pipe that wakes the spawner thread. Both ends are non-blocking
-/// and close-on-exec, so no child holds them.
+/// The socket pair that wakes the spawner thread: a write of one byte to
+/// `write` makes `read` readable for the exit watch. Both ends are
+/// non-blocking and close-on-exec, so no child holds them. On Linux the
+/// standard library makes the pair close-on-exec in the same call
+/// (`SOCK_CLOEXEC`); on macOS it sets the flag after the call, so a child
+/// that another thread of this process starts between the two can get both
+/// ends.
 struct Waker {
-    read: OwnedFd,
-    write: OwnedFd,
-}
-
-/// The two ends of the waker pipe, read end first. Linux: one `pipe2` call
-/// makes both ends close-on-exec and non-blocking, so a child that another
-/// thread of this process starts during the call does not get them.
-#[cfg(target_os = "linux")]
-fn waker_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds: [libc::c_int; 2] = [-1, -1];
-    // SAFETY: `fds` has room for the two descriptors pipe2 writes.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: pipe2 returned two new descriptors that nothing else owns.
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
-}
-
-/// The two ends of the waker pipe, read end first. Other platforms have no
-/// `pipe2`: `pipe`, then the close-on-exec flag on both ends, then
-/// non-blocking. A child that another thread of this process starts
-/// between `pipe` and the close-on-exec flag gets both ends.
-#[cfg(not(target_os = "linux"))]
-fn waker_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds: [libc::c_int; 2] = [-1, -1];
-    // SAFETY: `fds` has room for the two descriptors pipe writes.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: pipe returned two new descriptors that nothing else owns.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    for fd in [read.as_raw_fd(), write.as_raw_fd()] {
-        set_fd_flag(fd, libc::F_GETFD, libc::F_SETFD, libc::FD_CLOEXEC)?;
-    }
-    for fd in [read.as_raw_fd(), write.as_raw_fd()] {
-        set_fd_flag(fd, libc::F_GETFL, libc::F_SETFL, libc::O_NONBLOCK)?;
-    }
-    Ok((read, write))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn set_fd_flag(fd: RawFd, get: libc::c_int, set: libc::c_int, flag: libc::c_int) -> io::Result<()> {
-    // SAFETY: fcntl on an open descriptor with integer arguments.
-    let flags = unsafe { libc::fcntl(fd, get) };
-    if flags == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: as above.
-    match unsafe { libc::fcntl(fd, set, flags | flag) } {
-        -1 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
+    read: UnixStream,
+    write: UnixStream,
 }
 
 impl Waker {
+    /// Errors: the `io::Error` of `socketpair` or of the non-blocking mode;
+    /// no descriptor of the call stays open then.
     fn new() -> io::Result<Self> {
-        let (read, write) = waker_pipe()?;
+        let (read, write) = UnixStream::pair()?;
+        read.set_nonblocking(true)?;
+        write.set_nonblocking(true)?;
         Ok(Self { read, write })
     }
 
-    /// Wake the spawner thread. A full pipe means a wake is pending already.
+    /// Wake the spawner thread. A full socket buffer means a wake is
+    /// pending already.
     fn wake(&self) {
-        let byte: u8 = 1;
         for _ in 0..WAKE_WRITE_ATTEMPTS {
-            // SAFETY: one byte from a live local to an open pipe.
-            let written = unsafe {
-                libc::write(
-                    self.write.as_raw_fd(),
-                    (&byte as *const u8).cast::<libc::c_void>(),
-                    1,
-                )
-            };
-            match written {
-                1 => return,
-                _ => {
-                    let error = io::Error::last_os_error();
+            match (&self.write).write(&[1]) {
+                Ok(1) => return,
+                Ok(written) => {
+                    tracing::error!("the spawner waker took {written} bytes of 1");
+                    return;
+                }
+                Err(error) =>
+                {
                     #[allow(
                         clippy::wildcard_enum_match_arm,
                         reason = "io::ErrorKind is non-exhaustive; every other write error is logged and dropped"
@@ -350,20 +305,14 @@ impl Waker {
         }
     }
 
+    /// Read the pending wake bytes: at most [`WAKE_DRAIN_READS`] reads of
+    /// [`WAKE_DRAIN_BYTES`]. A read that is short, empty or fails ends it.
     fn drain(&self) {
         let mut buffer = [0_u8; WAKE_DRAIN_BYTES];
         for _ in 0..WAKE_DRAIN_READS {
-            // SAFETY: reads into a live local buffer of its own length.
-            let read = unsafe {
-                libc::read(
-                    self.read.as_raw_fd(),
-                    buffer.as_mut_ptr().cast::<libc::c_void>(),
-                    buffer.len(),
-                )
-            };
-            match usize::try_from(read) {
+            match (&self.read).read(&mut buffer) {
                 Ok(count) if count == buffer.len() => continue,
-                _ => return,
+                Ok(_) | Err(_) => return,
             }
         }
     }
@@ -534,7 +483,7 @@ impl Spawner {
         self.handle.clone()
     }
 
-    /// The read end and the write end of the waker pipe, for a test that
+    /// The read end and the write end of the waker socket pair, for a test that
     /// looks for them in a child.
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn waker_descriptors(&self) -> [RawFd; 2] {
@@ -932,7 +881,7 @@ fn spawn_error(error: &io::Error) -> SpawnError {
 
 /// A descriptor that the forked child uses, numbered above the standard
 /// streams: the child end of its socket, or the write end of its OOM report
-/// pipe. A worker that closed fd 0, 1 or 2 can get such a descriptor on that
+/// socket. A worker that closed fd 0, 1 or 2 can get such a descriptor on that
 /// number, and the spawn sets fds 0 to 2 of the child before its hook runs
 /// and before `exec`. A close-on-exec duplicate above them (`std` duplicates
 /// from fd 3 up) takes the place of such a descriptor, which closes.
