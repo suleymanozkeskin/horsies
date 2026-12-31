@@ -57,7 +57,7 @@ const CHANGES_OF_THE_SESSION: [&str; 5] = [
 
 /// How the body of the step ends.
 #[derive(Debug, Clone, Copy)]
-enum BodyEnds {
+pub(super) enum BodyEnds {
     Returns,
     Raises,
 }
@@ -65,9 +65,9 @@ enum BodyEnds {
 /// A session of the step pool: its settings and users as one text, its server process, and how
 /// many advisory locks it holds with no transaction open.
 #[derive(Debug, PartialEq, Eq)]
-struct SessionRead {
+pub(super) struct SessionRead {
     session: String,
-    pid: i32,
+    pub(super) pid: i32,
     locks: i64,
 }
 
@@ -91,10 +91,10 @@ async fn session_of(steps: &CorePool) -> SessionRead {
 }
 
 /// What one step left: the session before and after it, and how often each statement was sent.
-struct StepRun {
+pub(super) struct StepRun {
     before: SessionRead,
-    after: SessionRead,
-    sent: BTreeMap<&'static str, u64>,
+    pub(super) after: SessionRead,
+    pub(super) sent: BTreeMap<&'static str, u64>,
 }
 
 /// Runs one step on a pool of one connection that keeps its session. Its body runs `statements`
@@ -108,7 +108,7 @@ async fn step_with(statements: &'static [&'static str], ends: BodyEnds) -> StepR
 }
 
 /// As [`step_with`], on the pool `steps` of one connection.
-async fn step_on(
+pub(super) async fn step_on(
     fx: &DurableFixture,
     steps: Arc<CorePool>,
     statements: &'static [&'static str],
@@ -182,7 +182,7 @@ async fn what_a_body_sets_for_the_session_ends_with_its_step() {
 
 /// Statements of a body that change what a later statement of the engine relies on, for the
 /// session.
-const WEAKENS_LATER_STATEMENTS: [&str; 7] = [
+pub(super) const WEAKENS_LATER_STATEMENTS: [&str; 7] = [
     "SET synchronous_commit = off",
     "SET client_min_messages = error",
     "SET default_transaction_isolation = 'repeatable read'",

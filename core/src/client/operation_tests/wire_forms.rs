@@ -149,6 +149,7 @@ const READING_OPERATIONS: &[&str] = &[
     "read_schedule_state",
     "list_schedule_fires",
     "read_queue_state",
+    "read_task_placement",
     "read_limit_state",
     "list_limit_runs",
     "read_feed",

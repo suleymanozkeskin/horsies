@@ -17,7 +17,7 @@ use perennial_core_model::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VAL
 /// refused version move, which is made from closed ids (512). A field of
 /// free text (an input, a result, an exception message) is never one of
 /// them.
-const TEXT_FIELDS: [(&str, &str, usize); 19] = [
+const TEXT_FIELDS: [(&str, &str, usize); 22] = [
     ("TaskRunNoticeSent", "task_name", 255),
     ("WorkflowRunNoticeStarted", "workflow_name", 255),
     ("WorkflowRunNoticeSignalAccepted", "signal", 255),
@@ -27,7 +27,18 @@ const TEXT_FIELDS: [(&str, &str, usize); 19] = [
     ("OriginNoticeScheduledFire", "schedule", 255),
     ("OptionalReasonPresent", "value", 1_024),
     ("EndRequestReasonNoticeGiven", "value", 1_024),
+    (
+        "TaskPlacementChangeNoticeSetAloneByOperator",
+        "reason",
+        1_024,
+    ),
+    (
+        "TaskPlacementChangeNoticeSharedAgainByOperator",
+        "reason",
+        1_024,
+    ),
     ("FeedEventNoticeScheduleFireRefused", "schedule", 255),
+    ("FeedEventNoticeTaskPlacementChanged", "task", 255),
     ("HeldCallDefinitionNoticeTask", "name", 255),
     ("HeldCallDefinitionNoticeWorkflow", "name", 255),
     ("HeldCallDefinitionNoticeWorkflowOfAnyVersion", "name", 255),

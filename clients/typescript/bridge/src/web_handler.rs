@@ -8,7 +8,7 @@ use napi::Env;
 use napi_derive::napi;
 use perennial_core::web::{
     path_below_mount, AccessGrant, AccessNeed, Method, RequestParts, ResponseParts, RouteAccess,
-    TraceLink, TraceLinkTemplate, Verdict, WebHandler as CoreHandler, WebUiConfig,
+    ServedHosts, TraceLink, TraceLinkTemplate, Verdict, WebHandler as CoreHandler, WebUiConfig,
     MAX_REQUEST_BODY_BYTES,
 };
 
@@ -30,6 +30,7 @@ pub struct NativeWebRequest {
     pub raw_query: Option<String>,
     pub intent_header: Option<String>,
     pub content_type: Option<String>,
+    pub host: Option<String>,
     pub body: Uint8Array,
     pub base_path: String,
     pub view_verdict: String,
@@ -196,6 +197,7 @@ impl CoreWebHandler {
                 raw_query: request.raw_query,
                 intent_header: request.intent_header,
                 content_type: request.content_type,
+                host: request.host,
                 body: request.body.to_vec().into(),
                 base_path: request.base_path,
             };
@@ -223,11 +225,12 @@ impl CoreWebHandler {
     }
 }
 
-/// Create a `CoreWebHandler` from a standalone `CoreClient`, with the declared step limit of each durable function
+/// Create a `CoreWebHandler` from a standalone `CoreClient` that serves `hosts` (`null`: every host), with the declared step limit of each durable function
 /// version of the app.
 #[napi(ts_return_type = "NativeEnvelope<CoreWebHandler>")]
 pub fn create_web_handler(
     client: &CoreClient,
+    hosts: Option<Vec<String>>,
     allow_commands: bool,
     page: NativeWebPage,
     segment_limits: Vec<NativeSegmentLimit>,
@@ -239,6 +242,16 @@ pub fn create_web_handler(
                 rule: "WebUi requires a standalone Perennial client (not a TestRuntime client)"
                     .to_owned(),
             });
+        };
+        let hosts = match hosts.map(|names| ServedHosts::only(&names)) {
+            None => ServedHosts::Every,
+            Some(Ok(hosts)) => hosts,
+            Some(Err(refused)) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "WebAccess.openToEveryCaller".to_owned(),
+                    rule: format!("hosts: {refused}"),
+                });
+            }
         };
         let limits = match parse_segment_limits(segment_limits) {
             Ok(limits) => limits,
@@ -266,6 +279,7 @@ pub fn create_web_handler(
         Envelope::Value(CoreWebHandler {
             inner: Arc::new(CoreHandler::from_client_with_options(
                 arc,
+                hosts,
                 allow_commands,
                 page,
                 limits,

@@ -36,6 +36,8 @@ and there is no migration contract between pre-1.0 versions.
   - **Breaking: the feed event `TaskPlacementChangedEvent`** (Rust:
     `FeedEvent::TaskPlacementChanged`), a new member of `FeedEvent` in the Python,
     TypeScript and Rust clients. A match over every feed event needs the new case.
+    The metric `perennial.feed.events` counts it as the kind
+    `TASK_PLACEMENT_CHANGED`.
   - **Breaking: the call names `TASK_STATE`, `RUN_TASK_ALONE` and
     `SHARE_TASK_AGAIN`**, new members of `CallName` in the three clients. A match
     over every member of `CallName` needs the new cases.
@@ -97,6 +99,19 @@ and there is no migration contract between pre-1.0 versions.
   its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a web UI mount names who reaches it.** `web_ui` and `webUi` need the
+  argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
+  an async rule of the app for each read and each command, and the rule gives
+  `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
+  names that it lists, and answers another `Host` with HTTP 421 and the new code
+  `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
+  `localhost` through DNS rebinding. TypeScript: `WebAccess.checkedBy(rule)` and
+  `WebAccess.openToEveryCaller({ hosts })`. Rust: `web_ui(access, allow_commands)`
+  with `WebAccess::checked_by(rule)` and `WebAccess::open_to_every_caller(hosts)`.
+  The page
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-access-of-the-web-ui)
+  shows each change.
 - **Breaking: a page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a
   page looks at 10,000 runs at most, because a rare name read the whole history. It can
   hold fewer entries than `size`, or none, and still have a next page. A client must read

@@ -3362,3 +3362,12 @@ replace = "    let warnings: Vec<String> = unverified_servers(database, app_data
 command = 'cargo test -p perennial-core-worker --lib -- worker::server_settings_at_start::tests::a_start_warns_of_a_remote_server_that_no_connection_verifies --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-web-ui-refuses-a-host-that-it-does-not-serve"
+file = "core/src/web/handler.rs"
+find = "        if !self.hosts.serves(request.host.as_deref()) {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core --features web --lib -- web::tests::the_handler_tests_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45

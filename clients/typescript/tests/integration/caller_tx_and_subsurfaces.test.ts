@@ -21,6 +21,7 @@ import {
   SchedulePattern,
   TestRuntime,
   TraceLink,
+  WebAccess,
   defineDatabaseStepTask,
   defineDurableFunction,
   defineError,
@@ -1240,7 +1241,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const standalone = assertOk(Perennial.create(defs, { database: { url: dbUrl } }));
 
         try {
-          const webUi = standalone.ops.webUi({ allowCommands: false });
+          const webUi = standalone.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
 
           const metaResp = await webUi.handle({
             method: "GET",
@@ -1266,7 +1267,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           assert.ok(healthJson !== null && healthJson instanceof Object);
 
           const traceLink = "https://traces.example.com/t/{trace_id}";
-          const mounted = standalone.ops.webUi({ allowCommands: false, traceLink: assertOk(TraceLink.parse(traceLink)), styleSheetUrl: "/brand.css" });
+          const mounted = standalone.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false, traceLink: assertOk(TraceLink.parse(traceLink)), styleSheetUrl: "/brand.css" });
 
           const get = async (path: string): Promise<string> => {
             const answer = await mounted.handle({

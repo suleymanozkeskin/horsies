@@ -5781,6 +5781,36 @@ export interface Feed {
   currentPosition(): Promise<Found<FeedPosition> | NotRead<OpsReadFaults>>;
 }
 
+/** What one caller of the web UI may do. `NO_ACCESS`: the answer is 403, and it tells nothing about the database. `VIEW`:
+ * the caller reads the runs and their values. `VIEW_AND_COMMAND`: the caller also gives commands, when the web UI was made
+ * with `allowCommands: true`. */
+export type WebAccessLevel = "NO_ACCESS" | "VIEW" | "VIEW_AND_COMMAND";
+
+/** One request of the web UI, for the rule of `WebAccess.checkedBy`. */
+export interface WebAccessRequest {
+  readonly method: string;
+  /** The path below the mount, such as `/api/tasks`, percent-encoded and with no query. */
+  readonly path: string;
+  /** Each name is in lower case. The values of a name that the request gives more than once are joined. */
+  readonly headers: ReadonlyMap<string, string>;
+}
+
+/** Who reaches the web UI: `WebAccess.checkedBy(rule)` or `WebAccess.openToEveryCaller({ hosts })`. The page itself holds no
+ * fact of a run, so each caller gets it; the rule decides about every read and every command. */
+export interface WebAccess {
+  readonly [brand]: "WebAccess";
+}
+export declare const WebAccess: {
+  /** `rule` answers for each read and each command. When it throws, the caller gets nothing. A rule that gives `VIEW` must
+   * read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
+   * `host`, as `openToEveryCaller` does. */
+  checkedBy(rule: (request: WebAccessRequest) => Promise<WebAccessLevel>): WebAccess;
+  /** Each caller that reaches the server reads every run, and gives commands with `allowCommands: true`: for a server that
+   * checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the page is served, such as
+   * `localhost`, with no port; a request to another host gets 421. */
+  openToEveryCaller(options: { readonly hosts: readonly string[] }): WebAccess;
+};
+
 /** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. */
 export interface WebUi {
   handle(request: {
@@ -5822,9 +5852,14 @@ export interface Ops {
    * runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers. A call with no
    * `Worker`, after `serve()` starts, or past the 32nd handler is a defect. */
   onNotice(handler: (event: FeedEvent) => void): void;
-  /** `allowCommands` false: view only. `traceLink` links the trace id in a task detail (`TraceLink.parse(text)`). The page
+  /** `access` says who reaches the web UI. `allowCommands` false: view only, whatever `access` grants. `traceLink` links the trace id in a task detail (`TraceLink.parse(text)`). The page
    * adds the style sheet at `styleSheetUrl` after its own. */
-  webUi(options: { readonly allowCommands: boolean; readonly traceLink?: TraceLink; readonly styleSheetUrl?: string }): WebUi;
+  webUi(options: {
+    readonly access: WebAccess;
+    readonly allowCommands: boolean;
+    readonly traceLink?: TraceLink;
+    readonly styleSheetUrl?: string;
+  }): WebUi;
 }
 
 export type WorkerStopCause = "STOP_SIGNAL" | "DRAIN_REQUEST";

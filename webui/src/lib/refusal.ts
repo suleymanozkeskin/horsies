@@ -28,6 +28,7 @@ export function refusalText(refusal: ErrorBody): string {
       return `${refusal.parameter} does not take "${refusal.value}". It takes ${refusal.accepted.join(', ')}.`;
     case 'NOT_AUTHORIZED':
     case 'INTENT_HEADER_MISSING':
+    case 'HOST_NOT_SERVED':
     case 'INVALID_INPUT':
     case 'ROUTE_NOT_FOUND':
     case 'RUN_NOT_FOUND':

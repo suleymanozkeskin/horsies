@@ -18,7 +18,7 @@ From the first request that reads the database, the UI process counts the due wo
 
 ## What the UI Exposes
 
-The UI app does no authentication. The page and its assets are public to the UI app. Every other route is a read or a command route, and a request that reaches it is served.
+The mount names who reaches it: a rule of your app that answers for each read and each command, or each caller under the host names that you list. The page and its assets hold no fact of a run, and each caller gets them. See Web UI Mount for [Python](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/#who-reaches-the-web-ui) and [Rust](/perennial/rust/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 
 | Route kind | Exposes |
 |------------|---------|
@@ -29,9 +29,9 @@ The UI app does no authentication. The page and its assets are public to the UI 
 
 Guard the mount before you deploy it:
 
-1. Put an authentication layer in front of the mount: an ASGI middleware (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), a reverse proxy with its own login, or both.
-2. Serve it over TLS. The guard of the example reads a bearer token, and a token over plain HTTP is readable.
-3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(false)`). Turn commands on only for the people who may run them. A site can mount two UI apps: a read-only one for many viewers and one with commands for few.
+1. Give the mount a rule that reads a credential of the caller. Or put a server with its own login in front, such as a reverse proxy, and open the mount to every caller. The hosts of the mount are then the names that the proxy puts in `Host`, which can be its own name for your process. `X-Forwarded-Host` is not read. No other way may lead to the mount.
+2. Serve it over TLS. The rule of the example reads a bearer token, and a token over plain HTTP is readable.
+3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(access, false)`). Turn commands on only for the people who may run them. With commands on, the rule still gives them only to the callers of the level `VIEW_AND_COMMAND`.
 
 ## The Intent Header
 
