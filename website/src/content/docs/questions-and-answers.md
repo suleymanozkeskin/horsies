@@ -63,7 +63,7 @@ Yes. The worker of an app that is created with a `Scheduler` runs it. More than 
 
 ## Does it have monitoring?
 
-Yes. Python: `app.ops.web_ui(allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(allow_commands)` returns a `WebUi` with `handle(method, path)`. See [Web UI Overview](/perennial/monitoring/web-ui-overview/).
+Yes. Python: `app.ops.web_ui(access=..., allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ access, allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(access, allow_commands)` returns a `WebUi` with `handle(request)`. See [Web UI Overview](/perennial/monitoring/web-ui-overview/).
 
 ## Does it limit concurrency by queue in one deployment?
 

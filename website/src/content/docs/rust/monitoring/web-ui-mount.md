@@ -1,13 +1,27 @@
 ---
 title: Web UI Mount
-summary: Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server.
+summary: Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and name who reaches it.
 related: [health-reads, monitoring-queries, ../configuration/app-config, ../../monitoring/web-ui-overview]
 tags: [rust, monitoring, web ui, WebUi, WebUiRequest, allow_commands, base_path, trace_link, axum]
 ---
 
 # Web UI Mount
 
-`app.ops().web_ui(allow_commands)` gives a `WebUi` of the client. It is not a server: `web.handle(request).await` takes one HTTP request as a `WebUiRequest` and gives one `WebUiResponse`. Call it from a route of your HTTP server, and put authentication in front of that route.
+`app.ops().web_ui(access, allow_commands)` gives a `WebUi` of the client. It is not a server: `web.handle(request).await` takes one HTTP request as a `WebUiRequest` and gives one `WebUiResponse`. Call it from a route of your HTTP server.
+
+## Who Reaches the Web UI
+
+The mount needs `access`. It has two forms:
+
+| `access` | Who gets in |
+|----------|-------------|
+| `WebAccess::checked_by(rule)` | Your async rule answers for each read and each command: `WebAccessLevel::NoAccess` (the answer is 403), `View`, or `ViewAndCommand`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule fails, the caller gets nothing. |
+| `WebAccess::open_to_every_caller(hosts)` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
+
+- **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too.
+- **A rule that gives `View` without a credential is an open door.** A credential is something that another site cannot send: a session cookie, a token. A rule that reads none, for example one that gives every caller `View`, must check the host itself, as the second form does: `request.headers.get("host").is_some_and(|host| host == "ops.example.com")`.
+- The page and its files hold no fact of a run, so the rule is not asked for them. A browser sends the cookies of the site with each call of the page, so a rule for people reads the session cookie of your site.
+- With `allow_commands` false no caller gives a command, whatever `access` grants.
 
 ## Read the Meta Endpoint
 
@@ -23,14 +37,14 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - `WebUiRequest` has the public fields `method`, `path` (with its query), `headers`, `body` and `base_path`. `WebUiRequest::get(path)` fills them for a `GET` at the root.
 - `WebUiResponse` has `status`, `headers` and `body`. The body is bytes: send it as it is.
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages and lists take `size=` and `after=`. A query value outside its closed set, such as `owner=LOST`, is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`; the body has the fields `parameter`, `value` and `accepted` beside `code` and `detail`.
-- With `web_ui(false)` a command route answers 403 `NOT_AUTHORIZED`. With `web_ui(true)` it runs for every request that has the header `X-Perennial-Intent: action`: give the headers and the body of the request to `handle`.
-- The handler has no authentication. Every request that reaches it may read.
+- With `allow_commands` false a command route answers 403 `NOT_AUTHORIZED`. With true it runs for a caller of the level `ViewAndCommand` when the request has the header `X-Perennial-Intent: action`: give the headers and the body of the request to `handle`.
+- Give the headers of the request to `handle`: the rule reads its credential there, and an open mount reads the `host`. `WebUiRequest::get(path)` has no header, so an open mount answers it with 421.
 - One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 - `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/perennial/rust/configuration/app-config/#install-at-startup).
 
 ## Mount in an HTTP Server
 
-This router serves the web UI under `/ops`. The page and its API calls use the path of `base_path`.
+This router serves the web UI under `/ops` to the callers with a token. The page and its API calls use the path of `base_path`.
 
 ```rust
 use std::sync::Arc;
@@ -43,7 +57,7 @@ use axum::{
     routing::any,
     Router,
 };
-use perennial::{Client, WebUi, WebUiRequest};
+use perennial::{Client, WebAccess, WebAccessLevel, WebUi, WebUiRequest};
 
 const MOUNT: &str = "/ops";
 
@@ -75,12 +89,31 @@ pub async fn serve_web(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// The web UI of `app` under `/ops`, read only.
-pub fn router(app: &Client) -> Router {
+/// Whether `given` is `expected`. The time does not tell where they differ.
+fn is_same_secret(given: &str, expected: &str) -> bool {
+    let differing = given.bytes().zip(expected.bytes()).fold(0, |bits, (a, b)| bits | (a ^ b));
+    given.len() == expected.len() && differing == 0
+}
+
+/// A caller with the bearer token `token` reads. Another caller gets nothing.
+fn readers_with(token: &str) -> WebAccess {
+    let expected = format!("Bearer {token}");
+    WebAccess::checked_by(move |request| {
+        let given = request.headers.get("authorization");
+        let level = match given.is_some_and(|given| is_same_secret(given, &expected)) {
+            true => WebAccessLevel::View,
+            false => WebAccessLevel::NoAccess,
+        };
+        async move { level }
+    })
+}
+
+/// The web UI of `app` under `/ops`, read only, for the callers with `token`, which is not empty.
+pub fn router(app: &Client, token: &str) -> Router {
     Router::new()
         .route(MOUNT, any(serve_web))
         .route("/ops/{*rest}", any(serve_web))
-        .with_state(Arc::new(app.ops().web_ui(false)))
+        .with_state(Arc::new(app.ops().web_ui(readers_with(token), false)))
 }
 ```
 
@@ -89,11 +122,15 @@ pub fn router(app: &Client) -> Router {
 ## Options of the Page
 
 ```rust
-use perennial::{Client, InvalidCall, TraceLink, WebUi, sets::ParseInvalid};
+use perennial::{Client, InvalidCall, TraceLink, WebAccess, WebUi, sets::ParseInvalid};
 
-pub fn branded_web_ui(app: &Client, template: &str) -> Result<WebUi, InvalidCall<ParseInvalid>> {
+pub fn branded_web_ui(
+    app: &Client,
+    access: WebAccess,
+    template: &str,
+) -> Result<WebUi, InvalidCall<ParseInvalid>> {
     let link: TraceLink = template.parse()?;
-    Ok(app.ops().web_ui(false).trace_link(&link).style_sheet_url("/brand.css"))
+    Ok(app.ops().web_ui(access, false).trace_link(&link).style_sheet_url("/brand.css"))
 }
 ```
 

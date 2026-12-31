@@ -1,7 +1,7 @@
 ---
 title: Migrating to 0.10.0
 section: site
-summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a module of the core.
+summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the access of the web UI, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a module of the core.
 related: [../changelog, migration-to-0-9-0, ../operations/upgrading-the-release-line, ../operations/deployment-topology, ../workers/heartbeats-recovery]
 tags: [migration, 0.10.0, breaking-changes, database]
 ---
@@ -23,6 +23,7 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
 1. Change the code for 0.10.0 while 0.9.0 still runs, and check it:
    - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
+   - Give each mount of the web UI its `access`. See [The Access of the Web UI](#the-access-of-the-web-ui).
    - Add the new codes where your code lists every built-in code, every wake-up end code or every deployment code. See [The New Codes](#the-new-codes).
    - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before the stop of 0.9.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 2. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
@@ -104,6 +105,23 @@ A limit in a unit names its unit. A limit of a count, such as `Cap.at_most(n)`, 
 | Rust | `OutputLimit::AtMost(n)` | `OutputLimit::AtMostBytes(n)` |
 
 The meaning of the limit does not change.
+
+## The Access of the Web UI
+
+In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount needs the argument `access`. A mount without it does not compile in Rust and TypeScript, and fails where it is made in Python and in JavaScript.
+
+| 0.9.0 | 0.10.0 |
+|-------|--------|
+| Python `app.ops.web_ui(allow_commands=False)` | `app.ops.web_ui(access=access, allow_commands=False)` |
+| TypeScript `app.ops.webUi({ allowCommands: false })` | `app.ops.webUi({ access, allowCommands: false })` |
+| Rust `app.ops().web_ui(false)` | `app.ops().web_ui(access, false)` |
+
+Choose the value of `access` by what stands in front of the mount today:
+
+- **Your server checks the callers before the mount, or only trusted callers reach it.** Keep that check, and open the mount under the host names of the page: `WebAccess.open_to_every_caller(hosts=["ops.example.com"])` in Python, `WebAccess.openToEveryCaller({ hosts: ["ops.example.com"] })` in TypeScript, `WebAccess::open_to_every_caller(["ops.example.com"])` in Rust. List each name that a browser, a proxy or a scraper of `/metrics` puts in `Host`, with no port. A request with another host gets 421 `HOST_NOT_SERVED`.
+- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request.
+
+See Web UI Mount for [Python](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/#who-reaches-the-web-ui) and [Rust](/perennial/rust/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 
 ## Rust: Statements of a Caller Transaction
 

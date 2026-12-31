@@ -64,6 +64,19 @@ and there is no migration contract between pre-1.0 versions.
   its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a web UI mount names who reaches it.** `web_ui` and `webUi` need the
+  argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
+  an async rule of the app for each read and each command, and the rule gives
+  `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
+  names that it lists, and answers another `Host` with HTTP 421 and the new code
+  `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
+  `localhost` through DNS rebinding. TypeScript: `WebAccess.checkedBy(rule)` and
+  `WebAccess.openToEveryCaller({ hosts })`. Rust: `web_ui(access, allow_commands)`
+  with `WebAccess::checked_by(rule)` and `WebAccess::open_to_every_caller(hosts)`.
+  The page
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-access-of-the-web-ui)
+  shows each change.
 - **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
   each table with a CHECK are now in two functions, and a session loads the second,
   `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8

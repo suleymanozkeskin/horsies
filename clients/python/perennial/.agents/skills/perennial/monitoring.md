@@ -182,20 +182,24 @@ async def repair_if_quarantined(app: AsyncPerennial, run: DurableRunRef[object, 
 
 ## Web UI
 
-`app.ops.web_ui(allow_commands=False)` gives an ASGI 3.0 app. Serve it with any ASGI server, or mount it in an ASGI framework. `allow_commands=False` is read only. Options: `trace_link=` takes the `TraceLink` of `TraceLink.parse('https://traces.example.com/{trace_id}')` (`Ok`, or `Err` with `TEXT_FORM_MALFORMED`) and links the trace id of a task, and `style_sheet_url=` adds your style sheet to the page. One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
+`app.ops.web_ui(access=..., allow_commands=False)` gives an ASGI 3.0 app. Serve it with any ASGI server, or mount it in an ASGI framework. `allow_commands=False` is read only. Options: `trace_link=` takes the `TraceLink` of `TraceLink.parse('https://traces.example.com/{trace_id}')` (`Ok`, or `Err` with `TEXT_FORM_MALFORMED`) and links the trace id of a task, and `style_sheet_url=` adds your style sheet to the page. One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 
 <!-- check: skip partial -- uvicorn is not installed in the test environment -->
 ```python
 import uvicorn
+from perennial import WebAccess
 
 
 def serve_web(app: AsyncPerennial) -> None:
-    uvicorn.run(app.ops.web_ui(allow_commands=False), host='127.0.0.1', port=8080)
+    access = WebAccess.open_to_every_caller(hosts=['127.0.0.1', 'localhost'])
+    uvicorn.run(app.ops.web_ui(access=access, allow_commands=False), host='127.0.0.1', port=8080)
 ```
 
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id as `to_text()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-perennial-intent: action`. Without it the request is refused before any command runs.
-- Put authentication in front of the mount: the app has none. Give `allow_commands=True` only behind it.
+- `access` is required. `WebAccess.checked_by(rule)`: `rule` is `async (WebAccessRequest) -> WebAccessLevel` and gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` for each read and command, from `request.headers` (lower-case names). `WebAccess.open_to_every_caller(hosts=[...])`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
+- A rule must read a credential (a cookie, a token). A rule that gives `VIEW` without one is an open door and must check `request.headers['host']`.
+- A command needs `allow_commands=True` and the level `VIEW_AND_COMMAND`.
 
 ## Telemetry
 
