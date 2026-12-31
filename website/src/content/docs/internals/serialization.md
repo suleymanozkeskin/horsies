@@ -283,6 +283,7 @@ The cluster setting `stored_value_limit` (TypeScript: `storedValueLimit`) can lo
 - **Why 255 MiB:** `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea` as hex, so two characters for each byte. The row of a workflow run holds two values, its input and its result.
 - **Why 8 MiB by default:** a connection that carried more than 8 MiB in one statement or one row is closed when it goes back to its pool, so that it does not keep that memory. A larger limit is correct. Each larger value then costs a new connection.
 - **What a large value costs:** several copies of it exist at once. A task of the Python client that returns 255 MiB takes about 3 times that size in the worker, 2 times in the child process and 4 times in the PostgreSQL process.
+- **Two values in one held call:** a `signal_or_start` that waits for a commit (`tx.after_commit`) or in an outbox keeps the input and the signal payload in one stored payload of at most 268,435,456 bytes (256 MiB). A call above that is refused with `VALUE_TOO_LARGE`, also when each of the two values is inside the limit.
 - The database holds the choice and not the number of `LARGEST_STORABLE`. `perennial check --live` reports `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` when a live worker registered the other choice, also when both give the same number.
 
 For larger data, store the data in a file store and send its address.

@@ -166,11 +166,8 @@ async def test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_
             out = await app.wait(run, max_wait=timedelta(seconds=10))
             waited = time.monotonic() - stopped_at
             worker.wait(timeout=20)
-    assert _failure_code(out) in {
-        perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-        perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
-    }, out
-    assert waited <= 8.0, f'the crash was recorded {waited:.1f}s after the stop'
+    assert _failure_code(out) is perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN, out
+    assert waited <= 8.0, f'the end was recorded {waited:.1f}s after the stop'
 
 
 @pytest.mark.e2e

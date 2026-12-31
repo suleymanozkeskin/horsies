@@ -2440,7 +2440,8 @@ impl PooledConnection {
     /// The driver client, mutable: the registration of a worker runs its
     /// statements in one driver transaction on it
     /// ([`perennial_core_store::broker::registries::register_worker`]). The caller bounds
-    /// the work and discards the connection when the work was cut.
+    /// the work and discards the connection when the work was cut. A failure of the work goes
+    /// to [`Self::note_failure_of_driver_work`], because the pool does not see it.
     ///
     /// The driver prepares each statement by a name that it counts itself
     /// (`s0`, `s1`), so the connection must keep its session.
@@ -2464,6 +2465,28 @@ impl PooledConnection {
             Some(object) => &mut object.client,
             None => panic!("a checkout guard ran a method after its drop took its connection"),
         }
+    }
+
+    /// Reads `failure`, with which work on [`Self::session_client_mut`] ended. When the server
+    /// lost the name of a statement of the driver, the connection is discarded, and the pool
+    /// checks its URL before the next checkout, as after a lost name of its own statements.
+    pub fn note_failure_of_driver_work(&mut self, failure: &StatementFailure) {
+        if let StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(error),
+            ..
+        } = failure
+        {
+            if says_that_a_name_is_lost(error.code()) {
+                self.end_after_a_lost_name();
+            }
+        }
+    }
+
+    /// Ends this connection after its server lost the name of a statement, and puts the pool in
+    /// doubt: it checks its URL before the next checkout.
+    fn end_after_a_lost_name(&mut self) {
+        self.pooled().names.doubt();
+        self.discard();
     }
 
     /// The pooled connection of the guard.
@@ -3567,8 +3590,7 @@ impl PooledConnection {
             (Stage::Prepare | Stage::RunByName, Some(error), Some(ErrorScope::Statement))
                 if says_that_a_name_is_lost(error.code()) =>
             {
-                self.pooled().names.doubt();
-                self.discard();
+                self.end_after_a_lost_name();
                 StatementFailure::NotSent {
                     statement,
                     cause: NotSentCause::StatementNameLost(Box::new(error)),

@@ -400,7 +400,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 |-------|------|-------|
 | `perennial check`, `AsyncPerennial.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `perennial check`, `AsyncPerennial.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
-| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or its stored form (one header byte and the JSON text) is larger than the stored value limit. |
 | `perennial check`, `AsyncPerennial.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the schedule input lacks the key field, holds a key text that is not in its canonical form, is not valid UTF-8, or is not strict JSON. |
 | `perennial check`, `AsyncPerennial.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
 | `perennial check`, `AsyncPerennial.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
@@ -409,6 +409,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 | `schedules.create`, `schedules.change` | `TEXT_FORM_MALFORMED` | The pattern text does not parse. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
+| `app.serve()` | `VALUE_OVER_REGISTERED_LIMIT` | The value codec made the stored input of a code schedule larger than the stored value limit. Make the input smaller, or raise the limit. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |

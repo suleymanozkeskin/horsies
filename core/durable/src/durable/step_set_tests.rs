@@ -459,12 +459,12 @@ async fn the_release_of_children_runs_the_same_statements_for_three_and_for_fort
     assert_eq!(counts[1], counts[2]);
 }
 
-/// The answer of [`write_step_ends_in`] for the one end `end` of `run`, in a transaction
-/// that is rolled back.
+/// The answer of [`write_step_ends_in`] for `ends` of `run`, in a transaction that is
+/// rolled back.
 async fn written_and_rolled_back(
     h: &GraphTestHarness,
     run: Uuid,
-    end: StepEnd,
+    ends: &[StepEnd],
 ) -> Result<(), BrokerError> {
     let deadline = test_deadline();
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
@@ -484,8 +484,8 @@ async fn written_and_rolled_back(
         steps: "perennial_workflow_run_steps",
         runs: "perennial_workflow_runs",
     };
-    let (log, at) = (StatementLog::Off, chrono::Utc::now());
-    let written = write_step_ends_in(&mut tx, log, leaves, scope, &[end], at, deadline).await;
+    let (log, at) = (StatementLog::Info, chrono::Utc::now());
+    let written = write_step_ends_in(&mut tx, log, leaves, scope, ends, at, deadline).await;
     let _ended = tx.rollback(deadline).await;
     written
 }
@@ -517,7 +517,7 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
             ended_rank: 1,
             value,
         };
-        let written = written_and_rolled_back(&h, run, end).await;
+        let written = written_and_rolled_back(&h, run, &[end]).await;
         assert!(
             matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains("[7]")),
             "{kind:?}: {written:?}"
@@ -541,12 +541,59 @@ async fn a_completed_child_with_no_row_is_a_defect_that_names_the_child() {
         value: StepEndValue::OutputOfChild(child),
     };
 
-    let written = written_and_rolled_back(&h, run, end).await;
+    let written = written_and_rolled_back(&h, run, &[end]).await;
 
     assert!(
         matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains(&child.to_string())),
         "{written:?}"
     );
+}
+
+/// The large errors of a wake-up, and the bytes of each: one statement holds two of them.
+const LARGE_ERRORS: usize = 5;
+const LARGE_ERROR_BYTES: usize = 3 << 20;
+
+/// The message of one statement holds 1 GiB at most, and the errors of the children that
+/// one wake-up ends can be more than that together.
+#[tokio::test]
+async fn the_errors_of_ended_children_go_out_in_statements_of_bounded_bytes() {
+    let h = harness().await;
+    let run = h.start_graph(PARENT, 1, b"{}").await;
+    let children = || waits_for_children(LARGE_ERRORS, ChildAtParentEnd::Cancel);
+    let _started = counted_turn(&h, PARENT, children()).await;
+    let error_code_id: i32 =
+        h.db.client()
+            .query_one(
+                "SELECT min(error_code_id) FROM perennial.perennial_error_codes",
+                &[],
+            )
+            .await
+            .expect("an error code")
+            .get(0);
+    let failed = |step_seq| StepEnd {
+        step_seq,
+        kind: DurableStepKind::ChildWorkflow,
+        task_run_id: None,
+        state: DurableStepState::Failed,
+        ended_rank: step_seq,
+        value: StepEndValue::Error {
+            error_code_id,
+            envelope: vec![1; LARGE_ERROR_BYTES],
+        },
+    };
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        let ends: Vec<StepEnd> = (1..).map(failed).take(LARGE_ERRORS).collect();
+        written_and_rolled_back(&h, run, &ends)
+            .await
+            .expect("each child step was started");
+    }
+    let events = capture.events();
+    let written = events
+        .iter()
+        .filter(|event| event.field("statement") == Some(END_STEP_ROWS));
+    assert_eq!(written.count(), 3);
 }
 
 /// The runs of the tests that count the prepares of the statements of a queued

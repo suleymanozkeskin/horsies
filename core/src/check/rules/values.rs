@@ -25,6 +25,7 @@ use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::core::schedule_times::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
+use perennial_core_model::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use perennial_core_store::broker::registries::{HOOKS_PER_SUBJECT_MAXIMUM, MAX_PERMIT_STRIPES};
 
 /// The code of a length that cannot be stored: zero is
@@ -119,15 +120,20 @@ pub(super) fn usable_stored_value_limit(defs: &DeclaredDefinitions) -> Option<us
 /// `LIMITED_WORKFLOW_WITHOUT_DEADLINE`. The last one applies only to a limit
 /// that makes a run wait (`RunLimitWhenFull::Wait`); a limit that refuses never
 /// holds a run back.
+///
+/// The size of a schedule input is that of its stored form with no value codec: the header
+/// and the plain input. The registration of a worker judges the bytes that a codec gives.
 pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let cap = usable_stored_value_limit(defs);
     for schedule in defs.code_schedules.listed() {
-        let size = schedule.input.len();
+        let size = VALUE_CODEC_HEADER_LENGTH + schedule.input.len();
         if let Some(cap) = cap.filter(|cap| size > *cap) {
             found.add(
                 CheckProblemCode::ScheduleInputTooLarge,
                 &format!("schedule {}", schedule.name),
-                &format!("the input has {size} bytes; the cluster stored value limit is {cap}"),
+                &format!(
+                    "the stored input has {size} bytes; the cluster stored value limit is {cap}"
+                ),
                 schedule.site.location(),
             );
         }

@@ -74,7 +74,6 @@ PLACES: tuple[tuple[str, str, str, int], ...] = (
     ('website/src/content/docs/internals/database-schema.md', r'by default \(1 KiB to ', 'mib', 1),
     ('website/src/content/docs/internals/serialization.md', r'At most `n` bytes, 1,024 to ', 'commas', 1),
     ('website/src/content/docs/internals/serialization.md', r'that Perennial can store: ', 'mib', 1),
-    ('core/model/src/core/config/payload.rs', r'\n/// (?=[0-9]+ MiB\)\.)', 'mib', 1),
     ('core/src/sql_tests/cases/v57/row_rules_proof.sql', r'(?i:a value over a length bound of )', 'mib', 2),
     ('clients/rust/perennial/src/definitions.rs', r'bytes, 1,024 to ', 'commas', 1),
     ('clients/rust/perennial/src/definitions.rs', ENCODED_BOUND, 'mib', 1),
@@ -105,7 +104,7 @@ def main() -> None:
     value = constant('core/model/src/core/defaults.rs', 'STORED_VALUE_MAXIMUM')
     if value % MIB:
         sys.exit(f'STORED_VALUE_MAXIMUM is {value}, and the texts state whole MiB')
-    wrapper = value + constant('core/model/src/core/value_codec.rs', 'STORED_VALUE_WRAPPER_MARGIN')
+    wrapper = value + constant('core/model/src/core/defaults.rs', 'STORED_VALUE_WRAPPER_MARGIN')
     forms = {'value': str(value), 'wrapper': str(wrapper), 'rust': f'{value:_}', 'commas': f'{value:,}', 'wrapper_commas': f'{wrapper:,}', 'mib': str(value // MIB)}
     texts: dict[str, str] = {}
     for file, before, form, times in PLACES:

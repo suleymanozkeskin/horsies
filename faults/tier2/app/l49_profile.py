@@ -56,7 +56,7 @@ _STORED_VALUE_MAX_RE: Final = re.compile(
     r'pub const STORED_VALUE_MAXIMUM:\s*usize\s*=\s*([0-9_]+);',
 )
 _STORED_VALUE_WRAPPER_RE: Final = re.compile(
-    r'pub const STORED_VALUE_WRAPPER_MARGIN:\s*u64\s*=\s*([0-9_]+);',
+    r'pub const STORED_VALUE_WRAPPER_MARGIN:\s*usize\s*=\s*([0-9_]+);',
 )
 
 

@@ -122,7 +122,7 @@ describe("a schedule declaration that the checks refuse", () => {
     assert.deepEqual(both, ["VALUE_OUT_OF_BOUND schedule a", "VALUE_OUT_OF_BOUND schedule b"]);
   });
 
-  test("an input of the stored value limit (8 MiB, with its quotes) passes and one byte more is refused", () => {
+  test("an input whose stored form (a header byte, then the text with its quotes) has the limit of 8 MiB passes, and one byte more is refused", () => {
     const Text = defineTask({
       name: "old_sched_text",
       input: h.string(),
@@ -140,8 +140,8 @@ describe("a schedule declaration that the checks refuse", () => {
 
     const limitBytes = 8_388_608;
 
-    assert.deepEqual(problemCodes(withInput("x".repeat(limitBytes - 2))), []);
-    assert.deepEqual(problemCodes(withInput("x".repeat(limitBytes - 1))), ["SCHEDULE_INPUT_TOO_LARGE schedule big"]);
+    assert.deepEqual(problemCodes(withInput("x".repeat(limitBytes - 3))), []);
+    assert.deepEqual(problemCodes(withInput("x".repeat(limitBytes - 2))), ["SCHEDULE_INPUT_TOO_LARGE schedule big"]);
   });
 
   test("a schedule keeps its name and is frozen", () => {

@@ -20,10 +20,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::registry_refresh::{refresh_registrations, RegistryRefresh};
+use super::boot::register;
+use super::registry_refresh::{refresh_registrations, RefreshFailed, RegistryRefresh};
 use super::test_child::ECHO_TASK;
 use super::tests::{registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
+use super::RegistrationRefused;
+use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{QueueDeclaration, TaskOptionsSpec};
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -295,4 +298,69 @@ async fn a_refresh_that_writes_takes_the_session_pool() {
     assert_eq!(registrants(&database).await, (ids.worker_id, ids.worker_id));
     refresh.main.close();
     refresh.session_work.close();
+}
+
+/// The server process of the one connection of `pool`.
+async fn backend_of(pool: &CorePool) -> i32 {
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a checkout");
+    let row = connection
+        .session_client_mut()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend");
+    row.get(0)
+}
+
+/// The registration and the refresh run their statements on the driver client, by names that
+/// the driver counts. A trigger gives the refusal of a lost name (`26000`) for each of them:
+/// the connection does not go back to the pool.
+#[tokio::test]
+async fn a_lost_statement_name_ends_the_connection_of_a_registration_and_of_a_refresh() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    let serving = app_definitions(&[(ECHO_TASK, ExecutionMode::Isolated)], Vec::new());
+    let declaration = other_declaration(&serving);
+    let mut client = database.connect().await;
+    let ids = register_worker(&mut client, &declaration)
+        .await
+        .expect("the worker registers");
+    let other = register_other_worker(&database, &serving).await;
+    client
+        .batch_execute(&format!(
+            "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() \
+             WHERE worker_id = {other}; \
+             CREATE FUNCTION test_lose_a_name() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'a name is lost' USING ERRCODE = '26000'; END $$; \
+             CREATE TRIGGER test_lose_a_name BEFORE INSERT OR UPDATE \
+             ON perennial.perennial_task_names \
+             FOR EACH ROW EXECUTE FUNCTION test_lose_a_name()"
+        ))
+        .await
+        .expect("each write of a task name loses a statement name");
+    let session_work = Arc::new(session_core_pool_for_test_url(database.url(), 1));
+
+    let before = backend_of(&session_work).await;
+    let refused = register(&session_work, &declaration, None).await;
+    assert!(
+        matches!(refused, Err(RegistrationRefused::Refused(_))),
+        "the trigger refuses the registration"
+    );
+    let after_the_registration = backend_of(&session_work).await;
+    assert_ne!(after_the_registration, before);
+
+    let refresh = RegistryRefresh {
+        main: Arc::new(transaction_mode_core_pool_for_test_url(database.url(), 1)),
+        session_work: Arc::clone(&session_work),
+        log: StatementLog::Off,
+        worker_id: ids.worker_id,
+        declaration: Arc::new(declaration),
+        codec: None,
+    };
+    let failed = refresh_registrations(&refresh).await;
+    assert!(matches!(failed, Err(RefreshFailed::Write(_))), "{failed:?}");
+    assert_ne!(backend_of(&session_work).await, after_the_registration);
+    refresh.main.close();
+    session_work.close();
 }
