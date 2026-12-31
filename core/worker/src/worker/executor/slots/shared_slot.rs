@@ -1644,6 +1644,14 @@ async fn on_frame(
         }
         ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),
         ChildFrame::HostSeat(seat) => on_host_seat(generation, &seat),
+        ChildFrame::DeadlineMoved(moved) => {
+            let rearm = generation
+                .runs
+                .note_deadline_moved(&moved, Instant::now())
+                .map_err(BadFrame::OutOfTurn)?;
+            rearm_first_backstop(generation, moved.run, rearm);
+            Ok(())
+        }
         ChildFrame::LoopBlocked(report) => {
             let blocked = generation
                 .runs

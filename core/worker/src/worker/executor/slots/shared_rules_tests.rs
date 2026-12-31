@@ -19,9 +19,12 @@ use crate::worker::executor::protocol::{
     LoopCulprit, ProcessId, ReportedResult, RunEnd, RunRef, RunStuckFrame, SeatEnd,
     SharedResultFrame, TaskTimeoutMicros,
 };
+use crate::worker::executor::protocol::{DeadlineMovedFrame, EndProgressFrame, TimeLeftMicros};
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
 };
+use perennial_core_durable::host::running_body::body_time::HOST_WAIT_REPORT_INTERVAL;
+use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_durable::host::running_body::host_seat::{
     HostSeatReport, HOST_SEAT_START_BOUND,
 };
@@ -421,6 +424,86 @@ fn the_start_of_a_host_seat_does_not_count_against_the_timeout() {
     assert_eq!(state(&runs, before), DeadlineState::Pending);
     let after = ready_at + Duration::from_millis(1_000);
     assert_eq!(state(&runs, after), DeadlineState::Passed);
+}
+
+fn moved(run: RunRef, left: Duration) -> DeadlineMovedFrame {
+    let micros = u64::try_from(left.as_micros()).expect("a short time");
+    DeadlineMovedFrame {
+        run,
+        left: TimeLeftMicros::new(micros).expect("in bounds"),
+    }
+}
+
+/// The timeout of an async run whose body waited for its host passes when the
+/// child says. While the body waits, each frame moves the first backstop. A child
+/// that is frozen sends none, so the backstop comes due and finds it.
+#[test]
+fn the_wait_of_a_body_for_its_host_does_not_count_against_the_timeout() {
+    let work = async_work();
+    let sent_at = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::MIN);
+    runs.add(seat(1, work, sent_at));
+    let run = run_ref(1);
+    let state = |runs: &SeatRuns<()>, now| {
+        let seat = runs.get(run.dispatch).expect("the run is in flight");
+        deadline_state(seat, CloseCulprit::NotNamed, now)
+    };
+    let RunWork::AsyncTask { timeout, grace } = work else {
+        panic!("an async run, got {work:?}");
+    };
+    let timeout = Duration::from_micros(timeout.get());
+    let grace = Duration::from_micros(grace.get());
+
+    // The body has not begun: its whole timeout is left, each time.
+    let mut now = sent_at;
+    for _ in 0..3 {
+        now += timeout;
+        let rearm = runs.note_deadline_moved(&moved(run, timeout), now);
+        let whole_run = timeout + grace + SHARED_BACKSTOP_MARGIN;
+        assert_eq!(rearm, Ok(FirstRearm::NoEarlierThan(whole_run)));
+        assert_eq!(whole_run, first_backstop(work));
+        let before = now + timeout - Duration::from_millis(1);
+        assert_eq!(state(&runs, before), DeadlineState::Pending);
+    }
+    assert_eq!(state(&runs, now + timeout), DeadlineState::Passed);
+    // The next report of a child that lives comes before the backstop is due.
+    assert!(timeout.max(HOST_WAIT_REPORT_INTERVAL) < first_backstop(work));
+    assert!(HOST_WAIT_REPORT_INTERVAL < SHARED_BACKSTOP_MARGIN);
+}
+
+/// The child writes `end_progress` before a `deadline_moved` that it queued
+/// earlier: the body returned, so the frame moves nothing.
+#[test]
+fn a_moved_deadline_that_comes_after_the_progress_of_the_end_path_moves_nothing() {
+    let now = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::MIN);
+    runs.add(seat(1, async_work(), now));
+    let run = run_ref(1);
+    let progress = EndProgressFrame {
+        run,
+        work: EndWork::new(1).expect("in bounds"),
+    };
+    let _window = runs
+        .note_end_progress(&progress)
+        .expect("the first progress of the run");
+    let late = runs.note_deadline_moved(&moved(run, Duration::from_millis(5)), now);
+    assert_eq!(late, Ok(FirstRearm::Unchanged));
+}
+
+#[test]
+fn a_moved_deadline_out_of_order_or_of_a_thread_run_is_out_of_turn() {
+    let now = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::new(2).unwrap());
+    runs.add(seat(1, thread_work(), now));
+    runs.add(seat(2, async_work(), now));
+    let left = Duration::from_millis(5);
+    let why = |noted: Result<FirstRearm, FrameOutOfTurn>| noted.unwrap_err().why;
+
+    let of_thread = runs.note_deadline_moved(&moved(run_ref(1), left), now);
+    assert_eq!(why(of_thread), OutOfTurn::NoSuchStep);
+    let _timeout = runs.note_deadline(run_ref(2)).expect("the deadline fired");
+    let late = runs.note_deadline_moved(&moved(run_ref(2), left), now);
+    assert_eq!(why(late), OutOfTurn::StepOutOfOrder);
 }
 
 #[test]

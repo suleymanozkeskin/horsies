@@ -540,6 +540,7 @@ async fn boot_reply(
             | ChildFrame::EndProgress(_)
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::HostSeat(_)
+            | ChildFrame::DeadlineMoved(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::HandlerStats(_)
             | ChildFrame::NoticeEvents(_)

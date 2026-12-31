@@ -311,6 +311,7 @@ fn run_of(frame: &ChildFrame) -> Option<FrameRun> {
         ChildFrame::LeftoverCancel(cancel) => Some(FrameRun::Dispatch(cancel.run.dispatch)),
         ChildFrame::LeftoverStuck(stuck) => Some(FrameRun::Dispatch(stuck.run.dispatch)),
         ChildFrame::EndProgress(progress) => Some(FrameRun::Dispatch(progress.run.dispatch)),
+        ChildFrame::DeadlineMoved(moved) => Some(FrameRun::Dispatch(moved.run.dispatch)),
         ChildFrame::WakeUpEnded(ended) => ended.dispatch.map(FrameRun::Dispatch),
         ChildFrame::WakeUpEndNotWritten(not_written) => {
             not_written.dispatch.map(FrameRun::Dispatch)
@@ -382,6 +383,7 @@ pub(super) fn enqueue(
         | ChildFrame::LeftoverCancel(_)
         | ChildFrame::LeftoverStuck(_)
         | ChildFrame::HostSeat(_)
+        | ChildFrame::DeadlineMoved(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::HandlerStats(_)
         | ChildFrame::NoticeEvents(_)
@@ -560,6 +562,7 @@ async fn read_frames(
                 | ChildFrame::EndProgress(_)
                 | ChildFrame::IsolatedEndPath(_)
                 | ChildFrame::HostSeat(_)
+                | ChildFrame::DeadlineMoved(_)
                 | ChildFrame::LoopBlocked(_)
                 | ChildFrame::HandlerStats(_)
                 | ChildFrame::WakeUpCodeMissing(_)
