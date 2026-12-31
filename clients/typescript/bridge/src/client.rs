@@ -31,6 +31,7 @@ use crate::call::thrown::{Envelope, NativeThrown};
 use crate::caller_tx::{JsCallerTransaction, NativeCallerStatement};
 use crate::parse_config::parse_client_config_json;
 use crate::parse_definitions::parse_definitions_bundle_json;
+use crate::values::js_bytes::JsBytes;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
 };
@@ -230,12 +231,12 @@ impl CoreClient {
     pub fn run_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
         let give_up = self.give_up;
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_wire_operation(
             env,
             "CoreClient.run_wire",
@@ -251,8 +252,8 @@ impl CoreClient {
     pub fn run_caller_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
         execute_statement: Function<'env, FnArgs<(BigInt, NativeCallerStatement)>, ()>,
     ) -> napi::Result<Object<'env>> {
         let mut tx = match JsCallerTransaction::register(&execute_statement) {
@@ -270,7 +271,7 @@ impl CoreClient {
             }
         };
         let target = self.target.clone();
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_operation(
             env,
             "CoreClient.run_caller_wire",

@@ -28,6 +28,8 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
+
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::operation::Tried;
 use crate::operations::wire::families::sends::resolve::task_send_defaults;
@@ -113,6 +115,15 @@ impl OptionsOfSend {
         }
     }
 
+    /// The defaults that this process remembered, when no read of the registry gave the
+    /// options to this call. Pure.
+    pub(super) fn remembered_defaults(&self) -> Option<&TaskSendDefaults> {
+        match self {
+            Self::Remembered(made_with) => Some(&made_with.defaults),
+            Self::ReadForTheCall | Self::RememberedByTheLostCall(_) => None,
+        }
+    }
+
     /// For each item, the options that the definition filled, when a process
     /// remembered them and no read of the registry gave them to this call. Pure.
     fn filled(&self) -> Option<&[FilledByDefinition]> {
@@ -187,6 +198,41 @@ fn holds_the_options_of(
     defaults: &TaskSendDefaults,
 ) -> bool {
     items.len() == filled.len() && made_with_defaults(items, filled, defaults) == items
+}
+
+/// `item` made again with the defaults that the registry gives now, when `options` are
+/// remembered ones: a statement compared them with the registry and wrote nothing. Options
+/// that the call read stay as they are. The pool remembers what the read gave, and it forgets
+/// the defaults of a task that the registry refuses.
+///
+/// The request digest marks an option that the call left out and holds no value of it, so the
+/// item keeps its digest. For a send with no lost call record: such a record names the options
+/// of its item.
+///
+/// Errors: as [`task_send_defaults`]. Nothing is written.
+pub(super) async fn with_the_options_of_the_registry<'a>(
+    on: &Connected,
+    site: &CallSite,
+    item: &'a PreparedTaskSend,
+    options: &OptionsOfSend,
+) -> Result<Cow<'a, PreparedTaskSend>, Failure> {
+    let made_with = match options {
+        OptionsOfSend::Remembered(made_with) => made_with,
+        OptionsOfSend::ReadForTheCall | OptionsOfSend::RememberedByTheLostCall(_) => {
+            return Ok(Cow::Borrowed(item))
+        }
+    };
+    let queues: Vec<&str> = item.queue_override.as_deref().into_iter().collect();
+    let items = std::slice::from_ref(item);
+    let read = task_send_defaults(on, site.call, &item.task_name, &queues).await;
+    if matches!(&read, Err(Failure::Refused { kind, .. }) if is_refused_by_the_registry(kind)) {
+        forget_the_defaults_of(on, site, items)?;
+    }
+    let mut again = made_with_defaults(items, &made_with.filled, &read?);
+    match again.pop() {
+        Some(again) => Ok(Cow::Owned(again)),
+        None => panic!("a send that was made with remembered options names one entry for its item"),
+    }
 }
 
 /// What the first statement of a send gave.

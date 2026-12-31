@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use perennial::sets::{TxBatchSendReason, TxSendReason};
 use perennial::{
-    AppDatabase, BatchItemRefused, BatchSendOutcome, CallerStatementCause, CallerTransactionFailed,
-    Client, Config, Database, Definitions, Execution, InvalidCallCode, NoError,
-    OutboxInstallOutcome, Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime,
-    TestSettings, WaitAnswer,
+    AppDatabase, BatchItemRefused, BatchSendOutcome, CallerConnection, CallerStatementCause,
+    CallerStatementError, CallerTransactionFailed, Client, Config, Database, Definitions,
+    Execution, InvalidCallCode, NoError, OutboxInstallOutcome, Queue, RelayWake, Retention, Retry,
+    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
     sets::{
         BatchSendReason, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason,
         TestRuntimeReason,
@@ -132,6 +132,111 @@ async fn a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause()
                 }
             }
             drop(pg_tx);
+            connection_task.abort();
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+/// What the driver of [`FailsOnce`] does with the first statement of a call.
+#[derive(Debug, Clone, Copy)]
+enum FirstAnswer {
+    /// It fails with this SQLSTATE; the empty text is an error that names none.
+    Refused(&'static str),
+    /// It gives one row with a cell that is no value of any type of the core.
+    UnreadableCell,
+}
+
+/// A connection that gives `first` for the first statement, and runs every later one.
+struct FailsOnce<'t, 'c> {
+    transaction: &'t mut tokio_postgres::Transaction<'c>,
+    first: Option<FirstAnswer>,
+}
+
+impl CallerConnection for FailsOnce<'_, '_> {
+    async fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
+        CallerConnection::execute(&mut *self.transaction, statement, params).await
+    }
+    async fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        match self.first.take() {
+            Some(FirstAnswer::Refused(sqlstate)) => Err(CallerStatementError {
+                sqlstate: sqlstate.to_owned(),
+                message: "the text of the driver".to_owned(),
+            }),
+            Some(FirstAnswer::UnreadableCell) => Ok(vec![vec![Some("no value".to_owned())]]),
+            None => CallerConnection::query(&mut *self.transaction, statement, params).await,
+        }
+    }
+}
+
+/// A server or a driver can fail a statement with a code that the catalogs do not have, or with none. The send answers
+/// a refusal that names it, and the transaction can only roll back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_whose_statement_fails_with_no_listed_code_is_refused_and_the_transaction_can_only_roll_back()
+ {
+    let database = ScratchDatabase::create("caller_driver_failed");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            let (mut session, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            for (first, expected, in_the_detail) in [
+                (
+                    FirstAnswer::Refused("26000"),
+                    CallerStatementCause::SqlstateNotClassified,
+                    "(SQLSTATE 26000)",
+                ),
+                (
+                    FirstAnswer::Refused(""),
+                    CallerStatementCause::CallerDriverFailed,
+                    "the text of the driver",
+                ),
+                (
+                    FirstAnswer::UnreadableCell,
+                    CallerStatementCause::CallerDriverFailed,
+                    "",
+                ),
+            ] {
+                let mut transaction = session.transaction().await.expect("begin");
+                let refused = {
+                    let mut connection = FailsOnce {
+                        transaction: &mut transaction,
+                        first: Some(first),
+                    };
+                    let mut caller = runtime.app().transaction(&mut connection);
+                    caller.now().send(EchoTask::call("late".to_owned())).await
+                };
+                let Err(TxSendReason::CallerTransactionFailed(failed)) = refused else {
+                    panic!("{first:?}: expected a failed caller transaction, got {refused:?}");
+                };
+                assert_eq!(
+                    CallerStatementCause::from(failed.cause),
+                    expected,
+                    "{first:?}"
+                );
+                assert!(failed.detail.contains(in_the_detail), "{failed:?}");
+                let after = transaction.execute("SELECT 1", &[]).await;
+                let aborted = after.expect_err("the transaction can only roll back");
+                assert_eq!(
+                    aborted.code().map(|code| code.code()),
+                    Some("25P02"),
+                    "{first:?}"
+                );
+            }
+            drop(session);
             connection_task.abort();
             Ok(())
         })

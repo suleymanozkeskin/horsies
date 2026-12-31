@@ -29,6 +29,7 @@ import { useNow } from '@/hooks/use-now';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
 import { formatMilliseconds, formatRelative, formatTime } from '@/lib/format-duration';
 import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
+import { changesWithNoEvent } from '@/lib/run-timers';
 import { drawingNow, segmentSpans, spansMs, turnSpans, type SegmentSpan } from '@/lib/run-timeline';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
@@ -349,7 +350,7 @@ function TimelinePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs
   const query = useQuery({
     queryKey: ['workflow-timing', runId],
     queryFn: () => getStepTiming(runId),
-    refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
+    refetchInterval: whileLive(changesWithNoEvent(detail), LIVE_DETAIL_REFRESH_MS),
   });
   return (
     <ReadPart query={query}>
@@ -497,7 +498,7 @@ export function WorkflowDetailPanel({
     queryKey: ['workflow', runId],
     queryFn: () => getWorkflow(runId),
     refetchInterval: ({ state }) =>
-      whileLive(state.data?.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
+      whileLive(state.data !== undefined && changesWithNoEvent(state.data), LIVE_DETAIL_REFRESH_MS),
   });
   return <ReadPart query={query}>{detail => <WorkflowDetailBody detail={detail} onOpen={onOpen} />}</ReadPart>;
 }
