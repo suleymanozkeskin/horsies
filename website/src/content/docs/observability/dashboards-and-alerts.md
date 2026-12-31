@@ -139,6 +139,7 @@ rule_files:
   - 60 s for the claim latency, 10m `for`, at least 10 claims: 12 times the 5 s after which a worker looks for work without a notice, so a lost notice does not reach it. It is a fifth of the 300 s of the backlog alert, so it comes first.
   - 32 pinned ranges, 30m `for`: half of the 64 at which the health check fails.
   - 10 minutes for the absent fleet metrics: a restart of the web process does not fire it.
+  - 10m `for` a deferred schedule fire: a worker that starts after an outage tries the database for 331.5 s, with a last wait of up to 38 s, and a fire can wait for its first id ranges then.
   - The crash loop and the refused begins have no count: they need at least one event in each window of 5 minutes for 10 minutes, so one event never fires them.
   - 10% failed with at least 10 attempts in 10m: a lower ratio or count pages on small samples; a higher one misses a task that fails seldom.
   - 60 s for the feed sequencer stall, 1m `for`: a lower value pages on a normal pause of the sequencer; a higher one delays the page for a feed that does not move.

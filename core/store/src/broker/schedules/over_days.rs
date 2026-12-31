@@ -41,7 +41,7 @@ use perennial_core_model::core::fire_deferral::FireDeferralCause;
 static RUNS_WITH_NO_RANGE: TypedStatement = TypedStatement::new(
     "schedule_fire_runs_with_no_range",
     concat!(
-        "SELECT run.run_id FROM pg_catalog.unnest($1::smallint[], $2::uuid[]) \
+        "SELECT run.run_id FROM unnest($1::smallint[], $2::uuid[]) \
          AS run(retention_class_id, run_id) LEFT JOIN ",
         range_of_id!("run.retention_class_id", "run.run_id"),
         " WHERE p.range_id IS NULL"
