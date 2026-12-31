@@ -28,6 +28,7 @@ use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
 use crate::worker::executor::protocol::{WireEvent, WireEventRefusal, MAX_EVENT_WIRE_BYTES};
 use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::task::ExecutionMode;
 use perennial_core_model::core::types::status::TaskAttemptOutcome;
 use perennial_core_model::events::feed_codes::FeedEventKind;
@@ -212,6 +213,7 @@ struct PointMetrics {
     wake_up_duration: Histogram<(WorkflowLabel, ExecutionMode)>,
     steps_recorded: Counter<()>,
     fires_refused: Counter<(ScheduleLabel, ScheduleRefusalCause)>,
+    fires_deferred: Counter<(ScheduleLabel, FireDeferralCause)>,
     relay_commands: Counter<(RelaySource, RelayResult)>,
     held_calls_refused: Counter<(HeldCallVerbNotice, HeldCallRefusalNotice)>,
     children_started: Counter<(ExecutionMode,)>,
@@ -270,6 +272,7 @@ impl PointMetrics {
             wake_up_duration: registry.histogram(MetricId::WorkflowWakeUpDuration)?,
             steps_recorded: registry.counter(MetricId::WorkflowStepsRecorded)?,
             fires_refused: registry.counter(MetricId::ScheduleFiresRefused)?,
+            fires_deferred: registry.counter(MetricId::ScheduleFiresDeferred)?,
             relay_commands: registry.counter(MetricId::RelayCommands)?,
             held_calls_refused: registry.counter(MetricId::HeldCallsRefused)?,
             children_started: registry.counter(MetricId::ChildrenStarted)?,

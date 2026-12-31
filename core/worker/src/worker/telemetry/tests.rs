@@ -1170,6 +1170,36 @@ fn a_refused_schedule_fire_counts_under_its_schedule_and_cause() {
     );
 }
 
+#[test]
+fn a_deferred_schedule_fire_counts_under_its_schedule_and_cause_and_not_as_refused() {
+    use super::workflow_points::RefusedSchedule;
+    use perennial_core_model::core::fire_deferral::FireDeferralCause;
+    let watched = declaring_telemetry();
+    let nightly = RefusedSchedule::OwnedByCode {
+        name: "nightly".to_owned(),
+    };
+
+    for cause in FireDeferralCause::ALL {
+        watched.telemetry.schedule_fire_deferred(&nightly, cause);
+    }
+    watched
+        .telemetry
+        .schedule_fire_deferred(&nightly, FireDeferralCause::DayStorageNotMade);
+    WorkerTelemetry::Off.schedule_fire_deferred(&nightly, FireDeferralCause::IdRangeNotOpen);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::ScheduleFiresDeferred),
+        vec![
+            (texts(&["nightly", "DAY_STORAGE_MADE_BY_ANOTHER_WORKER"]), 1),
+            (texts(&["nightly", "DAY_STORAGE_NOT_MADE"]), 2),
+            (texts(&["nightly", "ID_RANGE_NOT_OPEN"]), 1),
+        ]
+    );
+    assert!(watched
+        .counted_series(MetricId::ScheduleFiresRefused)
+        .is_empty());
+}
+
 /// A wake-up that a child exit took counts under the seat end that the
 /// settlement wrote, once; a settlement that wrote nothing counts as
 /// unwritten, and the time of the wake-up is observed either way.

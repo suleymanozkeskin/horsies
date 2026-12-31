@@ -6,6 +6,7 @@
 //! | [`WorkerTelemetry::wake_up_exit_settled`] | `perennial.workflow.wake_ups{workflow, seat_end}`, `perennial.workflow.wake_ups.unwritten{cause}` |
 //! | [`WorkerTelemetry::recorded_steps_read`] | `perennial.workflow.steps.recorded` |
 //! | [`WorkerTelemetry::schedule_fire_refused`] | `perennial.schedule.fires.refused{schedule, cause}` |
+//! | [`WorkerTelemetry::schedule_fire_deferred`] | `perennial.schedule.fires.deferred{schedule, cause}` |
 //! | [`WorkerTelemetry::relay_pass`] | `perennial.relay.commands{source, result}`, `perennial.held_calls.refused{call, code}` |
 
 #![deny(
@@ -24,6 +25,7 @@ use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
 use crate::worker::relay::RelayPassReport;
 use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::width::u64_of_usize;
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
@@ -54,7 +56,7 @@ pub(crate) enum WakeUpCount {
     NegativeStepCount { steps_recorded: i32 },
 }
 
-/// The schedule of a refused fire, as far as the worker read it.
+/// The schedule of a refused or a deferred fire, as far as the worker read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefusedSchedule {
     /// The schedule is in the code; its name is a declared name or counts
@@ -154,15 +156,24 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let schedules = &on.registry.labels().schedules;
-                let label = match schedule {
-                    RefusedSchedule::OwnedByCode { name } | RefusedSchedule::Removed { name } => {
-                        schedules.value_of(name)
-                    }
-                    RefusedSchedule::OwnedByData => schedules.data_schedule(),
-                    RefusedSchedule::NotRead => schedules.fallback(),
-                };
+                let label = on.label_of_schedule(schedule);
                 let _recorded = on.metrics.fires_refused.add((label, cause), 1);
+            }
+        }
+    }
+
+    /// A tick of the scheduler of this worker deferred the fire time of `schedule`
+    /// for `cause`.
+    pub(crate) fn schedule_fire_deferred(
+        &self,
+        schedule: &RefusedSchedule,
+        cause: FireDeferralCause,
+    ) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let label = on.label_of_schedule(schedule);
+                let _recorded = on.metrics.fires_deferred.add((label, cause), 1);
             }
         }
     }
@@ -178,6 +189,18 @@ impl WorkerTelemetry {
 }
 
 impl TelemetryOn {
+    /// The label value of `schedule`: the name of a data schedule is never one.
+    fn label_of_schedule(&self, schedule: &RefusedSchedule) -> ScheduleLabel {
+        let schedules = &self.registry.labels().schedules;
+        match schedule {
+            RefusedSchedule::OwnedByCode { name } | RefusedSchedule::Removed { name } => {
+                schedules.value_of(name)
+            }
+            RefusedSchedule::OwnedByData => schedules.data_schedule(),
+            RefusedSchedule::NotRead => schedules.fallback(),
+        }
+    }
+
     fn wake_up_ended(
         &self,
         count: WakeUpCount,

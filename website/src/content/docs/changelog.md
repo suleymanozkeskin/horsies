@@ -533,6 +533,15 @@ marked **Breaking** below.
   says first to use an image with glibc, for example `node:26-trixie-slim` or
   `oven/bun:debian`. This holds for Node, Bun and a program of
   `bun build --compile`.
+- **A schedule does not lose a fire time when the storage of a past day cannot be made.**
+  A missed fire time of a day that is over needs the storage of that day. When a statement
+  failed or the connection was lost while the worker made it, the fire time was refused with
+  `ID_RANGE_CLOSED` and never fired. Another worker that made the same day at that moment
+  could cause it too. The fire is deferred now: the schedule stays due at that fire time, and
+  a later tick fires it. `ID_RANGE_CLOSED` is only for a day that retention deletes or
+  deleted. `app.schedules.fire` answers with the code of the failure. The new metric
+  `perennial_schedule_fires_deferred_total` and the alert `PerennialScheduleFireDeferred`
+  show a fire time that waits.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

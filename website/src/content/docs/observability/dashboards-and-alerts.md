@@ -60,6 +60,7 @@ rule_files:
 | `PerennialFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
 | `PerennialWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
 | `PerennialScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
+| `PerennialScheduleFireDeferred` | A due fire time waits | 10m | warning |
 | `PerennialHeldCallRefused` | A held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
 | `PerennialHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `PerennialReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
@@ -102,6 +103,8 @@ rule_files:
 **`PerennialWorkflowRunQuarantined`**: a quarantined run waits for an operator. The history of the run names the reason. The `reason` label of the alert gives it too.
 
 **`PerennialScheduleFireRefused`**: the schedule moves on and never fires the refused slot again. The `cause` label tells what to fix.
+
+**`PerennialScheduleFireDeferred`**: the schedule stays due at the fire time and fires nothing newer. The log of the worker has the cause. See [Deferred Fire Times](/perennial/scheduling/scheduler-overview/#deferred-fire-times).
 
 **`PerennialHeldEndsRefused`**: the worker stops by the liveness rule, and recovery writes the rows. Check the database and the size of the results.
 

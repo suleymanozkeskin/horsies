@@ -20,6 +20,7 @@ use crate::telemetry::catalog::MetricId;
 use perennial_core_model::catalog::{
     BuiltInCode, CodeCatalog, CodeEnum, QuarantineReason, RunEndKind, SeatEndCode,
 };
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::task::error::UNDECLARED_LABEL;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::types::status::TaskAttemptOutcome;
@@ -55,6 +56,7 @@ pub enum LabelName {
     SeatEnd,
     WakeUpCause,
     RefusalCause,
+    DeferralCause,
     Source,
     ResendCause,
     Kind,
@@ -97,6 +99,7 @@ impl LabelName {
             Self::SeatEnd => "seat_end",
             Self::WakeUpCause => "cause",
             Self::RefusalCause => "cause",
+            Self::DeferralCause => "cause",
             Self::Source => "source",
             Self::ResendCause => "cause",
             Self::Kind => "kind",
@@ -141,6 +144,7 @@ impl LabelName {
             Self::SeatEnd => "perennial.workflow.seat_end",
             Self::WakeUpCause => "perennial.workflow.wake_up.cause",
             Self::RefusalCause => "perennial.schedule.refusal.cause",
+            Self::DeferralCause => "perennial.schedule.deferral.cause",
             Self::Source => "perennial.relay.source",
             Self::ResendCause => "perennial.end_path.resend_cause",
             Self::Kind => "perennial.feed.kind",
@@ -988,6 +992,19 @@ impl LabelValue for ScheduleRefusalCause {
     }
 }
 
+/// The `cause` label of `perennial.schedule.fires.deferred`.
+impl LabelValue for FireDeferralCause {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
+        Self::IdRangeNotOpen.as_str(),
+        Self::DayStorageNotMade.as_str(),
+        Self::DayStorageMadeByAnotherWorker.as_str(),
+    ])]);
+
+    fn position(self) -> u32 {
+        index_in(&FireDeferralCause::ALL, self)
+    }
+}
+
 /// How one pass of the claim loop ended (the `result` label of
 /// `perennial.worker.claim.passes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1266,6 +1283,7 @@ mod tests {
         assert_positions(&SeatEndCode::ALL);
         assert_positions(&FeedEventKind::ALL);
         assert_positions(&ScheduleRefusalCause::ALL);
+        assert_positions(&FireDeferralCause::ALL);
         assert_positions(&ClaimPassResult::ALL);
         assert_positions(&MemoryProcess::ALL);
         assert_positions(&EventDropCause::ALL);
