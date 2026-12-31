@@ -95,6 +95,7 @@ pub const DEPLOY_CODES: [DeployCode; 30] = [
     DeployCode::SessionUrlKeepsNoSessionState,
     DeployCode::DatabasePasswordMissing,
     DeployCode::DatabaseAuthenticationFailedInClient,
+    DeployCode::DatabaseServerCertificateRefused,
 ];
 
 /// The invalid call codes of `ApplyRefused`. `TEXT_NOT_UTF8` of the model is

@@ -322,6 +322,7 @@ Two codes of `DeployError` say that a login failed before the server answered:
 
 - `DATABASE_PASSWORD_MISSING`: the server asks for a password, and the connection has none. Set the password in the URL, in `PGPASSWORD` or in `~/.pgpass`.
 - `DATABASE_AUTHENTICATION_FAILED_IN_CLIENT`: the client could not complete the login exchange that the server asked for. Check the login method of the server and the `channel_binding` of the URL. Check the identity of the server and the password.
+- `DATABASE_SERVER_CERTIFICATE_REFUSED`: the client refused the certificate of the server. The detail names the cause: an unknown authority, a certificate for another host name, or a time outside its validity. Check the `sslrootcert` and the host name of the URL, and the certificate of the server. A worker does not try again.
 
 ## Configuration Problems
 

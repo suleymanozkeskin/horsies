@@ -171,6 +171,7 @@ pub(crate) fn perennial_database_fault(kind: &RefusalKind) -> Option<CallerState
             | DeployCode::SessionUrlKeepsNoSessionState
             | DeployCode::DatabasePasswordMissing
             | DeployCode::DatabaseAuthenticationFailedInClient
+            | DeployCode::DatabaseServerCertificateRefused
             | DeployCode::DatabasePartitionMissing
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))

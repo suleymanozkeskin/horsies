@@ -1070,6 +1070,7 @@ pub enum DeployCode {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1154,6 +1155,7 @@ impl DeployCode {
         Self::DatabaseConnectionVariableRefused,
         Self::DatabasePasswordMissing,
         Self::DatabaseAuthenticationFailedInClient,
+        Self::DatabaseServerCertificateRefused,
         Self::DatabasePartitionMissing,
     ];
 
@@ -1248,6 +1250,7 @@ impl DeployCode {
             Self::DatabaseAuthenticationFailedInClient => {
                 "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
             }
+            Self::DatabaseServerCertificateRefused => "DATABASE_SERVER_CERTIFICATE_REFUSED",
             Self::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
         }
     }
@@ -1349,6 +1352,7 @@ impl DeployCode {
             "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT" => {
                 Some(Self::DatabaseAuthenticationFailedInClient)
             }
+            "DATABASE_SERVER_CERTIFICATE_REFUSED" => Some(Self::DatabaseServerCertificateRefused),
             "DATABASE_PARTITION_MISSING" => Some(Self::DatabasePartitionMissing),
             _ => None,
         }

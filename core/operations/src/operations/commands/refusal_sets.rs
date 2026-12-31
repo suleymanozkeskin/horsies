@@ -134,6 +134,7 @@ const DEPLOY_CODES: [RefusalCode; 80] = [
     RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabasePasswordMissing,
     RefusalCode::DatabaseAuthenticationFailedInClient,
+    RefusalCode::DatabaseServerCertificateRefused,
     RefusalCode::DatabasePartitionMissing,
 ];
 
