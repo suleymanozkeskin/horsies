@@ -133,3 +133,10 @@ def test_the_page_names_each_process_loss_code_and_each_lost_attempt_outside_the
         if code.value.startswith('ATTEMPT_LOST_') and code.value not in codes
     ]
     assert named == [*codes, *left_out]
+
+
+def test_the_retry_page_says_for_each_process_loss_code_when_it_comes() -> None:
+    page = (REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'retry-policy.md').read_text()
+    section = page.split('### What Ends an Attempt This Way\n', 1)[1].split('\n### ', 1)[0]
+    listed = re.findall(r'^\| `([A-Z_]+)` \|', section, re.MULTILINE)
+    assert sorted(listed) == sorted(code.value for code in perennial.PROCESS_LOSS_CODES)
