@@ -15,8 +15,10 @@
     clippy::unused_result_ok
 )]
 
-/// A host name or an address with no port, in lower case, and with no brackets around an IPv6
-/// address.
+use std::net::Ipv6Addr;
+
+/// A host name or an address with no port, in lower case. An IPv6 address is in its short form
+/// and has no brackets, so two texts of one address are one name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostName(String);
 
@@ -80,36 +82,38 @@ impl ServedHosts {
 /// The host of a `Host` header (`name`, `name:port`, `[address]:port`), as [`HostName`] keeps
 /// it. `None`: the text is no such header. Pure.
 fn host_of_header(text: &str) -> Option<String> {
-    let (host, port) = match text.strip_prefix('[') {
-        Some(rest) => {
-            let (address, after) = rest.split_once(']')?;
-            let _address: std::net::Ipv6Addr = address.parse().ok()?;
-            (
-                address,
-                after.strip_prefix(':').or(after.is_empty().then_some("")),
-            )
-        }
-        None if text.parse::<std::net::Ipv6Addr>().is_ok() => (text, Some("")),
-        None => match text.split_once(':') {
-            Some((name, port)) => (name, Some(port)),
-            None => (text, Some("")),
-        },
-    };
-    let port_is_a_number = port?.bytes().all(|byte| byte.is_ascii_digit());
+    if let Ok(address) = text.parse::<Ipv6Addr>() {
+        return Some(address.to_string());
+    }
+    if let Some(rest) = text.strip_prefix('[') {
+        let (address, after) = rest.split_once(']')?;
+        let address: Ipv6Addr = address.parse().ok()?;
+        let port = match after {
+            "" => "",
+            _ => after.strip_prefix(':')?,
+        };
+        return is_a_port(port).then(|| address.to_string());
+    }
+    let (host, port) = text.split_once(':').unwrap_or((text, ""));
     // `localhost.` is the same host as `localhost`.
     let host = host.strip_suffix('.').unwrap_or(host);
     let is_a_host = !host.is_empty()
         && host
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._:".contains(&byte));
-    (port_is_a_number && is_a_host).then(|| host.to_ascii_lowercase())
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte));
+    (is_a_port(port) && is_a_host).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether `text`, what follows the colon of a host, is a port or nothing. Pure.
+fn is_a_port(text: &str) -> bool {
+    text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether `text`, a readable host, ends with a port or its colon. Pure.
 fn has_a_port(text: &str) -> bool {
     match text.strip_prefix('[') {
         Some(rest) => !rest.ends_with(']'),
-        None => text.contains(':') && text.parse::<std::net::Ipv6Addr>().is_err(),
+        None => text.contains(':') && text.parse::<Ipv6Addr>().is_err(),
     }
 }
 
@@ -185,6 +189,15 @@ mod tests {
             assert!(!hosts.serves(Some(foreign)), "{foreign:?}");
         }
         assert!(!hosts.serves(None), "a request that names no host");
+        for name in ["0:0:0:0:0:0:0:1", "[::0001]", "::1"] {
+            let hosts = ServedHosts::only(&[name]).expect("an address");
+            for header in ["[::1]:8000", "[0:0::1]", "[::1]"] {
+                assert!(hosts.serves(Some(header)), "{name} {header}");
+            }
+            assert!(!hosts.serves(Some("[::2]")), "{name}");
+        }
+        let upper = ServedHosts::only(&["2001:DB8::A"]).expect("an address");
+        assert!(upper.serves(Some("[2001:db8:0::a]")));
         assert!(ServedHosts::Every.serves(None));
         assert!(ServedHosts::Every.serves(Some("rebind.attacker.example")));
     }

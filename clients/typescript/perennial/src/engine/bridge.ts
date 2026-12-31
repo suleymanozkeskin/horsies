@@ -595,6 +595,8 @@ export interface NativeWebPage {
 
 export interface NativeCoreWebHandler {
   maxRequestBodyBytes(): NativeEnvelope<number>;
+  /** The headers of an answer that the client gives itself. */
+  headersOfOwnAnswers(): NativeEnvelope<ReadonlyArray<NativeWebHeader>>;
   pathBelowMount(path: string, basePath: string): NativeEnvelope<string>;
   routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
   handle(request: NativeWebRequest): Promise<NativeEnvelope<NativeWebResponse>>;

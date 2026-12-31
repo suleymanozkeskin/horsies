@@ -245,11 +245,12 @@ class AsgiWebUi:
         status: int,
         body: bytes,
     ) -> None:
+        own = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in self._handler.headers_of_own_answers()]
         await send(
             {
                 'type': 'http.response.start',
                 'status': status,
-                'headers': [(b'content-type', b'text/plain; charset=utf-8')],
+                'headers': [(b'content-type', b'text/plain; charset=utf-8'), *own],
             }
         )
         await send({'type': 'http.response.body', 'body': body, 'more_body': False})

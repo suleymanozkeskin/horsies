@@ -15,11 +15,11 @@ The mount needs `access`. It has two forms:
 
 | `access` | Who gets in |
 |----------|-------------|
-| `WebAccess::checked_by(rule)` | Your async rule answers for each read and each command: `WebAccessLevel::NoAccess` (the answer is 403), `View`, or `ViewAndCommand`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule fails, the caller gets nothing. |
+| `WebAccess::checked_by(rule)` | Your async rule answers for each read and each command: `WebAccessLevel::NoAccess` (the answer is 403), `View`, or `ViewAndCommand`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule panics, the panic goes to your server and the caller gets nothing. |
 | `WebAccess::open_to_every_caller(hosts)` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
 
-- **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too.
-- **A rule that gives `View` without a credential is an open door.** A credential is something that another site cannot send: a session cookie, a token. A rule that reads none, for example one that gives every caller `View`, must check the host itself, as the second form does: `request.headers.get("host").is_some_and(|host| host == "ops.example.com")`.
+- **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
+- **A rule that gives `View` without a credential is an open door.** A credential is something that another site cannot send: a session cookie, a token. A rule that reads none, for example one that gives every caller `View`, must check the host itself: `request.headers.get("host").is_some_and(|host| host == "ops.example.com")`. That example compares the whole text, so it also refuses the name with a port. The second form ignores a port, upper case and a final dot.
 - The page and its files hold no fact of a run, so the rule is not asked for them. A browser sends the cookies of the site with each call of the page, so a rule for people reads the session cookie of your site.
 - With `allow_commands` false no caller gives a command, whatever `access` grants.
 
@@ -135,7 +135,7 @@ pub fn branded_web_ui(
 ```
 
 - `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text refuses `InvalidCall` with the code `TextFormMalformed` and the rule that does not hold. With no link the page shows the trace id as text.
-- `style_sheet_url` adds a style sheet to the page, after its own.
+- `style_sheet_url` adds a style sheet to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address. Another URL is a `PerennialDefect` where the mount is made, because the browser would block it.
 
 The shared [Web UI Overview](/perennial/monitoring/web-ui-overview/) describes the pages. The commands of the client and
 the states that allow them are on [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).

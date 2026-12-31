@@ -29,7 +29,7 @@ The mount names who reaches it: a rule of your app that answers for each read an
 
 Guard the mount before you deploy it:
 
-1. Give the mount a rule that reads a credential of the caller. Or put a server with its own login in front, such as a reverse proxy, and open the mount to every caller under the host names of that server. Then no other way may lead to the mount.
+1. Give the mount a rule that reads a credential of the caller. Or put a server with its own login in front, such as a reverse proxy, and open the mount to every caller. The hosts of the mount are then the names that the proxy puts in `Host`, which can be its own name for your process. `X-Forwarded-Host` is not read. No other way may lead to the mount.
 2. Serve it over TLS. The rule of the example reads a bearer token, and a token over plain HTTP is readable.
 3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(access, false)`). Turn commands on only for the people who may run them. With commands on, the rule still gives them only to the callers of the level `VIEW_AND_COMMAND`.
 
@@ -39,7 +39,7 @@ Each answer of the web UI has these headers. Your server sends them on as they a
 
 | Header | Value | Effect |
 |--------|-------|--------|
-| `Content-Security-Policy` | Scripts from the own origin only. Styles, fonts and pictures from the own origin and the origin of your style sheet. `frame-ancestors 'self'` | The browser runs no script that is in the page text or from another origin. |
+| `Content-Security-Policy` | Scripts from the own origin only. Styles, fonts and pictures from the own origin and the origin of your style sheet. The answer with the page also has a new nonce, for the one style element that its dialogs add. `frame-ancestors 'self'` | The browser runs no script that is in the page text or from another origin. |
 | `X-Frame-Options` | `SAMEORIGIN` | A page of another origin cannot show the web UI in a frame. |
 | `X-Content-Type-Options` | `nosniff` | The browser takes the content type as it is given. |
 | `Referrer-Policy` | `same-origin` | Another site does not get the address of a run. |

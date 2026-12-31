@@ -7,9 +7,9 @@ use napi::bindgen_prelude::{Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::web::{
-    path_below_mount, AccessGrant, AccessNeed, Method, RequestParts, ResponseParts, RouteAccess,
-    ServedHosts, TraceLink, TraceLinkTemplate, Verdict, WebHandler as CoreHandler, WebUiConfig,
-    MAX_REQUEST_BODY_BYTES,
+    path_below_mount, AccessGrant, AccessNeed, HeaderName, HeaderValue, Method, RequestParts,
+    ResponseParts, RouteAccess, ServedHosts, StyleSheetUrl, TraceLink, TraceLinkTemplate, Verdict,
+    WebHandler as CoreHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 
 use crate::call::guard::{sync_call, CallKind};
@@ -44,16 +44,17 @@ pub struct NativeWebResponse {
     pub body: Uint8Array,
 }
 
+fn native_headers(headers: &[(HeaderName, HeaderValue)]) -> Vec<NativeWebHeader> {
+    let native = headers.iter().map(|(name, value)| NativeWebHeader {
+        name: name.as_str().to_owned(),
+        value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+    });
+    native.collect()
+}
+
 impl From<ResponseParts> for NativeWebResponse {
     fn from(parts: ResponseParts) -> Self {
-        let headers = parts
-            .headers
-            .iter()
-            .map(|(name, value)| NativeWebHeader {
-                name: name.as_str().to_owned(),
-                value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            })
-            .collect();
+        let headers = native_headers(&parts.headers);
         Self {
             status: parts.status.as_u16(),
             headers,
@@ -150,6 +151,14 @@ impl CoreWebHandler {
     pub fn max_request_body_bytes(&self) -> Envelope<u32> {
         sync_call("CoreWebHandler.max_request_body_bytes", || {
             Envelope::Value(u32::try_from(MAX_REQUEST_BODY_BYTES).unwrap_or(u32::MAX))
+        })
+    }
+
+    /// The headers of an answer that the client gives itself.
+    #[napi(ts_return_type = "NativeEnvelope<Array<NativeWebHeader>>")]
+    pub fn headers_of_own_answers(&self) -> Envelope<Vec<NativeWebHeader>> {
+        sync_call("CoreWebHandler.headers_of_own_answers", || {
+            Envelope::Value(native_headers(&self.inner.headers_of_own_answers()))
         })
     }
 
@@ -272,8 +281,18 @@ pub fn create_web_handler(
                 });
             }
         };
+        let custom_css_url = match page.style_sheet_url.as_deref().map(StyleSheetUrl::parse) {
+            None => None,
+            Some(Ok(url)) => Some(url),
+            Some(Err(refused)) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "ops.webUi".to_owned(),
+                    rule: format!("styleSheetUrl: {refused}"),
+                });
+            }
+        };
         let page = WebUiConfig {
-            custom_css_url: page.style_sheet_url,
+            custom_css_url,
             trace_link,
         };
         Envelope::Value(CoreWebHandler {

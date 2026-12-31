@@ -7,6 +7,8 @@ export interface PerennialUiConfig {
   basePath: string;
   /** Absolute prefix for every API call, e.g. `/api` or `/monitoring/api`. */
   apiBase: string;
+  /** The nonce that the content policy of this page allows for a style element. `null`: the dev server, which has no policy. */
+  styleNonce: string | null;
 }
 
 /** The name of the element that holds the config. `core/src/web/spa.rs` writes it. */
@@ -14,7 +16,7 @@ const PAGE_CONFIG_NAME = '__PERENNIAL_UI__';
 
 /** Used by the Vite dev server, which serves the SPA without the FastAPI shell
  * and proxies `/api` to a locally running `perennial web`. */
-const DEV_FALLBACK: PerennialUiConfig = { basePath: '/', apiBase: '/api' };
+const DEV_FALLBACK: PerennialUiConfig = { basePath: '/', apiBase: '/api', styleNonce: null };
 
 /** Trailing slashes make `${apiBase}/tasks` double-slash; strip them once. */
 const stripTrailingSlash = (value: string): string =>
@@ -31,6 +33,7 @@ export function readUiConfig(): PerennialUiConfig {
   return {
     basePath: basePath === '' ? '/' : basePath,
     apiBase: stripTrailingSlash(apiBase),
+    styleNonce: injected.styleNonce ?? DEV_FALLBACK.styleNonce,
   };
 }
 

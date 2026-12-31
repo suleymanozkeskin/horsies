@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{NestedPath, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -45,7 +45,7 @@ use super::limit_keys;
 use super::limit_load;
 use super::name_list;
 use super::ops_routes;
-use super::page_policy::BUILT_FILE_CACHE;
+use super::page_policy::{content_policy, StyleElements, StyleNonce, BUILT_FILE_CACHE};
 use super::recent_tasks;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
@@ -456,12 +456,19 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
     let Ok(index_html) = std::str::from_utf8(index.bytes.as_ref()) else {
         return assets_missing("the page index is not valid UTF-8");
     };
-    let page = inject(
-        index_html,
-        &base_path(&request, false),
-        state.ui_config.custom_css_url.as_deref(),
-    );
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+    let style_sheet = state.ui_config.custom_css_url.as_ref();
+    let nonce = StyleNonce::new();
+    let page = inject(index_html, &base_path(&request, false), &nonce, style_sheet);
+    let policy = content_policy(style_sheet, StyleElements::With(&nonce));
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    (
+        [
+            (header::CONTENT_TYPE, html),
+            (header::CONTENT_SECURITY_POLICY, policy),
+        ],
+        page,
+    )
+        .into_response()
 }
 
 fn assets_missing(detail: &str) -> Response {

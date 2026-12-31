@@ -48,12 +48,15 @@ import {
   decodeReadQueueStateAnswer,
   decodeReadRegisteredWorkflowAnswer,
   decodeReadScheduleStateAnswer,
+  decodeReadTaskPlacementAnswer,
   decodeRegisterFeedReaderAnswer,
   decodeRemoveScheduleAnswer,
   decodeReplayTestAnswer,
   decodeResumeQueueAnswer,
   decodeResumeScheduleAnswer,
+  decodeRunTaskAloneAnswer,
   decodeSetMaxOpenAnswer,
+  decodeShareTaskAgainAnswer,
   decodeUnregisterFeedReaderAnswer,
   encodeChangeSchedule,
   encodeCheckLive,
@@ -74,12 +77,15 @@ import {
   encodeReadQueueState,
   encodeReadRegisteredWorkflow,
   encodeReadScheduleState,
+  encodeReadTaskPlacement,
   encodeRegisterFeedReader,
   encodeRemoveSchedule,
   encodeReplayTest,
   encodeResumeQueue,
   encodeResumeSchedule,
+  encodeRunTaskAlone,
   encodeSetMaxOpen,
+  encodeShareTaskAgain,
   encodeUnregisterFeedReader,
 } from "../_catalog/wire_ops.ts";
 import type {
@@ -91,6 +97,8 @@ import type {
   ListRunsReqFilter,
   ListRunsReqFilterOpenTaskRunsTarget,
   ListRunsReqFilterOpenWorkflowRunsTarget,
+  ReadTaskPlacementAnsState,
+  ReadTaskPlacementAnsStateRUNSALONECause,
   RegisterFeedReaderReqStart,
   RepeatAnsRepaired,
 } from "../_catalog/wire_ops.ts";
@@ -167,6 +175,10 @@ import type {
   OpenWorkflowRunState,
   QuarantineReason,
   Queues,
+  CommandOptions,
+  RunsAloneCause,
+  Tasks,
+  TaskState,
   QueueState,
   RegisteredWorkflow,
   ReplayCouldNotTestGroup,
@@ -1461,6 +1473,110 @@ export function createQueues(client: NativeCoreClient, ledger: LedgerSlot): Queu
 }
 
 // =============================================================================
+// Tasks
+// =============================================================================
+
+/** The refusal of a command on a task whose options or texts are not right; `undefined`: the core can read them. */
+function refusedTaskCommand(call: "RUN_TASK_ALONE" | "SHARE_TASK_AGAIN", name: string, options: CommandOptions) {
+  const unknown = unknownOption(options, COMMAND_KEYS);
+
+  if (unknown !== undefined) {
+    return makeInvalidCall(unknown.code, call, unknown.message, unknown.field);
+  }
+
+  const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+  return notUtf8 === undefined ? undefined : makeInvalidCall("TEXT_NOT_UTF8", call, notUtf8.message, notUtf8.field);
+}
+
+function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRUNSALONECause): RunsAloneCause {
+  switch (cause.code) {
+    case "CRASHED_ALONE":
+    case "BLOCKED_EVENT_LOOP":
+    case "STUCK":
+      return { kind: cause.code, runId: makeTaskRunIdFromUuid(cause.taskRun) };
+    case "SET_BY_OPERATOR":
+      return { kind: "SET_BY_OPERATOR", reason: cause.reason };
+  }
+}
+
+function taskStateOf(state: ReadTaskPlacementAnsState): TaskState {
+  switch (state.code) {
+    case "SHARES_PROCESS":
+      return { kind: "SHARES_PROCESS" };
+    case "ON_TEST":
+      return { kind: "ON_TEST", runsLeft: Number(state.runsLeft), since: microsToInstant(state.since) };
+    case "RUNS_ALONE":
+      return {
+        kind: "RUNS_ALONE",
+        cause: runsAloneCauseOf(state.cause),
+        since: microsToInstant(state.since),
+        runsWithoutCrash: Number(state.runsWithoutCrash),
+      };
+  }
+}
+
+export function createTasks(client: NativeCoreClient, ledger: LedgerSlot): Tasks {
+  return {
+    async state(name) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        const refused = makeInvalidCall("TEXT_NOT_UTF8", "TASK_STATE", notUtf8.message, notUtf8.field);
+
+        return failedOutcome(refused, "NOT_READ", undefined, ledger, "tasks.state");
+      }
+
+      const call = encodeReadTaskPlacement({ name });
+      const reply = await unwrapAsync("tasks.state", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", undefined, ledger, "tasks.state");
+      }
+
+      return foundOutcome(taskStateOf(decodeReadTaskPlacementAnswer(reply.meta, reply.values).state), ledger);
+    },
+
+    async runAlone(name, options) {
+      const refused = refusedTaskCommand("RUN_TASK_ALONE", name, options);
+
+      if (refused !== undefined) {
+        return failedOutcome(refused, "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.runAlone");
+      }
+
+      const call = encodeRunTaskAlone({ name, reason: options.reason });
+      const reply = await unwrapAsync("tasks.runAlone", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.runAlone");
+      }
+
+      return appliedOutcome(decodeRunTaskAloneAnswer(reply.meta, reply.values), ledger);
+    },
+
+    async shareAgain(name, options) {
+      const refused = refusedTaskCommand("SHARE_TASK_AGAIN", name, options);
+
+      if (refused !== undefined) {
+        return failedOutcome(refused, "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.shareAgain");
+      }
+
+      const call = encodeShareTaskAgain({ name, reason: options.reason });
+      const reply = await unwrapAsync("tasks.shareAgain", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.shareAgain");
+      }
+
+      return appliedOutcome(decodeShareTaskAgainAnswer(reply.meta, reply.values), ledger);
+    },
+  };
+}
+
+// =============================================================================
 // Limits
 // =============================================================================
 
@@ -1850,6 +1966,10 @@ export function createWebUi(
     getAddon().createWebHandler(client, servedHostsOf(callers), options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
   );
 
+  const ownHeaders = unwrapSync("CoreWebHandler.headersOfOwnAnswers", () => handler.headersOfOwnAnswers()).map(
+    ({ name, value }): [string, string] => [name, value],
+  );
+
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
     handler.maxRequestBodyBytes(),
   );
@@ -1859,7 +1979,7 @@ export function createWebUi(
       if (request.body.byteLength > maxBodyBytes) {
         return {
           status: 413,
-          headers: new Map<string, string>([["content-type", "text/plain; charset=utf-8"]]),
+          headers: new Map<string, string>([["content-type", "text/plain; charset=utf-8"], ...ownHeaders]),
           body: UTF8_ENCODER.encode("request body too large"),
         };
       }

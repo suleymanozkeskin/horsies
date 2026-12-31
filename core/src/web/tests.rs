@@ -827,6 +827,7 @@ async fn every_answer_has_the_headers_and_a_cache_keeps_the_built_files_only() {
         (&every_host, "/", PUBLIC, 200, "no-store"),
         (&every_host, "/assets/app.js", PUBLIC, 200, KEPT),
         (&every_host, "/assets/missing.js", PUBLIC, 200, "no-store"),
+        (&every_host, "/index%2ehtml", PUBLIC, 200, "no-store"),
         (&every_host, "/api/tasks", refused, 403, "no-store"),
         (&every_host, "/api/nothing", PUBLIC, 404, "no-store"),
         (&localhost, "/", PUBLIC, 421, "no-store"),
@@ -881,4 +882,9 @@ async fn the_page_names_its_scripts_and_holds_none() {
     for inline in ["<style", " style=", "javascript:"] {
         assert!(!page.contains(inline), "{inline} in {page}");
     }
+    let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY)[0];
+    let (_before, nonce) = policy.split_once("'nonce-").expect("a nonce");
+    let (nonce, _after) = nonce.split_once('\'').expect("the end of the nonce");
+    let config = format!("&quot;styleNonce&quot;: &quot;{nonce}&quot;");
+    assert!(page.contains(&config), "{page}");
 }

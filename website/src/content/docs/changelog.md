@@ -24,6 +24,23 @@ and there is no migration contract between pre-1.0 versions.
   has the steps.
 
 ### Added
+- **A task that crashes shared child processes is found by its name and runs
+  alone.** After a crash with no known cause, the next attempt of each task in the
+  process runs alone in a new child process. A task that crashes there is the cause,
+  and each of its attempts runs alone, until 100 in a row end without a crash. Before,
+  only the retry of the same run ran alone, so each new run of the task ended its
+  neighbours again. A run that was lost still ends as its retry policy says.
+  - `app.tasks.state`, `app.tasks.share_again` and `app.tasks.run_alone`, in the
+    Python, TypeScript and Rust clients.
+  - `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off.
+  - The finding `TASK_RUNS_ALONE` of `perennial check --live`, the metric
+    `perennial.tasks.not_shared` and the alert `PerennialTaskRunsAlone`.
+  - **Breaking: the feed event `TaskPlacementChangedEvent`** (Rust:
+    `FeedEvent::TaskPlacementChanged`), a new member of `FeedEvent` in the Python,
+    TypeScript and Rust clients. A match over every feed event needs the new case.
+  - **Breaking: the call names `TASK_STATE`, `RUN_TASK_ALONE` and
+    `SHARE_TASK_AGAIN`**, new members of `CallName` in the three clients. A match
+    over every member of `CallName` needs the new cases.
 - **`StoredValueLimit.LARGEST_STORABLE`** (Rust: `LargestStorable`), for an app
   that wants no limit of its own for a stored value. It is the largest value
   that Perennial can store, 255 MiB in this release, and it follows a later
@@ -88,6 +105,9 @@ and there is no migration contract between pre-1.0 versions.
   page looks at 10,000 runs at most, because a rare name read the whole history. It can
   hold fewer entries than `size`, or none, and still have a next page. A client must read
   on with `next_cursor` until `has_more` is `false`, and not until a page is short.
+- **A retry after a crash starts sooner on a worker without an isolated group.** The
+  worker looks for such work when its isolated child ends and when it moved an attempt
+  there itself. Before, it looked at most once in 5 seconds.
 - **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
   each table with a CHECK are now in two functions, and a session loads the second,
   `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8

@@ -319,10 +319,18 @@ impl WebHandler {
     pub(crate) fn from_state(state: WebState, hosts: ServedHosts) -> Self {
         Self {
             hosts,
-            answer_headers: AnswerHeaders::new(state.ui_config.custom_css_url.as_deref()),
+            answer_headers: AnswerHeaders::new(state.ui_config.custom_css_url.as_ref()),
             actions: state.actions,
             router: build_router(state),
         }
+    }
+
+    /// The headers of an answer that the host gives itself, without [`Self::handle`]: of a body
+    /// that it does not read to its end, or of a method that is no HTTP token.
+    pub fn headers_of_own_answers(&self) -> Vec<(HeaderName, HeaderValue)> {
+        let mut headers = Vec::new();
+        self.answer_headers.add_to(&mut headers);
+        headers
     }
 
     /// The access that a request needs: [`route_access`] with the actions

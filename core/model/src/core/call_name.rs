@@ -108,6 +108,12 @@ pub enum CallName {
     PauseQueue,
     /// The call `RESUME_QUEUE`.
     ResumeQueue,
+    /// The call `TASK_STATE`.
+    TaskState,
+    /// The call `RUN_TASK_ALONE`.
+    RunTaskAlone,
+    /// The call `SHARE_TASK_AGAIN`.
+    ShareTaskAgain,
     /// The call `SET_MAX_OPEN`.
     SetMaxOpen,
     /// The call `LIMIT_STATE`.
@@ -148,7 +154,7 @@ pub enum CallName {
 
 impl CallName {
     /// Every call name, in the order of the v9 catalog.
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 66] = [
         Self::Send,
         Self::SendBatch,
         Self::Start,
@@ -194,6 +200,9 @@ impl CallName {
         Self::QueueState,
         Self::PauseQueue,
         Self::ResumeQueue,
+        Self::TaskState,
+        Self::RunTaskAlone,
+        Self::ShareTaskAgain,
         Self::SetMaxOpen,
         Self::LimitState,
         Self::LimitRuns,

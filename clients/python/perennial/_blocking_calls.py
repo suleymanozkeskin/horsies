@@ -125,6 +125,7 @@ from perennial.core.wire_reads import (
     decode_replay_test_reply,
     decode_request_end_reply,
     decode_schedule_changed_reply,
+    decode_task_state_reply,
     decode_schedule_fires_reply,
     decode_schedule_state_reply,
     decode_set_max_open_reply,
@@ -845,7 +846,7 @@ class Perennial(NoWaitApp):
     block."""
 
 
-    __slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
+    __slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_tasks', '_limits', '_feed', '_ops')
 
     def __init__(
         self,
@@ -865,6 +866,7 @@ class Perennial(NoWaitApp):
         self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
         self._schedules = Schedules(wire)
         self._queues = Queues(wire)
+        self._tasks = Tasks(wire)
         segment_limits = _workflow_segment_limits(definitions)
         self._limits = Limits(wire)
         self._feed = Feed(wire)
@@ -979,6 +981,10 @@ class Perennial(NoWaitApp):
     @property
     def queues(self) -> Queues:
         return self._queues
+
+    @property
+    def tasks(self) -> Tasks:
+        return self._tasks
 
     @property
     def limits(self) -> Limits:
@@ -2429,6 +2435,52 @@ class Queues:
         meta, values = wo.encode_resume_queue(wo.ResumeQueueReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_queue_answer)
+
+
+@final
+class Tasks:
+
+    """Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone."""
+
+
+    __slots__ = ('_core',)
+
+    def __init__(self, core_client: _ClientWire) -> None:
+        self._core = core_client
+
+    def state(self, name: str) -> TaskStateReadOutcome:
+        """`SharesProcess`, `OnTest` or `RunsAlone`."""
+        refused_name = text_refusal(CallName.TASK_STATE, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
+        meta, values = wo.encode_read_task_placement(wo.ReadTaskPlacementReq(name=name))
+        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+        return decode_task_state_reply(answered, ans_meta, ans_values)
+
+    def run_alone(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now go
+                on where they are."""
+        refused_name = text_refusal(CallName.RUN_TASK_ALONE, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.RUN_TASK_ALONE, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
+        meta, values = wo.encode_run_task_alone(wo.RunTaskAloneReq(name=name, reason=reason))
+        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+        return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_run_task_alone_answer)
+
+    def share_again(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """The attempts of the task share a process again, and nothing is known against it. For use after a repair."""
+        refused_name = text_refusal(CallName.SHARE_TASK_AGAIN, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.SHARE_TASK_AGAIN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
+        meta, values = wo.encode_share_task_again(wo.ShareTaskAgainReq(name=name, reason=reason))
+        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+        return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_share_task_again_answer)
 
 
 @final

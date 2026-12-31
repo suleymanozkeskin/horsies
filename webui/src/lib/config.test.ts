@@ -17,11 +17,11 @@ describe('readUiConfig', () => {
   });
 
   it('gives the paths of the root when the page has no element, as with the dev server', () => {
-    expect(readUiConfig()).toEqual({ basePath: '/', apiBase: '/api' });
+    expect(readUiConfig()).toEqual({ basePath: '/', apiBase: '/api', styleNonce: null });
   });
 
-  it('reads the mount path and the API path of the element', () => {
-    writeConfig('{"basePath": "/ops", "apiBase": "/ops/api"}');
-    expect(readUiConfig()).toEqual({ basePath: '/ops', apiBase: '/ops/api' });
+  it('reads the mount path, the API path and the nonce of the element', () => {
+    writeConfig('{"basePath": "/ops", "apiBase": "/ops/api", "styleNonce": "a1b2"}');
+    expect(readUiConfig()).toEqual({ basePath: '/ops', apiBase: '/ops/api', styleNonce: 'a1b2' });
   });
 });

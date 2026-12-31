@@ -226,6 +226,21 @@ CREATE TABLE perennial_task_names (
     name text NOT NULL,
     retention_class_id smallint NULL,     -- kind 1: the task's registered retention class (its own value, or the
                                           -- app's default_retention as registered); kind 2: NULL
+    -- Where the attempts of a shared task run. No registration names these columns, so a finding outlives a restart.
+    -- The claim reads placement, tests_owed and tests_open from the row that it reads for the name.
+    placement smallint NOT NULL DEFAULT 1,          -- 1 shares a process; 2 on test: the next tests_owed attempts run
+                                                    -- alone; 3 runs alone, found as a culprit; 4 runs alone, by an
+                                                    -- operator
+    tests_owed smallint NOT NULL DEFAULT 0,         -- placement 2: the attempts that still have to be sent alone
+    tests_open integer NOT NULL DEFAULT 0,          -- the live queue entries of the task with sent_alone
+    incident_streak smallint NOT NULL DEFAULT 0,    -- the incidents that the task stood in since it last proved itself,
+                                                    -- counted up to 6
+    runs_without_crash smallint NOT NULL DEFAULT 0, -- placement 3: the attempts alone in sequence that ended no process
+    found_by smallint NULL,                         -- placement 3: 1 it crashed alone, 2 it blocked the event loop, 3
+                                                    -- its body was stuck
+    found_in_task_run_id uuid NULL,                 -- placement 3: the task run that proved it
+    placed_at timestamptz NULL,                     -- placements 2, 3 and 4: since when
+    placed_reason text NULL,                        -- placement 4: the reason of the operator
     CONSTRAINT perennial_task_names_pkey PRIMARY KEY (task_name_id),
     CONSTRAINT perennial_task_names_name_key UNIQUE (name),
     CONSTRAINT perennial_task_names_mode_known CHECK (execution_mode IN (1, 2, 3)),
@@ -236,6 +251,17 @@ CREATE TABLE perennial_task_names (
         AND (kind = 1) = (retention_class_id IS NOT NULL)
     ),
     CONSTRAINT perennial_task_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
+    CONSTRAINT perennial_task_names_placement_facts CHECK (
+        placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL)
+        AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL)
+        AND (found_by IS NULL OR found_by IN (1, 2, 3))
+        AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR octet_length(placed_reason) BETWEEN 1 AND 1024)
+    ),
+    CONSTRAINT perennial_task_names_placement_counts CHECK (
+        tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0
+        AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0
+        AND (placement = 3 OR runs_without_crash = 0)
+    ),
     -- a queued task names at most one run limit, with its scope; a database step task names none. the limit facts of
     -- a task name never change: a registration that finds other facts is refused (TASK_RUN_LIMIT_CONFLICT); a change
     -- is a new task name. scope 3
@@ -840,6 +866,8 @@ CREATE TABLE perennial_cluster_settings (
                                                   -- perennial_operator_commands, applied perennial_caller_commands and
                                                   -- perennial_idempotency_keys whose keep window passed
     batches_at_once integer NOT NULL,             -- 0 to 10,000 (ClusterSettings.batches_at_once)
+    suspected_tasks smallint NOT NULL DEFAULT 1,  -- a task that stood in a child process incident: 1 its next attempts
+                                                  -- are tested alone, 2 it keeps sharing a process
     CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2)),
     CONSTRAINT perennial_cluster_settings_stored_value_limit_with_its_kind CHECK (
         (stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL)
@@ -852,7 +880,8 @@ CREATE TABLE perennial_cluster_settings (
         AND incident_record_days BETWEEN 1 AND 1825
     ),
     CONSTRAINT perennial_cluster_settings_cluster_cap_range CHECK (cluster_cap IS NULL OR cluster_cap >= 1),
-    CONSTRAINT perennial_cluster_settings_batches_range CHECK (batches_at_once BETWEEN 0 AND 10000)
+    CONSTRAINT perennial_cluster_settings_batches_range CHECK (batches_at_once BETWEEN 0 AND 10000),
+    CONSTRAINT perennial_cluster_settings_suspected_tasks_known CHECK (suspected_tasks IN (1, 2))
 );
 -- At most one row: a unique index on a constant. A registration writes it with INSERT... ON CONFLICT ((true)) DO
 -- UPDATE.
@@ -970,6 +999,10 @@ CREATE TABLE perennial_attempt_queue (
     retention_class_id smallint NOT NULL, -- the retention class of the task run
     queue_stripe smallint NULL,           -- the stripe of the queue permit (queue pool) this entry holds
     cluster_stripe smallint NULL,         -- the stripe of the queue permit (cluster pool) this entry holds
+    sent_alone smallint NULL,             -- the claim moved this attempt to the ISOLATED route because of its task: 1 a
+                                          -- test (placement 2), 2 a counted attempt (placement 3). The end of the
+                                          -- attempt settles it on the row of the task name, and a parked attempt gives
+                                          -- it back. A retry entry starts with NULL
     CONSTRAINT perennial_attempt_queue_pkey PRIMARY KEY (task_run_id),
     CONSTRAINT perennial_attempt_queue_state_known CHECK (state IN (1, 2, 3, 4, 5, 6, 7)),
     CONSTRAINT perennial_attempt_queue_worker_by_state CHECK ((state IN (2, 3, 5)) = (worker_id IS NOT NULL)),
@@ -1011,6 +1044,7 @@ CREATE TABLE perennial_attempt_queue (
         AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ),
     CONSTRAINT perennial_attempt_queue_failed_begins_range CHECK (failed_begins >= 0),
+    CONSTRAINT perennial_attempt_queue_sent_alone_known CHECK (sent_alone IN (1, 2)),
     -- the entry of a workflow step names the step, and no other entry does
     CONSTRAINT perennial_attempt_queue_step_by_origin CHECK ((origin = 4) = (step_seq IS NOT NULL)),
     CONSTRAINT perennial_attempt_queue_priority_range CHECK (priority BETWEEN 1 AND 100),
@@ -2714,7 +2748,10 @@ CREATE FUNCTION perennial_feed_workflow_event_data(p_data bytea, p_step_seq inte
 --     fire time); 11 held call refused (subject the call, the command_id; other the run that the call would have made or
 --     the receiving run of a signal, none for a batch; code the kind of the caller command; detail the refusal tag of its
 --     answer; number the refused item of a batch, -1 for the whole call; data the definition of the call, then the text
---     of its code; at applied_at).
+--     of its code; at applied_at); 12 task placement changed (subject the task run that proved the culprit, for the
+--     causes 1 to 3; code the placement after the change: 1 shares a process, 3 runs alone, found, 4 runs alone, by an
+--     operator; detail the cause: 1 crashed alone, 2 blocked the event loop, 3 stuck, 4 run_alone of an operator, 5 100
+--     attempts alone without a crash, 6 share_again of an operator; number the task name id; reason the operator reason).
 CREATE TABLE perennial_feed_pending (
     xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction
     seq bigint NOT NULL,                  -- from perennial_feed_pending_seq: the place of the row in its transaction
@@ -2851,14 +2888,15 @@ CREATE TABLE perennial_operator_commands (
     applied_at timestamptz NOT NULL,
     subject_number integer NULL,          -- kinds 13 to 16: the worker id (13) or the schedule name id (14 to 16);
                                           -- the queue id (17, 18), the run limit id (19), the schedule name id (20,
-                                          -- 7, 8)
+                                          -- 7, 8), the task name id (21, 22)
     issued_by_step_seq integer NULL,      -- a recorded command: its step (step kind 7) in the issuing run
     kind smallint NOT NULL,               -- 1 pause, 2 resume, 3 unblock, 4 fail, 5 workflow run cancel, 6 version
                                           -- move, 7 schedule change, 8 schedule remove, 9 task run cancel, 10 rerun
                                           -- of a task run, 11 end request, 12 rerun of a workflow run, 13 worker
                                           -- drain request, 14 schedule pause, 15 schedule resume, 16 schedule
                                           -- fire_slot; 17 queue pause, 18 queue resume, 19 run limit change of
-                                          -- max_open, 20 schedule create. no gap (the cleanup)
+                                          -- max_open, 20 schedule create, 21 a task runs alone, 22 a task shares a
+                                          -- process again. no gap (the cleanup)
     answer smallint NOT NULL,             -- the closed answer, by kind: 1 applied (the compare-and-swap changed the
                                           -- state; a task run cancel of a waiting, claimed or parked task run; a end
                                           -- request recorded), 2 stop requested (a task run cancel of a running task
@@ -2871,7 +2909,7 @@ CREATE TABLE perennial_operator_commands (
         (kind BETWEEN 1 AND 5 AND answer = 1)
         OR (kind = 9 AND answer IN (1, 2))
         OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL)
-        OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)
+        OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)
     ),
     -- a step only with an issuing run; a command from a run names a run subject (a task run cancel, a workflow run
     -- command), never a worker, a schedule, a queue or a limit
@@ -2879,11 +2917,11 @@ CREATE TABLE perennial_operator_commands (
         (issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL)
         AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))
     ),
-    -- a worker or a schedule is named by its integer id; every other subject by its uuid; a queue, a run limit and a
-    -- schedule of kinds 17 to 20, 7 and 8 by their integer ids
+    -- a worker or a schedule is named by its integer id; every other subject by its uuid; a queue, a run limit, a
+    -- schedule and a task name of kinds 17 to 22, 7 and 8 by their integer ids
     CONSTRAINT perennial_operator_commands_subject_by_kind CHECK (
-        (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL)
-        AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)
+        (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL)
+        AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)
     ),
     CONSTRAINT perennial_operator_commands_detail_length CHECK (octet_length(answer_detail) <= 1024),
     CONSTRAINT perennial_operator_commands_reason_length CHECK (octet_length(operator_reason) BETWEEN 1 AND 1024)

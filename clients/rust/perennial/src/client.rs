@@ -42,8 +42,8 @@ use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
-    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, Timestamp, TraceLink,
-    WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
+    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, TaskState, Timestamp,
+    TraceLink, WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -195,10 +195,21 @@ impl std::fmt::Debug for RelayWake {
     }
 }
 
+/// What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+/// the known cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SuspectedTasks {
+    /// The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts
+    /// in sequence end without a crash, or until `tasks().share_again`.
+    TestAlone,
+    /// Only the retry of a suspected run runs alone. A new run of the same task shares a process.
+    KeepShared,
+}
+
 /// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit`
 /// `StoredValueLimit::AtMostBytes(8_388_608)` (8 MiB);
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
-/// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: the record
+/// `lock_entries_for_other_apps` 1,000; `suspected_tasks` `SuspectedTasks::TestAlone`; `cluster_cap` `Cap::Unlimited`. Bounds: the record
 /// lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
 #[derive(Debug, Clone)]
 pub struct Cluster {
@@ -208,6 +219,7 @@ pub struct Cluster {
     pub(crate) incident_records: Duration,
     pub(crate) batches_at_once: u32,
     pub(crate) lock_entries_for_other_apps: u32,
+    pub(crate) suspected_tasks: SuspectedTasks,
     pub(crate) cluster_cap: Cap,
 }
 
@@ -225,6 +237,7 @@ impl Cluster {
             incident_records: 30 * DAY,
             batches_at_once: 4,
             lock_entries_for_other_apps: 1_000,
+            suspected_tasks: SuspectedTasks::TestAlone,
             cluster_cap: Cap::Unlimited,
         }
     }
@@ -250,6 +263,10 @@ impl Cluster {
     }
     pub fn lock_entries_for_other_apps(mut self, count: u32) -> Cluster {
         self.lock_entries_for_other_apps = count;
+        self
+    }
+    pub fn suspected_tasks(mut self, tasks: SuspectedTasks) -> Cluster {
+        self.suspected_tasks = tasks;
         self
     }
     pub fn cluster_cap(mut self, cap: Cap) -> Cluster {
@@ -906,6 +923,7 @@ pub enum CheckProblemCode {
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,
     TaskRunsWithoutLiveWorker,
+    TaskRunsAlone,
     ScheduleStoredInputDoesNotFit,
     /// Live check: this build has no graph builder for a version that still has runs whose graph is not built.
     GraphBuilderRemovedWithUnbuiltRuns,
@@ -2011,6 +2029,28 @@ impl Queues {
     }
 }
 
+/// Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone.
+#[derive(Debug, Clone)]
+pub struct Tasks {
+    shared: Arc<ClientShared>,
+}
+
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub async fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        crate::commands::task_state(&self.shared, name).await
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub async fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        crate::commands::task_run_alone(&self.shared, name, reason).await
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub async fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        crate::commands::task_share_again(&self.shared, name, reason).await
+    }
+}
+
 /// Which key of a run limit `limits().list_runs` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitKey<'a> {
@@ -2234,10 +2274,18 @@ impl WebUi {
         };
         WebUi::of(self.shared, self.access, self.allow_commands, page)
     }
-    /// Adds the style sheet at `url` to the page, after its own.
+    /// Adds the style sheet at `url` to the page, after its own. `url` is a path of the own site or an `http` or
+    /// `https` URL. A URL that the content policy of the page cannot allow (a user name, an IPv6 address, another scheme)
+    /// is a defect (a panic with `PerennialDefect`).
     pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
+        let style_sheet = match perennial_core::web::StyleSheetUrl::parse(&url.into()) {
+            Ok(style_sheet) => style_sheet,
+            Err(refused) => {
+                crate::link::defect("WebUi::style_sheet_url".to_owned(), refused.to_string())
+            }
+        };
         let page = perennial_core::web::WebUiConfig {
-            custom_css_url: Some(url.into()),
+            custom_css_url: Some(style_sheet),
             ..self.page
         };
         WebUi::of(self.shared, self.access, self.allow_commands, page)
@@ -2340,6 +2388,7 @@ pub struct Client {
     pub(crate) shared: Arc<ClientShared>,
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -2449,6 +2498,9 @@ impl Client {
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits
@@ -2896,6 +2948,9 @@ impl Client {
                 shared: Arc::clone(&shared),
             },
             queues: Queues {
+                shared: Arc::clone(&shared),
+            },
+            tasks: Tasks {
                 shared: Arc::clone(&shared),
             },
             limits: Limits {

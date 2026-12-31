@@ -1142,6 +1142,13 @@ class _OpenToEveryCaller:
     hosts: tuple[str, ...]
 
 
+def _rule_of(rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]) -> Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]:
+    """`rule`, from an app that a type checker may not have read. A value that cannot be called is a defect."""
+    if not callable(rule):
+        raise PerennialDefect('WebAccess.checked_by', f'rule is {rule!r}; it is an async function of one WebAccessRequest')
+    return rule
+
+
 def _host_list(hosts: Sequence[str]) -> tuple[str, ...]:
     """A text is a sequence of its letters, each one a possible host name, so the type checker lets it pass."""
     if isinstance(hosts, str):
@@ -1165,7 +1172,7 @@ class WebAccess:
         """`rule` answers for each read and each command. When it raises, the caller gets nothing. A rule that gives
         `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
         `headers['host']`, as `open_to_every_caller` does."""
-        return WebAccess(_CheckedByRule(rule))
+        return WebAccess(_CheckedByRule(_rule_of(rule)))
 
     @staticmethod
     def open_to_every_caller(*, hosts: Sequence[str]) -> WebAccess:
@@ -1305,5 +1312,6 @@ from perennial._app_calls import (  # noqa: E402
     AsyncOutboxCallsAfterCommit as AsyncOutboxCallsAfterCommit,
     AsyncOutboxTransaction as AsyncOutboxTransaction,
     AsyncQueues as AsyncQueues,
+    AsyncTasks as AsyncTasks,
     AsyncSchedules as AsyncSchedules,
 )

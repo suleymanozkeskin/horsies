@@ -20,10 +20,34 @@ const accessOf = (callers: Callers): WebAccessType => {
   return access;
 };
 
+/** Whether `hosts`, from a program that no compiler may have read, is a list of texts. A text alone is none, although it can
+ * be spread into its letters. Pure. */
+function isListOfTexts(hosts: readonly string[] | undefined): hosts is readonly string[] {
+  return Array.isArray(hosts) && hosts.every((host) => String(host) === host);
+}
+
 export const WebAccess: WebAccessApi = Object.freeze({
-  checkedBy: (rule: (request: WebAccessRequest) => Promise<WebAccessLevel>) => accessOf({ kind: "CHECKED_BY_RULE", rule }),
-  openToEveryCaller: (options: { readonly hosts: readonly string[] }) =>
-    accessOf({ kind: "OPEN_TO_EVERY_CALLER", hosts: Object.freeze([...options.hosts]) }),
+  checkedBy(rule: (request: WebAccessRequest) => Promise<WebAccessLevel>) {
+    if (!(rule instanceof Function)) {
+      throw new PerennialDefect("WebAccess.checkedBy", `rule is ${String(rule)}; it is an async function of one WebAccessRequest`);
+    }
+
+    return accessOf({ kind: "CHECKED_BY_RULE", rule });
+  },
+  openToEveryCaller(options: { readonly hosts: readonly string[] }) {
+    // A program with no type check can give no options.
+    const given: { readonly hosts: readonly string[] } | undefined = options;
+    const hosts = given?.hosts;
+
+    if (!isListOfTexts(hosts)) {
+      throw new PerennialDefect(
+        "WebAccess.openToEveryCaller",
+        `hosts is ${JSON.stringify(hosts)}; it is a list of host names, such as ["localhost"]`,
+      );
+    }
+
+    return accessOf({ kind: "OPEN_TO_EVERY_CALLER", hosts: Object.freeze([...hosts]) });
+  },
 });
 
 /** The callers that `access` names. Defect: a value that `WebAccess` did not build, such as none in a program with no type
