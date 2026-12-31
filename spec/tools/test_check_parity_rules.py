@@ -9,6 +9,7 @@ rule of the Rust projection (tools/parity_facts.py).
 5. The name of an exact set has the word order of `model/set-names.toml`: a name in another order and a name with a
    refused word give the ruled name, and a name with other words is not judged.
 6. A public attribute `run` that is a raw run id is a difference, as a field and as a property; a run ref is none.
+7. A call with a `plain_answer` in the model returns that type.
 
 Usage: python3 -I tools/test_check_parity_rules.py. Exit 0: every rule holds.
 """
@@ -194,12 +195,29 @@ class AnId:
     return [] if found == ["AField", "AProperty"] else [f"differences for {found}, want AField and AProperty"]
 
 
+def rule_a_plain_answer_of_the_model_is_what_the_call_returns() -> list[str]:
+    loaded = package({"__init__.py": """
+class Wrong:
+    def close(self) -> None: ...
+class Right:
+    def close(self) -> CloseOutcome: ...
+"""})
+    model = model_module.load()
+    close = next(call for call in model.calls if call.id == "app.close")
+    report = check_parity.Report()
+    for owner in ("Wrong", "Right"):
+        check_parity.check_call_surface(close, owner, loaded.method(owner, "close"), model, check_parity.Resolver(loaded), report)
+    have = [owner for owner in ("Wrong", "Right") if any(f"{owner}.close" in text for text in report.differences)]
+    return [] if have == ["Wrong"] else [f"differences for {have}, want Wrong only: {report.differences}"]
+
+
 def main() -> int:
     rules = (rule_overload_implementation_is_not_public, rule_last_binding_wins, rule_set_names_have_one_word_order,
              rule_an_exact_set_stands_in_the_module_of_the_sets,
              rule_property_and_field_are_one_attribute,
              rule_imports_run_before_the_importing_module, rule_public_name_is_the_binding_of_the_package_init,
-             rule_reason_field_is_a_reason, rule_write_with_maybe_is_not_a_result, rule_run_is_never_a_raw_id)
+             rule_reason_field_is_a_reason, rule_write_with_maybe_is_not_a_result, rule_run_is_never_a_raw_id,
+             rule_a_plain_answer_of_the_model_is_what_the_call_returns)
     failed = 0
     for rule in rules:
         problems = rule()

@@ -600,8 +600,9 @@ def check_call_surface(call: model_module.Call, class_name: str, overloads: list
         return
     if call.family in ("progress", "lifecycle"):
         for func in chosen:
-            if func.returns is None or ast.unparse(func.returns) != "None":
-                report.add("outcome", subject, f"a {call.family} call gives no outcome; it returns {ast.unparse(func.returns) if func.returns else '?'}")
+            returned = ast.unparse(func.returns) if func.returns is not None else "?"
+            if returned != (call.plain_answer or "None"):
+                report.add("outcome", subject, f"the model gives the answer {call.plain_answer or 'nothing'}; it returns {returned}")
         report.count("call")
         return
     if call.per_verb:
