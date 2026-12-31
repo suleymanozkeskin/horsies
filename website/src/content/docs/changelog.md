@@ -156,6 +156,10 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- A connection error or a log line could show a part of a database password that
+  held an `@` or a `/` without its percent-encoding. The masked text now hides
+  the whole password in every form of a connection text. Such a URL is still
+  wrong: write `%40` and `%2F`.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as
