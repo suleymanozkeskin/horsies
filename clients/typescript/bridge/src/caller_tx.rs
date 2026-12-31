@@ -15,8 +15,8 @@ use perennial_core::client::{
 use uuid::Uuid;
 
 use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback, NotRunCause};
-use crate::values::answer_bytes::AnswerBytes;
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
+use crate::values::js_bytes::JsBytes;
 
 /// One typed parameter sent to JS for a `CallerStatement`.
 #[napi(object)]
@@ -57,11 +57,11 @@ pub struct NativeCallerCell {
     pub int_value: Option<BigInt>,
     pub text_value: Option<String>,
     #[napi(ts_type = "Uint8Array")]
-    pub bytes_value: Option<AnswerBytes>,
+    pub bytes_value: Option<JsBytes>,
     pub int_array: Option<Vec<BigInt>>,
     pub text_array: Option<Vec<String>>,
     #[napi(ts_type = "Array<Uint8Array>")]
-    pub bytes_array: Option<Vec<AnswerBytes>>,
+    pub bytes_array: Option<Vec<JsBytes>>,
 }
 
 /// Answer settled by JS after executing one `CallerStatement`.
@@ -434,7 +434,7 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
                 .bytes_array
                 .ok_or_else(|| driver_err("expected bytes_array for BYTEA_ARRAY column"))?;
             Ok(StatementValue::ByteaArray(
-                raw.into_iter().map(AnswerBytes::into_vec).collect(),
+                raw.into_iter().map(JsBytes::into_vec).collect(),
             ))
         }
         CallerType::UuidArray => {
