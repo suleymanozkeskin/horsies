@@ -30,15 +30,19 @@ the columns that a rule reads:
     functions: it raises ``internal_error``;
   - a table of ``COMMON_ROWS`` has a short test before the test of all rules, for
     each kind of row that the engine writes most to it. The short test fixes
-    columns: to one value, to NULL, or to a value that is not NULL. A rule that
-    reads only fixed columns is left out of it, and every other rule stands in it
-    as it is written. So a row that passes a short test breaks no rule, when each
-    rule that was left out holds for the fixed columns. The tool cannot see that:
-    ``row_rules_proof.sql`` proves it for every value that a short test lets pass.
-    A row that fails the short tests goes on to the test of all rules;
-  - the first condition of a short test stands alone before the rest of it.
-    PL/pgSQL prepares each expression that it reaches once in each transaction,
-    so a row of another kind pays for that one small expression only.
+    columns: to one value, to NULL, or to a value that is not NULL. The other
+    columns that it names are open: it does not ask them. The rules that an open
+    column can break stand in the short test as they are written, and every other
+    rule is left out. So a row that passes a short test breaks no rule, when each
+    rule that was left out holds for the fixed columns with every value of the
+    open ones. The tool cannot see that: ``row_rules_proof.sql`` proves it for
+    every value that a short test lets pass. A row that fails the short tests goes
+    on to the test of all rules;
+  - what tells a kind of row from the others stands alone, before the rest of its
+    short test. PL/pgSQL prepares each expression that it reaches once in each
+    transaction, so a row of another kind pays for that one small expression only.
+    The kinds of a table are one chain: a row of one kind is not asked for a later
+    one, also when it fails its short test.
 
 The functions have no ``SET search_path``, and they run with the search path of
 the writer. So the tool names the schema of each function that a rule calls, and
@@ -126,12 +130,12 @@ GENERATED_HEADER = (
     "-- only when a row breaks a rule, so it does not hold the texts of the refusals. Apply after 0001_schema.sql and",
     "-- before any leaf partition is made.",
     "--",
-    "-- The function of a table that takes one row for each send first has a short test for that row. It fixes columns to",
-    "-- one value, to NULL or to a value, and it has every rule that reads another column. The rules that it leaves out",
-    "-- read only the fixed columns and hold for them: the test v57_row_rules_equivalence_proof proves it for every value",
-    "-- that a short test lets pass. A row that fails a short test goes on to the test of all rules. The first condition",
-    "-- stands alone: PL/pgSQL prepares each expression that it reaches once in each transaction, so a row of another kind",
-    "-- pays for one small expression.",
+    "-- The functions of the task runs and of the attempt queue first have a short test for each kind of row that the engine",
+    "-- writes most. It fixes columns to one value, to NULL or to a value, and it has the rules that another column can",
+    "-- break. The rules that it leaves out hold for the fixed columns: the test v57_row_rules_equivalence_proof proves it",
+    "-- for every value that a short test lets pass. A row that fails the short tests goes on to the test of all rules. What",
+    "-- tells a kind of row from the others stands alone: PL/pgSQL prepares each expression that it reaches once in each",
+    "-- transaction, so a row of another kind pays for one small expression.",
     "",
 )
 
@@ -158,39 +162,85 @@ class TableRules:
 class CommonRow:
     """A kind of row that the engine writes most to a table.
 
-    A column of `equal` has that value, and a column of `present` has a value. A column of `free` may have any value or
-    none. Every other column that a rule of the table reads is NULL.
+    A column of `first` and of `equal` has that value, and a column of `present` has a value. A column of `open` may have
+    any value or none, and the test does not ask it. Every other column that a rule of the table reads is NULL.
     """
 
     kind: str
+    # What tells this kind from the other rows of the table. The function asks it alone, before the rest.
+    first: tuple[tuple[str, int], ...]
     equal: tuple[tuple[str, int], ...]
     present: tuple[str, ...]
-    free: tuple[str, ...]
+    open: tuple[str, ...]
+    # The rules that a value of an open column can break, without the name of the table. They stay in the short test.
+    kept: tuple[str, ...]
 
 
-# The tables with a short test, and the rows that it is for. The function asks the first column of `equal` alone, before the
-# rest: it tells the row from the most other rows of the table.
+def entries_of(owner: str, origin: int, names_of_the_owner: tuple[str, ...]) -> tuple[CommonRow, ...]:
+    """The rows of a queue entry with no run limit at its first attempt, from its insert to its begin."""
+    same = (("attempt", 1), ("suspect_count", 0), ("failed_begins", 0))
+    claim = (*names_of_the_owner, "claim_generation", "worker_id")
+    open_after_a_claim = ("due_at", "lease_until", "claimed_at", "priority", "queue_stripe", "cluster_stripe")
+    kept_after_a_claim = ("claimed_at_by_state", "lease_by_state", "priority_range")
+    return (
+        CommonRow(
+            kind=f"the waiting entry of {owner}",
+            first=(("state", 1), ("origin", origin)),
+            equal=(*same, ("claims", 0)),
+            present=names_of_the_owner,
+            open=("due_at", "priority"),
+            kept=("priority_range",),
+        ),
+        CommonRow(
+            kind=f"the claimed entry of {owner}",
+            first=(("state", 2), ("origin", origin)),
+            equal=(*same, ("claims", 1)),
+            present=claim,
+            open=open_after_a_claim,
+            kept=kept_after_a_claim,
+        ),
+        CommonRow(
+            kind=f"the begun entry of {owner}",
+            first=(("state", 3), ("origin", origin)),
+            equal=(*same, ("claims", 1)),
+            present=(*claim, "begun_at"),
+            open=open_after_a_claim,
+            kept=kept_after_a_claim,
+        ),
+    )
+
+
+# The columns of a task run that its caller or its definition gives, and the rules that their values can break.
+GIVEN_FOR_A_RUN = ("trace_id", "due_at", "deadline", "priority", "max_attempts", "deadline_scope", "input", "trace_carrier")
+KEPT_FOR_A_RUN = (
+    "deadline_after_due", "deadline_scope", "input_length", "max_attempts_range", "priority_range", "trace_carrier_length", "trace_pair",
+)  # fmt: skip
+
+# The tables with a short test, and the rows that it is for. A row meets the tests in this order.
 COMMON_ROWS: dict[str, tuple[CommonRow, ...]] = {
     "perennial_attempt_queue": (
-        CommonRow(
-            kind="the waiting entry of a send of an app with no run limit",
-            equal=(("state", 1), ("origin", 1), ("attempt", 1), ("claims", 0), ("suspect_count", 0), ("failed_begins", 0)),
-            present=(),
-            free=("due_at", "priority"),
-        ),
+        *entries_of("a send of an app", 1, ()),
+        *entries_of("a workflow step", 4, ("workflow_run_id", "step_seq")),
     ),
     "perennial_task_runs": (
         CommonRow(
             kind="the task run of a send of an app with no run limit",
-            equal=(("origin", 1), ("invocation", 1), ("answer_limit_kind", 1)),
+            first=(("origin", 1),),
+            equal=(("invocation", 1), ("answer_limit_kind", 1)),
             present=("request_digest", "route_id"),
-            free=(
-                "key_digest", "trace_id", "due_at", "deadline", "priority", "max_attempts", "deadline_scope", "input",
-                "trace_carrier", "key_text",
-            ),
+            open=(*GIVEN_FOR_A_RUN, "key_digest", "key_text"),
+            kept=(*KEPT_FOR_A_RUN, "key_text_pair"),
+        ),
+        CommonRow(
+            kind="the task run of a workflow step with no run limit",
+            first=(("origin", 4),),
+            equal=(),
+            present=("workflow_run_id", "step_seq"),
+            open=(*GIVEN_FOR_A_RUN, "invocation", "route_id"),
+            kept=(*KEPT_FOR_A_RUN, "invocation_known", "route_by_invocation"),
         ),
     ),
-}  # fmt: skip
+}
 
 
 def balanced(text: str, start: int) -> int:
@@ -328,41 +378,57 @@ def refuse_row_sql(found: TableRules) -> str:
 def absent_columns(found: TableRules, row: CommonRow) -> list[str]:
     """The columns that are NULL in the common row, in table order. A column that `row` names twice, or that no rule
     reads, stops the tool."""
-    named = [column for column, _ in row.equal] + list(row.present) + list(row.free)
+    named = [column for column, _ in (*row.first, *row.equal)] + [*row.present, *row.open]
     read = [column for column, _ in found.columns]
     if len(set(named)) != len(named) or not set(named) <= set(read):
         raise SystemExit(f"row-rules: {found.table}: the common row {row.kind!r} names a column twice, or one that no rule reads")
     return [column for column in read if column not in named]
 
 
-def short_test_sql(found: TableRules, row: CommonRow) -> str:
-    """The short test of one common row. It has one test on each line: `row_rules_proof.sql` reads them from the function."""
-    (first, first_value), *others = row.equal
-    tests = [f"{column} = {value}" for column, value in others]
+def kept_rules(found: TableRules, row: CommonRow) -> list[Rule]:
+    """The rules that stay in the short test, in the order of the table. A name that is no rule of the table, and a rule
+    that reads no open column, stop the tool: such a rule holds for each row of the kind, or for none."""
+    rules = {rule.name.removeprefix(f"{found.table}_"): rule for rule in found.rules}
+    if needless := [name for name in row.kept if name not in rules or not rules[name].columns & set(row.open)]:
+        raise SystemExit(f"row-rules: {found.table}: the common row {row.kind!r} keeps {needless}: no rules that read an open column")
+    return [rule for name, rule in rules.items() if name in row.kept]
+
+
+def short_test_sql(found: TableRules, row: CommonRow, keyword: str) -> str:
+    """The short test of one common row. It has one test on each line: `row_rules_proof.sql` reads them from the function.
+    `keyword` begins it: IF for the first one of the table, and ELSIF for each later one."""
+    asked_alone = " AND ".join(f"{column} = {value}" for column, value in row.first)
+    tests = [f"{column} = {value}" for column, value in row.equal]
     tests += [f"{column} IS NOT NULL" for column in row.present]
     tests.append(f"pg_catalog.num_nonnulls({', '.join(absent_columns(found, row))}) = 0")
-    tests += [f"({rule.expression}) IS NOT FALSE" for rule in found.rules if rule.columns & set(row.free)]
+    tests += [f"({rule.expression}) IS NOT FALSE" for rule in kept_rules(found, row)]
     return (
         f"    -- Short test: {row.kind}.\n"
-        f"    IF {first} = {first_value} THEN\n"
+        f"    {keyword} {asked_alone} THEN\n"
         f"        IF {SHORT_TEST_BREAK.join(tests)}\n"
         f"        THEN\n"
         f"            RETURN true;\n"
         f"        END IF;\n"
-        f"    END IF;\n"
     )
+
+
+def short_tests_sql(found: TableRules) -> str:
+    """The short tests of the table in one chain, so a row that is of one kind is not asked for a later one. Empty for a
+    table with no common row."""
+    rows = COMMON_ROWS.get(found.table, ())
+    chain = "".join(short_test_sql(found, row, "IF" if place == 0 else "ELSIF") for place, row in enumerate(rows))
+    return f"{chain}    END IF;\n" if rows else ""
 
 
 def row_rules_sql(found: TableRules) -> str:
     """The function that tests a row at once, first for the common rows of the table and then for all rules. It gives a row
     that fails to the refusing function."""
-    short_tests = "".join(short_test_sql(found, row) for row in COMMON_ROWS.get(found.table, ()))
     test = TEST_BREAK.join(f"({rule.expression}) IS NOT FALSE" for rule in found.rules)
     arguments = ", ".join(f'"{column}"' for column, _ in found.columns)
     return boolean_function_sql(
         f"{found.table}_row_rules",
         found,
-        f"{short_tests}"
+        f"{short_tests_sql(found)}"
         f"    IF {test}\n"
         f"    THEN\n"
         f"        RETURN true;\n"

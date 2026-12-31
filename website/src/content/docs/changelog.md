@@ -138,6 +138,11 @@ marked **Breaking** below.
   as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
   while another one runs waits for it and gives the same answer; before, it returned at once.
   The union has its name in `perennial.sets` and `perennial-engine/sets`.
+- **Breaking: Python: a durable body cannot hide a call that the client refuses.** A
+  `ctx.sleep` or a wait with an `until` that has no time zone, a `ctx.cancel` with no scope,
+  or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the sleep or the step did not run, and the
+  run could end completed. These calls raise `PerennialDefect`, with the name of the call.
 - **A wait for an ended task run reads the database twice, however many retention
   periods the app has.** It looks first in the retention class that held the last ended
   run of the same task. Before, it looked through the classes one after the other, with
@@ -218,6 +223,14 @@ marked **Breaking** below.
   rule, so the rules refuse the same rows with the same errors. The first send with a
   priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **A claim, a begin and the rows of a workflow step take less CPU of the server.** The
+  rules of `perennial_attempt_queue` and `perennial_task_runs` now have a short test for
+  each kind of row that the engine writes most: the task run of a send and of a step,
+  and the queue entry of both when it waits, is claimed and has begun. On PostgreSQL
+  18.7, the rules of a claimed entry, a begun entry or a row of a step, written alone in
+  a transaction, take 6 to 16 microseconds in place of 15 to 22: the medians of 5 rounds
+  in turn, on a host with other work. Every other row goes on to every rule, so the
+  rules refuse the same rows with the same errors.
 - **A send in your own transaction and a send from the body of a task take fewer
   round trips.** A send of one item with no key and no run limit is one call of the
   new schema function `perennial_send_one_task_run`. In your own transaction it takes
@@ -750,6 +763,13 @@ marked **Breaking** below.
   reads.** The C function is variadic, and musl reads four values after the option for
   every option. The call passed one, which is undefined behaviour in C. Each call now
   passes all four.
+- **A repeat of a lost rerun or `signal_or_start` no longer answers a final refusal while its
+  first copy commits.** The reply of a rerun was lost while its commit was on its way, and
+  retention dropped the source, or a deploy changed the task, the workflow or a limit, before
+  the repeat ran. The repeat then answered, for example, `RUN_DROPPED_BY_RETENTION`, and the run
+  of the first copy existed all the same. A refused repeat now waits until the first copy has
+  ended, looks for its record again, and answers with that run. This holds for `app.repeat` and
+  for the repeats that a call makes by itself.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

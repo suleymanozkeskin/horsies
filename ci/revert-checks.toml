@@ -3396,8 +3396,10 @@ timeout_minutes = 45
 id = "a-short-test-leaves-out-only-rules-that-are-proven"
 file = "core/store/baseline/0002_row_rules.sql"
 find = """           AND claims = 0
+           AND workflow_run_id IS NOT NULL
 """
-replace = ""
+replace = """           AND workflow_run_id IS NOT NULL
+"""
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3805,5 +3807,52 @@ file = "core/model/src/core/length.rs"
 find = "    millis_rounded_up(whole_micros(duration).saturating_add(u64::from(part_of_a_micro)))"
 replace = "    millis_rounded_up(whole_micros(duration).saturating_add(u64::from(part_of_a_micro) * 0))"
 command = 'cargo test -p perennial-core-model --lib -- core::length::tests::a_postgres_setting_rounds_the_length_up_to_whole_milliseconds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-task-rerun-waits-for-its-first-copy"
+file = "core/store/src/history/rerun/operations.rs"
+find = '''            Some(command_id)
+        }
+        (SendMode::Repeat, None)'''
+replace = '''            None
+        }
+        (SendMode::Repeat, None)'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::repeats::a_repeated_task_rerun_whose_source_is_dropped_while_its_first_copy_commits_answers_its_command --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-workflow-rerun-waits-for-its-first-copy"
+file = "core/store/src/history/rerun/workflow.rs"
+find = 'Err(error) if mode == StartMode::Repeat && is_final_pre_commit_error(&error) => {'
+replace = 'Err(error) if mode == StartMode::Fresh && is_final_pre_commit_error(&error) => {'
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::repeats::a_repeated_workflow_rerun_refused_before_its_lock_while_its_first_copy_commits_answers_its_command --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-signal-or-start-waits-for-its-first-copy"
+file = "core/store/src/workflow_engine/signals/signal_or_start.rs"
+find = '''if earlier == EarlierCopy::MayHaveCommitted
+                    && end_of_start(&error)'''
+replace = '''if earlier == EarlierCopy::NoneRan
+                    && end_of_start(&error)'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::signal_or_start::a_repeat_whose_workflow_is_unregistered_while_its_first_copy_commits_answers_that_copy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-short-test-keeps-a-rule-that-an-open-column-can-break"
+file = "core/store/baseline/0002_row_rules.sql"
+find = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, parked_at, limit_wait_seq, begun_at, stop_requested_at, run_limit_id, step_seq, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+           AND ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) IS NOT FALSE
+"""
+replace = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, parked_at, limit_wait_seq, begun_at, stop_requested_at, run_limit_id, step_seq, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+"""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
 expect = "fail"
 timeout_minutes = 45
