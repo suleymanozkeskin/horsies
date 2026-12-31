@@ -116,11 +116,15 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
     L1FaultMode,
+    L1LockObservation,
     L1Observation,
     L1SubcaseObservation,
     TaskExecutionKind,
+    TimedOutTask,
     _evaluate_l01_subcase,
     attempt_recorded_by_kind,
+    collect_l01_lock_wait_details,
+    decide_l01_lock_verdict,
     decide_l01_verdict,
     execution_mode_matches_marker,
 )
@@ -1585,6 +1589,12 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
     setup_error: str | None = None
     post_fault_error: str | None = None
     non_completed_info: list[dict[str, Any]] = []
+    timed_out_tasks: tuple[TimedOutTask, ...] = ()
+    all_completed = False
+    single_attempt = False
+    results_match = False
+    worker_running = False
+    worker_restarts = 0
 
     try:
         try:
@@ -1735,15 +1745,22 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
 
         if setup_error is None and post_fault_error is None:
             try:
-                details = await wait_tasks_detail(
-                    instance.app,
+                wait_timeout_s = max(TERMINAL_WAIT_MIN_S, timing.running_stale_s + TERMINAL_WAIT_MARGIN_S)
+                wait_outcome = await collect_l01_lock_wait_details(
                     [handle.task_id for handle in handles],
-                    timeout_s=max(TERMINAL_WAIT_MIN_S, timing.running_stale_s + TERMINAL_WAIT_MARGIN_S),
+                    wait_all=lambda ids: wait_tasks_detail(
+                        instance.app,
+                        ids,
+                        timeout_s=wait_timeout_s,
+                    ),
+                    read_one=lambda task_id: read_task_detail(instance.app, task_id),
                 )
+                details = wait_outcome.details
+                timed_out_tasks = wait_outcome.timed_out_tasks
                 expected_by_id = {str(handle.task_id): handle for handle in handles}
-                all_completed = len(details) == total_tasks
-                single_attempt = True
-                results_match = True
+                all_completed = not timed_out_tasks and len(details) == total_tasks
+                single_attempt = len(details) == total_tasks
+                results_match = not timed_out_tasks
                 retry_count = 0
                 for detail in details:
                     tid = str(detail.task_row.task_id)
@@ -1773,6 +1790,9 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
                     if handle is None:
                         results_match = False
                         continue
+                    if detail.task_row.status != 'COMPLETED':
+                        results_match = False
+                        continue
                     read = await handle.get_async(wait_ms=MIN_WAIT_SLICE_MS)
                     if not (
                         isinstance(read, Ok)
@@ -1780,17 +1800,31 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
                         and read.ok_value.value == expected_values[tid]
                     ):
                         results_match = False
+                recorded_non_completed_ids = {str(item.get('task_id')) for item in non_completed_info}
+                for timed_out in timed_out_tasks:
+                    if timed_out.task_id not in recorded_non_completed_ids:
+                        non_completed_info.append(
+                            {
+                                'task_id': timed_out.task_id,
+                                'status': timed_out.last_state,
+                                'error_code': None,
+                                'failed_reason': wait_outcome.timeout_error_message,
+                                'attempts': [],
+                            },
+                        )
                 worker_state = fault_env.docker.inspect('worker')
                 worker_running = worker_state.running
                 worker_restarts = worker_state.restart_count
             except Exception as exc:
                 post_fault_error = f'{type(exc).__name__}: {exc}'
+                timed_out_tasks = ()
                 all_completed = False
                 single_attempt = False
                 results_match = False
                 worker_running = False
                 worker_restarts = 0
         else:
+            timed_out_tasks = ()
             all_completed = False
             single_attempt = False
             results_match = False
@@ -1824,41 +1858,36 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
         )
         return
 
-    fault_proven = (
-        lock_granted_initial
-        and lock_still_held_before_unlock
-        and returning_count == total_tasks
-        and metrics_scraped
-        and held_ends_max >= 1
-        and post_fault_error is None
+    decision = decide_l01_lock_verdict(
+        L1LockObservation(
+            profile_name=timing.name,
+            total_tasks=total_tasks,
+            lock_granted_initial=lock_granted_initial,
+            lock_still_held_before_unlock=lock_still_held_before_unlock,
+            returning_count=returning_count,
+            metrics_scraped=metrics_scraped,
+            held_ends_max=held_ends_max,
+            span_delta=span_delta,
+            all_completed=all_completed,
+            single_attempt=single_attempt,
+            results_match=results_match,
+            worker_running=worker_running,
+            worker_restarts=worker_restarts,
+            post_fault_error=post_fault_error,
+            timed_out_tasks=timed_out_tasks,
+        ),
     )
-    product_ok = (
-        all_completed
-        and single_attempt
-        and results_match
-        and worker_running
-        and worker_restarts == 0
-    )
-    proof = (
-        f'db_lock:lock_acquired={lock_granted_initial},still_held={lock_still_held_before_unlock},'
-        f'returning={returning_count}/{total_tasks},held_ends_max={held_ends_max},'
-        f'span_ended_delta={span_delta},profile={timing.name}'
-    )
-    if not fault_proven:
-        verdict = Verdict.INCONCLUSIVE
-        fault_proof = None
-    elif product_ok:
-        verdict = Verdict.GREEN
-        fault_proof = proof
-    else:
-        verdict = Verdict.RED
-        fault_proof = proof
+    verdict = decision.verdict
+    fault_proof = decision.fault_proof
     summary = (
         f'lock={hold_s:g}s, acquired={lock_granted_initial}, still_held={lock_still_held_before_unlock}, '
         f'returning={returning_count}/{total_tasks}, held_ends_max={held_ends_max}, '
         f'span_ended_delta={span_delta}, completed={all_completed}, single_attempt={single_attempt}, '
         f'results_match={results_match}, worker_running={worker_running}, restarts={worker_restarts}'
     )
+    if timed_out_tasks:
+        formatted_timeouts = ', '.join(f'{item.task_id}:{item.last_state}' for item in timed_out_tasks)
+        summary = f'{summary}, timed_out=[{formatted_timeouts}]'
     if post_fault_error is not None:
         summary = f'{summary}, post_fault_error={post_fault_error}'
     record = RowRecord(
@@ -1886,6 +1915,10 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
             'worker_running': worker_running,
             'worker_restarts': worker_restarts,
             'non_completed': non_completed_info,
+            'timed_out_tasks': [
+                {'task_id': item.task_id, 'status': item.last_state}
+                for item in timed_out_tasks
+            ],
         },
     )
     await fault_env.verify_and_record(
