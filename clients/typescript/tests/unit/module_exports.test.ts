@@ -76,3 +76,34 @@ test("a locator with no export name calls no function of the module", () => {
 
   assert.deepEqual(loadedModuleOf({ app: fails, buildApp: fails }, { kind: "KNOWN_EXPORTS", modulePath: "app.ts" }), { kind: "NONE" });
 });
+
+test("a rejected promise from a named function triggers no unhandled rejection", async () => {
+  const unhandled: unknown[] = [];
+
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason);
+  };
+
+  process.on("unhandledRejection", onUnhandled);
+
+  try {
+    const loaded = loadedModuleOf(
+      {
+        named: async () => {
+          throw new Error("missing DATABASE_URL");
+        },
+      },
+      { kind: "NAMED_EXPORT", modulePath: "app.ts", exportName: "named" },
+    );
+
+    assert.deepEqual(loaded, { kind: "NO_CREATE_RESULT", returned: "a promise" });
+
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});

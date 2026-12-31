@@ -51,6 +51,10 @@ export function appCreatedBy(build: () => unknown): CreatedApp {
     }
   }
 
+  if (answer instanceof Promise) {
+    answer.catch(() => undefined);
+  }
+
   return { kind: "NO_CREATE_RESULT", returned: kindOf(answer) };
 }
 
