@@ -9,14 +9,15 @@ type Callers =
   | { readonly kind: "CHECKED_BY_RULE"; readonly rule: (request: WebAccessRequest) => Promise<WebAccessLevel> }
   | { readonly kind: "OPEN_TO_EVERY_CALLER"; readonly hosts: readonly string[] };
 
-interface WebAccessInternal extends WebAccessType {
-  readonly _callers: Callers;
-}
+/** The callers of each value that `WebAccess` built. */
+const CALLERS_OF = new WeakMap<WebAccessType, Callers>();
 
 const accessOf = (callers: Callers): WebAccessType => {
-  const access: WebAccessInternal = { [brand]: "WebAccess", _callers: Object.freeze(callers) };
+  const access: WebAccessType = Object.freeze({ [brand]: "WebAccess" as const });
 
-  return Object.freeze(access);
+  CALLERS_OF.set(access, callers);
+
+  return access;
 };
 
 export const WebAccess: WebAccessApi = Object.freeze({
@@ -25,19 +26,16 @@ export const WebAccess: WebAccessApi = Object.freeze({
     accessOf({ kind: "OPEN_TO_EVERY_CALLER", hosts: Object.freeze([...options.hosts]) }),
 });
 
-/** Whether `value` was built by `WebAccess`. Pure. */
-function isBuiltWebAccess(value: WebAccessType | undefined): value is WebAccessInternal {
-  return typeof value === "object" && value !== null && "_callers" in value;
-}
-
 /** The callers that `access` names. Defect: a value that `WebAccess` did not build, such as none in a program with no type
  * check. */
-export function webCallersOf(access: WebAccessType | undefined): Callers {
-  if (!isBuiltWebAccess(access)) {
+export function webCallersOf(access: WebAccessType): Callers {
+  const callers = CALLERS_OF.get(access);
+
+  if (callers === undefined) {
     throw new PerennialDefect("ops.webUi", "access: expected WebAccess.checkedBy(rule) or WebAccess.openToEveryCaller({ hosts })");
   }
 
-  return access._callers;
+  return callers;
 }
 
 /** The hosts that the web UI serves. `null`: every host, because a rule decides about each request. Pure. */
@@ -50,7 +48,9 @@ export function servedHostsOf(callers: Callers): readonly string[] | null {
   }
 }
 
-const LEVELS: Readonly<Record<WebAccessLevel, true>> = { NO_ACCESS: true, VIEW: true, VIEW_AND_COMMAND: true };
+const LEVELS: ReadonlyMap<unknown, WebAccessLevel> = new Map(
+  (["NO_ACCESS", "VIEW", "VIEW_AND_COMMAND"] as const).map((level) => [level, level]),
+);
 
 /** What the caller of `request` may do. An error of the rule goes to the server. Defect: an answer that is no
  * `WebAccessLevel`. */
@@ -59,14 +59,14 @@ async function levelOf(callers: Callers, request: WebAccessRequest): Promise<Web
     case "OPEN_TO_EVERY_CALLER":
       return "VIEW_AND_COMMAND";
     case "CHECKED_BY_RULE": {
-      const level: unknown = await callers.rule(request);
+      const answer = await callers.rule(request);
+      const level = LEVELS.get(answer);
 
-      if (typeof level !== "string" || !Object.hasOwn(LEVELS, level)) {
-        throw new PerennialDefect("ops.webUi", `the rule of WebAccess.checkedBy answered ${String(level)}, which is no WebAccessLevel`);
+      if (level === undefined) {
+        throw new PerennialDefect("ops.webUi", `the rule of WebAccess.checkedBy answered ${String(answer)}, which is no WebAccessLevel`);
       }
 
-      // SAFETY: `level` is a key of `LEVELS`, whose keys are exactly the levels.
-      return level as WebAccessLevel;
+      return level;
     }
   }
 }

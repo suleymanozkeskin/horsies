@@ -15,6 +15,7 @@ function ops() {
   const created = Perennial.create(Definitions({ tasks: [], workflows: [] }), {
     database: { url: "postgresql://u@127.0.0.1:1/never_reached" },
   });
+
   assert.ok(created.kind === "OK", JSON.stringify(created));
 
   return created.value.ops;
@@ -71,11 +72,13 @@ describe("a rule", () => {
 
   it("sees each read and command and not the page", async () => {
     const asked: WebAccessRequest[] = [];
+
     const access = WebAccess.checkedBy(async (request) => {
       asked.push(request);
 
       return "NO_ACCESS";
     });
+
     const web = ops().webUi({ access, allowCommands: true });
 
     assert.deepEqual(await call(web, "GET", "/"), [200, ""]);
@@ -89,6 +92,7 @@ describe("a rule", () => {
       throw new Error("the session store is down");
     });
     // SAFETY: a program with no type check can answer any value.
+
     const boolean = WebAccess.checkedBy(async () => true as unknown as WebAccessLevel);
 
     await assert.rejects(call(ops().webUi({ access: failing, allowCommands: true }), "GET", "/api/tasks"), /the session store is down/);

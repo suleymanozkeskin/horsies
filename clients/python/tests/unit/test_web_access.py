@@ -30,21 +30,17 @@ def _mount(access: WebAccess, *, allow_commands: bool = True) -> perennial.AsgiA
 
 async def _call(web: perennial.AsgiApp, method: str, path: str, *headers: tuple[bytes, bytes]) -> tuple[int, str]:
     """The status and the code of the answer; the code of an answer that is no refusal is empty."""
-    status = 0
-    body = b''
+    sent: list[MutableMapping[str, Any]] = []  # SAFETY: the ASGI protocol types a message as a dict of any value
 
     async def receive() -> MutableMapping[str, Any]:  # SAFETY: the ASGI protocol types a message as a dict of any value
         return {'type': 'http.request', 'body': b'{}', 'more_body': False}
 
     async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types a message as a dict of any value
-        nonlocal status, body
-        if message['type'] == 'http.response.start':
-            status = int(message['status'])
-        else:
-            body += message['body']
+        sent.append(message)
 
     await web({'type': 'http', 'method': method, 'path': path, 'headers': headers, 'root_path': ''}, receive, send)
-    return status, '' if status == 200 else str(json.loads(body)['code'])
+    status = int(sent[0]['status'])
+    return status, '' if status == 200 else str(json.loads(sent[1]['body'])['code'])
 
 
 @pytest.mark.asyncio

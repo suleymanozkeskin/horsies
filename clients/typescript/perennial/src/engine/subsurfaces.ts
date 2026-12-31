@@ -201,6 +201,7 @@ import type {
   Found,
   OutboxInstallOutcome,
   ReplayTestOutcome,
+  WebAccess,
 } from "./types.ts";
 import { timeToMicros } from "./value_kinds.ts";
 import type { Instant } from "./value_kinds.ts";

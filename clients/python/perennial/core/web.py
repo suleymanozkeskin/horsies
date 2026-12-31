@@ -1,4 +1,5 @@
 """ASGI 3.0 adapter over `perennial._core.WebHandler`."""
+# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -30,15 +31,30 @@ def _headers_by_name(headers: Sequence[tuple[bytes, bytes]]) -> dict[str, str]:
     return found
 
 
+def _checked_access(value: object) -> WebAccess:
+    """`value`, from an app that a type checker may not have read. Another value is a defect."""
+    if isinstance(value, WebAccess):
+        return value
+    raise PerennialDefect(_MOUNT, f'access is {value!r}; it is WebAccess.checked_by(...) or WebAccess.open_to_every_caller(...)')
+
+
+def _checked_level(value: object) -> WebAccessLevel:
+    """The answer `value` of a rule that a type checker may not have read. Another value is a defect: it opens nothing."""
+    if isinstance(value, WebAccessLevel):
+        return value
+    raise PerennialDefect(_MOUNT, f'the rule of WebAccess.checked_by answered {value!r}, which is no WebAccessLevel')
+
+
 def _served_hosts(access: WebAccess) -> list[str] | None:
     """The hosts that the web UI serves; `None`: every host, because a rule decides about each request."""
-    match access._callers:
+    callers = access._callers
+    match callers:
         case _CheckedByRule():
             return None
         case _OpenToEveryCaller(hosts=hosts):
             return list(hosts)
-        case never:
-            assert_never(never)
+        case _:
+            assert_never(callers)
 
 
 def _view_verdict(level: WebAccessLevel) -> Literal['ALLOWED', 'REFUSED']:
@@ -47,8 +63,8 @@ def _view_verdict(level: WebAccessLevel) -> Literal['ALLOWED', 'REFUSED']:
             return 'REFUSED'
         case WebAccessLevel.VIEW | WebAccessLevel.VIEW_AND_COMMAND:
             return 'ALLOWED'
-        case never:
-            assert_never(never)
+        case _:
+            assert_never(level)
 
 
 def _strip_root_path(path: str, root_path: str) -> str:
@@ -92,8 +108,7 @@ class AsgiWebUi:
         style_sheet_url: str | None = None,
         segment_limits: Sequence[tuple[str, int, int]] = (),
     ) -> None:
-        if not isinstance(access, WebAccess):
-            raise PerennialDefect(_MOUNT, f'access is {access!r}; it is WebAccess.checked_by(...) or WebAccess.open_to_every_caller(...)')
+        access = _checked_access(access)
         try:
             self._handler = _core.WebHandler(
                 core_client,
@@ -202,16 +217,14 @@ class AsgiWebUi:
 
     async def _level_of(self, request: WebAccessRequest) -> WebAccessLevel:
         """What the caller may do. An error of the rule goes to the server, which answers 500."""
-        match self._access._callers:
+        callers = self._access._callers
+        match callers:
             case _OpenToEveryCaller():
                 return WebAccessLevel.VIEW_AND_COMMAND
             case _CheckedByRule(rule=rule):
-                level = await rule(request)
-                if not isinstance(level, WebAccessLevel):
-                    raise PerennialDefect(_MOUNT, f'the rule of WebAccess.checked_by answered {level!r}, which is no WebAccessLevel')
-                return level
-            case never:
-                assert_never(never)
+                return _checked_level(await rule(request))
+            case _:
+                assert_never(callers)
 
     async def _send_plain(
         self,
