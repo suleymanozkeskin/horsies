@@ -35,6 +35,7 @@ pub use perennial_core_model::events;
 pub mod host {
     pub use perennial_core_durable::host::*;
     pub use perennial_core_worker::worker::executor::child_host::args::child_mode;
+    pub use perennial_core_worker::worker::executor::child_host::args::report_boot_failure_on;
     pub use perennial_core_worker::worker::executor::child_host::args::ChildArgs;
     pub use perennial_core_worker::worker::executor::child_host::args::ChildArgsError;
     pub use perennial_core_worker::worker::executor::child_host::args::ChildMode;

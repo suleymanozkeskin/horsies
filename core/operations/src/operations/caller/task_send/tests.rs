@@ -62,25 +62,25 @@ fn perennial() -> CallerDatabase {
     CallerDatabase::Engine
 }
 
-fn name() -> AppDatabaseName {
+pub(super) fn name() -> AppDatabaseName {
     AppDatabaseName::parse("billing").expect("an app database name")
 }
 
-fn config() -> PrepareSendConfig<'static> {
+pub(super) fn config() -> PrepareSendConfig<'static> {
     PrepareSendConfig::default()
 }
 
-fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
+pub(super) fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
     let mut item = TaskSendItem::new(task, fixture.period_14d_class, input.to_vec());
     item.max_attempts = 2;
     item
 }
 
-async fn connected(fixture: &TaskSendFixture) -> Connected {
+pub(super) async fn connected(fixture: &TaskSendFixture) -> Connected {
     Connected::for_test_url(fixture.pool.url()).await
 }
 
-async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
+pub(super) async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
     sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(id)
         .fetch_one(&fixture.pool)

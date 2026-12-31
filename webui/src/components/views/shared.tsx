@@ -9,10 +9,18 @@ import { refusalText } from '@/lib/refusal';
 import { statusColorVar, statusLabel, type ChipState } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
 
+/** The detail of an answer that is not of this server. A proxy answers with a page, and its markup is no text for a reader. */
+function wordsOf(detail: string | null): string {
+  if (detail === null) {
+    return 'no detail';
+  }
+  return detail.trimStart().startsWith('<') ? 'an HTML page of another server, not an answer of the web API' : detail;
+}
+
 /** The text of a failed read: the words of the refusal, or what the answer of another server holds. */
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
-    return error.refusal !== null ? refusalText(error.refusal) : `${error.code ?? `HTTP ${error.status}`}: ${error.detail ?? 'no detail'}`;
+    return error.refusal !== null ? refusalText(error.refusal) : `${error.code ?? `HTTP ${error.status}`}: ${wordsOf(error.detail)}`;
   }
   return 'The request could not be sent.';
 }

@@ -565,11 +565,14 @@ fn child_host_probe(fast_return: bool) {
         worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
     };
     let end = match std::env::var(PROBE_HOST_STACK_ENV) {
-        Err(_) => run_child_host(app, args),
+        // SAFETY: the test passed the socket of `PROBE_SOCKET_FD_ENV` to this
+        // probe process, and nothing else in the probe owns it.
+        Err(_) => unsafe { run_child_host(app, args) },
         Ok(bytes) => std::thread::Builder::new()
             .name("perennial-child-host".to_owned())
             .stack_size(bytes.parse().expect("a stack size in bytes"))
-            .spawn(move || run_child_host(app, args))
+            // SAFETY: as in the arm above; only this thread runs the host.
+            .spawn(move || unsafe { run_child_host(app, args) })
             .expect("the host thread starts")
             .join()
             .expect("the child host ends without a panic"),

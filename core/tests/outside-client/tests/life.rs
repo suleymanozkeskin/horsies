@@ -46,7 +46,9 @@ const CHILD_REFUSED_EXIT_CODE: u8 = 2;
 fn main() -> ExitCode {
     match child_mode(std::env::args_os()) {
         ChildMode::Child(args) => match life_steps::app_of_child() {
-            Ok(app) => std::process::exit(run_child_host(app, args).exit_code()),
+            // SAFETY: `args` comes from the arguments of this process, which the
+            // supervisor wrote; nothing else in this program takes a descriptor.
+            Ok(app) => std::process::exit(unsafe { run_child_host(app, args) }.exit_code()),
             Err(refused) => {
                 eprintln!("the app of the child program is refused: {refused}");
                 return ExitCode::from(CHILD_REFUSED_EXIT_CODE);
