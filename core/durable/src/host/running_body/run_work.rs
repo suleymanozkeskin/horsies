@@ -79,6 +79,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::body_time::{BodyTimeLimit, HostWait, HostWaits, LimitStep, SeatStart};
 use super::end_path::{
     BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep, EndWork, END_WORK_BOUND,
 };
@@ -249,33 +250,15 @@ impl InlineAttemptScope {
         self.scope.fire_cancel(cause)
     }
 
-    /// Completes when `timeout` passed since `begun_at`, the begin of the body.
-    /// For a body that waits for the start of a seat of the host, the time
-    /// counts from the word that the seat is ready; while the seat starts, the
-    /// timeout does not pass.
+    /// Completes when the body, which began at `begun_at`, had its whole `timeout`
+    /// ([`BodyTimeLimit`]). The worker has no clock of an inline step, so the
+    /// moves of the limit are told to nobody.
     pub(crate) async fn timeout_of_the_body(&self, timeout: Duration, begun_at: Instant) {
-        let shared = &self.scope.cancel.shared;
-        let mut passes_at = begun_at + timeout;
-        let mut known = HOST_SEAT_NOT_STARTED;
+        let mut limit = BodyTimeLimit::new(self.scope.cancel_signal(), timeout, begun_at);
         loop {
-            let woken = shared.woken.notified();
-            tokio::pin!(woken);
-            // Registered before the read, so a word between the read and the
-            // wait still wakes it.
-            woken.as_mut().enable();
-            let now_known = shared.host_seat.load(Ordering::Acquire);
-            if now_known != known {
-                known = now_known;
-                passes_at = Instant::now() + timeout;
-            }
-            if known == HOST_SEAT_STARTING {
-                woken.await;
-                continue;
-            }
-            tokio::select! {
-                biased;
-                () = tokio::time::sleep_until(passes_at) => return,
-                () = &mut woken => {}
+            match limit.next().await {
+                LimitStep::Passed => return,
+                LimitStep::Moves { left: _ } => {}
             }
         }
     }
@@ -637,8 +620,11 @@ struct CancelShared {
     /// the Unix epoch at which the stop reached the run (0 while no stop
     /// fired). One word, so the state and its time change in one step.
     state: AtomicU64,
-    /// Woken when the signal fires, and when `host_seat` changes.
+    /// Woken when the signal fires, when `host_seat` changes, and when a wait of
+    /// `host_waits` ends.
     woken: Notify,
+    /// The times in which the body waited for its host.
+    host_waits: HostWaits,
     /// How the start of the seat of the host stands that the body waits for:
     /// [`HOST_SEAT_NOT_STARTED`], [`HOST_SEAT_STARTING`] or [`HOST_SEAT_READY`].
     /// Only the inline step of a wake-up reads it.
@@ -757,6 +743,7 @@ impl RunCancelSignal {
             shared: Arc::new(CancelShared {
                 state: AtomicU64::new(SIGNAL_NOT_FIRED),
                 woken: Notify::new(),
+                host_waits: HostWaits::default(),
                 host_seat: AtomicU8::new(HOST_SEAT_NOT_STARTED),
                 end_path_entered: Notify::new(),
                 end_work: AtomicU64::new(0),
@@ -845,7 +832,7 @@ impl RunCancelSignal {
     }
 
     /// Keeps how the start of the seat of the host stands that the body waits
-    /// for, for [`InlineAttemptScope::timeout_of_the_body`].
+    /// for, for its time limit ([`BodyTimeLimit`]).
     pub fn note_host_seat(&self, report: HostSeatReport) {
         let state = match report {
             HostSeatReport::Starting => HOST_SEAT_STARTING,
@@ -853,6 +840,30 @@ impl RunCancelSignal {
         };
         self.shared.host_seat.store(state, Ordering::Release);
         self.shared.woken.notify_waiters();
+    }
+
+    /// The body waits for its host from now on, until the value is dropped: its
+    /// time limit does not count this time ([`BodyTimeLimit`]).
+    pub fn waits_for_its_host(&self) -> HostWait {
+        HostWait::begin(self.clone())
+    }
+
+    pub(super) fn host_waits(&self) -> &HostWaits {
+        &self.shared.host_waits
+    }
+
+    pub(super) fn woken(&self) -> &Notify {
+        &self.shared.woken
+    }
+
+    /// How the start of the seat of the host stands ([`Self::note_host_seat`]).
+    pub(super) fn seat_start(&self) -> SeatStart {
+        match self.shared.host_seat.load(Ordering::Acquire) {
+            HOST_SEAT_NOT_STARTED => SeatStart::NoWord,
+            HOST_SEAT_STARTING => SeatStart::Starting,
+            HOST_SEAT_READY => SeatStart::Ready,
+            other => unreachable!("no word about a seat stores {other}"),
+        }
     }
 
     /// Complete when the signal fires; at once when it fired already.

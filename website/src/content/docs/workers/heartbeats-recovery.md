@@ -36,13 +36,21 @@ An end write takes its deadline from one `beat_interval`, or the end-write span 
 
 ## The Watchdog
 
-A thread of the worker process, independent of its async runtime, watches the time since the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):
+A thread of the worker process, independent of its async runtime, watches the time since the send of the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):
 
 1. The worker stops claiming.
 2. It kills every child process that holds work.
 3. It ends the process with the exit code 5.
 
 The worker stops in the same way when the database gave no answer about the end of an attempt for `self_stop_after`. An end that waits for a lock, or behind the ends that wait for it, does not stop the worker: the worker keeps the end and writes it once the lock is gone.
+
+### The Outage That a Worker Rides Through
+
+The watchdog counts from the send of the last beat that committed, not from the start of an outage. After a committed beat the next beat comes `beat_interval` later. After a failed beat the next try comes at most 5 s later. So an outage of the database that starts just before a beat leaves the least time. The worker rides through an outage that is shorter than:
+
+`self_stop_after` − `beat_interval` − 5 s − the time of one beat to connect and commit
+
+With the defaults that is about 85 s (120 s − 30 s − 5 s), not 120 s. A longer outage stops the worker with the exit code 5, and its supervisor starts it again: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
 
 Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. Perennial refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/perennial/concepts/fencing-token/)).
 
@@ -109,26 +117,11 @@ The Python names are in the first column. For the TypeScript and Rust forms, see
 | `liveness_margin` | 30 s | 1 s to 10 min |
 | `shutdown_wait_limit` | 300 s | 1 s to 1 h |
 
-Shorter times find a dead worker sooner and make a slow database more likely to stop a healthy worker. Set `self_stop_after` above the longest pause of the database connection that the worker must ride through.
+Shorter times find a dead worker sooner and make a slow database more likely to stop a healthy worker. Set `self_stop_after` to at least the longest outage of the database that the worker must ride through, plus `beat_interval`, plus 5 s, plus the time to connect. See [The Outage That a Worker Rides Through](#the-outage-that-a-worker-rides-through).
 
 ## What a Lost Run Does with a Retry Policy
 
-A run lost with its worker or its child process is retried only when its `Retry` names the code in `on=`. `PROCESS_LOSS_CODES` lists the codes of a lost process:
-
-```text
-ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
-ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
-ATTEMPT_LOST_WITH_WORKER
-ATTEMPT_LOST_AT_WORKER_SHUTDOWN
-ATTEMPT_LOST_SEAT_LEASE_EXPIRED
-ATTEMPT_LOST_SEAT_DEFECT
-ATTEMPT_LOST_SEAT_START_TIMED_OUT
-ATTEMPT_LOST_SEAT_START_FAILED
-NEIGHBOUR_BLOCKED_LOOP
-NEIGHBOUR_STUCK
-```
-
-`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. `*TIMEOUT_CODES` names the two codes of a timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `perennial check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+By default, a running attempt that was lost with its worker or its child process ends its run as failed. It runs again only when the retry policy of its task names the code, for example with `on=PROCESS_LOSS_CODES`. [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost) on the retry page says why, lists each code with the time when it comes, and shows the safe way to run again.
 
 A task that is not idempotent should use `attempt.operation_key` as the equality key at the outside system and `attempt.fencing_token` where the outside system can refuse a lower token. See [Fencing Token](/perennial/concepts/fencing-token/).
 

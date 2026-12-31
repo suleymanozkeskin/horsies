@@ -32,7 +32,8 @@ Perennial cannot refuse the writes of that attempt to your database, your paymen
 ### The Fencing Token
 
 - Two reads in one attempt give the same token.
-- An attempt that runs after another attempt of the same operation chain has a strictly greater token. This holds across retries and across reruns.
+- An attempt that runs after another attempt of the same operation chain has a strictly greater token. This holds across retries and across reruns, while no failover loses the begin of an attempt.
+- **After a failover that lost the begin of an attempt, two runs of the body can have the same token.** The new primary gives the attempt number again, and the first body can still run. Both pass a fence that takes a lower or equal token. An asynchronous standby can lose a begin. To exclude it, let each commit wait for a synchronous standby and promote that standby: see [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover). The operation key is the same in both runs, so a store that drops a repeated key still accepts one effect.
 - The token depends on no clock.
 - A claim that never started runs no task code, so its token is never seen.
 - The token is an integer that fits a PostgreSQL `bigint` and a JSON number.

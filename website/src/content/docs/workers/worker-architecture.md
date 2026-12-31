@@ -236,7 +236,35 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 ## Run the Worker under a Supervisor
 
 - Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
-- Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
+- Give the worker at least the stop time that it logs at its start, and let the supervisor start it again for as long as an outage of the database lasts. See [Restart Settings](#restart-settings).
+
+### Restart Settings
+
+The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A start while the database is still away exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts, and it must give each stop its whole time.
+
+The longest stop is the sum of `shutdown_wait_limit` (300 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. A supervisor that kills the worker before loses its running work (`ATTEMPT_LOST_WITH_WORKER`), and another worker recovers it only after the death span and the settle span. By default such an attempt does not run again: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
+
+**systemd**, in the unit of the worker ([systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html), [systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html), [systemd-system.conf](https://www.freedesktop.org/software/systemd/man/latest/systemd-system.conf.html)):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `Restart=` | `on-failure` | systemd starts the worker again after an exit code other than 0, and after a signal other than a clean stop signal. A stop with the exit code 0 stays stopped. |
+| `StartLimitIntervalSec=`, in `[Unit]` | `0` | By default a unit that starts more than 5 times in 10 s is not started any more (`DefaultStartLimitBurst=5`, `DefaultStartLimitIntervalSec=10s`). A start with no database exits at once with the code 4, and `RestartSec=` is 100 ms by default. So an outage of a few seconds can leave the unit failed until an operator starts it. `0` turns the limit off. |
+| `RestartSec=` | the wait of your choice | The wait before each new start. The default is 100 ms. |
+| `KillMode=` | `mixed` | systemd sends `SIGTERM` to the worker only, and the worker drains its child processes. With the default `control-group`, each process of the unit gets `SIGTERM` at the stop: a child process of the TypeScript or Rust client, and a process that a body started, end at once, and their running attempts are lost. The child process of the Python client ignores `SIGTERM`. With both values, `SIGKILL` ends each process that is left when `TimeoutStopSec=` has passed. |
+| `TimeoutStopSec=` | at least the stop time that the worker logs | The default is 90 s. At its end systemd sends `SIGKILL`. |
+
+**Kubernetes**, in the pod of the worker ([Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `terminationGracePeriodSeconds` | at least the stop time that the worker logs | The default is 30 s. The kubelet sends `SIGTERM` to process 1 of each container, and `SIGKILL` to each process that is left when the time has passed. |
+
+The kubelet starts a container that exited again after a wait that doubles: 10 s, 20 s, 40 s and so on, at most 300 s (5 minutes). The wait goes back to 10 s after the container ran for 10 minutes. So after an outage of 10 minutes, the next start of the worker can come up to 5 minutes after the database is back.
+
+**Docker and Docker Compose**: give the stop time with `docker stop --time` or `stop_grace_period`. The default is 10 s.
+
+In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
 ### Out-of-Memory Kills on Linux
 
@@ -249,16 +277,6 @@ Each child process sets its own `oom_score_adj` to 1000 before its program runs.
 - `recycle_above_memory_bytes` of a group replaces a child above that size. Set it below the memory limit.
 
 Other platforms have no `oom_score_adj`.
-
-Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
-
-| Supervisor | Setting | Its default |
-|---|---|---|
-| Kubernetes | `terminationGracePeriodSeconds` | 30 s |
-| Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
-| systemd | `TimeoutStopSec` | 90 s |
-
-In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
 ## Read the State of a Worker
 

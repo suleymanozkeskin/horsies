@@ -3026,6 +3026,24 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-shared-session-loses-the-commit-setting-of-a-body"
+file = "core/durable/src/durable/database_step.rs"
+find = "     RESET synchronous_commit; RESET client_min_messages; RESET default_transaction_isolation; \\"
+replace = "     RESET client_min_messages; RESET default_transaction_isolation; \\"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_session_tests::no_setting_of_a_body_weakens_a_later_statement_on_a_shared_session --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-that-opens-in-the-doubt-waits-for-a-check"
+file = "core/db/src/db/pool/session_names.rs"
+find = "        self.names.checked.load(Ordering::Acquire) != self.epoch"
+replace = "        false"
+command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_connection_that_opened_in_the_doubt_counts_when_a_check_passed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-stuck-delete-of-an-applied-row-gives-its-connection-back"
 file = "core/worker/src/worker/relay.rs"
 find = "    let deleted = repeated_write_on(&mut app_conn, log, &bound, deadline)"
@@ -3271,5 +3289,39 @@ file = "core/store/baseline/0004_task_functions.sql"
 find = "(c.origin = 4 AND c.final_outcome NOT IN (2, 4)) THEN NULL"
 replace = "(c.origin = 4 AND c.final_outcome = 3) THEN NULL"
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeated-signal-or-start-does-not-check-the-age-of-its-id"
+file = "core/store/src/workflow_engine/signals/signal_or_start.rs"
+find = "        (read, StartMode::Repeat),"
+replace = "        (read, prepared.start_mode),"
+command = 'cargo test -p perennial-core-worker --lib -- worker::operation_tests::sends_signals_signal_or_start::a_repeat_starts_its_run_with_an_id_that_a_first_copy_is_refused_for --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_sosoldid_" }
+
+[[check]]
+id = "a-graph-slice-sends-no-output-of-an-ended-child"
+file = "core/durable/src/durable/graph_steps/inbox.rs"
+find = "    Box::pin(write_child_step_end_in(tx, ctx, state, step_seq, value)).await?;"
+replace = '''    match state.outcomes.of_step(step_seq) {
+        Some(HeldStepValue::Succeeded(output)) => {
+            let output = super::StepRowValue::Output(output.clone());
+            state.steps.hold_value(step_seq, output);
+        }
+        _ => Box::pin(write_child_step_end_in(tx, ctx, state, step_seq, value)).await?,
+    }'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::cut_slices::a_slice_sends_the_outputs_of_its_ended_children_to_the_database_in_no_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-values-of-one-statement-have-a-bound-in-bytes"
+file = "core/durable/src/durable/value_batches.rs"
+find = "    parts_of_bytes(items, STATEMENT_VALUES_BYTES_MAXIMUM, bytes)"
+replace = "    parts_of_bytes(items, usize::MAX, bytes)"
+command = 'cargo test -p perennial-core-durable --lib -- of_bounded_bytes'
 expect = "fail"
 timeout_minutes = 45

@@ -1,9 +1,10 @@
 //! The flush at the end of a graph wake-up: the rows of its steps, the ready
 //! step rows, and the run's step counters. The flush runs at most four
-//! statements, whatever the number of steps.
+//! statements, whatever the number of steps, but for the static inputs of a build.
 //!
 //! The build (the run's first wake-up) writes no step row before its flush.
-//! Its flush inserts the row of every step in one statement, each in its
+//! Its flush inserts the row of every step in one statement (more only for static inputs
+//! above the bytes of one statement, [`batches_of_statements`]), each in its
 //! state at the end of the build: a root that the build starts, marks ready or
 //! ends, and a step whose counters the build changes, is written once.
 //!
@@ -39,6 +40,7 @@ use super::{
     StepRow, StepRowValue, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS,
     UPSERT_READY_STEPS,
 };
+use crate::durable::value_batches::batches_of_statements;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
 use perennial_core_store::broker::claims::is_undefined_table;
@@ -302,10 +304,10 @@ impl<'s> StepDefinitionColumns<'s> {
         }
     }
 
-    /// The columns of every step of `steps`, in step order. Pure.
-    fn of_every(steps: &'s BTreeMap<i32, StepRow>) -> Self {
+    /// The columns of `steps`, in their order. Pure.
+    fn of(steps: &[&'s StepRow]) -> Self {
         let mut columns = Self::with_capacity(steps.len());
-        for step in steps.values() {
+        for step in steps {
             columns.kinds.push(step.kind);
             columns
                 .static_inputs
@@ -363,20 +365,20 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
     )
 }
 
-/// Inserts the row of every step of `steps` into `run`'s steps leaf, in one
+/// Inserts the row of each step of `steps` into `run`'s steps leaf, in one
 /// statement. [`LeafAnswer::LeafGone`]: that leaf is gone.
 ///
 /// Errors: the statement failed (a row of the run already in the leaf fails
 /// it on the primary key); the transaction is aborted then.
-async fn insert_every_step_row_in(
+async fn insert_step_rows_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: FlushedRun<'_>,
-    steps: &BTreeMap<i32, StepRow>,
+    steps: &[&StepRow],
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<()>, BrokerError> {
-    let state = StepStateColumns::of(steps.values());
-    let definition = StepDefinitionColumns::of_every(steps);
+    let state = StepStateColumns::of(steps.iter().copied());
+    let definition = StepDefinitionColumns::of(steps);
     let sql = built_steps_insert_sql(run.steps_leaf);
     let inserted = execute_unnamed_in(
         tx,
@@ -424,7 +426,9 @@ async fn insert_every_step_row_in(
 /// The update of the changed step rows of one run in `steps_leaf`: an index
 /// probe per element of the arrays `$3` to `$17`, then the update of each
 /// probed row by its row id. A step to which the slice gave no value keeps the value of
-/// its row. It answers the count of updated rows.
+/// its row: a child step has the output or the error of its child there already. So the
+/// values of `$17` are the stored null of a timer and the errors that the engine itself
+/// makes, which are short. It answers the count of updated rows.
 pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
     format!(
         "WITH updated AS ( \
@@ -555,10 +559,15 @@ async fn insert_built_steps_in(
     ready_set: &BTreeSet<i32>,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<()>, BrokerError> {
-    let insert = insert_every_step_row_in(tx, log, run, steps, deadline);
-    let LeafAnswer::Answered(()) = insert.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
+    let every_step: Vec<&StepRow> = steps.values().collect();
+    let input_bytes =
+        |step: &&StepRow| step.static_input.held(step.step_seq).map_or(0, <[u8]>::len);
+    for batch in batches_of_statements(&every_step, input_bytes) {
+        let insert = insert_step_rows_in(tx, log, run, batch, deadline);
+        let LeafAnswer::Answered(()) = insert.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
+    }
     if !ready_set.is_empty() {
         let ready: Vec<i32> = ready_set.iter().copied().collect();
         let insert = INSERT_READY_STEPS
@@ -871,13 +880,14 @@ mod column_allocation_tests {
             "StepStateColumns::of_changed must allocate once per column (15 total, 0 reallocs)"
         );
 
+        let every_step: Vec<&StepRow> = steps.values().collect();
         let before_defs = alloc_count_of_this_thread();
-        let defs = StepDefinitionColumns::of_every(&steps);
+        let defs = StepDefinitionColumns::of(&every_step);
         let allocs_defs = alloc_count_of_this_thread() - before_defs;
         assert_eq!(defs.kinds.len(), 100);
         assert_eq!(
             allocs_defs, 5,
-            "StepDefinitionColumns::of_every must allocate once per column (5 total, 0 reallocs)"
+            "StepDefinitionColumns::of must allocate once per column (5 total, 0 reallocs)"
         );
 
         let before_not_ready = alloc_count_of_this_thread();

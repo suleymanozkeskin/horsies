@@ -28,16 +28,22 @@ and there is no migration contract between pre-1.0 versions.
   that wants no limit of its own for a stored value. It is the largest value
   that Perennial can store, 255 MiB in this release, and it follows a later
   release that can store more.
-- **The deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, in the Python,
-  TypeScript and Rust clients: an older release installed the database, and this
-  release cannot upgrade it.
-- **The error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, in the Python,
-  TypeScript and Rust clients. The database shows the attempt begun, and its
-  worker lives and does not hold it. The body has normally run to its end and
-  only the record of the end is lost, so `PROCESS_LOSS_CODES` does not hold
-  the code: a retry policy retries it only when it names the code itself.
-- **The wake-up end code `NOT_HELD_BY_WORKER`**, in the three clients: the
-  same state for a turn of a workflow run.
+- **Breaking: the deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, a new
+  member of `DeployCode` in the Python, TypeScript and Rust clients: an older
+  release installed the database, and this release cannot upgrade it. The web
+  API answers it with HTTP 409. A match over every member of `DeployCode` needs
+  the new case.
+- **Breaking: the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, a new member of
+  `BuiltInCode` in the Python, TypeScript and Rust clients. The database shows
+  the attempt begun, and its worker lives and does not hold it. The body has
+  normally run to its end and only the record of the end is lost, so
+  `PROCESS_LOSS_CODES` does not hold the code: a retry policy retries it only
+  when it names the code itself. A match over every member of `BuiltInCode`
+  needs the new case.
+- **Breaking: the wake-up end code `NOT_HELD_BY_WORKER`**, a new member of
+  `WakeUpEndCode` in the three clients: the same state for a turn of a workflow
+  run. 0.9.0 gave such a turn `WORKER_LOST`. A match over every member of
+  `WakeUpEndCode` needs the new case.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
@@ -53,10 +59,13 @@ and there is no migration contract between pre-1.0 versions.
   there. Each worker counts the same runs, so take the maximum over the workers.
   The alert `PerennialRunsWaitForPartition` in `deploy/prometheus` fires when it
   stays above 0 for 2 minutes.
+- **`perennial-core-derive`: the attribute `#[compiled_once]`.** The crates of
+  the core put it on a large async function that another crate awaits, so that
+  its body is compiled in one crate only.
 
 ### Changed
 - **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
-  each table are now in two functions, and a session loads the second,
+  each table with a CHECK are now in two functions, and a session loads the second,
   `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8
   child processes and 96 open runs, a session of a child process has 9.0 MB of
   its own in place of 9.3 MB. A refused row has the same error as before. Its
@@ -65,25 +74,55 @@ and there is no migration contract between pre-1.0 versions.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
-- **Breaking: an inline step in this state ends with
-  `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
-  0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
-  has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
-  this state: the durable function gets the failure, unless the policy names
-  the new code.
-- **The event feed keeps up with a long backlog and a high write rate.** The
-  sequencer takes up to 100,000 writing transactions at once, before 1,000, and
-  does not read the groups that it has moved. With 2 million groups waiting and
-  5,000 new ones per second, the backlog is gone in under 20 seconds. Before, it
-  grew.
-- **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
-  slow.** It fails when an event group has waited for 10 seconds or longer. Before,
-  it failed only when the same group stayed the oldest for that time, so a
-  sequencer that moved groups more slowly than they were written passed.
+- **Breaking: a task attempt or an inline step that the database shows as
+  begun, while its worker lives and does not hold it, ends with
+  `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
+  `ATTEMPT_LOST_WITH_WORKER` when the worker stopped. A retry policy with
+  `PROCESS_LOSS_CODES` therefore no longer retries it: the caller or the durable
+  function gets the failure, unless the policy names the new code. A turn of a
+  workflow run in this state ends with `NOT_HELD_BY_WORKER`, before
+  `WORKER_LOST`.
+- **A start of one workflow run rings the doorbell of its route in the same
+  round trip.** It writes no row to the outbox and starts no drain. The run is
+  committed before the doorbell rings, as before. When the second statement
+  fails, or the caller stops between the two, the claim poll of a worker finds
+  the run. Behind a transaction pooler, and for a start with a run limit, with
+  no named version or in a batch, the start owes its notice as before.
+- **Phase 1 of a first durable wake-up takes 5 round trips,** on a connection
+  that keeps its session. The reads up to the lock of the run go in one write,
+  and the lock with the reads behind it in a second one. Before, each statement
+  went in a round trip of its own. The statements and their order do not
+  change. Behind a transaction pooler each statement goes by itself, as before.
+- **The event feed moves a long backlog in fewer transactions.** The sequencer
+  takes up to 100,000 writing transactions and at most 32 MiB of events at once,
+  before 1,000 transactions, and does not read the groups that it has moved,
+  also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
+  of one event takes 0.4 to 0.6 s.
+- **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
+  sequencer is too slow.** It fails when an event group has waited for 10
+  seconds or longer. Before, it failed only when the same group stayed the oldest
+  for that time, so a sequencer that moved groups more slowly than they were
+  written passed. A health read of `FEED_SEQUENCER_LAG` that passed with 0.9.0
+  can fail now, and the shipped alert `PerennialFeedSequencerStalled` changes in
+  the same way through its gauge: the new rule reports a fault that 0.9.0 hid.
+- **Breaking: the gauge `perennial.feed.sequencer.stalled_for` is the time that
+  an event group has waited at least.** In 0.9.0 it was the time since the
+  oldest pending group last changed, so it stayed near 0 while a slow sequencer
+  still moved groups. The shipped alert `PerennialFeedSequencerStalled` (the
+  gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
+  gauge, now also fire when the sequencer moves groups more slowly than they are
+  written: the new meaning reports a fault that 0.9.0 hid.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
+  `storedValueLimitBytes: n` is now
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
-  `stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
+  `.stored_value_limit_bytes(n)` is now
+  `.stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
+- **Breaking: behind a transaction pooler, `SET LOCAL synchronous_commit = off` in
+  the body of a database step no longer makes the commit of that step
+  asynchronous.** The commit takes the value of the server, as on a direct
+  connection. For an asynchronous commit, write in a transaction of your own,
+  outside the step.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
@@ -97,16 +136,18 @@ and there is no migration contract between pre-1.0 versions.
   `perennial_task_run_ends`. Every other step has it on its own row,
   `perennial_workflow_run_steps`. The table
   `perennial_workflow_run_step_outcomes` is gone, so the end of a step writes one
-  row less.
-- **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
+  row less. When the end of that task run is gone, a read of a published value
+  of the step says that its record is gone, and the web UI shows the value as
+  removed.
+- **Breaking: `perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in
   their order. Definitions with such a cycle passed the check before and are
   refused now. A target that a durable function may start does not count: the
   body decides whether it starts it.
-- **Rust: a log filter that names a module of the core names its crate.** The
-  core is divided into several crates, and the target of a log event begins with
-  the name of its crate. `perennial_core=debug` still covers every event of the
+- **Breaking (Rust): a log filter that names a module of the core names its
+  crate.** The core is divided into several crates, and the target of a log
+  event begins with the name of its crate. `perennial_core=debug` still covers every event of the
   core. `perennial_core::worker=debug` covers none any more: write
   `perennial_core_worker::worker=debug`. The logger names, such as
   `perennial.worker`, do not change in any client.
@@ -115,12 +156,13 @@ and there is no migration contract between pre-1.0 versions.
   | --- | --- |
   | `perennial_core::worker` | `perennial_core_worker::worker` |
   | `perennial_core::workflow_engine` | `perennial_core_durable::durable` and `perennial_core_store::workflow_engine` |
-  | `perennial_core::broker` | `perennial_core_store::broker` |
-  | `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
+  | `perennial_core::broker` | `perennial_core_store::broker` and `perennial_core::live_check` |
+  | `perennial_core::operations` | `perennial_core_operations::operations`, `perennial_core_store::broker` and `perennial_core_model::wire` |
   | `perennial_core::db` | `perennial_core_db::db` |
-  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker`, `perennial_core_db::db`, `perennial_core::cluster_gauges` and `perennial_core_model::core` |
   | `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
   | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
+  | `perennial_core::refusal` | `perennial_core_worker::worker` |
   | `perennial_core::web` | `perennial_core::web`, no change |
 
 - **Rust: `perennial-core` is divided into eight crates.** `perennial-core`
@@ -129,49 +171,83 @@ and there is no migration contract between pre-1.0 versions.
   `perennial-core-durable` and `perennial-core-worker`. Cargo adds them to your
   lock file. They are internal and promise no stable API, so do not name them in
   a `Cargo.toml`: use `perennial-engine`. The public modules of `perennial-core`
-  keep their paths and their names.
+  keep their paths and their names. The items that are gone are under Removed.
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
-  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
-  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
-  part of the database settings of the three clients, and it holds for the
-  pools of a worker and of its child processes.
-- **A shared async child process opens its connections by need.** It opens 1 for
+  closed. The value is `IdleClose.after(wait)` (Rust: `IdleClose::After(wait)`);
+  the default is 10 minutes. `IdleClose.NEVER` (Rust: `IdleClose::Never`) keeps
+  every connection open, as in 0.9.0. The setting is part of the database
+  settings of the three clients. It holds for every pool of a worker and of its
+  child processes, except the pool of the runner heartbeat.
+- **The wake-up pool of a shared async child process opens its connections by
+  need.** It opens 1 for
   each 20 seats at once, and 1 more, up to 1 for each 10 seats, after each
   second in which its calls waited for a connection for more than half of the
   time. It closes 1 again when all of them were in use for less than an eighth
   of the time, for 10 seconds in a row. Behind PgBouncer in transaction mode it
   opens them at once, as in 0.9.0. The most connections of a worker do not
   change.
-- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
-  trip.** The server, not the adapter, refuses a parameter text that does not
-  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
-  transaction is then aborted. The `sqlx` adapter does not change.
-- **`perennial-core`: the live check and the replay test run through
+- **Breaking (Rust): a statement of a caller transaction on `tokio-postgres` is
+  one round trip.** The server, not the adapter, refuses a parameter text that
+  does not fit its type: the error has the SQLSTATE of the server (`22P02`), and
+  the transaction is then aborted. In 0.9.0 the adapter refused such a text
+  itself, with no SQLSTATE, and the transaction could go on. The `sqlx` adapter
+  does not change.
+- **Breaking (Rust core): the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
-  more. `CheckLive::of_client`, `InstallOutbox::of_client`, `resolve_database`,
-  `expected_perennial_name` and `BuildCaller::App` take the checked settings of
-  the client in place of `CheckedClient`, and the field
-  `CallerWireRequest.core` is private to the crate.
+  more. `InstallOutbox::of_client`, `resolve_database`, `expected_perennial_name`
+  and `BuildCaller::App` take the checked settings of the client in place of
+  `CheckedClient`. `CheckLive::of_client` takes the checked settings and the
+  checked app of the client in place of `CheckedClient`. The field
+  `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- A connection error or a log line could show a part of a database password that
+  held an `@` or a `/` without its percent-encoding. The masked text now hides
+  the whole password in every form of a connection text. Such a URL is still
+  wrong: write `%40` and `%2F`.
+- **Behind a transaction pooler, a session setting of a database step no longer
+  reaches a later statement of Perennial.** A body that ran
+  `SET synchronous_commit = off` left the value on the shared server session. The
+  begin of another attempt on that session then did not wait for its flush, and a
+  crash of the server in the next moment could start a second body beside the
+  first one. The step now resets the settings that a later statement relies on:
+  the user and the role, `synchronous_commit`, `client_min_messages`,
+  `default_transaction_isolation`, `default_transaction_read_only`,
+  `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
+  message more.
+- **A graph run with large inputs no longer stops for ever.** The inputs of the
+  steps that one wake-up starts, and those of a graph build, went to the database in
+  one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
+  17 MiB, and each next wake-up met the same steps again. The inputs now go in parts
+  of at most 8 MiB, or one larger input alone. With the default limit of
+  a stored value, 8 MiB, only the build of a graph with 128 or more inputs of that
+  size met this.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as
   blocked, killed the child, and each run in it lost its attempt. For example, 1,000
   bodies of 6 ms each were enough. A body now starts in a turn of its own, in Python
   and in TypeScript. A body that comes alone starts at once, as before.
+- **The timeout of a body in a shared async child counts from its begin.** Before,
+  the time in which the body waited for the event loop counted too, so a run could
+  end `TASK_TIMEOUT` although its body never ran.
 - **An app never uses named statements on a URL that it could not check.** With one
   URL, the first call checks that the URL keeps a session. When the check could not
   finish, for example behind a busy transaction pooler, the app went on. Such a
   pooler can run a statement of another client in place of the own one, with no
   error. The call now answers a `TransientError`, and the next call checks again.
+  When the one URL leads to a standby, which takes no `LISTEN`, the app logs a
+  warning and uses statements with no name.
 - **A pool that loses a prepared statement checks its URL again.** The server
-  answers `26000` or `42P05` when a pooler was changed to transaction mode while the
-  process runs. The pool closes its connections, and each call answers
-  `SESSION_URL_KEEPS_NO_SESSION_STATE` while the check fails. Before, the call raised
-  a `PerennialDefect`.
+  answers `26000`, `42P05` or `08P01` when a pooler was changed to transaction mode
+  while the process runs. The call that meets it answers a `TransientError`
+  (`DATABASE_CONNECTION_DISCARDED`), and the pool closes its connections. Each
+  later call waits for a new check of the URL. It answers
+  `SESSION_URL_KEEPS_NO_SESSION_STATE` when the check finds that the URL keeps no
+  session state. Before, a call that met `26000` or `42P05` raised a
+  `PerennialDefect`.
 - **Rust: a decimal number in a schedule `input` of a JSON config stays a number.**
   When a crate of the build turned on `arbitrary_precision` of `serde_json`, `1.5`
   was stored as `{"$serde_json::private::Number":"1.5"}`; an integer outside 64 bits
@@ -179,17 +255,21 @@ and there is no migration contract between pre-1.0 versions.
   feature do not. In such a build, a limit key that is a decimal number or an integer
   outside 64 bits is now refused with `COUNT_OUT_OF_RANGE`, as in every other build,
   and not with `INPUT_REFUSED`.
-- **Python: `perennial check` reads a decorated durable body like a plain one.** Under
+- **Breaking (Python): `perennial check` reads a decorated durable body like a
+  plain one.** Under
   a decorator with `functools.wraps`, the check looked up the names of the body in
   the module of the decorator. So a clock read through an alias (`import time as t`,
   `t.time()`) passed, and a step target could be refused as one that the check cannot
   name. A graph builder under such a decorator had the same fault. `create` runs the
   same check: a body that passed before can now be refused.
-- **A step read does not make up the cause of a cancel.** Retention removes a large
-  workflow run in parts, and the end of a task step, which holds the cause of its
-  cancel, can go before the run. `app.step` and `app.steps` then answered
-  `CANCELLED_BY_WORKFLOW_ENDING` for each such step. They now give
-  `NotRead(RunDroppedByRetention)`, and the detail names the task run. A page
+- **Breaking: a step read does not make up the cause of a cancel.** Retention
+  removes a large workflow run in parts, and the end of a task step, which holds
+  the cause of its cancel, can go before the run. `app.step` and `app.steps` then
+  answered `CANCELLED_BY_WORKFLOW_ENDING` for each such step, a cause that the
+  step never had. A program that matched `CANCELLED_BY_WORKFLOW_ENDING` on such a
+  step gets another answer now. They now give
+  `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when
+  another thing removed the end, and the detail names the task run. A page
   of steps is refused only for a step that it holds. The text of the reason is now
   "Retention removed the run, or a part of its record that this read needs."
   A cancelled child workflow step had the same fault after retention removed its
@@ -203,22 +283,24 @@ and there is no migration contract between pre-1.0 versions.
   pool until the server answers. Before, the core cancelled the wait: the commit
   was then visible on the primary, and a failover could lose it after
   `app.wait` had given `Completed`. A single statement that writes follows the
-  same rule, but not the delete of a delivered row in the outbox of an app
-  database: the relay repeats it, so the core still cancels one that waits. The
-  server ends one that still waits for a lock at the
-  `statement_timeout` that the core now sets for each session (40 s with the
-  default settings). After a failover that leaves the connections to the old
-  server open, such a connection closes when the URL leads to the new server.
+  same rule, but not two writes of the relay of an app database: the delete of
+  a delivered outbox row and the write that takes the owner of the outbox. The
+  relay repeats them, so the core still cancels one that waits. The server ends
+  one that still waits for a lock at the `statement_timeout` that the core now
+  sets on each session that it keeps (40 s with the default settings). Behind a
+  transaction pooler the core sets none, and the value of the server holds.
+  After a failover that leaves the connections to the old server open, such a
+  connection closes when the URL leads to the new server. A database step whose
+  watchdog sent a cancel request writes its failed end on another connection,
+  and the attempt keeps its first start time.
 - **A failover to an asynchronous standby no longer leaves an attempt open
   while its worker lives.** When the failover lost the commit of an end, the
   new primary showed the attempt as running on a worker that had already ended
   it, and the run stayed open until that worker stopped. Its place in the
   queue and in its run limit stayed taken too. The worker now finds such an
   attempt after its reconnect, once in each death span and at its stop, and
-  ends it with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
-- **An install into an empty database applies the whole migration chain.** It
-  applied the baseline only, and the next install applied the rest. 0.9.0 has
-  no migration after the baseline, so it was not affected.
+  ends it with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, which `PROCESS_LOSS_CODES` does
+  not retry (see Changed).
 - **A claimed task whose partition is missing in the database says so.** The
   worker gives the claim back at once, logs a warning that names the partition,
   the count of the attempts and one task run, and counts them in
@@ -242,14 +324,30 @@ and there is no migration contract between pre-1.0 versions.
 - **The stop grace that a worker logs at its start is long enough.** It counted
   one of the two waits for killed children that end a drain. With the default
   times it is 562 s, not 557 s: give the process supervisor at least that.
+- **TypeScript: on Linux with musl, the load error says what to do.** The release
+  has no platform package for musl, for example Alpine Linux. The error named the
+  package `perennial-engine-linux-x64-musl`, which a user cannot install. It now
+  says first to use an image with glibc, for example `node:26-trixie-slim` or
+  `oven/bun:debian`. This holds for Node, Bun and a program of
+  `bun build --compile`.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
   `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
   and `error_slot`. Their output named a private module of `perennial-core`,
   so no other crate could use them.
-- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
-  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
+- **Breaking (Rust core): `client::RegisteredNameCache`, `client::RegistryId`,
+  `client::Remembered`, `client::AnyAnswer` and `Connected::names` of
+  `perennial-core`.** Nothing wrote into that cache, and no hook of the test
+  runtime takes an `AnyAnswer` any more. The re-export `refusal::RefusalOf` is
+  gone: use `refusal::convert::RefusalOf`.
+- **Breaking (Rust core): the worker manifest settings
+  `partition_maintenance_interval_seconds`, `retention_sweep_interval_seconds`
+  and `retention_delete_batch_size`**, and their types
+  `worker_manifest::MaintenanceIntervalSeconds`, `SweepIntervalSeconds` and
+  `DeleteBatchSize`. No code read them, and no client set them. A manifest that
+  sets one is refused, as with each unknown key. The partition pass runs in each
+  recovery turn, as before.
 
 ## [0.9.0] - 2026-12-29
 

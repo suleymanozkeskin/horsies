@@ -147,6 +147,7 @@ mod trace_of_the_run_tests;
 pub use step_retry::StepRetry;
 #[cfg(any(test, feature = "test-support"))]
 pub use step_retry::StepRetryPolicy;
+mod value_batches;
 pub mod version_move;
 pub mod waits;
 #[cfg(test)]

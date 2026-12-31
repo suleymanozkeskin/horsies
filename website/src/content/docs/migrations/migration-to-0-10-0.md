@@ -1,21 +1,33 @@
 ---
 title: Migrating to 0.10.0
 section: site
-summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the new error code of an attempt that its worker does not hold, and the Rust log filters that name a module of the core.
+summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a module of the core.
 related: [../changelog, migration-to-0-9-0, ../operations/upgrading-the-release-line, ../operations/deployment-topology, ../workers/heartbeats-recovery]
 tags: [migration, 0.10.0, breaking-changes, database]
 ---
 
 # Migrating to 0.10.0
 
-0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed. Your definitions keep their form.
+0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed. Your definitions keep their form, except the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
+
+To see which release installed a database, read its migration chain:
+
+```sql
+SELECT version FROM perennial.perennial_migrations;
+```
+
+A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 2.
 
 ## Upgrade Order
 
-1. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
-2. Stop every 0.9.0 process: each worker, and each app that sends, starts, waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
-3. Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
-4. Add the new error code where your code lists every built-in code. See [The New Error Code](#the-new-error-code).
+1. Change the code for 0.10.0 while 0.9.0 still runs, and check it:
+   - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
+   - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
+   - Add the new codes where your code lists every built-in code, every wake-up end code or every deployment code. See [The New Codes](#the-new-codes).
+   - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before the stop of 0.9.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
+2. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
+3. Stop every 0.9.0 process: each worker, and each app that sends, starts, waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
+4. Give the process supervisor at least the stop grace that a 0.10.0 worker logs at its start: 562 s with the default times. 0.9.0 logged 557 s for the same times, one wait for killed children too little.
 5. Give 0.10.0 a new database. Or drop the schema of 0.9.0:
 
    ```sql
@@ -36,18 +48,37 @@ A process on a database of the other release is refused, and it changes nothing 
 
 | Case | Answer |
 |------|--------|
-| A 0.10.0 worker or app on a database of 0.9.0 | `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`. The worker exits with the code 3. |
+| A 0.10.0 worker or app on a database of 0.9.0 | `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`. The worker exits with the code 3. A call of an app gives `DeployError` with this code (retry `AFTER_DEPLOYMENT_CHANGE`), and its detail names the schema version of the database and that of the release. |
 | A 0.9.0 worker or app on a database of 0.10.0 | `DATABASE_SCHEMA_NOT_OWN_CHAIN`. |
 
-## The New Error Code
+## The New Codes
+
+### The Error Code of an Attempt That Its Worker Does Not Hold
 
 `ATTEMPT_LOST_NOT_HELD_BY_WORKER` ends an attempt that the database shows as begun by a worker that lives and does not hold it. A failover to an asynchronous standby can leave such an attempt, when it loses the record of the end. In 0.9.0 the run stayed open until that worker stopped. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
 
 - **A match over every built-in code needs the new case.** The type checker or the compiler names the place.
 - **`PROCESS_LOSS_CODES` does not hold the code**, because the body has normally run to its end. To run such a body again, name the code in the retry policy beside `PROCESS_LOSS_CODES`. A policy is stored with the run at its send, so a changed policy holds for the runs that are sent after the change.
-- **An inline step behaves in another way than in 0.9.0.** In this state 0.9.0 ended the step with `ATTEMPT_LOST_WITH_WORKER`, and `PROCESS_LOSS_CODES` ran its body again. In 0.10.0 the durable function gets the failure, unless the policy names the new code.
+- **A task and an inline step behave in another way than in 0.9.0.** In this state 0.9.0 ended the attempt with `ATTEMPT_LOST_WITH_WORKER` when its worker stopped, and `PROCESS_LOSS_CODES` ran the body again. In 0.10.0 the caller of the task or the durable function gets the failure, unless the policy names the new code.
 
-The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. A match over every wake-up end code needs it too.
+The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. 0.9.0 gave such a turn `WORKER_LOST`, so a count of `WORKER_LOST` no longer holds these turns. A match over every wake-up end code needs the new case too.
+
+### The Deployment Code of a Database of an Older Release
+
+`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).
+
+## Definitions That the Check Now Refuses
+
+`perennial check` and `create` run the same rules. Two rules of 0.10.0 refuse definitions that 0.9.0 took:
+
+- **`END_HOOK_CYCLE` finds more cycles.** An edge from a workflow W to a workflow X is a hook edge when a run hook of W, or an end hook of a node of its graph, targets X. It is a child edge when a node of the graph of W starts X. A cycle with at least one hook edge is refused, and the detail names the workflows of the cycle in their order. 0.9.0 saw only cycles of run hooks. A target that a durable function may start makes no edge: the body decides whether it starts it.
+- **Python: a decorated durable body is read like a plain one.** Under a decorator with `functools.wraps`, the check of 0.9.0 looked up the names of the body in the module of the decorator. So a clock read through an alias (`import time as t`, `t.time()`) passed, and a step target could be refused as one that the check cannot name. 0.10.0 reads the names in the module of the body. A graph builder under such a decorator is read in the same way.
+
+Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](#upgrade-order)).
+
+## Step Reads After Retention
+
+Retention removes a large workflow run in parts, so the end of a task step can go before the run. 0.9.0 then answered `CANCELLED_BY_WORKFLOW_ENDING` for such a step in `app.step` and `app.steps`, a cause that the step never had. 0.10.0 gives `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when another thing removed the end, and the detail names the task run. A program that matched `CANCELLED_BY_WORKFLOW_ENDING` on such a step gets this answer now. A page of steps is refused only for a step that it holds. The text of the reason is now "Retention removed the run, or a part of its record that this read needs." A cancelled child workflow step gives the cause that it stored when the child ended.
 
 ## The Limit of a Stored Value
 
@@ -86,6 +117,18 @@ On `tokio-postgres`, the server and not the adapter refuses a parameter text tha
 - Do not name one of them as a dependency. They promise no stable API. Use `perennial-engine`.
 - The public modules of `perennial-core` keep their paths and their names.
 
+### A Program That Names `perennial-core`
+
+These items of `perennial-core` and `perennial-core-derive` changed or are gone:
+
+- The live check and the replay test run through `ClientCore::run_app_code_request`, for the trait `client::AppCodeOperation`. `ClientCore::run_request` does not take them any more.
+- `InstallOutbox::of_client`, `resolve_database`, `expected_perennial_name` and `BuildCaller::App` take the checked settings of the client in place of `CheckedClient`. `CheckLive::of_client` takes the checked settings and the checked app of the client.
+- The field `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
+- Removed from `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`, `client::Remembered`, `client::AnyAnswer` and `Connected::names`. Nothing wrote into that cache, and no hook of the test runtime takes an `AnyAnswer` any more.
+- The re-export `refusal::RefusalOf` is gone. Use `refusal::convert::RefusalOf`.
+- Removed from the worker manifest: `partition_maintenance_interval_seconds`, `retention_sweep_interval_seconds` and `retention_delete_batch_size`, and their types `worker_manifest::MaintenanceIntervalSeconds`, `SweepIntervalSeconds` and `DeleteBatchSize`. No code read them. A manifest that sets one is refused, as with each unknown key.
+- Removed from `perennial-core-derive`: the derives `ErrorCatalog` and `ErrorClassValues`, with their attributes `error_catalog`, `error_class` and `error_slot`. Their output named a private module of `perennial-core`, so no other crate could use them.
+
 ### Log Filters That Name a Module
 
 The target of a log event begins with the name of its crate.
@@ -98,17 +141,33 @@ The target of a log event begins with the name of its crate.
 |-----------------|-----------|
 | `perennial_core::worker` | `perennial_core_worker::worker` |
 | `perennial_core::workflow_engine` | `perennial_core_durable::durable` and `perennial_core_store::workflow_engine` |
-| `perennial_core::broker` | `perennial_core_store::broker` |
-| `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
+| `perennial_core::broker` | `perennial_core_store::broker` and `perennial_core::live_check` |
+| `perennial_core::operations` | `perennial_core_operations::operations`, `perennial_core_store::broker` and `perennial_core_model::wire` |
 | `perennial_core::db` | `perennial_core_db::db` |
-| `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+| `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker`, `perennial_core_db::db`, `perennial_core::cluster_gauges` and `perennial_core_model::core` |
 | `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
 | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
+| `perennial_core::refusal` | `perennial_core_worker::worker` |
 | `perennial_core::web` | `perennial_core::web`, no change |
 
-## Idle Connections Close
+## The Check and the Gauge of the Feed Sequencer
 
-A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
+The health check `FEED_SEQUENCER_LAG` and the gauge `perennial.feed.sequencer.stalled_for` now count the time that an event group has waited. They also report a sequencer that moves groups more slowly than they are written, a fault that 0.9.0 hid.
+
+- In 0.9.0 the check failed only when the same group stayed the oldest for 10 seconds, and the gauge was the time since the oldest pending group last changed. A sequencer that still moved groups passed, and the gauge stayed near 0.
+- A health read of `FEED_SEQUENCER_LAG` that passed with 0.9.0 can fail now.
+- The shipped alert `PerennialFeedSequencerStalled` (the gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the gauge, fire in this case too. Check what such an alert pages before the upgrade. See [Dashboards and Alerts](/perennial/observability/dashboards-and-alerts/).
+
+## Database Steps Behind a Transaction Pooler
+
+A `SET LOCAL synchronous_commit = off` in the body of a database step no longer makes the commit of that step asynchronous. The commit takes the value of the server, as it does on a direct connection. For an asynchronous commit, write in a transaction of your own, outside the step.
+
+A session-level `SET` of the body no longer holds after the step for the settings that Perennial relies on. [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection) names them.
+
+## Connections
+
+- **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
+- **Perennial sets `statement_timeout` on its sessions.** A pool that keeps its session sets `statement_timeout` to the bound of an idle transaction, 40 s with the default settings, when the server has no limit or a longer one. Behind PgBouncer in transaction mode the session is not its own, and the pool sets nothing: `perennial check --live` reports `STATEMENT_TIMEOUT_OFF` when `statement_timeout` is 0 there.
 
 ## Next Steps
 

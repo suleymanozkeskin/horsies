@@ -152,7 +152,7 @@ Each worker writes its definitions to the database when it starts: the queue, th
 1. In CI: `perennial check app:app`.
 2. Before the deploy: `perennial check app:app --live` against the database. Fix each problem.
 3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/perennial/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists. A live worker of the new build writes it again when that worker stops: see [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
-4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/).
+4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. A worker that is killed without a drain fails its running attempts, unless their retry policy names `PROCESS_LOSS_CODES`: see [Deploy without Failed Attempts](/perennial/tasks/retry-policy/#deploy-without-failed-attempts). See also [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 
 ## Next Steps

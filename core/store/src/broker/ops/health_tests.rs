@@ -398,6 +398,7 @@ fn pending_group(oldest_xact_id: Option<i64>, next_xact_id: i64, groups: u64) ->
         oldest_pending_xact_id: oldest_xact_id,
         next_xact_id,
         open_xact_ids: Vec::new(),
+        whole_look_due: false,
     }
 }
 
