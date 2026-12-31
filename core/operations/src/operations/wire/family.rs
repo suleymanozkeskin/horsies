@@ -4,7 +4,7 @@
 /// Declares a family of client operations.
 ///
 /// Generates, in the invoking module: `Name` (one variant for each operation),
-/// `Name::of_text`, `SCHEMAS`, and `run` and `refuse_large_values` (each the
+/// `Name::of_text`, `SCHEMAS`, and `run` and `refuse_without_run` (each the
 /// exhaustive match of the names).
 #[macro_export]
 macro_rules! wire_family {
@@ -73,16 +73,17 @@ macro_rules! wire_family {
         }
 
         /// The refusal of a call of the operation `name` with the request
-        /// `args`, whose values `values` are together too large
-        /// (`wire::run::refuse_large_values`).
-        pub(crate) fn refuse_large_values(
+        /// `args` and the values `values` that does not run because of `cause`
+        /// (`wire::run::refuse_without_run`).
+        pub(crate) fn refuse_without_run(
             name: Name,
             args: &serde_json::Value,
             values: &[u8],
+            cause: $crate::operations::wire::run::UnsentCause,
         ) -> perennial_core_model::refusal::Refusal {
             match name {
                 $( Name::$op => {
-                    $crate::operations::wire::run::refuse_large_values::<$op>(args, values)
+                    $crate::operations::wire::run::refuse_without_run::<$op>(args, values, cause)
                 } ),*
             }
         }

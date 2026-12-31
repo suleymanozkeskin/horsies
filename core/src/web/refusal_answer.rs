@@ -183,6 +183,10 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::DatabaseObjectNotInPrerequisiteState
         | TransientCode::DatabaseObjectInUse
         | TransientCode::DatabaseStorageFailed => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
+        // The operations of the web run in the core and enter no call queue of a client.
+        TransientCode::ClientCallsInFlightLimitReached => {
+            (SERVER_ERROR, ApiCode::UnexpectedRefusal)
+        }
     }
 }
 

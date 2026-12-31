@@ -21,7 +21,7 @@ use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
 };
 use crate::operations::wire::operation::{WireAnswer, WireCallKind};
-use crate::operations::wire::run::WireRequest;
+use crate::operations::wire::run::{UnsentCause, WireRequest};
 use crate::operations::wire::schema::{OperationSchema, WireEntry};
 use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::refusal::Refusal;
@@ -64,17 +64,17 @@ impl ClientOperation {
         }
     }
 
-    /// The refusal of a call of the operation with the request `args` whose
-    /// values `values` are together too large
-    /// ([`refuse_large_values`](crate::operations::wire::run::refuse_large_values)).
-    pub(crate) fn refuse_large_values(self, args: &Value, values: &[u8]) -> Refusal {
+    /// The refusal of a call of the operation with the request `args` and the
+    /// values `values` that does not run because of `cause`
+    /// ([`refuse_without_run`](crate::operations::wire::run::refuse_without_run)).
+    pub fn refuse_without_run(self, args: &Value, values: &[u8], cause: UnsentCause) -> Refusal {
         match self {
-            Self::Sends(name) => sends::refuse_large_values(name, args, values),
-            Self::Reads(name) => reads::refuse_large_values(name, args, values),
-            Self::Commands(name) => commands::refuse_large_values(name, args, values),
-            Self::FeedOps(name) => feed_ops::refuse_large_values(name, args, values),
-            Self::Outbox(name) => outbox::refuse_large_values(name, args, values),
-            Self::Repeat(name) => repeat::refuse_large_values(name, args, values),
+            Self::Sends(name) => sends::refuse_without_run(name, args, values, cause),
+            Self::Reads(name) => reads::refuse_without_run(name, args, values, cause),
+            Self::Commands(name) => commands::refuse_without_run(name, args, values, cause),
+            Self::FeedOps(name) => feed_ops::refuse_without_run(name, args, values, cause),
+            Self::Outbox(name) => outbox::refuse_without_run(name, args, values, cause),
+            Self::Repeat(name) => repeat::refuse_without_run(name, args, values, cause),
         }
     }
 }

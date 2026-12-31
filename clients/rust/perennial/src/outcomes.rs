@@ -1859,6 +1859,21 @@ pub struct WorkerStopped {
     pub stopped_at: Timestamp,
 }
 
+/// What the close of a client found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseOutcome {
+    /// The client made no call that needs the database, so there was no connection to close.
+    NeverConnected,
+    /// The client was closed before, through another client that shares its connections.
+    AlreadyClosed,
+    /// The connections are closed. Every call in flight that writes ended before.
+    Closed,
+    /// The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows
+    /// whether they committed: read the state of their runs before you make them again. The client logs this as a
+    /// warning.
+    ClosedWithWritesUnfinished { unfinished: usize },
+}
+
 /// The name of every outcome of every call, for a log line or a metric label. `text()` gives the stable text
 /// (`"NOT_SENT"`).
 // `OutcomeKind` is exported in all three clients. The Rust outcome types do not

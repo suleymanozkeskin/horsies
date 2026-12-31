@@ -9,12 +9,14 @@ use napi::bindgen_prelude::{
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::check::{check_client, ClientInputs, LostWorkerLine};
+use perennial_core::client::refuse_app_call;
 use perennial_core::client::{
     CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome, GiveUpAfter,
     ServeStopped, WorkerStopCause,
 };
 use perennial_core::host::{AppCode, ServedApp};
-use perennial_core::operations::wire::{AppCall, WireReply};
+use perennial_core::operations::wire::run::AppCall;
+use perennial_core::operations::wire::WireReply;
 use perennial_core::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
 };
@@ -27,7 +29,7 @@ use crate::app_code::{
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::{sync_call, CallKind};
-use crate::call::operation::{resolve, spawn_operation, spawn_wire_operation};
+use crate::call::operation::{resolve, spawn_operation, spawn_operation_unless_full};
 use crate::call::service_run::spawn_service_run;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::caller_tx::{JsCallerTransaction, NativeCallerStatement};
@@ -250,11 +252,17 @@ impl CoreClient {
         let target = self.target.clone();
         let give_up = self.give_up;
         let call = wire_call_of(&meta, &values);
-        spawn_wire_operation(
+        spawn_operation_unless_full(
             env,
             "CoreClient.run_wire",
-            call,
-            move |_core, call| async move {
+            move || {
+                let call = AppCall::read(call);
+                (CallKind::from(call.kind()), call)
+            },
+            |call, full| {
+                NativeWireReply::from(refuse_app_call(call, ClientFamily::TypeScript, full))
+            },
+            move |call| async move {
                 let reply = dispatch_wire_on_target(target, call, CallForm::Async, give_up).await;
                 NativeWireReply::from(reply)
             },
@@ -411,14 +419,14 @@ impl CoreClient {
         })
     }
 
-    #[napi(ts_return_type = "Promise<NativeEnvelope<string>>")]
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeCloseOutcome>>")]
     pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
         spawn_operation(
             env,
             "CoreClient.close",
             CallKind::Write,
-            move |_core| async move { close_on_target(target).await.to_owned() },
+            move |_core| async move { close_on_target(target).await },
         )
     }
 }
@@ -476,26 +484,48 @@ async fn oldest_transaction_line_on_target(target: ClientTarget) -> String {
     }
 }
 
-async fn close_on_target(target: ClientTarget) -> &'static str {
-    match target {
-        ClientTarget::Standalone(client) => close_outcome_str(client.close().await),
-        ClientTarget::TestRuntime(slot) => {
-            let Ok(guard_rt) = slot.try_read() else {
-                return "ALREADY_CLOSED";
-            };
-            match guard_rt.as_ref() {
-                Some(rt) => close_outcome_str(rt.app().close().await),
-                None => "ALREADY_CLOSED",
+/// What a close of the app found.
+#[napi(discriminant = "kind", discriminant_case = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeCloseOutcome {
+    NeverConnected,
+    AlreadyClosed,
+    Closed,
+    /// `unfinished` calls that write did not end within the bound of the close;
+    /// their outcome is unknown.
+    ClosedWithWritesUnfinished {
+        unfinished: u32,
+    },
+}
+
+impl From<CloseOutcome> for NativeCloseOutcome {
+    fn from(outcome: CloseOutcome) -> Self {
+        match outcome {
+            CloseOutcome::NeverConnected => Self::NeverConnected,
+            CloseOutcome::AlreadyClosed => Self::AlreadyClosed,
+            CloseOutcome::Closed => Self::Closed,
+            CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+                Self::ClosedWithWritesUnfinished {
+                    unfinished: u32::try_from(unfinished)
+                        .expect("a process has fewer calls in flight than a u32 counts"),
+                }
             }
         }
     }
 }
 
-fn close_outcome_str(outcome: CloseOutcome) -> &'static str {
-    match outcome {
-        CloseOutcome::NeverConnected => "NEVER_CONNECTED",
-        CloseOutcome::Closed { .. } => "CLOSED",
-        CloseOutcome::AlreadyClosed => "ALREADY_CLOSED",
+async fn close_on_target(target: ClientTarget) -> NativeCloseOutcome {
+    match target {
+        ClientTarget::Standalone(client) => client.close().await.into(),
+        ClientTarget::TestRuntime(slot) => {
+            let Ok(guard_rt) = slot.try_read() else {
+                return NativeCloseOutcome::AlreadyClosed;
+            };
+            match guard_rt.as_ref() {
+                Some(rt) => rt.app().close().await.into(),
+                None => NativeCloseOutcome::AlreadyClosed,
+            }
+        }
     }
 }
 

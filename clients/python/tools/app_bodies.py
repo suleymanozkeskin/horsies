@@ -209,6 +209,7 @@ if TYPE_CHECKING:
         ValueCodec,
         WebAccess,
         Worker,
+        CloseOutcome,
         WorkerStopped,
     )
     from perennial._codes import *  # noqa: F403
@@ -949,8 +950,8 @@ with the_one_serve_of_this_process():
         raw = await end_of_the_worker(self._core.serve_async(stop_signal), stop_signal)
     return decode_serve_outcome(raw)'''
 APP_BODIES[(_H, '__aenter__')] = 'return self'
-APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
-APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
+APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\n_ = await self.close()'
+APP_BODIES[(_H, 'close')] = 'from perennial._app import decode_close_outcome\n\nreturn decode_close_outcome(await self._core.close_async())'
 APP_BODIES[(_H, 'with_give_up_after')] = '''\
 from perennial._give_up import give_up_micros
 
@@ -1485,8 +1486,8 @@ class _ClientWire:
     ) -> tuple[bool, bytes, bytes]:
         return self.client.run_caller_wire_blocking(meta, values, runner, _has_running_loop())
 
-    def close_blocking(self) -> None:
-        self.client.close_blocking(_has_running_loop())
+    def close_blocking(self) -> tuple[str, int | None]:
+        return self.client.close_blocking(_has_running_loop())
 
     def serve_blocking(self, stop_signal: _core.CoreStopSignal) -> dict[str, object]:
         return self.client.serve_blocking(stop_signal, _has_running_loop())
@@ -1533,8 +1534,8 @@ with the_one_serve_of_this_process():
     with stop_signals_go_to(stop_signal):
         raw = self._core.serve_blocking(stop_signal)
     return decode_serve_outcome(raw)'''
-BLOCKING_BODIES[('Perennial', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
-BLOCKING_BODIES[('Perennial', 'close')] = 'self._core.close_blocking()'
+BLOCKING_BODIES[('Perennial', '__exit__')] = '_ = (kind, error, trace)\n_ = self.close()'
+BLOCKING_BODIES[('Perennial', 'close')] = 'from perennial._app import decode_close_outcome\n\nreturn decode_close_outcome(self._core.close_blocking())'
 BLOCKING_BODIES[('Perennial', 'with_give_up_after')] = '''\
 from perennial._give_up import give_up_micros
 

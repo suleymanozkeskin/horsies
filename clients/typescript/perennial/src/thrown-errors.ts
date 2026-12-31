@@ -16,7 +16,6 @@ export type PanicRule = "STOP_CORE" | "ABORT_PROCESS";
 export type CoreErrorCode =
   | "CORE_STOPPED"
   | "RUNTIME_START_FAILED"
-  | "TOO_MANY_PENDING_CALLS"
   | "FORKED_AFTER_CORE_START";
 
 /** The codes of the defects. */
@@ -66,20 +65,6 @@ export class RuntimeStartFailed extends CoreError {
   constructor(facts: { readonly cause: string }) {
     super(`the core could not start: ${facts.cause}`);
     this.cause = facts.cause;
-  }
-}
-
-/** The process already has the most core calls in flight that it may have, `bound`. */
-export class TooManyPendingCalls extends CoreError {
-  override readonly name = "TooManyPendingCalls";
-  readonly code = "TOO_MANY_PENDING_CALLS";
-  readonly subject: string;
-  readonly bound: number;
-
-  constructor(facts: { readonly subject: string; readonly bound: number }) {
-    super(`${facts.subject}: the process has ${facts.bound} core calls in flight, the most it may have`);
-    this.subject = facts.subject;
-    this.bound = facts.bound;
   }
 }
 

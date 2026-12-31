@@ -585,7 +585,7 @@ async fn a_handler_serves_through_a_client_that_it_shares_with_the_app() {
 
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(
-        matches!(closed, crate::client::CloseOutcome::Closed { .. }),
+        matches!(closed, crate::client::CloseOutcome::Closed),
         "the web call connected the client: {closed:?}"
     );
 }

@@ -200,6 +200,7 @@ if TYPE_CHECKING:
         ValueCodec,
         WebAccess,
         Worker,
+        CloseOutcome,
         WorkerStopped,
     )
     from perennial._codes import *  # noqa: F403
@@ -1871,7 +1872,7 @@ class AsyncPerennial(AsyncNoWaitApp):
 
     async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         _ = (kind, error, trace)
-        await self._core.close_async()
+        _ = await self.close()
 
     def with_give_up_after(self, give_up_after: timedelta) -> AsyncPerennial:
         """The same app with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is one
@@ -1893,11 +1894,13 @@ class AsyncPerennial(AsyncNoWaitApp):
         app._ops = AsyncOps(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
         return app
 
-    async def close(self) -> None:
+    async def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
                 after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-                has connections of its own: the calls of its running attempts go on."""
-        await self._core.close_async()
+                has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
+        from perennial._app import decode_close_outcome
+
+        return decode_close_outcome(await self._core.close_async())
 
     @property
     def schedules(self) -> AsyncSchedules:

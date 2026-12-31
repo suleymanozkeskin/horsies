@@ -35,7 +35,7 @@
 // Forms the model does not fix are recorded in the report.
 
 import type {
-  AttemptsReadReason, BatchSendOutcome, BatchStartOutcome, ChangeWaitReason, ChildEndReason, CommandFaults,
+  AttemptsReadReason, CloseOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitReason, ChildEndReason, CommandFaults,
   CommandRequestEndFaults, DurableChildOutcome, DurableStepEndHooksReadReason, DurableStepReadReason,
   DurableStepsReadReason, DurableWaitOutcome, EndHooksReadReason, FeedReadOutcome, FeedRegisterOutcome,
   FeedRegisterReason, FeedUnregisterOutcome, FeedUnregisterReason, FireTimesInvalid, GraphChildOutcome,
@@ -203,7 +203,8 @@ export type TransientCode =
   | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
   | "DATABASE_OBJECT_IN_USE"
-  | "DATABASE_STORAGE_FAILED";
+  | "DATABASE_STORAGE_FAILED"
+  | "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED";
 
 /** The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code.
  * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02). */
@@ -6087,8 +6088,8 @@ export interface Perennial extends WriteCalls<"APP">, RunCommands<"APP"> {
   withGiveUpAfter(giveUpAfter: Duration): Perennial;
   /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
    * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
-   * the block. */
-  close(): Promise<void>;
+   * the block. A call that writes gets up to 5 seconds to end; the answer counts the ones that did not. */
+  close(): Promise<CloseOutcome>;
   [Symbol.asyncDispose](): Promise<void>;
 }
 /** The state code of a run of this ref. */

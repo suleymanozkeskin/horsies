@@ -484,7 +484,7 @@ fn execute(
 pub fn run(client: Client) -> ExitCode {
     crate::calls::serve_pending_child(&client.inner);
     let status = execute_process_arguments(&AppOfCommand::Created(&client));
-    client.close();
+    let _logged_when_unfinished = client.close();
     status
 }
 
@@ -852,7 +852,7 @@ mod tests {
             assert!(answer.is_err(), "the port has no server: {answer:?}");
             tracing::warn!(target: "perennial.broker", "a warning of the core");
             tracing::info!(target: "perennial.broker", "an info line of the core");
-            client.close();
+            let _closed = client.close();
             return;
         }
         let ran = std::process::Command::new(std::env::current_exe().expect("the test binary"))

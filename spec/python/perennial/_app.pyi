@@ -1156,6 +1156,31 @@ class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
 
+@final
+@dataclass(frozen=True)
+class NeverConnected:
+    """The app made no call that needs the database, so there was no connection to close."""
+
+@final
+@dataclass(frozen=True)
+class AlreadyClosed:
+    """The app was closed before."""
+
+@final
+@dataclass(frozen=True)
+class Closed:
+    """The connections are closed. Every call in flight that writes ended before."""
+
+@final
+@dataclass(frozen=True)
+class ClosedWithWritesUnfinished:
+    """The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows whether they
+    committed: read the state of their runs before you make them again. The app logs this as a warning."""
+    unfinished: int
+
+type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
+"""What `app.close()` found."""
+
 
 @final
 class AsyncSchedules:
@@ -1517,10 +1542,10 @@ class AsyncPerennial(AsyncNoWaitApp):
         Two bounds are defects (`PerennialDefect`), as the call has no refusal for them: a negative bound, and a bound above
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
-    async def close(self) -> None:
+    async def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
         after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-        has connections of its own: the calls of its running attempts go on."""
+        has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...

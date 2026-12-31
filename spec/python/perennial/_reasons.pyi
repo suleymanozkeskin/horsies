@@ -82,6 +82,8 @@ class TransientCode(StrEnum):
     DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE = "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
     DATABASE_OBJECT_IN_USE = "DATABASE_OBJECT_IN_USE"
     DATABASE_STORAGE_FAILED = "DATABASE_STORAGE_FAILED"
+    CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED = "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED"
+    """The client has the most calls in flight that it may have. The call was not sent, and a later call can work."""
 
 class DeployCode(StrEnum):
     """The codes of `DeployError`: the call is valid, and the deployment is not ready."""

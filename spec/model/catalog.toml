@@ -152,6 +152,7 @@ members = [
   "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE",
   "DATABASE_OBJECT_IN_USE",
   "DATABASE_STORAGE_FAILED",
+  "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED",
 ]
 
 [catalog.DeployCode]
@@ -385,6 +386,8 @@ members = [
 # A code that only some clients can give, keyed per catalog: a code that appears in two catalogs has the fact of
 # each catalog. Every code not listed for a catalog is in all three clients of that catalog. A code with an empty list is
 # in the core only.
+[catalog_client_only.TransientCode]
+CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED = ["python", "typescript"]  # a call of the Rust client is a future of the program, and no queue of the client holds it
 [catalog_client_only.InvalidCallCode]
 WORKER_ENTRY_NOT_RERUNNABLE = ["python", "typescript"]  # the Rust worker binary runs itself, so every entry can be run again
 TEXT_NOT_UTF8 = ["python", "typescript"]  # a Rust String cannot hold a text that UTF-8 cannot encode
@@ -472,6 +475,11 @@ codes = [
 catalog = "TransientCode"
 source = "core/db/src/db/failure.rs (SQLSTATE 40003): only a call that writes nothing; a write with a lost reply is a Maybe outcome"
 codes = ["DATABASE_STATEMENT_COMPLETION_UNKNOWN"]
+
+[family.t_call_queue]
+catalog = "TransientCode"
+source = "core/operations/src/operations/wire/run.rs (FullCallQueue): a call that the client starts with its queue of calls in flight full; the call was not sent"
+codes = ["CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED"]
 
 [family.t_id_range]
 catalog = "TransientCode"
@@ -984,7 +992,7 @@ codes = [
 # A class with no code is not in the reason set of a call that uses the profile.
 
 [profile.send]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_options_left_out", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key", "i_text_nul"]
 
@@ -1004,7 +1012,7 @@ add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
 [profile.start]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_options_left_out", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key"]
 
@@ -1026,17 +1034,17 @@ DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target
 add_InvalidCall = ["i_batch"]
 
 [profile.signal]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_store_value", "d_key_compare"]
 InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.signal_or_start]
-TransientError = ["t_database", "t_id_range", "t_key_moved"]
+TransientError = ["t_database", "t_id_range", "t_key_moved", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul", "i_option_key"]
 
 [profile.task_rerun]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name", "i_text_nul", "i_option_key"]
 
@@ -1046,7 +1054,7 @@ add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
 [profile.workflow_rerun]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
@@ -1132,7 +1140,7 @@ from = "repeat_workflow_rerun"
 add_DeployError = ["d_key_compare"]
 
 [profile.command]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
@@ -1156,7 +1164,7 @@ InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul", "i
 InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.state_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
@@ -1166,11 +1174,11 @@ from = "state_read"
 add_InvalidCall = ["i_option_key"]
 
 [profile.read_by_id]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect"]
 
 [profile.input_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
@@ -1223,22 +1231,22 @@ from = "input_read"
 add_InvalidCall = ["i_duration", "i_count", "i_option_key"]
 
 [profile.reply_wait]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.run_for_key]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.held_answer]
-TransientError = ["t_database", "t_read_completion", "t_app_database"]
+TransientError = ["t_database", "t_read_completion", "t_app_database", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_decode", "d_app_database"]
 InvalidCall = ["i_call_database", "i_app_database"]
 
 [profile.list_runs]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect"]
 InvalidCall = ["i_count", "i_cursor", "i_name", "i_time", "i_text_utf8", "i_text_nul", "i_time_maximum", "i_option_key"]
 
@@ -1317,7 +1325,7 @@ DeployError = ["d_task_target", "d_workflow_target", "d_store_value", "d_new_run
 InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8", "i_due"]
 
 [profile.schedule_create]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule_store", "d_cluster_settings", "d_clock"]
 InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern", "i_text_nul", "i_option_key"]
 
@@ -1326,17 +1334,17 @@ from = "schedule_create"
 add_DeployError = ["d_schedule"]
 
 [profile.schedule_pause]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.schedule_fire]
-TransientError = ["t_database", "t_id_range"]
+TransientError = ["t_database", "t_id_range", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_schedule_store", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_time", "i_fire_time", "i_text_utf8", "i_input", "i_text_nul", "i_time_maximum", "i_option_key"]
 
 [profile.schedule_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_schedule"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
@@ -1345,27 +1353,27 @@ from = "schedule_read"
 add_InvalidCall = ["i_count", "i_cursor", "i_time", "i_time_maximum", "i_option_key"]
 
 [profile.queue_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_queue"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.queue_command]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_queue", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.task_state_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_task_name"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.task_command]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_name", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.limit_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect", "d_run_limit"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
@@ -1374,27 +1382,27 @@ from = "limit_read"
 add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul", "i_option_key"]
 
 [profile.limit_set_max_open]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit", "d_clock"]
 InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.feed_register]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
 InvalidCall = ["i_name", "i_duration", "i_feed_start", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.feed_unregister]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.feed_read]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
 InvalidCall = ["i_name", "i_duration", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.ops_read]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect"]
 
 [profile.ops_registered_workflow]
@@ -1403,17 +1411,17 @@ add_DeployError = ["d_name"]
 InvalidCall = ["i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.worker_drain]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
 InvalidCall = ["i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.outbox_install]
-TransientError = ["t_database", "t_app_database"]
+TransientError = ["t_database", "t_app_database", "t_call_queue"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_app_database", "d_app_outbox"]
 InvalidCall = ["i_text", "i_app_database", "i_text_utf8", "i_text_nul"]
 
 [profile.replay_test]
-TransientError = ["t_database", "t_read_completion"]
+TransientError = ["t_database", "t_read_completion", "t_call_queue"]
 DeployError = ["d_database", "d_connect"]
 InvalidCall = ["i_count", "i_option_key"]
 

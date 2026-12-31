@@ -1016,8 +1016,8 @@ impl Client {
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub fn close(self) {
-        self.runtime.run("Client::close", self.inner.close());
+    pub fn close(self) -> CloseOutcome {
+        self.runtime.run("Client::close", self.inner.close())
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
     /// one try). It shares the connections.

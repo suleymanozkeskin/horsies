@@ -852,10 +852,11 @@ pub enum TransientCode {
     DatabaseObjectNotInPrerequisiteState,
     DatabaseObjectInUse,
     DatabaseStorageFailed,
+    ClientCallsInFlightLimitReached,
 }
 
 impl TransientCode {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::DatabaseUnreachable,
         Self::DatabaseConnectionLost,
         Self::DatabasePoolWaitTimedOut,
@@ -886,6 +887,7 @@ impl TransientCode {
         Self::DatabaseObjectNotInPrerequisiteState,
         Self::DatabaseObjectInUse,
         Self::DatabaseStorageFailed,
+        Self::ClientCallsInFlightLimitReached,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -926,6 +928,7 @@ impl TransientCode {
             }
             Self::DatabaseObjectInUse => "DATABASE_OBJECT_IN_USE",
             Self::DatabaseStorageFailed => "DATABASE_STORAGE_FAILED",
+            Self::ClientCallsInFlightLimitReached => "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED",
         }
     }
 
@@ -971,6 +974,7 @@ impl TransientCode {
             }
             "DATABASE_OBJECT_IN_USE" => Some(Self::DatabaseObjectInUse),
             "DATABASE_STORAGE_FAILED" => Some(Self::DatabaseStorageFailed),
+            "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED" => Some(Self::ClientCallsInFlightLimitReached),
             _ => None,
         }
     }
@@ -3756,7 +3760,7 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(TransientCode::ALL.len(), 30);
+        assert_eq!(TransientCode::ALL.len(), 31);
         assert_eq!(DeployCode::ALL.len(), 80);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);

@@ -3,7 +3,7 @@
 // and wraps JS callbacks with settleCallbackReturned / settleCallbackThrew.
 
 import { loadAddon } from "../native/load.ts";
-import type { LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
+import type { CloseOutcome, LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
@@ -483,7 +483,7 @@ export interface NativeCoreClient {
   oldestTransactionLine(): Promise<NativeEnvelope<string>>;
   configFindings(): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
-  close(): Promise<NativeEnvelope<string>>;
+  close(): Promise<NativeEnvelope<CloseOutcome>>;
 }
 
 export interface NativeClientCreateOutcome {
@@ -846,8 +846,6 @@ function defectFromThrown(thrown: NativeThrown): PerennialDefect {
       return new PerennialDefect(thrown.subject, `core stopped: ${thrown.cause}`);
     case "RUNTIME_START_FAILED":
       return new PerennialDefect("perennial.runtime", thrown.cause);
-    case "TOO_MANY_PENDING_CALLS":
-      return new PerennialDefect(thrown.subject, `too many pending calls (bound ${thrown.bound})`);
     case "FORKED_AFTER_CORE_START":
       return new PerennialDefect(
         "perennial.process",

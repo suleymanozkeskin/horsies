@@ -7,6 +7,9 @@ Written by tools/gen_init.py from the spec stub of the same name. Do not edit.
 
 from __future__ import annotations
 
+from perennial._app import (
+    CloseOutcome as CloseOutcome,
+)
 from perennial._codes import (
     ApplyRefusedDeploy as ApplyRefusedDeploy,
     ApplyRefusedInvalid as ApplyRefusedInvalid,
@@ -491,6 +494,7 @@ __all__ = [
     'ChildEndDeadline',
     'ChildEndFailure',
     'ChildOutcome',
+    'CloseOutcome',
     'CommandDeploy',
     'CommandInvalid',
     'CommandRequestEndDeploy',

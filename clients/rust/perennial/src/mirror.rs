@@ -117,98 +117,102 @@ pub(crate) fn transient_code_to_core(
     }
 }
 
+/// `None` for a member of the core that the client does not list.
 pub(crate) fn transient_code_of_core(
     value: perennial_core::catalog::TransientCode,
-) -> TransientCode {
+) -> Option<TransientCode> {
     match value {
         perennial_core::catalog::TransientCode::DatabaseUnreachable => {
-            TransientCode::DatabaseUnreachable
+            Some(TransientCode::DatabaseUnreachable)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionLost => {
-            TransientCode::DatabaseConnectionLost
+            Some(TransientCode::DatabaseConnectionLost)
         }
         perennial_core::catalog::TransientCode::DatabasePoolWaitTimedOut => {
-            TransientCode::DatabasePoolWaitTimedOut
+            Some(TransientCode::DatabasePoolWaitTimedOut)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionLimitReached => {
-            TransientCode::DatabaseConnectionLimitReached
+            Some(TransientCode::DatabaseConnectionLimitReached)
         }
         perennial_core::catalog::TransientCode::DatabaseServerResourcesExhausted => {
-            TransientCode::DatabaseServerResourcesExhausted
+            Some(TransientCode::DatabaseServerResourcesExhausted)
         }
         perennial_core::catalog::TransientCode::DatabaseServerOutOfMemory => {
-            TransientCode::DatabaseServerOutOfMemory
+            Some(TransientCode::DatabaseServerOutOfMemory)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionConflict => {
-            TransientCode::DatabaseTransactionConflict
+            Some(TransientCode::DatabaseTransactionConflict)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionRolledBack => {
-            TransientCode::DatabaseTransactionRolledBack
+            Some(TransientCode::DatabaseTransactionRolledBack)
         }
         perennial_core::catalog::TransientCode::DatabaseLockWaitTimedOut => {
-            TransientCode::DatabaseLockWaitTimedOut
+            Some(TransientCode::DatabaseLockWaitTimedOut)
         }
         perennial_core::catalog::TransientCode::DatabaseStatementTimedOut => {
-            TransientCode::DatabaseStatementTimedOut
+            Some(TransientCode::DatabaseStatementTimedOut)
         }
         perennial_core::catalog::TransientCode::DatabaseServerUnavailable => {
-            TransientCode::DatabaseServerUnavailable
+            Some(TransientCode::DatabaseServerUnavailable)
         }
         perennial_core::catalog::TransientCode::DatabaseStatementCompletionUnknown => {
-            TransientCode::DatabaseStatementCompletionUnknown
+            Some(TransientCode::DatabaseStatementCompletionUnknown)
         }
-        perennial_core::catalog::TransientCode::IdRangeNotOpen => TransientCode::IdRangeNotOpen,
+        perennial_core::catalog::TransientCode::IdRangeNotOpen => {
+            Some(TransientCode::IdRangeNotOpen)
+        }
         perennial_core::catalog::TransientCode::KeyMovedDuringCall => {
-            TransientCode::KeyMovedDuringCall
+            Some(TransientCode::KeyMovedDuringCall)
         }
         perennial_core::catalog::TransientCode::AppDatabaseUnreachable => {
-            TransientCode::AppDatabaseUnreachable
+            Some(TransientCode::AppDatabaseUnreachable)
         }
         perennial_core::catalog::TransientCode::DatabaseServerInternalError => {
-            TransientCode::DatabaseServerInternalError
+            Some(TransientCode::DatabaseServerInternalError)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionException => {
-            TransientCode::DatabaseConnectionException
+            Some(TransientCode::DatabaseConnectionException)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionRejected => {
-            TransientCode::DatabaseConnectionRejected
+            Some(TransientCode::DatabaseConnectionRejected)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionClosed => {
-            TransientCode::DatabaseConnectionClosed
+            Some(TransientCode::DatabaseConnectionClosed)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionDiscarded => {
-            TransientCode::DatabaseConnectionDiscarded
+            Some(TransientCode::DatabaseConnectionDiscarded)
         }
         perennial_core::catalog::TransientCode::DatabaseProtocolViolation => {
-            TransientCode::DatabaseProtocolViolation
+            Some(TransientCode::DatabaseProtocolViolation)
         }
         perennial_core::catalog::TransientCode::DatabaseIdleInTransactionSessionTimeout => {
-            TransientCode::DatabaseIdleInTransactionSessionTimeout
+            Some(TransientCode::DatabaseIdleInTransactionSessionTimeout)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionResolutionUnknown => {
-            TransientCode::DatabaseTransactionResolutionUnknown
+            Some(TransientCode::DatabaseTransactionResolutionUnknown)
         }
         perennial_core::catalog::TransientCode::DatabaseDeadlockDetected => {
-            TransientCode::DatabaseDeadlockDetected
+            Some(TransientCode::DatabaseDeadlockDetected)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionIntegrityViolation => {
-            TransientCode::DatabaseTransactionIntegrityViolation
+            Some(TransientCode::DatabaseTransactionIntegrityViolation)
         }
         perennial_core::catalog::TransientCode::DatabaseServerAdminShutdown => {
-            TransientCode::DatabaseServerAdminShutdown
+            Some(TransientCode::DatabaseServerAdminShutdown)
         }
         perennial_core::catalog::TransientCode::DatabaseServerCrashShutdown => {
-            TransientCode::DatabaseServerCrashShutdown
+            Some(TransientCode::DatabaseServerCrashShutdown)
         }
         perennial_core::catalog::TransientCode::DatabaseObjectNotInPrerequisiteState => {
-            TransientCode::DatabaseObjectNotInPrerequisiteState
+            Some(TransientCode::DatabaseObjectNotInPrerequisiteState)
         }
         perennial_core::catalog::TransientCode::DatabaseObjectInUse => {
-            TransientCode::DatabaseObjectInUse
+            Some(TransientCode::DatabaseObjectInUse)
         }
         perennial_core::catalog::TransientCode::DatabaseStorageFailed => {
-            TransientCode::DatabaseStorageFailed
+            Some(TransientCode::DatabaseStorageFailed)
         }
+        perennial_core::catalog::TransientCode::ClientCallsInFlightLimitReached => None,
     }
 }
 
@@ -3536,6 +3540,7 @@ pub(crate) fn reason_code_of_core(
         perennial_core::refusal::RefusalCode::DatabaseStorageFailed => {
             Some(ReasonCode::DatabaseStorageFailed)
         }
+        perennial_core::refusal::RefusalCode::ClientCallsInFlightLimitReached => None,
         perennial_core::refusal::RefusalCode::DatabaseServerDiskFull => {
             Some(ReasonCode::DatabaseServerDiskFull)
         }

@@ -23,7 +23,7 @@ describe("the process-wide rules of the addon", () => {
   });
 
   test("a handle that never connected closes at once, with no connection to its database", () => {
-    assert.equal(runChildCase(SCRIPT, "never-connected-close", CHILD_CASE_BOUND_MS).stdout, "closed undefined");
+    assert.equal(runChildCase(SCRIPT, "never-connected-close", CHILD_CASE_BOUND_MS).stdout, 'closed {"kind":"NEVER_CONNECTED"}');
   });
 
   test("another panic rule after a set one is refused with the rule in force", () => {

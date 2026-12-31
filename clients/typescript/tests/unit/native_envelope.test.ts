@@ -69,19 +69,6 @@ describe("thrownError", () => {
     });
   });
 
-  test("TOO_MANY_PENDING_CALLS is TooManyPendingCalls with the bound", () => {
-    assert.deepEqual(errorFacts({ code: "TOO_MANY_PENDING_CALLS", subject: "ping_database", bound: 65_536 }), {
-      own: {
-        name: "TooManyPendingCalls",
-        code: "TOO_MANY_PENDING_CALLS",
-        subject: "ping_database",
-        bound: 65_536,
-      },
-      message: "ping_database: the process has 65536 core calls in flight, the most it may have",
-      base: "CoreError",
-    });
-  });
-
   test("FORKED_AFTER_CORE_START is ForkedAfterCoreStart with both process ids", () => {
     assert.deepEqual(errorFacts({ code: "FORKED_AFTER_CORE_START", corePid: 10, thisPid: 11 }), {
       own: {

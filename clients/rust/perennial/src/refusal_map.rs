@@ -402,7 +402,7 @@ pub(crate) fn any_refusal_parts(
     let detail = detail.to_owned();
     match kind {
         RefusalKind::Transient(code) => AnyRefusal::TransientError(TransientError {
-            code: mirror::transient_code_of_core(code),
+            code: crate::link::transient_code_of_core(code),
             subject,
             detail,
         }),
@@ -789,7 +789,7 @@ fn workflow_run_of_subject(subject: &ReasonSubject) -> Option<WorkflowRunId> {
 fn caller_cause_of(cause: core_refusal::CallerStatementCause) -> CallerStatementCause {
     match cause {
         core_refusal::CallerStatementCause::Transient(code) => {
-            CallerStatementCause::from(mirror::transient_code_of_core(code))
+            CallerStatementCause::from(crate::link::transient_code_of_core(code))
         }
         core_refusal::CallerStatementCause::Deploy(code) => {
             CallerStatementCause::from(mirror::deploy_code_of_core(code))

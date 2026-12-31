@@ -3,6 +3,9 @@
 # the answers of held calls (`HeldSendAnswer`) and the codes of each reason (`SendDeploy`). A program names one of them to
 # type a value that it passes on. The classes that it matches (`Sent`, `NotSent`) are in the root.
 
+from ._app import (
+    CloseOutcome as CloseOutcome,
+)
 from ._codes import (
     ApplyRefusedDeploy as ApplyRefusedDeploy,
     ApplyRefusedInvalid as ApplyRefusedInvalid,

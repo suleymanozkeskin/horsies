@@ -200,6 +200,7 @@ if TYPE_CHECKING:
         ValueCodec,
         WebAccess,
         Worker,
+        CloseOutcome,
         WorkerStopped,
     )
     from perennial._codes import *  # noqa: F403
@@ -266,8 +267,8 @@ class _ClientWire:
     ) -> tuple[bool, bytes, bytes]:
         return self.client.run_caller_wire_blocking(meta, values, runner, _has_running_loop())
 
-    def close_blocking(self) -> None:
-        self.client.close_blocking(_has_running_loop())
+    def close_blocking(self) -> tuple[str, int | None]:
+        return self.client.close_blocking(_has_running_loop())
 
     def serve_blocking(self, stop_signal: _core.CoreStopSignal) -> dict[str, object]:
         return self.client.serve_blocking(stop_signal, _has_running_loop())
@@ -939,7 +940,7 @@ class Perennial(NoWaitApp):
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         _ = (kind, error, trace)
-        self._core.close_blocking()
+        _ = self.close()
 
     def with_give_up_after(self, give_up_after: timedelta) -> Perennial:
         """The same app with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is one
@@ -961,11 +962,13 @@ class Perennial(NoWaitApp):
         app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
         return app
 
-    def close(self) -> None:
+    def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
                 after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-                has connections of its own: the calls of its running attempts go on."""
-        self._core.close_blocking()
+                has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
+        from perennial._app import decode_close_outcome
+
+        return decode_close_outcome(self._core.close_blocking())
 
     @property
     def schedules(self) -> Schedules:

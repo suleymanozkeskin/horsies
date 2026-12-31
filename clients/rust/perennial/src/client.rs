@@ -22,7 +22,7 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer,
-    CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
+    CloseOutcome, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
     FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldBatchSend, HeldBatchStart,
     HeldCall, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
     HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart,
@@ -2474,8 +2474,15 @@ impl Client {
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub async fn close(self) {
-        let _ = crate::link::with_defects(self.shared.link.core().close()).await;
+    pub async fn close(self) -> CloseOutcome {
+        match crate::link::with_defects(self.shared.link.core().close()).await {
+            perennial_core::client::CloseOutcome::NeverConnected => CloseOutcome::NeverConnected,
+            perennial_core::client::CloseOutcome::AlreadyClosed => CloseOutcome::AlreadyClosed,
+            perennial_core::client::CloseOutcome::Closed => CloseOutcome::Closed,
+            perennial_core::client::CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+                CloseOutcome::ClosedWithWritesUnfinished { unfinished }
+            }
+        }
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
     /// one try). It shares the connections.

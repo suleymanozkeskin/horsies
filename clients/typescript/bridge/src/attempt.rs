@@ -11,6 +11,7 @@ use perennial_core::host::{
     run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
     EndPathLatch, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
 };
+use perennial_core::operations::wire::families::attempts::refuse_attempt_call;
 use perennial_core::operations::CallOrigin;
 use perennial_core::refusal::RunId;
 use perennial_core::testing::AttemptView;
@@ -18,7 +19,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::call::guard::{sync_call, CallKind};
-use crate::call::operation::spawn_operation;
+use crate::call::operation::{spawn_operation, spawn_operation_unless_full};
 use crate::call::thrown::Envelope;
 use crate::child::loop_watch::LoopOccupant;
 use crate::values::boundary::bigint_of_i64;
@@ -354,11 +355,14 @@ impl CoreAttempt {
     ) -> napi::Result<Object<'env>> {
         let handle = self.handle.clone();
         let call = wire_call_of(&meta, &values);
-        spawn_operation(
+        spawn_operation_unless_full(
             env,
             "CoreAttempt.run_wire",
-            CallKind::Write,
-            move |_core| async move {
+            move || (CallKind::Write, call),
+            |call, full| {
+                NativeWireReply::from(refuse_attempt_call(call, ClientFamily::TypeScript, full))
+            },
+            move |call| async move {
                 let reply = handle.run_wire(call, ClientFamily::TypeScript).await;
                 NativeWireReply::from(reply)
             },

@@ -1288,6 +1288,52 @@ class WorkerStopped:
     stopped_at: datetime
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class NeverConnected:
+    """The app made no call that needs the database, so there was no connection to close."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class AlreadyClosed:
+    """The app was closed before."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Closed:
+    """The connections are closed. Every call in flight that writes ended before."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class ClosedWithWritesUnfinished:
+    """The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows whether they
+    committed: read the state of their runs before you make them again. The app logs this as a warning."""
+
+    unfinished: int
+
+
+type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
+"""What `app.close()` found."""
+
+
+def decode_close_outcome(raw: tuple[str, int | None]) -> CloseOutcome:
+    """The answer of the native close: its kind, and the count of the unfinished writes for the last kind."""
+    match raw:
+        case ('NEVER_CONNECTED', None):
+            return NeverConnected()
+        case ('ALREADY_CLOSED', None):
+            return AlreadyClosed()
+        case ('CLOSED', None):
+            return Closed()
+        case ('CLOSED_WITH_WRITES_UNFINISHED', int(unfinished)):
+            return ClosedWithWritesUnfinished(unfinished=unfinished)
+        case _:
+            raise PerennialDefect('app.close', f'core fact broken: the core answered the close with {raw!r}')
+
+
 # SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.
 def decode_serve_outcome(
     raw: dict[str, object],

@@ -39,6 +39,11 @@ use perennial_core_operations::operations::sends::keyed::call_answer::held_refus
 use perennial_core_operations::operations::wire::schema::WireEntry;
 use perennial_core_store::broker::outbox::DeferredVerb;
 
+/// The code that no operation gives when it runs: a client library with a full
+/// queue of calls asks the core for it ([`refuse_app_call`](crate::client::refuse_app_call)).
+/// The Rust client has no such queue, so its code sets, which this test reads, do not hold it.
+const CODE_OF_A_FULL_CLIENT: &str = "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED";
+
 /// The codes of the `InvalidCall` catalog that no call of the model gives.
 /// The model lists them as codes without a call (`gen_code_sets.py` prints
 /// them as findings).
@@ -163,7 +168,8 @@ fn every_code_of_the_model_is_in_the_catalog_of_its_class_and_every_member_has_a
         let without_call: BTreeSet<&str> = members.difference(&listed).copied().collect();
         let expected: BTreeSet<&str> = match class {
             CodeClass::InvalidCall => CODES_NO_CALL_GIVES.into_iter().collect(),
-            CodeClass::Transient | CodeClass::Deploy => BTreeSet::new(),
+            CodeClass::Transient => BTreeSet::from([CODE_OF_A_FULL_CLIENT]),
+            CodeClass::Deploy => BTreeSet::new(),
         };
         assert_eq!(
             without_call, expected,

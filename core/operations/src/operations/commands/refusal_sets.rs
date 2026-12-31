@@ -19,7 +19,7 @@
 use perennial_core_model::refusal::RefusalCode;
 
 /// The codes of a `TransientError`: the database could not serve the call.
-const TRANSIENT_CODES: [RefusalCode; 30] = [
+const TRANSIENT_CODES: [RefusalCode; 31] = [
     RefusalCode::DatabaseUnreachable,
     RefusalCode::DatabaseConnectionLost,
     RefusalCode::DatabasePoolWaitTimedOut,
@@ -50,6 +50,7 @@ const TRANSIENT_CODES: [RefusalCode; 30] = [
     RefusalCode::DatabaseObjectNotInPrerequisiteState,
     RefusalCode::DatabaseObjectInUse,
     RefusalCode::DatabaseStorageFailed,
+    RefusalCode::ClientCallsInFlightLimitReached,
 ];
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not

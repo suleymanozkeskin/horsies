@@ -17,6 +17,10 @@ use serde_json::{json, Value};
 
 use crate::client::operation_tests::wire_commands_test_support::{invalid_call_of, REASON};
 use crate::client::operation_tests::wire_support::{refused, WireFixture};
+use crate::client::{refuse_app_call, ClientFamily};
+use perennial_core_operations::operations::wire::families::attempts::refuse_attempt_call;
+use perennial_core_operations::operations::wire::run::{AppCall, CallHolder, FullCallQueue};
+use perennial_core_operations::operations::wire::WireCall;
 
 /// The input of the schedule definitions, in the first value slot.
 const INPUT: &[u8] = br#"{"k":"v"}"#;
@@ -176,4 +180,66 @@ async fn every_call_names_its_target_when_the_database_does_not_answer() {
         .await;
         assert_eq!(target, expected_target(op, run), "{op}");
     }
+}
+
+/// The queue of an event loop that has the most calls in flight.
+const FULL: FullCallQueue = FullCallQueue {
+    holder: CallHolder::EventLoop,
+    limit: 65_536,
+};
+
+/// The wire call of the operation `op` with `args` and the values `values`.
+fn call_of(op: &str, args: &Value, values: &[u8]) -> WireCall {
+    WireCall {
+        meta: serde_json::to_vec(&json!({"op": op, "args": args})).expect("the metadata writes"),
+        values: values.to_vec(),
+    }
+}
+
+#[test]
+fn a_call_on_a_full_queue_names_its_target_and_the_bound_and_reaches_no_database() {
+    let run = "0192f6b0-0000-7000-8000-000000000000";
+    for (op, args) in every_call(run) {
+        let call = call_of(op, &args, INPUT);
+        let of_the_app = refuse_app_call(&AppCall::read(call.clone()), ClientFamily::Python, FULL);
+        let of_an_attempt = refuse_attempt_call(&call, ClientFamily::Python, FULL);
+        assert_eq!(of_the_app, of_an_attempt, "{op}");
+        let record = refused(of_the_app);
+        assert_eq!(
+            record["code"], "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED",
+            "{op}: {record}"
+        );
+        assert_eq!(
+            record["subject"]["target"],
+            expected_target(op, run),
+            "{op}"
+        );
+        let detail = record["detail"].as_str().expect("a detail");
+        assert!(
+            detail.contains("event loop has 65536 calls in flight"),
+            "{op}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn a_call_on_a_full_queue_with_a_wrong_value_gets_the_refusal_of_the_value() {
+    let args = json!({"name": "", "reason": REASON});
+    let call = AppCall::read(call_of("pause_queue", &args, &[]));
+    let record = refused(refuse_app_call(&call, ClientFamily::Python, FULL));
+    assert_eq!(
+        invalid_call_of(&record),
+        ("NAME_INVALID", "name"),
+        "{record}"
+    );
+}
+
+#[test]
+fn an_operation_of_the_app_code_on_a_full_queue_is_refused_too() {
+    let call = AppCall::read(call_of("check_live", &json!({}), &[]));
+    let record = refused(refuse_app_call(&call, ClientFamily::TypeScript, FULL));
+    assert_eq!(
+        record["code"], "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED",
+        "{record}"
+    );
 }

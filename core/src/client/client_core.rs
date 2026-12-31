@@ -45,7 +45,6 @@ use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES
 use perennial_core_operations::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
 use perennial_core_store::broker::caller_transaction::rollback_only::end_failed_call;
 use perennial_core_store::broker::connected::OwnPoolsClosed;
-use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use perennial_core_store::history::rerun::CallerTransaction;
 use perennial_core_worker::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use perennial_core_worker::worker::executor::protocol::MAX_EVENT_HANDLERS;
@@ -431,18 +430,24 @@ impl ClientCore {
                     CloseOutcome::NeverConnected
                 }
                 perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
-                    CloseOutcome::Closed { pools }
+                    CloseOutcome::from(pools)
                 }
             },
             ClientStage::Connected(connected) => {
                 connected.calls().cancel();
-                let pools = match connected.close_own_pools().await {
-                    OwnPoolsClosed::Closed(outcome) => outcome,
-                    OwnPoolsClosed::NoneOwned => PoolsCloseOutcome::AlreadyIdle,
-                };
-                CloseOutcome::Closed { pools }
+                match connected.close_own_pools().await {
+                    OwnPoolsClosed::Closed(pools) => CloseOutcome::from(pools),
+                    OwnPoolsClosed::NoneOwned => CloseOutcome::Closed,
+                }
             }
         };
+        if let CloseOutcome::ClosedWithWritesUnfinished { unfinished } = outcome {
+            tracing::warn!(
+                unfinished,
+                "the app closed its connections while calls that write still ran; their outcome is \
+                 unknown"
+            );
+        }
         perennial_core_telemetry::telemetry::hierarchy::flush();
         outcome
     }

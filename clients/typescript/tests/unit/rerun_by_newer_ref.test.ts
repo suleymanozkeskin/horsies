@@ -75,7 +75,7 @@ function appOf(inTransaction: object, answer: object = {}) {
     oldestTransactionLine: () => Promise.reject(new Error("the stand-in core has no database")),
     configFindings: () => ({ kind: "value", value: [] }),
     serve: () => Promise.reject(new Error("the stand-in core serves no worker")),
-    close: () => Promise.resolve({ kind: "value", value: "" }),
+    close: () => Promise.resolve({ kind: "value", value: { kind: "NEVER_CONNECTED" } }),
     withGiveUpAfter: () => ({ kind: "value", value: core }),
   };
 

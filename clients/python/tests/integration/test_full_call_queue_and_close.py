@@ -1,0 +1,121 @@
+"""A loop with the most calls in flight refuses a call with a code of its own, and `close()` says what it found."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncGenerator
+from datetime import timedelta
+from typing import Final
+
+import psycopg
+import pytest
+
+import perennial
+
+_MOST_CALLS_IN_FLIGHT: Final = 65_536
+"""The bound of one event loop (`MAX_CALLS_IN_FLIGHT_PER_LOOP` of the native module)."""
+
+_QUEUE = perennial.Queue('fq_q', priority=1)
+
+
+@perennial.task(
+    'fq_task',
+    execution=perennial.Execution.SHARED,
+    queue=_QUEUE,
+    cancel_grace=timedelta(seconds=1),
+    timeout=timedelta(seconds=10),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
+)
+async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
+    _ = attempt
+    return perennial.Ok(number)
+
+
+_DEFINITIONS = perennial.Definitions(tasks=(_task,))
+
+
+def _app(url: str, *, give_up_after: timedelta = timedelta(seconds=30)) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(_DEFINITIONS, database=perennial.Database(url=url), give_up_after=give_up_after)
+    assert isinstance(created, perennial.Ok), created
+    return created.value
+
+
+@contextlib.asynccontextmanager
+async def _server_that_never_answers() -> AsyncGenerator[str]:
+    ended = asyncio.Event()
+
+    async def hold(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await ended.wait()
+        writer.close()
+
+    server = await asyncio.start_server(hold, '127.0.0.1', 0)
+    try:
+        yield f'postgresql://postgres@127.0.0.1:{server.sockets[0].getsockname()[1]}/never_answers?sslmode=disable'
+    finally:
+        ended.set()
+        server.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_call_past_the_bound_of_the_loop_is_refused_and_a_call_in_a_caller_transaction_still_runs(db_url: str) -> None:
+    created = await perennial.TestRuntime.create(_DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
+    async with created.value as rt, _server_that_never_answers() as silent:
+        waiting = _app(silent)
+        reads = [asyncio.ensure_future(waiting.queues.state(_QUEUE.name)) for _ in range(_MOST_CALLS_IN_FLIGHT)]
+        await asyncio.sleep(0)
+        assert not any(read.done() for read in reads)
+
+        refused = await rt.app.send(_task, 1)
+        assert isinstance(refused, perennial.NotSent), refused
+        assert isinstance(refused.reason, perennial.TransientError), refused
+        assert refused.reason.code is perennial.TransientCode.CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED
+        assert f'{_MOST_CALLS_IN_FLIGHT} calls in flight' in refused.reason.detail
+
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            sent = await rt.app.transaction(conn).now.send(_task, 1)
+            assert isinstance(sent, perennial.SentOnCommit), sent
+            await conn.commit()
+
+        for read in reads:
+            read.cancel()
+        await asyncio.gather(*reads, return_exceptions=True)
+        later = await rt.app.send(_task, 2)
+        assert isinstance(later, perennial.Sent), 'a call after the queue has room again is sent'
+        _ = await waiting.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_close_says_that_the_app_never_connected_and_then_that_it_is_closed(db_url: str) -> None:
+    app = _app(db_url)
+    assert await app.close() == perennial.NeverConnected()
+    assert await app.close() == perennial.AlreadyClosed()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_close_counts_the_writes_that_did_not_end_and_logs_them(db_url: str, caplog: pytest.LogCaptureFixture) -> None:
+    created = await perennial.TestRuntime.create(_DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
+    async with created.value:
+        connected = _app(db_url)
+        assert isinstance(await connected.send(_task, 1), perennial.Sent)
+        assert await connected.close() == perennial.Closed()
+
+        app = _app(db_url)
+        assert isinstance(await app.send(_task, 1), perennial.Sent)
+        async with await psycopg.AsyncConnection.connect(db_url) as other:
+            await other.execute('LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE')
+            send = asyncio.ensure_future(app.send(_task, 2))
+            await asyncio.sleep(0.5)
+            with caplog.at_level(logging.WARNING, logger='perennial'):
+                found = await app.close()
+            await other.rollback()
+        assert found == perennial.ClosedWithWritesUnfinished(unfinished=1)
+        assert any('their outcome is unknown' in record.getMessage() for record in caplog.records), caplog.text
+        _ = await asyncio.gather(send, return_exceptions=True)

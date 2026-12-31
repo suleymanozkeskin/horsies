@@ -81,6 +81,7 @@ pub enum RefusalCode {
     DatabaseObjectInUse,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     DatabaseStorageFailed,
+    ClientCallsInFlightLimitReached,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerDiskFull,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -538,6 +539,7 @@ impl From<TransientCode> for RefusalCode {
             }
             TransientCode::DatabaseObjectInUse => Self::DatabaseObjectInUse,
             TransientCode::DatabaseStorageFailed => Self::DatabaseStorageFailed,
+            TransientCode::ClientCallsInFlightLimitReached => Self::ClientCallsInFlightLimitReached,
         }
     }
 }

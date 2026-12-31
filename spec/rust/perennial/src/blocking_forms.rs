@@ -575,7 +575,7 @@ impl Client {
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub fn close(self) {
+    pub fn close(self) -> CloseOutcome {
         unimplemented!("API design crate")
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is

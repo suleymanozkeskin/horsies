@@ -22,8 +22,8 @@ use perennial_core::check::{
     DefinitionInputs, LostWorkerLine, NotRunCause,
 };
 use perennial_core::client::{
-    check_call_guards, CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily,
-    CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
+    check_call_guards, refuse_app_call, CallForm, CallGiveUp, CancellationToken, ClientCore,
+    ClientFamily, CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
     WorkerStopCause,
 };
 use perennial_core::host::AppCode;
@@ -37,7 +37,9 @@ use pyo3::types::{PyBytes, PyDict};
 use crate::app_code::{add_py_notice_handler, parse_app_code, EventLoopSlot};
 use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound, SIGNAL_CHECK_SLICE};
-use crate::bridge::completion_queue::{call_async, call_async_at_once, call_service_async};
+use crate::bridge::completion_queue::{
+    call_async, call_async_at_once, call_async_unless_full, call_service_async, full_loop,
+};
 use crate::bridge::service_run::{run_blocking, StopSignal};
 use crate::bridge::{guard, guarded_into_result, read_app_call, CallKind};
 use crate::caller_tx::{
@@ -163,11 +165,15 @@ impl<'py> IntoPyObject<'py> for PyServeOutcome {
     }
 }
 
-fn close_outcome_str(outcome: CloseOutcome) -> &'static str {
+/// `(kind, unfinished)`: the count is there for the last kind only.
+fn close_outcome_parts(outcome: CloseOutcome) -> (&'static str, Option<usize>) {
     match outcome {
-        CloseOutcome::NeverConnected => "NEVER_CONNECTED",
-        CloseOutcome::AlreadyClosed => "ALREADY_CLOSED",
-        CloseOutcome::Closed { .. } => "CLOSED",
+        CloseOutcome::NeverConnected => ("NEVER_CONNECTED", None),
+        CloseOutcome::AlreadyClosed => ("ALREADY_CLOSED", None),
+        CloseOutcome::Closed => ("CLOSED", None),
+        CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+            ("CLOSED_WITH_WRITES_UNFINISHED", Some(unfinished))
+        }
     }
 }
 
@@ -243,9 +249,22 @@ impl CoreClient {
             values: values.to_vec(),
         };
         let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
-        call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(client.run_app_call_of(call, CallForm::Async, give_up).await)
-        })
+        call_async_unless_full(
+            py,
+            core,
+            "CoreClient.run_wire_async",
+            (kind, call),
+            |call, limit| {
+                PyWireReply(refuse_app_call(
+                    call,
+                    ClientFamily::Python,
+                    full_loop(limit),
+                ))
+            },
+            move |call| async move {
+                PyWireReply(client.run_app_call_of(call, CallForm::Async, give_up).await)
+            },
+        )
     }
 
     fn run_wire_blocking(
@@ -500,7 +519,7 @@ impl CoreClient {
             core,
             "CoreClient.close_async",
             CallKind::Write,
-            async move { close_outcome_str(client.close().await) },
+            async move { close_outcome_parts(client.close().await) },
         )
     }
 
@@ -517,7 +536,7 @@ impl CoreClient {
             "CoreClient.close_blocking",
             CallKind::Write,
             BlockingBound::UntilTheOperationEnds,
-            async move { close_outcome_str(client.close().await) },
+            async move { close_outcome_parts(client.close().await) },
         )
     }
 }

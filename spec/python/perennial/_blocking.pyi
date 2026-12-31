@@ -9,8 +9,8 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from ._app import (
-    AppDatabase, AsgiApp, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter, Scheduler, SendItem,
-    StartItem, StatementAnswer, Telemetry, ValueCodec, WebAccess, Worker, WorkerStopped,
+    AppDatabase, AsgiApp, CloseOutcome, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter,
+    Scheduler, SendItem, StartItem, StatementAnswer, Telemetry, ValueCodec, WebAccess, Worker, WorkerStopped,
 )
 from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
@@ -706,10 +706,10 @@ class Perennial(NoWaitApp):
         Two bounds are defects (`PerennialDefect`), as the call has no refusal for them: a negative bound, and a bound above
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
-    def close(self) -> None:
+    def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
         after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-        has connections of its own: the calls of its running attempts go on."""
+        has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> Schedules: ...

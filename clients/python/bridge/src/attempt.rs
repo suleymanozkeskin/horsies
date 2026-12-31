@@ -18,6 +18,7 @@ use perennial_core::host::{
     EndPathEntry, EndPathRefused, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt,
     TestRunPlace,
 };
+use perennial_core::operations::wire::families::attempts::refuse_attempt_call;
 use perennial_core::operations::wire::{WireCall, WireReply};
 use perennial_core::operations::CallOrigin;
 use perennial_core::refusal::RunId;
@@ -26,7 +27,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::bridge::blocking::{call_blocking_within, BlockingBound};
-use crate::bridge::completion_queue::{call_async, call_async_at_once};
+use crate::bridge::completion_queue::{call_async_at_once, call_async_unless_full, full_loop};
 use crate::bridge::CallKind;
 use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
@@ -428,12 +429,19 @@ impl CoreAttempt {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
-        call_async(
+        call_async_unless_full(
             py,
             core,
             "CoreAttempt.run_wire_async",
-            CallKind::Write,
-            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
+            (CallKind::Write, call),
+            |call, limit| {
+                PyWireReply(refuse_attempt_call(
+                    call,
+                    ClientFamily::Python,
+                    full_loop(limit),
+                ))
+            },
+            move |call| async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
         )
     }
 

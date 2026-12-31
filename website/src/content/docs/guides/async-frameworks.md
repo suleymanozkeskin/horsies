@@ -14,7 +14,7 @@ An ASGI application runs route code on an event loop. Perennial has an async app
 
 Build the app in the lifespan and close it at the end. `AsyncPerennial.create` opens no connection, so a configuration error stops the start of the server. `async with app:` closes the connections at shutdown.
 
-The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect. A call after the close is a defect.
+The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. The app then logs a warning with the count of these writes, and `await app.close()` returns it as `ClosedWithWritesUnfinished(unfinished)`. A read or a wait in flight can end with a defect. A call after the close is a defect.
 
 <!-- check: skip partial -- imports and DEFINITIONS are in the service of Send from an HTTP Route -->
 ```python

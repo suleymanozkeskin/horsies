@@ -85,6 +85,10 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 `VALUE_OVER_REGISTERED_LIMIT` is a new member of the deployment codes of `serve` and of the creation of a test runtime: `ServeDeploy` and `TestCreateDeploy` of `perennial.sets` in Python, of `perennial-engine/sets` in TypeScript and of `perennial::sets` in Rust. A worker gives it when a value codec makes the stored input of a code schedule larger than the stored value limit (see the third rule of [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses)). A match over every member needs the new case.
 
+### The Code of a Full Client
+
+`CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED` is a new member of `TransientCode` in the Python and TypeScript clients. A client has at most 65,536 calls in flight: for each event loop in Python, for the process in TypeScript. In 0.9.0 the call past the limit raised `TooManyPendingCalls` in Python and threw a `PerennialDefect` in TypeScript. Now it answers with its own refusal, for example `NotSent(TransientError)`. Nothing was sent, and a later call can work. A match over every member needs the new case.
+
 ### The Feed Event of a Task That Runs Alone
 
 `TaskPlacementChangedEvent` is a new member of `FeedEvent` in the three clients (Rust: `FeedEvent::TaskPlacementChanged`). It says that the attempts of a task began to run alone, or share a process again. A match over every feed event needs the new case. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
@@ -154,6 +158,19 @@ A definition names the kind of its deadline, in the same words in the three clie
 - A start takes a length, or nothing. With nothing, the run has the deadline of its version.
 - In Python, leave `deadline` out of a start where you wrote `deadline=None`. The value `None` is refused: it gave the deadline of the version, and could be read as no deadline.
 - No start can ask for no deadline. A Rust program that wrote `.deadline(RunDeadline::NoDeadline)` declares the workflow with `RunDeadline::NoDeadline` instead.
+
+## The Answer of `close`
+
+`app.close()` returns a `CloseOutcome` in the three clients; in 0.9.0 it returned nothing. Code that does not read the answer needs no change, unless a type names the old return, such as `Promise<void>` or a Rust function that ends with `client.close().await`.
+
+| Outcome | Meaning |
+|---------|---------|
+| `NeverConnected` | The app made no call that needs the database. |
+| `AlreadyClosed` | The app was closed before. |
+| `Closed` | The connections are closed, and every call that writes ended before. |
+| `ClosedWithWritesUnfinished(unfinished)` | The connections are closed. `unfinished` calls that write did not end within 5 seconds, and nobody knows whether they committed. The app logs a warning. |
+
+TypeScript gives an object with the `kind` `"NEVER_CONNECTED"`, `"ALREADY_CLOSED"`, `"CLOSED"` or `"CLOSED_WITH_WRITES_UNFINISHED"`.
 
 ## The Access of the Web UI
 

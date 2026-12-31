@@ -1003,10 +1003,7 @@ async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
 
     let outcome = client.close().await;
 
-    assert!(
-        matches!(outcome, CloseOutcome::Closed { .. }),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome, CloseOutcome::Closed), "{outcome:?}");
     let mut left = other_backends(&database).await;
     for _ in 0..100 {
         if left == 0 {
@@ -1043,12 +1040,7 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
         ended.load(Ordering::Acquire),
         "the write ended before close returned"
     );
-    assert!(matches!(
-        outcome,
-        CloseOutcome::Closed {
-            pools: PoolsCloseOutcome::Closed
-        }
-    ));
+    assert!(matches!(outcome, CloseOutcome::Closed));
     write
         .await
         .expect("the write task ends")
@@ -1101,10 +1093,7 @@ async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_wai
         .await
         .expect("close returns while the connect waits for the install lock");
 
-    assert!(
-        matches!(outcome, CloseOutcome::Closed { .. }),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome, CloseOutcome::Closed), "{outcome:?}");
     let defect = tokio::time::timeout(Duration::from_secs(10), waiting)
         .await
         .expect("the waiting call ends at close")
