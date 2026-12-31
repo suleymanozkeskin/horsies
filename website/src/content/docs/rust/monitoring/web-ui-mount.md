@@ -43,9 +43,14 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 - `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. A data route of the web UI answers 409 with that code, and `/api/meta` answers 200 with the schema state `ABSENT`. See [App Config](/perennial/rust/configuration/app-config/#install-at-startup).
 
-## Mount in an HTTP Server
+## A First Look on Your Machine
 
-This router serves the web UI under `/ops` to the callers with a token. The page and its API calls use the path of `base_path`.
+This program serves the web UI of the app of [Getting Started](/perennial/rust/quick-start/getting-started/) under `/ops`, open to each caller on your machine and with no command. Add axum 0.8 and the `net` feature of tokio:
+
+```bash
+cargo add axum@0.8
+cargo add tokio --features rt-multi-thread,macros,net
+```
 
 ```rust
 use std::sync::Arc;
@@ -58,7 +63,7 @@ use axum::{
     routing::any,
     Router,
 };
-use perennial::{Client, WebAccess, WebAccessLevel, WebUi, WebUiRequest};
+use perennial::{Client, WebAccess, WebUi, WebUiRequest};
 
 const MOUNT: &str = "/ops";
 
@@ -89,6 +94,62 @@ pub async fn serve_web(
         .body(Body::from(answer.body))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
+
+/// The web UI of `app` under `/ops`, open to each caller of this machine, read only.
+pub fn local_router(app: &Client) -> Router {
+    let access = WebAccess::open_to_every_caller(["localhost", "127.0.0.1"]);
+    Router::new()
+        .route(MOUNT, any(serve_web))
+        .route("/ops/{*rest}", any(serve_web))
+        .with_state(Arc::new(app.ops().web_ui(access, false)))
+}
+
+/// Serves the web UI of `app` on 127.0.0.1:8000 until the process ends.
+pub async fn serve_local_web_ui(app: &Client) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+    println!("web UI on http://localhost:8000/ops/");
+    axum::serve(listener, local_router(app)).await
+}
+```
+
+Serve it in its own process, never in the process of a worker: each child process of a worker runs `main` again. In the `main` of Getting Started, call it for the argument `web`, as for `send`:
+
+<!-- rust-check: skip partial -- lines of the main of Getting Started -->
+```rust
+    if std::env::args().nth(1).as_deref() == Some("web") {
+        let served = serve_local_web_ui(&app).await;
+        app.close().await;
+        return match served {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(cause) => {
+                eprintln!("web UI: {cause}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+```
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+cargo run -- web
+```
+
+Open `http://localhost:8000/ops/`. With the worker of Getting Started running, send the task again, and the page shows the run.
+
+- The listener binds `127.0.0.1`, so no other machine reaches it.
+- `hosts` lists the names under which the browser opens the page. The check ignores the port. Another name gets 421 `HOST_NOT_SERVED`.
+- `open_to_every_caller` gives each caller the level `ViewAndCommand`. With `allow_commands` false no caller gives a command.
+- Do not use this form on a server that other people reach. For that, use a rule: see the next section.
+
+## Mount in an HTTP Server for Scripts
+
+This router serves the web UI under `/ops` to the callers with a token. A browser sends no `Authorization` header, so this rule serves scripts. A rule for people reads the session cookie of your site. It uses `serve_web` and `MOUNT` of the block above. The page and its API calls use the path of `base_path`.
+
+```rust
+use std::sync::Arc;
+
+use axum::{routing::any, Router};
+use perennial::{Client, WebAccess, WebAccessLevel};
 
 /// Whether `given` is `expected`. The time does not tell where they differ.
 fn is_same_secret(given: &str, expected: &str) -> bool {
@@ -136,7 +197,12 @@ pub fn branded_web_ui(
 ```
 
 - `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text refuses `InvalidCall` with the code `TextFormMalformed` and the rule that does not hold. With no link the page shows the trace id as text.
-- `style_sheet_url` adds a style sheet to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address. Another URL is a `PerennialDefect` where the mount is made, because the browser would block it.
+- `style_sheet_url` adds a style sheet to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host has only letters, digits, `.` and `-` (a name or an IPv4 address), with a port or none and no user name. A text that is empty, has a space at its start or end, a control character or a `\`, and every other URL, is a `PerennialDefect` (a panic) where the mount is made, because the browser would block it.
 
 The shared [Web UI Overview](/perennial/monitoring/web-ui-overview/) describes the pages. The commands of the client and
 the states that allow them are on [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
+
+## Next Steps
+
+- [Web UI Deployment](/perennial/monitoring/web-ui-deployment/): what the UI exposes, its headers and limits.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.

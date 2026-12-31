@@ -11,6 +11,8 @@ A graph fixes its nodes when the run starts; it is the form for fan-out, pipelin
 the form for control flow that depends on a result, a signal or a time. Both compile-check the body with
 `#[perennial::workflow]`.
 
+The tasks of this page are its own: `CheckStock`, `SumSizes`, `SendReminder` and `CountStock`. Each block uses the `use` lines and the names of the blocks above it.
+
 ## Fan-Out and Join with a Graph
 
 ```rust
@@ -116,17 +118,28 @@ impl Graph for TotalSizes {
 - A node whose join can never hold is skipped. `g.end(&node, join)` requires every sink node in the join; if the join cannot hold, the run ends `NotCompleted` with `EndJoinNotMet`.
 - `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(..)` or `NodeNotEnded(..)`. The reason of `NotCompleted` is a `NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`. A node that runs a child graph has a `GraphNodeEndReason`, which also has `EndJoinNotMet`.
 
-## Loop and Signal with a Durable Function
+## Remind, Then Wait for a Signal
 
-<!-- rust-check: skip partial -- SendReminder stands for a task that the app defines; the Serialize and Deserialize derives come from serde -->
 ```rust
-use std::time::Duration;
+use perennial::{BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, RunDeadline, RunStop, Signal, WorkflowContext};
 
-use perennial::{
-    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, PerennialError, RunDeadline,
-    RunStop, Signal, WorkflowContext,
-};
-use serde::{Deserialize, Serialize};
+pub struct SendReminder;
+
+#[perennial::task]
+impl Task for SendReminder {
+    const NAME: &'static str = "send_reminder";
+    type Input = String;
+    type Output = ();
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, _order_id: String) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
 
 pub const PAID: Signal<String, ()> = Signal::new("paid", 5);
 
@@ -172,15 +185,24 @@ impl DurableFunction for CollectionFlow {
 
 ## Parallel Steps
 
-<!-- rust-check: skip partial -- CheckStock and ReserveStock stand for tasks with an i64 output and no declared error -->
 ```rust
-use std::time::Duration;
+pub struct CountStock;
 
-use perennial::{
-    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, PerennialError, RunDeadline,
-    RunStop, WorkflowContext,
-};
-use serde::{Deserialize, Serialize};
+#[perennial::task]
+impl Task for CountStock {
+    const NAME: &'static str = "count_stock";
+    type Input = String;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: String) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.chars().filter(char::is_ascii_digit).count() as i64)
+    }
+}
 
 pub struct ParallelFlow;
 
@@ -198,7 +220,7 @@ impl DurableFunction for ParallelFlow {
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<i64, RunStop<TimeoutError>> {
         let first = ctx.start_step(CheckStock::step_call(input.clone())).await;
-        let second = ctx.start_step(ReserveStock::step_call(input)).await;
+        let second = ctx.start_step(CountStock::step_call(input)).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
             BoundedWaitAnswer::TimeReached(_) => Err(TimeoutError::TooSlow.into()),
             BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),
@@ -224,6 +246,7 @@ durable function): a blocking durable body suspends by unwinding.
 - A graph runs a durable function or another graph as a node with `g.child(id, Child::child_call(input))` and `g.child_after(id, call, join)`.
 - Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both in `Definitions`. A run keeps its version. Never remove a version with open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
 - Declare a `Patch::new("name")` constant, list it with `.patch(PATCH)` in the spec and branch on `ctx.patch_applies(PATCH).await` for a small change of an existing body.
+- List each task and workflow of this page in `Definitions` (`.task::<CheckStock>()`, `.graph::<TotalSizes>()`, `.durable_function::<CollectionFlow>()`, ...), and give the worker `.workflows(WorkflowPolicy::new(3))`, as in [Defining Workflows](/perennial/rust/quick-start/03-defining-workflows/#run-it).
 - `.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).
 
 See [Typed Node Builder](/perennial/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/perennial/rust/concepts/workflows/subworkflows/).

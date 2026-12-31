@@ -215,7 +215,7 @@ async fn rename_the_queue(fx: &TaskSendFixture, from: &str, to: &str) {
 async fn the_stop_ends_a_lost_end_and_then_writes_itself() {
     let (fx, coordinator, run, turn) = one_begun().await;
     lose_the_ends(turn);
-    let first = coordinator.write_own_stop().await;
+    let first = coordinator.write_own_stop(booted_at(&fx).await).await;
     assert!(matches!(first, OwnStopWrite::NotMatched), "{first:?}");
 
     let stopped = write_own_stop_past_lost_ends(&coordinator, rule(&fx).await).await;

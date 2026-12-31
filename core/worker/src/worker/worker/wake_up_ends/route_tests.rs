@@ -28,12 +28,15 @@ use crate::worker::claim_pass::{
 };
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::finalize_batch::CloseReport;
+use crate::worker::from_manifest::write_own_stop_past_lost_ends;
 use crate::worker::held_ends::{
     test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
 };
+use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::probation::{ChildExitTrigger, WakeUpOccupantFacts};
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
+use crate::worker::worker::lost_ends::LostEndRule;
 use crate::worker::worker::{
     ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorConfig,
 };
@@ -55,6 +58,7 @@ use perennial_core_store::broker::pools::{
     open_pools_for_test_url, session_core_pool_for_test_url,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::LogCapture;
 use perennial_core_store::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use perennial_core_store::workflow_engine::start::{
@@ -401,7 +405,7 @@ async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metri
     h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
         .await;
     let reconciled = worker
-        .reconcile_claimed_wake_ups(&HashSet::new())
+        .reconcile_claimed_wake_ups(worker.booted_at_now().await, &HashSet::new())
         .await
         .expect("the reconcile");
     assert_eq!(reconciled.released_unhosted, 1);
@@ -423,6 +427,93 @@ async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metri
         ended_how,
         SeatEndCode::NotHeldByWorker.to_db_code(),
         "the worker lives, and it does not hold the wake-up"
+    );
+    stop(worker, h).await;
+}
+
+/// The rule of the lost ends of the worker of `h`, as its present registration has it.
+async fn own_rule(h: &GraphTestHarness) -> LostEndRule {
+    LostEndRule {
+        booted_at: registration_of(&h.pool, h.ids.worker_id).await.booted_at,
+        confirm_after: Duration::from_secs(5),
+        look_every: Duration::from_secs(150),
+    }
+}
+
+/// The worker that the entry of `run` names, and how its last wake-up ended.
+async fn claim_and_end_of(h: &GraphTestHarness, run: Uuid) -> (Option<i32>, Option<i16>) {
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT q.worker_id, w.ended_how \
+                 FROM perennial.perennial_wake_up_queue q \
+                 LEFT JOIN perennial.perennial_workflow_run_wake_ups w \
+                   ON w.workflow_run_id = q.workflow_run_id \
+                 WHERE q.workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the entry of the run");
+    (row.get(0), row.get(1))
+}
+
+/// A failover lost the end of a wake-up, and the worker stops before its listener is back:
+/// no reconcile ran. The stop releases the wake-up, so the run is due at once, and the row
+/// of the worker gets its stop. The reaper has nothing to wait for.
+#[tokio::test]
+async fn the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_itself() {
+    let h = fixture().await;
+    let worker = coordinator(&h);
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    let _begun = begun_of(&h, &wake_up).await;
+    let own = own_rule(&h).await;
+    let first = worker.write_own_stop(own.booted_at).await;
+    assert!(matches!(first, OwnStopWrite::NotMatched), "{first:?}");
+
+    let stopped = write_own_stop_past_lost_ends(&worker, own).await;
+
+    assert!(
+        matches!(stopped, OwnStopWrite::Written { .. }),
+        "{stopped:?}"
+    );
+    let not_held = SeatEndCode::NotHeldByWorker.to_db_code();
+    assert_eq!(claim_and_end_of(&h, run).await, (None, Some(not_held)));
+    stop(worker, h).await;
+}
+
+/// The new primary gave the number of the worker to another process: the wake-ups of that
+/// registration are not the ones of this worker. Neither the look after a reconnect of the
+/// listener nor the stop releases one.
+#[tokio::test]
+async fn no_reconcile_releases_a_wake_up_of_another_registration_of_the_number() {
+    let h = fixture().await;
+    let worker = coordinator(&h);
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    let _begun = begun_of(&h, &wake_up).await;
+    let own = own_rule(&h).await;
+    let _updated =
+        h.db.client()
+            .execute(
+                "UPDATE perennial.perennial_workers \
+                 SET booted_at = booted_at + interval '1 microsecond' WHERE worker_id = $1",
+                &[&h.ids.worker_id],
+            )
+            .await
+            .expect("register the number again");
+
+    let reconciled = worker
+        .reconcile_claimed_wake_ups(own.booted_at, &HashSet::new())
+        .await
+        .expect("the reconcile");
+    assert_eq!(reconciled.released_unhosted, 0, "after a reconnect");
+    let stopped = write_own_stop_past_lost_ends(&worker, own).await;
+
+    assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
+    assert_eq!(
+        claim_and_end_of(&h, run).await,
+        (Some(h.ids.worker_id), None)
     );
     stop(worker, h).await;
 }

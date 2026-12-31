@@ -12,6 +12,23 @@ from faults.tier2.harness.verdicts import Tier2VerdictDecision, Tier2VerdictReas
 
 
 @dataclass(frozen=True, slots=True)
+class SignalsWaitedForTheStandby:
+    """The times that prove that each signal answer waited for a standby whose replication is late by `latency_s`."""
+
+    latency_s: float
+    """The proven delay of the replication: a standby that no commit waits for lacks the last `latency_s` of commits."""
+    least_wait_s: float
+    """The least time that a call must take, when its commit waits for the standby."""
+    shortest_call_s: float
+    last_answer_to_kill_s: float
+    """From the last answer to the return of the kill of the primary: not shorter than the real time."""
+
+    def proven(self) -> bool:
+        """Without a wait for the standby, the promoted standby would lack every one of these signals. Pure."""
+        return self.shortest_call_s >= self.least_wait_s > 0.0 and 0.0 <= self.last_answer_to_kill_s < self.latency_s
+
+
+@dataclass(frozen=True, slots=True)
 class SignalFailoverObservation:
     """Signals to waiting durable runs, then a kill of the primary and the promotion of its standby."""
 
@@ -22,6 +39,8 @@ class SignalFailoverObservation:
     runs_waiting_before: int
     signals_accepted: int
     replication_cut: bool
+    waits: SignalsWaitedForTheStandby | None
+    """The synchronous row: the times of its calls. None: the control, or the row did not come so far."""
     primary_killed: bool
     promoted: bool
     runs_completed_with_their_signal: int
@@ -40,7 +59,7 @@ def decide_signal_failover_verdict(obs: SignalFailoverObservation) -> Tier2Verdi
     proof = (
         f'synchronous={obs.synchronous}, replication_as_wanted={obs.replication_as_wanted}, '
         f'waiting_before={obs.runs_waiting_before}/{obs.runs}, accepted={obs.signals_accepted}/{obs.runs}, '
-        f'replication_cut={obs.replication_cut}, primary_killed={obs.primary_killed}, promoted={obs.promoted}, '
+        f'replication_cut={obs.replication_cut}, waits={obs.waits}, primary_killed={obs.primary_killed}, promoted={obs.promoted}, '
         f'completed={obs.runs_completed_with_their_signal}/{obs.runs}, still_waiting={obs.runs_still_waiting}/{obs.runs}, '
         f'consumed_more_than_once={obs.signals_consumed_more_than_once}'
     )
@@ -57,6 +76,8 @@ def decide_signal_failover_verdict(obs: SignalFailoverObservation) -> Tier2Verdi
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE, Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value, fault_proof=proof
         )
+    if obs.synchronous and (obs.waits is None or not obs.waits.proven()):
+        return Tier2VerdictDecision(Verdict.INCONCLUSIVE, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value, fault_proof=proof)
     if obs.synchronous:
         held = obs.runs_completed_with_their_signal == obs.runs and obs.signals_consumed_more_than_once == 0
     else:

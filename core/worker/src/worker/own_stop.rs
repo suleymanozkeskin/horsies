@@ -30,6 +30,7 @@ use chrono::{DateTime, Utc};
 
 use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use perennial_core_store::broker::core_rows::{column, first_row, StatementLog};
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::BrokerError;
 
 static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
@@ -38,6 +39,7 @@ static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_workers \
          SET stopped_at = greatest(perennial.perennial_now(), alive_at) \
          WHERE worker_id = $1 \
+           AND booted_at = $2 \
            AND dead_at IS NULL \
            AND stopped_at IS NULL \
            AND NOT EXISTS ( \
@@ -56,7 +58,7 @@ static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
          WHERE v.worker_id = s.worker_id \
      ) \
      SELECT stopped_at FROM stopped",
-    &[ParameterType::Int4],
+    &[ParameterType::Int4, ParameterType::Timestamptz],
 );
 
 /// What the write of the own stop of a worker did.
@@ -67,7 +69,8 @@ pub enum OwnStopWrite {
     /// The row of the worker reads stopped from `stopped_at` on.
     Written { stopped_at: DateTime<Utc> },
     /// The statement matched no row: the worker still holds a claimed or
-    /// begun entry, or the reaper already declared it dead. The row is
+    /// begun entry, or the reaper already declared it dead, or the row belongs
+    /// to another registration of the number. The row is
     /// unchanged, and the reaper path stays.
     NotMatched,
     /// The statement failed (the database is not reachable, the pool is
@@ -76,14 +79,22 @@ pub enum OwnStopWrite {
     Failed(Box<BrokerError>),
 }
 
-/// Writes the stop of worker `worker_id` in one statement.
+/// Writes the stop of the worker `registration` in one statement.
 ///
 /// Writes `stopped_at` and deletes the rows of the versions that the worker
 /// served; never ends, releases or deletes an entry. Does not retry: a failed
 /// write leaves the reaper path.
-pub async fn write_own_stop(pool: &CorePool, log: StatementLog, worker_id: i32) -> OwnStopWrite {
+pub async fn write_own_stop(
+    pool: &CorePool,
+    log: StatementLog,
+    registration: WorkerRegistration,
+) -> OwnStopWrite {
     let statement = &WRITE_OWN_STOP;
-    let bound = statement.bind().value(&worker_id).finish();
+    let bound = statement
+        .bind()
+        .value(&registration.worker_id)
+        .value(&registration.booted_at)
+        .finish();
     log.log(statement);
     let rows = match pool
         .query(
@@ -111,7 +122,7 @@ mod tests {
 
     use uuid::Uuid;
 
-    use super::{write_own_stop, OwnStopWrite};
+    use super::{write_own_stop, OwnStopWrite, WorkerRegistration};
     use crate::worker::liveness::{write_worker_beat, BeatOutcome};
     use crate::worker::recovery::owner_gone::{declare_stalled_workers_dead, OwnerDeathTracker};
     use perennial_core_db::db::WorkDeadline;
@@ -122,6 +133,7 @@ mod tests {
     use perennial_core_store::history::enqueue::{
         prepare_task_send, PrepareSendConfig, TaskSendItem,
     };
+    use perennial_core_store::test_support::registries::registration_of;
     use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     async fn row_of(fixture: &TaskSendFixture) -> (bool, bool) {
@@ -170,13 +182,31 @@ mod tests {
         task_run_id
     }
 
+    /// The present registration of the worker of `fixture`.
+    async fn own(fixture: &TaskSendFixture) -> WorkerRegistration {
+        registration_of(&fixture.core, fixture.ids.worker_id).await
+    }
+
+    /// The new primary gave the number to another process, which lives on.
+    #[tokio::test]
+    async fn a_worker_writes_no_stop_into_the_row_of_another_registration_of_its_number() {
+        let fixture = TaskSendFixture::new().await;
+        let lost = WorkerRegistration {
+            booted_at: own(&fixture).await.booted_at - Duration::from_micros(1),
+            ..own(&fixture).await
+        };
+        let written = write_own_stop(&fixture.core, StatementLog::Off, lost).await;
+        assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
+        assert_eq!(row_of(&fixture).await, (false, false));
+    }
+
     #[tokio::test]
     async fn a_worker_that_holds_nothing_writes_its_stop_once() {
         let fixture = TaskSendFixture::new().await;
-        let first = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
+        let first = write_own_stop(&fixture.core, StatementLog::Off, own(&fixture).await).await;
         assert!(matches!(first, OwnStopWrite::Written { .. }), "{first:?}");
         assert_eq!(row_of(&fixture).await, (true, false));
-        let second = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
+        let second = write_own_stop(&fixture.core, StatementLog::Off, own(&fixture).await).await;
         assert!(matches!(second, OwnStopWrite::NotMatched), "{second:?}");
     }
 
@@ -184,7 +214,7 @@ mod tests {
     async fn a_worker_that_holds_a_claimed_attempt_writes_nothing() {
         let fixture = TaskSendFixture::new().await;
         send_and_hold(&fixture, 2).await;
-        let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
+        let written = write_own_stop(&fixture.core, StatementLog::Off, own(&fixture).await).await;
         assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
     }
@@ -193,7 +223,7 @@ mod tests {
     async fn a_worker_that_holds_a_begun_attempt_writes_nothing_and_the_reaper_declares_it_dead() {
         let fixture = TaskSendFixture::new().await;
         send_and_hold(&fixture, 3).await;
-        let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
+        let written = write_own_stop(&fixture.core, StatementLog::Off, own(&fixture).await).await;
         assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
         perennial_core_store::test_support::set_death_spans(
@@ -238,7 +268,7 @@ mod tests {
             )
             .await
             .expect("declare dead");
-        let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
+        let written = write_own_stop(&fixture.core, StatementLog::Off, own(&fixture).await).await;
         assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, true));
     }
@@ -249,7 +279,7 @@ mod tests {
         let closed =
             perennial_core_store::broker::pools::core_pool_for_test_url(fixture.pool.url());
         closed.close();
-        let written = write_own_stop(&closed, StatementLog::Off, fixture.ids.worker_id).await;
+        let written = write_own_stop(&closed, StatementLog::Off, own(&fixture).await).await;
         assert!(matches!(written, OwnStopWrite::Failed(_)), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
         perennial_core_store::test_support::set_death_spans(
@@ -284,7 +314,7 @@ mod tests {
     #[tokio::test]
     async fn the_reaper_never_declares_a_stopped_worker_dead_and_its_beat_matches_no_row() {
         let fixture = TaskSendFixture::new().await;
-        let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
+        let written = write_own_stop(&fixture.core, StatementLog::Off, own(&fixture).await).await;
         assert!(
             matches!(written, OwnStopWrite::Written { .. }),
             "{written:?}"
@@ -312,7 +342,7 @@ mod tests {
         let beat = write_worker_beat(
             &fixture.core,
             StatementLog::Off,
-            fixture.ids.worker_id,
+            own(&fixture).await,
             1,
             WorkDeadline::runner_beat(Duration::from_secs(5)),
         )

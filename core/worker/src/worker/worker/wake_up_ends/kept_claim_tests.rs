@@ -13,6 +13,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use tokio_postgres::Client;
@@ -223,6 +224,50 @@ async fn a_claim_whose_give_back_failed_is_given_back_after_its_delay_and_its_ru
     stop(kept.worker, kept.h).await;
 }
 
+/// Another session holds the run of a kept claim. The reconcile of a serving worker leaves
+/// that claim to its own tries: a release would wait for the session, and the claim loop
+/// with it. The releases at the stop still take it.
+#[tokio::test]
+async fn a_reconcile_of_a_serving_worker_does_not_wait_for_the_run_of_a_kept_claim() {
+    let kept = kept_after_a_failed_give_back().await;
+    let holder = kept.h.db.connect().await;
+    holder.batch_execute("BEGIN").await.expect("begin");
+    let held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
+            &[&kept.run],
+        )
+        .await
+        .expect("the holder takes the entry");
+    assert_eq!(held, 1, "the entry of the kept claim");
+    let booted_at = kept.worker.booted_at_now().await;
+
+    let reconcile = kept
+        .worker
+        .reconcile_claimed_wake_ups_while_serving(booted_at, HashSet::new());
+    let reconciled = tokio::time::timeout(FIRST_DELAY, reconcile)
+        .await
+        .expect("the reconcile does not wait for the holder")
+        .expect("the reconcile");
+
+    assert_eq!(
+        (reconciled.kept_hosted, reconciled.released_unhosted),
+        (1, 0)
+    );
+    assert_eq!(entry_of(&kept.reader, kept.run).await.state, CLAIMED);
+    assert!(kept.worker.keeps_a_wake_up_claim());
+    holder
+        .batch_execute("COMMIT")
+        .await
+        .expect("the holder commits");
+    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker, booted_at);
+    tokio::time::timeout(STEP_WITHIN, at_the_stop)
+        .await
+        .expect("the reconcile ends within its bound");
+    assert_ne!(entry_of(&kept.reader, kept.run).await.state, CLAIMED);
+    stop(kept.worker, kept.h).await;
+}
+
 /// The connection pool is closed, so each give-back fails before it is sent. With
 /// two due claims the worker sends one try and ends. It keeps both: the one that
 /// it tried until after its delay, and the other one due as before.
@@ -294,7 +339,8 @@ async fn a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step(
         .await
         .expect("the holder commits");
     kept.worker.kept_claims.forget(other);
-    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker);
+    let booted_at = kept.worker.booted_at_now().await;
+    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker, booted_at);
     tokio::time::timeout(STEP_WITHIN, at_the_stop)
         .await
         .expect("the reconcile ends within its bound");
@@ -314,7 +360,8 @@ async fn the_stop_of_a_worker_releases_a_claim_whose_give_back_failed() {
     assert_eq!(entry_of(&kept.reader, kept.run).await.state, CLAIMED);
     assert!(kept.worker.keeps_a_wake_up_claim());
 
-    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker);
+    let booted_at = kept.worker.booted_at_now().await;
+    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker, booted_at);
     tokio::time::timeout(STEP_WITHIN, at_the_stop)
         .await
         .expect("the reconcile ends within its bound");
