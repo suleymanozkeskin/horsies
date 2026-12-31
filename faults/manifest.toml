@@ -622,6 +622,17 @@ cargo_target = "lib"
 note = "Wire-level post-commit TCP reset on parent batch begin reconciles AlreadyBegun cleanly with zero duplicate rows"
 
 [[entry]]
+cell = "C8/lost-begin-reply"
+guarantee = "C8"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::from_manifest::claim_release_tests::a_task_whose_begin_loses_its_reply_runs_on_the_same_claim"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A whole worker, whose proxy cuts the connection at the answer to the begin of one task. The task runs on the same claim. L3-start cuts at no chosen answer, so it seldom hits a begin"
+
+[[entry]]
 cell = "R8/refused-begin"
 guarantee = "R8"
 client = "core"

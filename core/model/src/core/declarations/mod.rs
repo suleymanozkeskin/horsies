@@ -27,8 +27,9 @@ pub use deadline::{
 };
 pub use queue::{QueueDeclaration, MAX_PRIORITY, MIN_PRIORITY};
 pub use retention::{
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RetentionPeriodOutOfRange,
-    RETENTION_LEAVES_PER_PERIOD, RETENTION_PERIOD_MAXIMUM,
+    RetentionClassDeclaration, RetentionClassId, RetentionFamily, RetentionKind,
+    RetentionPeriodOutOfRange, FIRST_ID_OF_LONG_PERIODS, RETENTION_LEAVES_PER_PERIOD,
+    RETENTION_PERIOD_MAXIMUM,
 };
 pub use run_limit::{
     PlaceReuse, PlaceReuseStart, RunLimitBinding, RunLimitDeclaration, RunLimitScope,

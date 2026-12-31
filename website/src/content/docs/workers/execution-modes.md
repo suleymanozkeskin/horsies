@@ -62,7 +62,7 @@ A worker gives a run more isolation than it asked for, never less.
   - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
   - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/perennial/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
 - `AsyncPerennial.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
-- The retry of an attempt that ended with `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. On a worker with no isolated group, that is the one child of the rule above. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
+- The retry of an attempt that ended with a code of the table [Where the Next Attempt Runs](#where-the-next-attempt-runs) runs in an isolated child only. On a worker with no isolated group, that is the one child of the rule above. A worker with no isolated group logs one warning at its start when a task that it serves retries on `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, and the warning names the tasks.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
 
@@ -212,9 +212,11 @@ With the worker running (`perennial worker app:app`), `python producer.py` print
 render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 fetch: completed fetched
-fetch_then_die: ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 hash_blocking: TASK_STUCK
 ```
+
+The first crash of `fetch_then_die` was alone in a fresh child, so the task runs alone from then on (see [A Task That Crashes Shared Child Processes](#a-task-that-crashes-shared-child-processes)). Its second run goes to the isolated child, which has run nothing since `render` crashed the one before it.
 
 | Event | Code of the run | Why |
 |-------|-----------------|-----|
@@ -249,13 +251,13 @@ A worker with shared groups only starts one isolated child process for this work
 
 The rules above follow one run. Perennial also follows the task, because a new run of a crashing task would end its neighbours again.
 
-A crash of a shared child process does not name its cause: every task with a run in the process is a suspect. Perennial finds the cause with a test:
+A crash of a shared child process with two or more runs in it does not name its cause: every task with a run in the process is a suspect. Perennial finds the cause with a test:
 
 1. After the crash, the next attempt of each suspected task runs alone in a new child process. The move happens before the body starts, so no body runs twice. A task has as many tests at once as it had crashes, and its other attempts share a process meanwhile.
 2. A task that crashes there is the cause. Each of its attempts runs alone from then on.
 3. A task that ends its tests without a crash shares a process as before. A task that was in several crashes must pass more tests: 1, 2, 4, up to 32. After 32 passed tests it starts again at 1. A crash in a process that did not run the task changes nothing for it.
 
-A task whose run blocks the event loop of its child process, or whose body does not stop, is known as the cause at once.
+A task is known as the cause at once when its run crashes a fresh child process alone (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`), blocks the event loop of its child process (`TASK_BLOCKED_EVENT_LOOP`), or does not stop (`TASK_STUCK`).
 
 A task that runs alone shares a process again after 100 attempts in a row that end without a crash. After a repair, you do not have to wait for them:
 

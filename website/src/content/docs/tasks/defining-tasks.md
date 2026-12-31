@@ -243,7 +243,7 @@ explode: failed with UNHANDLED_EXCEPTION
 |----------|----------|---------|---------|
 | `name` | yes | | The name that the database stores. Keep it stable: renaming a task orphans its stored runs. |
 | `execution` | yes | | `Execution.SHARED` or `Execution.ISOLATED`. See below. |
-| `timeout` | yes | | The time limit of one attempt, from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when its body does not stop. |
+| `timeout` | yes | | The time limit of one attempt, from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when its body does not stop. The time counts from the begin of the body: on an async seat, the time that the body waits for the event loop does not count. |
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/perennial/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
@@ -262,6 +262,8 @@ explode: failed with UNHANDLED_EXCEPTION
 | `Execution.SHARED`, `async def` | an async seat in a shared child process | `AsyncAttempt` |
 | `Execution.SHARED`, `def` | a thread seat in a shared child process | `Attempt` |
 | `Execution.ISOLATED`, `async def` or `def` | a child process that serves one run at a time | `AsyncAttempt` or `Attempt` |
+
+By default, a shared task that had a run in a crashed shared child process runs its next attempts alone in an isolated child process, until its tests clear it or `app.tasks.share_again` is called. A worker with no `IsolatedProcesses` runs one such attempt at a time. `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns this off. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 A body reads a stop request with `attempt.stop_request()`. What stops the body depends on the seat:
 

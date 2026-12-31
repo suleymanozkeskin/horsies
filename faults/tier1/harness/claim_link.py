@@ -167,8 +167,7 @@ class BurstAttempt:
     failed_passes: int
     scrape_failures: int
     orphaned_claimed_at_window_end: int
-    released_from_running: int
-    released_from_claimed: int
+    lost_begin_answers: int
 
     def as_metrics(self) -> dict[str, object]:
         return {
@@ -179,8 +178,7 @@ class BurstAttempt:
             'scrape_failures': self.scrape_failures,
             'burst_sent': True,
             'orphaned_claimed_at_window_end': self.orphaned_claimed_at_window_end,
-            'released_from_running': self.released_from_running,
-            'released_from_claimed': self.released_from_claimed,
+            'lost_begin_answers': self.lost_begin_answers,
         }
 
 

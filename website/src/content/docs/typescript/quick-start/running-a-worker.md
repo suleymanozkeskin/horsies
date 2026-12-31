@@ -21,7 +21,7 @@ A task declares where it runs with `execution`.
 
 The TypeScript client runs `"SHARED_ASYNC"`, `"SHARED_THREAD"` and `"ISOLATED"` task bodies on Node and Bun. `SUPPORTED_EXECUTION_KINDS` lists them. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. A thread seat takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled.
 
-A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/perennial/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat.
+A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/perennial/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat. With the default `suspectedTasks`, the next attempts of each task that had a run in the child also run alone. A task that crashes there runs alone until 100 attempts end without a crash. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 A worker that serves a workflow sets `workflows: { wakeUpCrashLimit }`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 
@@ -111,8 +111,8 @@ These fields of `Worker` have defaults. Change them only for a reason that you c
 |-------|---------|--------|---------|
 | `claimLease` | 60 s | 1 s to 1 h | The claim expiry. |
 | `beatInterval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
-| `selfStopAfter` | 120 s | 2 s to 1 h | The time after which the worker stops itself, before its leases expire. |
-| `livenessMargin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `selfStopAfter`. |
+| `selfStopAfter` | 120 s | 2 s to 1 h | The time after the send of the last confirmed beat at which the worker stops itself and kills its children, before other workers can declare it dead. |
+| `livenessMargin` | 30 s | 1 s to 10 min | The last part of the death span (`selfStopAfter + beatInterval + 5 s + livenessMargin`), after the self-stop and the kill of the children. |
 | `shutdownWaitLimit` | 300 s | 1 s to 1 h | The drain timeout of the worker. |
 
 See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what these times do to a crashed worker.
@@ -151,7 +151,7 @@ Each child process starts the same command again with the child marker after its
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exits with the code 0. A second signal does not end the stop again. A supervisor must give the worker more time to stop than `shutdownWaitLimit`: see [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
+Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exits with the code 0. A second signal does not end the stop again. Give the supervisor a stop time of at least the time that the worker logs at its start (562 s with the default times). On a platform with a shorter stop time, set `shutdownWaitLimit` so that it and the steps after the drain fit inside the stop time: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
 
 ## Next Steps
 

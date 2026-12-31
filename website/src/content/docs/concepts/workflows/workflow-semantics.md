@@ -333,7 +333,7 @@ The detail of a changed input names the fields that changed, that are new and th
 
 ## Deadlines
 
-A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
+A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps are cancelled. A child that `start_child` started with `when_parent_ends=ChildAtParentEnd.KEEP_RUNNING` keeps running, and each other open child is cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
 
 A task step has its own `timeout` for each attempt and an optional `start_by` for the start of an attempt. A `WhenFull.WAIT` run limit needs a finite workflow deadline.
 
@@ -373,7 +373,7 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workf
 - `end_hooks` start a task or a workflow when a run or a step ends. See [End Hooks](#end-hooks).
 - A graph that an end hook starts needs a sample of the hook input in its `check_inputs`. `for_check` makes one: `RunEndHookInput[Order, int, Never].for_check(input=Order("o-1"), end=Completed(2))`, and `StepEndHookInput[...]` in the same way. The run of a sample has an id of zeros and no workflow name.
 - A durable function that an end hook starts can go on in a new segment with its own input: `ctx.new_segment(workflow, input)`.
-- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`. Retention removes a large run in parts, so a run can be readable while the end of one of its cancelled task steps is gone. A read of that step then gives the same reason, and its `detail` names the task run. When something other than Perennial dropped the partition of a run, for example a person with `DROP TABLE`, the read gives `NotRead(RunDroppedOutsideRetention)`.
+- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`. Retention removes a large run in parts, so a run can be readable while the end of the task run of one of its steps is gone. This holds for a task step, an inline step and a database step, in each end state. `app.step` then gives the same reason, and its `detail` names the task run. In `app.steps`, a succeeded step of this kind is an item with no outcome, and a failed or cancelled one makes the page give the same reason. When something other than Perennial dropped the partition of a run, for example a person with `DROP TABLE`, the read gives `NotRead(RunDroppedOutsideRetention)`.
 
 ## End Hooks
 
