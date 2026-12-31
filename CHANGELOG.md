@@ -116,6 +116,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: Python: a durable body cannot hide a call that the client refuses.** A
+  `ctx.sleep` or a wait with an `until` that has no time zone, a `ctx.cancel` with no scope,
+  or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the sleep or the step did not run, and the
+  run could end completed. These calls raise `PerennialDefect`, with the name of the call.
 - **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
   call with an unknown option, with a length that has a part below one microsecond, or with
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,

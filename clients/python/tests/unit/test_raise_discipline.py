@@ -62,8 +62,8 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        '_keeps_refusal.kept',
-        'a bare `raise` forwards the `PerennialDefect` that the engine kept.',
+        'DurableContextEngine.request',
+        'a bare `raise` forwards the `PerennialDefect` that the engine kept, and the variable of the other `raise` holds one.',
     ),
     Boundary(
         'core/codec.py',

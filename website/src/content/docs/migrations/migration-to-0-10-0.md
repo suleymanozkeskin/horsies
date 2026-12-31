@@ -166,6 +166,10 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
 
+## Python: A Refused Call That a Durable Body Catches
+
+A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an `until` with no time zone (`ctx.sleep(datetime.now())`), an argument of another type, a member list that the wait does not take, a `ctx.cancel` with no `scope=` or `running_steps=`. In 0.9.0 an `except` around some of these calls hid the refusal: the sleep or the step did not run, and the run could end completed. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Such an argument raises `PerennialDefect` now, also where Python raised `TypeError` or `AttributeError` before. Correct the call.
+
 ## TypeScript: A Refused Call That a Durable Body Catches
 
 A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Correct the call.

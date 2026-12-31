@@ -157,6 +157,65 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
+def _wait_first_request(
+    members: Sequence[WaitMember[Any]], until: timedelta | datetime, unfinished: Unfinished
+) -> tuple[bytes, bytes]:
+    """The request of a wait for the first of `members`."""
+    return wc.encode_ctx_wait_first(
+        wc.CtxWaitFirstReq(
+            members=[encode_wait_first_member(member) for member in members],
+            until=_encode_until_first(until),
+            others=_encode_unfinished(unfinished),
+        )
+    )
+
+
+def _wait_all_request(
+    members: Sequence[WaitAllMember[Any]], early: Sequence[SignalArrival[Any]], until: timedelta | datetime | None
+) -> tuple[bytes, bytes]:
+    """The request of a wait for all of `members`, or for the first signal of `early`."""
+    return wc.encode_ctx_wait_all(
+        wc.CtxWaitAllReq(
+            members=[encode_wait_all_member(member) for member in members],
+            early=[encode_wait_all_early(arrival) for arrival in early],
+            until=_encode_until_all(until),
+        )
+    )
+
+
+def _stop_steps_request(pending: Sequence[Pending[object]]) -> tuple[bytes, bytes]:
+    """The request that stops `pending`."""
+    return wc.encode_ctx_stop_steps(
+        wc.CtxStopStepsReq(
+            handles=[
+                wc.CtxStopStepsReqHandlesItem(
+                    step_seq=p._step_seq,
+                    kind=cast('Any', p._kind),
+                    task_run_id=p._task_run_id,
+                    child_workflow_run_id=p._child_workflow_run_id,
+                )
+                for p in pending
+            ]
+        )
+    )
+
+
+def _reply_request(received: SignalReceived[Any], plain_value: bytes) -> tuple[bytes, bytes]:
+    """The request of a reply to `received`."""
+    return wc.encode_ctx_reply(
+        wc.CtxReplyReq(
+            received=wc.CtxReplyReqReceived(
+                signal_seq=received._signal_seq,
+                payload=received._raw_payload,
+                match_key=received.match_key,
+                sent_at=received.sent_at,
+                dedup_digest=_dedup_digest_of_received(received),
+            ),
+            plain_value=plain_value,
+        )
+    )
+
+
 def _record_return_type(compute: Callable[[], Any]) -> object:
     try:
         hints = typing.get_type_hints(compute)
@@ -504,13 +563,7 @@ class AsyncWorkflowContext:
         until: timedelta | datetime | None,
     ) -> Any:
         early = tuple(on_signal) if on_signal is not None else ()
-        meta, values = wc.encode_ctx_wait_all(
-            wc.CtxWaitAllReq(
-                members=[encode_wait_all_member(m) for m in members],
-                early=[encode_wait_all_early(a) for a in early],
-                until=_encode_until_all(until),
-            )
-        )
+        meta, values = self._eng.request('ctx.wait_all', lambda: _wait_all_request(members, early, until))
         return await self._eng._call_async(
             meta,
             values,
@@ -892,31 +945,14 @@ class AsyncWorkflowContext:
     async def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`PerennialDefect`)."""
         raw = self._eng.reply_value(received, value)
-        meta, values = wc.encode_ctx_reply(
-            wc.CtxReplyReq(
-                received=wc.CtxReplyReqReceived(
-                    signal_seq=received._signal_seq,
-                    payload=received._raw_payload,
-                    match_key=received.match_key,
-                    sent_at=received.sent_at,
-                    dedup_digest=_dedup_digest_of_received(received),
-                ),
-                plain_value=raw,
-            )
-        )
+        meta, values = self._eng.request('ctx.reply', lambda: _reply_request(received, raw))
         await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     async def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> A | TimeReached:
         """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
                 what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
                 `wait_all`."""
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(
-                members=[encode_wait_first_member(member)],
-                until=_encode_until_first(until),
-                others=_encode_unfinished(unfinished),
-            )
-        )
+        meta, values = self._eng.request('ctx.wait', lambda: _wait_first_request((member,), until, unfinished))
         answer = await self._eng._call_async(
             meta,
             values,
@@ -965,10 +1001,9 @@ class AsyncWorkflowContext:
         `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
         answer.
         """
-        checked = checked_named_members(members)
-        wire_members = [encode_wait_first_member(m._member) for m in checked]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+        checked = self._eng.request('ctx.wait_first', lambda: checked_named_members(members))
+        meta, values = self._eng.request(
+            'ctx.wait_first', lambda: _wait_first_request([named._member for named in checked], until, unfinished)
         )
         answer = await self._eng._call_async(
             meta,
@@ -984,11 +1019,8 @@ class AsyncWorkflowContext:
         """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
                 `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
                 `members`. `unfinished`: as in `wait_first`."""
-        listed = tuple(members)
-        wire_members = [encode_wait_first_member(member) for member in listed]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
-        )
+        listed = self._eng.request('ctx.wait_first_list', lambda: tuple(members))
+        meta, values = self._eng.request('ctx.wait_first_list', lambda: _wait_first_request(listed, until, unfinished))
         answer = await self._eng._call_async(
             meta,
             values,
@@ -1088,23 +1120,14 @@ class AsyncWorkflowContext:
     async def stop_steps(self, *pending: Pending[object]) -> None:
         """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
                 ended one keeps its outcome."""
-        handles = [
-            wc.CtxStopStepsReqHandlesItem(
-                step_seq=p._step_seq,
-                kind=cast('Any', p._kind),
-                task_run_id=p._task_run_id,
-                child_workflow_run_id=p._child_workflow_run_id,
-            )
-            for p in pending
-        ]
-        meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
+        meta, values = self._eng.request('ctx.stop_steps', lambda: _stop_steps_request(pending))
         await self._eng._call_async(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
         for stopped in pending:
             forget_refused_start(stopped)
 
     async def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
-        meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
+        meta, values = self._eng.request('ctx.sleep', lambda: wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until))))
         await self._eng._call_async(meta, values, wc.decode_ctx_sleep_answer, call=CallName.WAIT)
 
     async def record[V](self, compute: Callable[[], V]) -> Ok[V] | Err[InvalidCall[RecordedValueInvalid]]:
@@ -1152,7 +1175,7 @@ class AsyncWorkflowContext:
             await self._eng._call_async(
                 f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
             )
-            raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
+            raise self._eng.refused('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
         f_meta, f_values = wc.encode_ctx_record_finish(
             wc.CtxRecordFinishReq(
                 slot=slot,
@@ -1226,7 +1249,7 @@ class AsyncWorkflowContext:
             return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
         if isinstance(run, TaskRunRef):
             if scope is None:
-                raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+                raise self._eng.refused('ctx.cancel', 'a task run is cancelled with `scope=`')
             wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
             )
@@ -1253,7 +1276,7 @@ class AsyncWorkflowContext:
                 invalid_as=NotApplied,
             )
         if running_steps is None:
-            raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+            raise self._eng.refused('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
         meta, values = _encode_cmd_wf(
             run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
         )
@@ -1513,13 +1536,7 @@ class WorkflowContext:
         until: timedelta | datetime | None,
     ) -> Any:
         early = tuple(on_signal) if on_signal is not None else ()
-        meta, values = wc.encode_ctx_wait_all(
-            wc.CtxWaitAllReq(
-                members=[encode_wait_all_member(m) for m in members],
-                early=[encode_wait_all_early(a) for a in early],
-                until=_encode_until_all(until),
-            )
-        )
+        meta, values = self._eng.request('ctx.wait_all', lambda: _wait_all_request(members, early, until))
         return self._eng._call_blocking(
             meta,
             values,
@@ -1901,31 +1918,14 @@ class WorkflowContext:
     def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`PerennialDefect`)."""
         raw = self._eng.reply_value(received, value)
-        meta, values = wc.encode_ctx_reply(
-            wc.CtxReplyReq(
-                received=wc.CtxReplyReqReceived(
-                    signal_seq=received._signal_seq,
-                    payload=received._raw_payload,
-                    match_key=received.match_key,
-                    sent_at=received.sent_at,
-                    dedup_digest=_dedup_digest_of_received(received),
-                ),
-                plain_value=raw,
-            )
-        )
+        meta, values = self._eng.request('ctx.reply', lambda: _reply_request(received, raw))
         self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> A | TimeReached:
         """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
                 what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
                 `wait_all`."""
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(
-                members=[encode_wait_first_member(member)],
-                until=_encode_until_first(until),
-                others=_encode_unfinished(unfinished),
-            )
-        )
+        meta, values = self._eng.request('ctx.wait', lambda: _wait_first_request((member,), until, unfinished))
         answer = self._eng._call_blocking(
             meta,
             values,
@@ -1974,10 +1974,9 @@ class WorkflowContext:
         `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
         answer.
         """
-        checked = checked_named_members(members)
-        wire_members = [encode_wait_first_member(m._member) for m in checked]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+        checked = self._eng.request('ctx.wait_first', lambda: checked_named_members(members))
+        meta, values = self._eng.request(
+            'ctx.wait_first', lambda: _wait_first_request([named._member for named in checked], until, unfinished)
         )
         answer = self._eng._call_blocking(
             meta,
@@ -1993,11 +1992,8 @@ class WorkflowContext:
         """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
                 `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
                 `members`. `unfinished`: as in `wait_first`."""
-        listed = tuple(members)
-        wire_members = [encode_wait_first_member(member) for member in listed]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
-        )
+        listed = self._eng.request('ctx.wait_first_list', lambda: tuple(members))
+        meta, values = self._eng.request('ctx.wait_first_list', lambda: _wait_first_request(listed, until, unfinished))
         answer = self._eng._call_blocking(
             meta,
             values,
@@ -2097,23 +2093,14 @@ class WorkflowContext:
     def stop_steps(self, *pending: Pending[object]) -> None:
         """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
                 ended one keeps its outcome."""
-        handles = [
-            wc.CtxStopStepsReqHandlesItem(
-                step_seq=p._step_seq,
-                kind=cast('Any', p._kind),
-                task_run_id=p._task_run_id,
-                child_workflow_run_id=p._child_workflow_run_id,
-            )
-            for p in pending
-        ]
-        meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
+        meta, values = self._eng.request('ctx.stop_steps', lambda: _stop_steps_request(pending))
         self._eng._call_blocking(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
         for stopped in pending:
             forget_refused_start(stopped)
 
     def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
-        meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
+        meta, values = self._eng.request('ctx.sleep', lambda: wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until))))
         self._eng._call_blocking(meta, values, wc.decode_ctx_sleep_answer, call=CallName.WAIT)
 
     def record[V](self, compute: Callable[[], V]) -> Ok[V] | Err[InvalidCall[RecordedValueInvalid]]:
@@ -2161,7 +2148,7 @@ class WorkflowContext:
             self._eng._call_blocking(
                 f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
             )
-            raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
+            raise self._eng.refused('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
         f_meta, f_values = wc.encode_ctx_record_finish(
             wc.CtxRecordFinishReq(
                 slot=slot,
@@ -2235,7 +2222,7 @@ class WorkflowContext:
             return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
         if isinstance(run, TaskRunRef):
             if scope is None:
-                raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+                raise self._eng.refused('ctx.cancel', 'a task run is cancelled with `scope=`')
             wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
             )
@@ -2262,7 +2249,7 @@ class WorkflowContext:
                 invalid_as=NotApplied,
             )
         if running_steps is None:
-            raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+            raise self._eng.refused('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
         meta, values = _encode_cmd_wf(
             run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
         )
