@@ -20,9 +20,14 @@ import perennial
 from faults.tier1.app.instance import app, fault_l36_end_shared_async
 from faults.tier1.harness.compat_api import is_ok, send_task
 from faults.tier1.harness.db import wait_postgres
-from faults.tier1.harness.public_api import wait_task_detail
+from faults.tier1.harness.public_api import TaskDetail, read_task_detail, wait_task_detail
 from faults.tier1.harness.report import RowRecord
-from faults.tier1.harness.server_kill import ServerKillObservation, decide_server_kill_verdict
+from faults.tier1.harness.server_kill import (
+    ServerKillObservation,
+    collect_server_kill_task_outcomes,
+    decide_server_kill_verdict,
+)
+from faults.tier1.harness.verdicts import TimedOutTask
 from faults.tier1.tests.conftest import FaultEnv
 
 TASKS: Final = 2
@@ -80,6 +85,7 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
     server_started_again = False
     post_fault_error: str | None = None
     ends: list[str] = []
+    timed_out_tasks: tuple[TimedOutTask, ...] = ()
     holder = await psycopg.AsyncConnection.connect(db_url)
     try:
         await holder.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
@@ -101,13 +107,31 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
         await asyncio.to_thread(wait_postgres, db_url, timeout_s=SERVER_READY_TIMEOUT_S)
         server_started_again = True
 
-        for index, ref in enumerate(refs):
-            detail = await wait_task_detail(app, ref, timeout_s=RESULT_TIMEOUT_S)
+        async def _wait_detail(ref: object) -> TaskDetail:
+            return await wait_task_detail(app, ref, timeout_s=RESULT_TIMEOUT_S)
+
+        async def _read_end(ref: Any) -> object:
             # The ref of the send knows its task, so the value comes back decoded. A ref of a bare id does not.
-            end = await app.wait(ref, max_wait=timedelta(0))
-            ends.append(repr(end))
-            completed += int(end == perennial.Completed(f'l36_ok:l52:{index}'))
-            single_attempts += int(len(detail.attempts) == 1)
+            return await app.wait(ref, max_wait=timedelta(0))
+
+        async def _read_last_state(ref: object) -> str:
+            try:
+                detail = await read_task_detail(app, ref)
+            except _OPERATIONAL_ERRORS:
+                return 'TIMED_OUT'
+            return detail.task_row.status if detail is not None else 'NOT_FOUND'
+
+        outcomes = await collect_server_kill_task_outcomes(
+            list(zip(refs, task_ids, strict=True)),
+            wait_detail=_wait_detail,
+            read_end=_read_end,
+            read_last_state=_read_last_state,
+            expected_end=lambda index: perennial.Completed(f'l36_ok:l52:{index}'),
+        )
+        completed = outcomes.completed_exact
+        single_attempts = outcomes.single_attempts
+        ends = list(outcomes.ends)
+        timed_out_tasks = outcomes.timed_out_tasks
         end_rows_after = await asyncio.to_thread(_end_rows, db_url, task_ids)
     except _OPERATIONAL_ERRORS as exc:
         post_fault_error = f'{type(exc).__name__}: {exc}'
@@ -119,6 +143,7 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
         server_exit_code=server_exit_code, server_started_again=server_started_again, completed_exact=completed,
         single_attempts=single_attempts, end_rows_after=end_rows_after,
         worker_running=fault_env.docker.inspect('worker').running, post_fault_error=post_fault_error,
+        timed_out_tasks=timed_out_tasks,
     ))
     record = RowRecord(
         row='L52-server-kill',
@@ -127,6 +152,14 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
         clients='Python', precondition='fsync=on, synchronous_commit=on', verdict=decision.verdict, calibrated=False,
         summary=f'{decision.verdict.value} ({decision.reason}): {decision.fault_proof or post_fault_error or ""}',
         duration_s=round(time.monotonic() - started, 2), invariants_ok=True, fault_proof=decision.fault_proof,
-        metrics={'profile': fault_env.timing.name, 'cell_error': post_fault_error, 'ends': ends},
+        metrics={
+            'profile': fault_env.timing.name,
+            'cell_error': post_fault_error,
+            'ends': ends,
+            'timed_out_tasks': [
+                {'task_id': item.task_id, 'status': item.last_state}
+                for item in timed_out_tasks
+            ],
+        },
     )
     await fault_env.verify_and_record(record, expected_task_ids=task_ids)

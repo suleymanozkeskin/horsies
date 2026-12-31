@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Final, assert_never
+from typing import Any, Final, assert_never, final
 
 from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS, ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
@@ -4682,6 +4682,125 @@ def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> Verdict
 # --------------------------------------------------------------------------- #
 # L1-lock: ACCESS EXCLUSIVE lock on perennial_tasks past EndWriteSpan min(RB, F)
 # --------------------------------------------------------------------------- #
+
+_TERMINAL_TASK_STATUSES: Final[frozenset[str]] = frozenset({'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'})
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class TimedOutTask:
+    """A task that did not reach a terminal state within the result wait bound."""
+
+    task_id: str
+    last_state: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class L1LockObservation:
+    """Observables for L1-lock (``ACCESS EXCLUSIVE`` table locks held past the end-write span)."""
+
+    profile_name: str
+    total_tasks: int
+    lock_granted_initial: bool
+    lock_still_held_before_unlock: bool
+    returning_count: int
+    metrics_scraped: bool
+    held_ends_max: int
+    span_delta: int
+    all_completed: bool
+    single_attempt: bool
+    results_match: bool
+    worker_running: bool
+    worker_restarts: int
+    post_fault_error: str | None
+    timed_out_tasks: tuple[TimedOutTask, ...] = ()
+
+
+def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
+    """Decide L1-lock verdict: a task that never ends after a proven lock scores RED, not INCONCLUSIVE. Pure."""
+    fault_proven = (
+        obs.lock_granted_initial
+        and obs.lock_still_held_before_unlock
+        and obs.returning_count == obs.total_tasks
+        and obs.metrics_scraped
+        and obs.held_ends_max >= 1
+        and obs.post_fault_error is None
+    )
+    if not fault_proven:
+        reason = 'post_fault_harness_error' if obs.post_fault_error is not None else 'lock_fault_not_proven'
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=None, reason=reason)
+    timed_out_suffix = ''
+    if obs.timed_out_tasks:
+        formatted = ', '.join(f'{item.task_id}:{item.last_state}' for item in obs.timed_out_tasks)
+        timed_out_suffix = f',timed_out=[{formatted}]'
+    proof = (
+        f'db_lock:lock_acquired={obs.lock_granted_initial},still_held={obs.lock_still_held_before_unlock},'
+        f'returning={obs.returning_count}/{obs.total_tasks},held_ends_max={obs.held_ends_max},'
+        f'span_ended_delta={obs.span_delta},profile={obs.profile_name}{timed_out_suffix}'
+    )
+    product_ok = (
+        obs.all_completed
+        and obs.single_attempt
+        and obs.results_match
+        and obs.worker_running
+        and obs.worker_restarts == 0
+        and not obs.timed_out_tasks
+    )
+    if product_ok:
+        return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof, reason='all_checks_passed')
+    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof, reason='product_defect')
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class L1LockWaitOutcome:
+    """Post-lock wait result for L1-lock: details read plus any tasks that timed out waiting to end."""
+
+    details: tuple[Any, ...]
+    timed_out_tasks: tuple[TimedOutTask, ...]
+    timeout_error_message: str | None
+
+
+async def collect_l01_lock_wait_details(
+    task_ids: Sequence[object],
+    *,
+    wait_all: Callable[[Sequence[object]], Awaitable[Sequence[Any]]],
+    read_one: Callable[[object], Awaitable[Any | None]],
+) -> L1LockWaitOutcome:
+    """Wait for every L1-lock task to end; catch ``TimeoutError`` only around the wait.
+
+    When the wait times out, reads each task's latest detail so every non-terminal task is
+    recorded with its task id and last state and the row scores RED rather than INCONCLUSIVE.
+    Non-timeout operational errors propagate so the caller records ``post_fault_error``.
+    """
+    try:
+        details = tuple(await wait_all(task_ids))
+    except TimeoutError as exc:
+        found_details: list[Any] = []
+        timed_out: list[TimedOutTask] = []
+        for task_id in task_ids:
+            tid = str(task_id)
+            detail = await read_one(task_id)
+            if detail is None:
+                timed_out.append(TimedOutTask(task_id=tid, last_state='NOT_FOUND'))
+                continue
+            found_details.append(detail)
+            status = detail.task_row.status
+            if status not in _TERMINAL_TASK_STATUSES:
+                timed_out.append(TimedOutTask(task_id=str(detail.task_row.task_id), last_state=status))
+        if not timed_out:
+            timed_out.append(TimedOutTask(task_id='timeout', last_state='TIMED_OUT'))
+        return L1LockWaitOutcome(
+            details=tuple(found_details),
+            timed_out_tasks=tuple(timed_out),
+            timeout_error_message=str(exc),
+        )
+    return L1LockWaitOutcome(
+        details=details,
+        timed_out_tasks=(),
+        timeout_error_message=None,
+    )
 
 
 # --------------------------------------------------------------------------- #
