@@ -79,7 +79,9 @@ const SQL_TESTS_DIR: &str = "src/sql_tests/";
 
 /// Other guard suites, relative to the crate: their SQL fixtures are text
 /// data that the guard reads, and no test runs them against a database.
-const OTHER_GUARD_FILES: [&str; 2] = [
+/// PostgreSQL only parses the samples of `sql_of_source.rs`.
+const OTHER_GUARD_FILES: [&str; 3] = [
+    "tests/common/sql_of_source.rs",
     "tests/leaf_lock_order.rs",
     "tests/workflow_run_state_writers.rs",
 ];
