@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +42,7 @@ use super::{
     log_boot_step, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
     WorkerStartRefused,
 };
-use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
+use crate::worker::backoff::{start_database, DatabaseStart, JitterFraction, StartRetrySchedule};
 use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
 };
@@ -455,6 +455,61 @@ pub(super) async fn register(
     }
 }
 
+/// How [`register_until_it_stays`] ended, when no registration was refused.
+#[derive(Debug)]
+pub(super) enum RegistrationEnd {
+    Registered(RegisteredWorker),
+    /// `stop` came during a wait. `last` is the cause of the last registration.
+    StoppedDuringWait {
+        last: RegistrationRefused,
+    },
+}
+
+/// Registers the worker ([`register`]), and again by `schedule` while the server rolls the
+/// registration back for another transaction: a deadlock (`40P01`) or a serialization
+/// failure (`40001`). `stop` ends a wait between two registrations.
+///
+/// A repeat is safe: a registration is one transaction, and the server said that nothing of
+/// it stays, so no row of the worker is there twice. The lost number of its sequence is of
+/// no process. Every other refusal ends the start at once, also a lost reply: that
+/// registration may have committed.
+///
+/// Errors: [`RegistrationRefused`] of the last registration.
+pub(super) async fn register_until_it_stays(
+    session_work: &CorePool,
+    request: &RegistrationRequest,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
+    schedule: &StartRetrySchedule,
+    stop: &CancellationToken,
+) -> Result<RegistrationEnd, RegistrationRefused> {
+    let mut attempts = NonZeroU64::MIN;
+    loop {
+        let refused = match register(session_work, request, codec).await {
+            Ok(registered) => return Ok(RegistrationEnd::Registered(registered)),
+            Err(refused) => refused,
+        };
+        if !refused.server_rolled_it_back() {
+            return Err(refused);
+        }
+        let Some(wait) = schedule.wait_before(attempts, JitterFraction::random()) else {
+            return Err(refused);
+        };
+        tracing::warn!(
+            attempt = attempts.get(),
+            wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            "the server rolled the registration of the worker back ({refused}); the worker \
+             registers again in {wait:?}"
+        );
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = stop.cancelled() => {
+                return Ok(RegistrationEnd::StoppedDuringWait { last: refused });
+            }
+        }
+        attempts = attempts.saturating_add(1);
+    }
+}
+
 /// The claim routes of a worker: each attempt route of the registration
 /// whose mode the children of the plan serve, with the priority of its
 /// queue; the `ISOLATED` route of each queue, by id and by name; the bodies
@@ -830,18 +885,24 @@ pub(super) async fn boot_worker(
             )));
         }
     };
-    match boot_connected(&start, &plan, &connection, stop, endpoint).await {
-        Ok((beats, ServingStart::Serving(serving))) => {
+    match boot_connected(&start, &plan, (&connection, schedule), stop, endpoint).await {
+        Ok(ConnectedBoot::Registered(beats, ServingStart::Serving(serving))) => {
             Ok(Booted::Serving(Box::new(BootedWorker {
                 connection,
-                beats,
+                beats: *beats,
                 serving,
             })))
         }
-        Ok((beats, ServingStart::StoppedDuringStart(serving))) => {
+        Ok(ConnectedBoot::StoppedBeforeRegistration { last }) => {
+            let _closed = connection.close().await;
+            Ok(Booted::StoppedDuringBoot(Box::new(
+                StoppedDuringBoot::Registration { last },
+            )))
+        }
+        Ok(ConnectedBoot::Registered(beats, ServingStart::StoppedDuringStart(serving))) => {
             let booted = BootedWorker {
                 connection,
-                beats,
+                beats: *beats,
                 serving,
             };
             let stopped = Box::pin(super::serve::stop_worker(booted)).await;
@@ -863,6 +924,14 @@ enum ServingStart {
     StoppedDuringStart(ServingParts),
 }
 
+/// How the steps after the database start ended, when none refused.
+enum ConnectedBoot {
+    /// The worker is registered and gives beats.
+    Registered(Box<StartedBeats>, ServingStart),
+    /// The stop came while the start waited to register again.
+    StoppedBeforeRegistration { last: RegistrationRefused },
+}
+
 /// The steps after the database start: the connection fit log, the log of the
 /// idle transaction timeout of the server, the registration, the beat runtime, then [`boot_serving`].
 ///
@@ -871,10 +940,10 @@ enum ServingStart {
 async fn boot_connected(
     start: &WorkerStart,
     plan: &BootPlan,
-    connection: &ProcessConnection,
+    (connection, schedule): (&ProcessConnection, &StartRetrySchedule),
     stop: &CancellationToken,
     endpoint: &WorkerEndpoint,
-) -> Result<(StartedBeats, ServingStart), WorkerStartRefused> {
+) -> Result<ConnectedBoot, WorkerStartRefused> {
     let log = connection.statement_log();
     let pools = connection
         .core()
@@ -898,13 +967,21 @@ async fn boot_connected(
         perennial_core_model::core::declarations::AppCodec::PlainValues => None,
         perennial_core_model::core::declarations::AppCodec::Codec(codec) => Some(codec.as_ref()),
     };
-    let RegisteredWorker { booted_at, ids } = register(
+    let registered = register_until_it_stays(
         pools.pools().session_work(),
         &registration_of(&start.definitions, plan),
         codec,
+        schedule,
+        stop,
     )
     .await
     .map_err(WorkerStartRefused::Registration)?;
+    let RegisteredWorker { booted_at, ids } = match registered {
+        RegistrationEnd::Registered(registered) => registered,
+        RegistrationEnd::StoppedDuringWait { last } => {
+            return Ok(ConnectedBoot::StoppedBeforeRegistration { last });
+        }
+    };
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, pools.main(), ids.worker_id, &start.self_stop, log)?;
     let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
@@ -918,7 +995,7 @@ async fn boot_connected(
         booted_at,
     };
     match boot_serving(&context, &ids, &beats, stop, booted_telemetry.handler_child).await {
-        Ok(serving) => Ok((beats, serving)),
+        Ok(serving) => Ok(ConnectedBoot::Registered(Box::new(beats), serving)),
         Err(refused) => {
             beats.stop();
             Err(refused)

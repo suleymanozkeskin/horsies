@@ -26,9 +26,7 @@ use std::time::Duration;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::{
-    count_running_sql, planned_stripes, InUse, PermitCap, PoolOwner, QueueTable, StripePermits,
-};
+use super::{lock_running_sql, planned_stripes, InUse, PermitCap, QueueTable, StripePermits};
 use crate::broker::claims::{
     claim_attempts, release_attempt, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt,
     ReleaseAttemptOutcome, SkippedTaskNameIds,
@@ -40,7 +38,13 @@ use crate::broker::registries::refresh::{
     do_registry_duty, RefreshDone, ScheduleSetWrite, WrittenRows,
 };
 use crate::broker::registries::{register_worker, RegisteredIds};
-use crate::test_support::registries::{cap_of, empty_request, simple_version, simple_workflow};
+use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
+use crate::test_support::isolation::until_sessions_wait;
+use crate::test_support::registries::{
+    cap_of, empty_request, queued_task, simple_version, simple_workflow, uncapped_queue,
+};
+use crate::test_support::round_trip_ceilings::send_item;
+use perennial_core_model::catalog::AttemptEndedBy;
 
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::queue_plans::{fill_wake_up_queue, plan_in_a_core_session, reads_index};
@@ -548,22 +552,20 @@ fn a_plan_with_no_permit_in_use_is_the_even_share_of_the_limit() {
     assert_eq!(planned_stripes(cap, &InUse::new()), even);
 }
 
-/// The count for a new pool finds the claimed wake-ups by their index, not in the
+/// The lock of the entries for a new pool finds the claimed wake-ups by their index, not in the
 /// whole wake-up queue.
 #[tokio::test]
-async fn the_count_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
+async fn the_lock_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
     let fx = TaskSendFixture::new().await;
     let client = connect(&fx).await;
     fill_wake_up_queue(&client).await;
 
-    for owner in [PoolOwner::Cluster, PoolOwner::Queue { queue_id: 9001 }] {
-        let sql = count_running_sql(QueueTable::WakeUps, owner);
-        let plan = plan_in_a_core_session(&client, &sql).await;
-        assert!(
-            reads_index(&plan, "perennial_wake_up_queue_claimed_by_worker"),
-            "{plan:#?}"
-        );
-    }
+    let sql = lock_running_sql(QueueTable::WakeUps);
+    let plan = plan_in_a_core_session(&client, &sql).await;
+    assert!(
+        reads_index(&plan, "perennial_wake_up_queue_claimed_by_worker"),
+        "{plan:#?}"
+    );
 }
 
 /// The channels of the owed notices of free permits, in their order; they are taken.
@@ -634,4 +636,88 @@ async fn a_lowered_cap_with_no_free_permit_and_a_return_above_it_tell_nothing() 
         told_permits(&client).await,
         [format!("perennial_permits_queue_{queue_id}")]
     );
+}
+
+/// Two queues with a task each and no cap.
+const TWO_QUEUES: [&str; 2] = ["pool-a", "pool-b"];
+
+/// Registers [`TWO_QUEUES`], each with the cap `cap` (none: no cap).
+async fn register_two_queues(fx: &TaskSendFixture, cap: Option<i32>) -> RegisteredIds {
+    let mut request = empty_request("two-queues");
+    for queue in TWO_QUEUES {
+        request.queues.push(QueueDeclaration {
+            permit_limit: cap,
+            ..uncapped_queue(queue, 50)
+        });
+        request
+            .tasks
+            .push(queued_task(queue, queue, ExecutionMode::Isolated));
+    }
+    register_worker(&mut connect(fx).await, &request)
+        .await
+        .expect("register the two queues")
+}
+
+/// A deploy adds a cap to two queues while an end batch ends one running attempt of each.
+/// The attempt with the lower id is of the queue with the higher id. A registration that
+/// locked the attempts queue by queue would hold the higher one and wait for the lower one,
+/// which the batch takes first: a deadlock.
+#[tokio::test]
+async fn a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queues() {
+    let fx = TaskSendFixture::new().await;
+    let ids = register_two_queues(&fx, None).await;
+    let mut by_id = TWO_QUEUES.map(|queue| (ids.queues[queue], queue));
+    by_id.sort_unstable();
+    let [(_, low_queue), (_, high_queue)] = by_id;
+    for queue in [high_queue, low_queue] {
+        let item = TaskSendItem::new(queue, fx.period_14d_class, b"{}".to_vec());
+        let _sent = send_item(&fx, &item).await;
+    }
+    let mut holder = connect(&fx).await;
+    let claimed = holder
+        .query(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET state = 2, worker_id = $1, claimed_at = perennial.perennial_now(), \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 lease_expires_at = perennial.perennial_now() + interval '1 hour' \
+             RETURNING task_run_id",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("the claims");
+    let mut runs: Vec<Uuid> = claimed.iter().map(|row| row.get(0)).collect();
+    runs.sort_unstable();
+    assert_eq!(runs.len(), 2);
+    let items: Vec<EndTaskRunItem> = runs
+        .iter()
+        .map(|&run| {
+            let class = fx.period_14d_class;
+            EndTaskRunItem::cancelled(run, class, AttemptEndedBy::TaskRunCancel, "TASK_CANCELLED")
+        })
+        .collect();
+    let observer = connect(&fx).await;
+    let first = holder.transaction().await.expect("a transaction");
+    let held = first
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&runs[0]],
+        )
+        .await
+        .expect("the attempt with the lower id");
+    assert_eq!(held, 1);
+
+    let options = EndBatchOptions::default();
+    let batch = end_task_run_batch(&fx.core, StatementLog::Off, None, &items, options, None);
+    let registration = async {
+        until_sessions_wait(&observer, 1).await;
+        register_two_queues(&fx, Some(4)).await
+    };
+    let release = async {
+        until_sessions_wait(&observer, 2).await;
+        first.commit().await.expect("the release");
+    };
+    let (ended, registered, ()) = tokio::join!(batch, registration, release);
+
+    assert_eq!(ended.expect("the end batch").results.len(), 2);
+    assert_eq!(registered.queue_permit_pools.len(), 2, "both have a pool");
 }

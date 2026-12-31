@@ -17,15 +17,19 @@
     clippy::unused_result_ok
 )]
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::boot::register;
+use tokio_util::sync::CancellationToken;
+
+use super::boot::{register, register_until_it_stays, RegistrationEnd};
 use super::registry_refresh::{refresh_registrations, RefreshFailed, RegistryRefresh};
 use super::test_child::ECHO_TASK;
 use super::tests::{registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use super::RegistrationRefused;
+use crate::worker::backoff::StartRetrySchedule;
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{QueueDeclaration, TaskOptionsSpec};
@@ -363,4 +367,126 @@ async fn a_lost_statement_name_ends_the_connection_of_a_registration_and_of_a_re
     assert_ne!(backend_of(&session_work).await, after_the_registration);
     refresh.main.close();
     session_work.close();
+}
+
+/// Makes the first `times` registrations of `database` fail with the SQLSTATE `code`, in the
+/// transaction of the registration. A sequence counts them: a rollback does not undo it.
+async fn fail_the_first_registrations(database: &TestDatabase, times: i64, code: &str) {
+    database
+        .client()
+        .batch_execute(&format!(
+            "CREATE SEQUENCE test_registrations; \
+             CREATE FUNCTION test_fail_a_registration() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF nextval('test_registrations') <= {times} THEN \
+                     RAISE EXCEPTION 'forced by the test' USING ERRCODE = '{code}'; \
+                 END IF; \
+                 RETURN NEW; \
+             END $$; \
+             CREATE TRIGGER test_fail_a_registration BEFORE INSERT ON perennial.perennial_workers \
+             FOR EACH ROW EXECUTE FUNCTION test_fail_a_registration()"
+        ))
+        .await
+        .expect("the trigger");
+}
+
+/// The registrations that reached the trigger, and the rows that stayed.
+async fn tries_and_rows(database: &TestDatabase) -> (i64, i64) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT (SELECT last_value FROM test_registrations), \
+                    (SELECT count(*) FROM perennial.perennial_workers)",
+            &[],
+        )
+        .await
+        .expect("the count");
+    (row.get(0), row.get(1))
+}
+
+/// Registers on `database` with at most two retries that wait `wait` each.
+async fn register_with_two_retries(
+    database: &TestDatabase,
+    wait: Duration,
+    stop: &CancellationToken,
+) -> Result<RegistrationEnd, RegistrationRefused> {
+    let session_work = session_core_pool_for_test_url(database.url(), 1);
+    let request = other_declaration(&app_definitions(
+        &[(ECHO_TASK, ExecutionMode::Isolated)],
+        Vec::new(),
+    ));
+    let two = NonZeroU32::new(2).expect("two");
+    let schedule = StartRetrySchedule::of_values(wait, wait, two);
+    let ended = register_until_it_stays(&session_work, &request, None, &schedule, stop).await;
+    session_work.close();
+    ended
+}
+
+/// The server rolls the first registration back for a deadlock or for a serialization
+/// failure: the second one stays, and the worker has one row.
+#[tokio::test]
+async fn a_registration_that_the_server_rolled_back_registers_again() {
+    for code in ["40P01", "40001"] {
+        let database = perennial_core_store::test_support::installed_database().await;
+        fail_the_first_registrations(&database, 1, code).await;
+        let never = CancellationToken::new();
+
+        let ended = register_with_two_retries(&database, Duration::from_millis(1), &never).await;
+
+        assert!(
+            matches!(ended, Ok(RegistrationEnd::Registered(_))),
+            "{code}: {ended:?}"
+        );
+        assert_eq!(tries_and_rows(&database).await, (2, 1), "{code}");
+    }
+}
+
+/// The schedule bounds the registrations, and the last cause is the one of the refusal.
+#[tokio::test]
+async fn a_registration_that_the_server_always_rolls_back_ends_with_its_cause() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    fail_the_first_registrations(&database, 100, "40P01").await;
+    let never = CancellationToken::new();
+
+    let ended = register_with_two_retries(&database, Duration::from_millis(1), &never).await;
+
+    match ended {
+        Err(refused) => assert!(refused.server_rolled_it_back(), "{refused:?}"),
+        Ok(ended) => panic!("the registration ended as {ended:?}"),
+    }
+    assert_eq!(tries_and_rows(&database).await, (3, 0));
+}
+
+/// Another refusal ends the start at once.
+#[tokio::test]
+async fn a_registration_that_fails_for_another_cause_is_not_repeated() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    fail_the_first_registrations(&database, 100, "23514").await;
+    let never = CancellationToken::new();
+
+    let ended = register_with_two_retries(&database, Duration::from_millis(1), &never).await;
+
+    assert!(
+        matches!(ended, Err(RegistrationRefused::Refused(_))),
+        "{ended:?}"
+    );
+    assert_eq!(tries_and_rows(&database).await, (1, 0));
+}
+
+/// A stop ends the wait between two registrations: the worker is not registered.
+#[tokio::test]
+async fn a_stop_ends_the_wait_before_the_next_registration() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    fail_the_first_registrations(&database, 100, "40P01").await;
+    let stop = CancellationToken::new();
+    stop.cancel();
+
+    let hour = Duration::from_secs(3_600);
+    let ended = register_with_two_retries(&database, hour, &stop).await;
+
+    assert!(
+        matches!(ended, Ok(RegistrationEnd::StoppedDuringWait { .. })),
+        "{ended:?}"
+    );
+    assert_eq!(tries_and_rows(&database).await, (1, 0));
 }
