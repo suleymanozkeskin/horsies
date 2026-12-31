@@ -451,8 +451,10 @@ async fn of_two_workers_with_one_number_the_one_with_the_lost_registration_stops
         RunningWorker::start(manifest, definitions())
     };
     let first = worker("first.pid");
-    until_serving(&database).await;
+    // It waits until the worker has installed the schema and registered; the wait after it
+    // reads a table of that schema.
     let class = registered_class(&database).await;
+    until_serving(&database).await;
     let (number, _first_start) = newest_worker(&database).await.expect("the first worker");
     lose_the_registration(&database, number).await;
 
