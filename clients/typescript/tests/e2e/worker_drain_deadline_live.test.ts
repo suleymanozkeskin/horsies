@@ -1,6 +1,7 @@
-// A task still running at the worker drain deadline fails as a crash that the worker records at once.
+// A stop of a worker while a task runs: the task finishes in the drain, or the worker records its end at the drain deadline.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,11 +24,11 @@ import { withTempDatabase } from "../support/pg.ts";
 const TEST_TIMEOUT_MS = 120_000;
 const POLL_MS = 100;
 
-const PATH_INPUT = h.object({ path: h.string() });
+const HOLD_INPUT = h.object({ path: h.string(), holdMs: h.int() });
 
 const HOLD_DRAIN_TASK = defineTask({
   name: "ts_drain_deadline_hold",
-  input: PATH_INPUT,
+  input: HOLD_INPUT,
   output: h.none(),
   execution: "ISOLATED",
   timeout: Duration.seconds(300),
@@ -45,11 +46,11 @@ function drainWorkerScript(maxDrainSeconds: number): string {
     `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
-    `const pathInput = h.object({ path: h.string() });`,
-    `const holdDrain = defineTask({ name: "ts_drain_deadline_hold", input: pathInput, output: h.none(), execution: "ISOLATED", timeout: Duration.seconds(300), retry: Retry.none(), retention: Retention.days(1) });`,
+    `const holdInput = h.object({ path: h.string(), holdMs: h.int() });`,
+    `const holdDrain = defineTask({ name: "ts_drain_deadline_hold", input: holdInput, output: h.none(), execution: "ISOLATED", timeout: Duration.seconds(300), retry: Retry.none(), retention: Retention.days(1) });`,
     `const definitions = Definitions({`,
     `  tasks: [`,
-    `    implement(holdDrain, async (_a, input) => { append(input.path, String(process.pid)); await sleep(300_000); return ok(null); }),`,
+    `    implement(holdDrain, async (_a, input) => { append(input.path, String(process.pid)); await sleep(input.holdMs); return ok(null); }),`,
     `  ],`,
     `});`,
     `const created = Perennial.create(definitions, {`,
@@ -74,6 +75,23 @@ function drainWorkerScript(maxDrainSeconds: number): string {
 
 function readLines(file: string): string[] {
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0) : [];
+}
+
+/** The processes under `pid`, by the parent of each process. */
+function descendantsOf(pid: number): number[] {
+  const listing = spawnSync("ps", ["-ax", "-o", "pid=,ppid="], { encoding: "utf8" });
+
+  assert.equal(listing.status, 0, listing.stderr);
+
+  const rows = listing.stdout.trim().split("\n").map((line) => line.trim().split(/\s+/u).map(Number));
+  const childrenOf = (parent: number): number[] => rows.filter((row) => row[1] === parent).map((row) => row[0] ?? 0);
+  const found = childrenOf(pid);
+
+  for (const child of found) {
+    found.push(...childrenOf(child));
+  }
+
+  return found;
 }
 
 async function until(holds: () => boolean, label: string, timeoutMs = WAIT_BOUND_MS): Promise<void> {
@@ -130,10 +148,47 @@ async function withDrainWorker(
 }
 
 describe("worker drain deadline", () => {
+  // A supervisor can send its stop signal to every process of the worker.
+  test("a running task finishes after SIGTERM to every process of its worker", async () => {
+    await withDrainWorker("drain_whole_tree", 20, async (client, directory, worker) => {
+      const pidFile = path.join(directory, "drain.pids");
+      const sent = await client.send(HOLD_DRAIN_TASK, { path: pidFile, holdMs: 3_000 });
+
+      assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+      if (sent.kind !== "SENT") {
+        return;
+      }
+
+      await until(() => readLines(pidFile).length > 0, "the isolated task to start");
+
+      const workerPid = worker.child.pid;
+
+      assert.ok(workerPid !== undefined, "the worker has a process");
+
+      const children = descendantsOf(workerPid);
+
+      assert.ok(children.includes(Number(readLines(pidFile)[0])), "the task runs in a child of the worker");
+
+      // The children first: a worker that drains could give them another end.
+      for (const pid of [...children, workerPid]) {
+        process.kill(pid, "SIGTERM");
+      }
+
+      const ended = await client.wait(sent.run, { maxWait: Duration.seconds(30) });
+
+      assert.equal(ended.kind, "COMPLETED", JSON.stringify(ended));
+
+      const exit = await endedWithin(worker.ended, 30_000, "the drained worker");
+
+      assert.deepEqual(exit, { code: 0, signal: null }, worker.stderr().slice(-2_000));
+    });
+  }, TEST_TIMEOUT_MS);
+
   test("a task still running at the drain deadline fails as a crash that the worker records at once", async () => {
     await withDrainWorker("drain_deadline", 2, async (client, directory, worker) => {
       const pidFile = path.join(directory, "drain.pids");
-      const sent = await client.send(HOLD_DRAIN_TASK, { path: pidFile });
+      const sent = await client.send(HOLD_DRAIN_TASK, { path: pidFile, holdMs: 300_000 });
 
       assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
@@ -155,14 +210,10 @@ describe("worker drain deadline", () => {
       assert.equal(ended.kind, "NOT_COMPLETED", JSON.stringify(ended));
 
       if (ended.kind === "NOT_COMPLETED") {
-        assert.ok(
-          ended.reason.code === "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" ||
-            ended.reason.code === "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-          `unexpected end code: ${JSON.stringify(ended)}`,
-        );
+        assert.equal(ended.reason.code, "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", JSON.stringify(ended));
       }
 
-      assert.ok(waitedMs <= 8_000, `the crash was recorded ${waitedMs}ms after SIGTERM`);
+      assert.ok(waitedMs <= 8_000, `the end was recorded ${waitedMs}ms after SIGTERM`);
     });
   }, TEST_TIMEOUT_MS);
 });
