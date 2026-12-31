@@ -17,6 +17,7 @@ use super::metadata::{
 };
 use super::notice_frames::NoticeBatch;
 use super::PROTOCOL_VERSION;
+use perennial_core_model::core::bounded_values::BoundedCount;
 use perennial_core_model::core::codec::{check_json_bytes_with, TextRule};
 use perennial_core_model::core::frame_bounds::MAX_EVENT_HANDLERS;
 use perennial_core_model::core::frame_values::{
@@ -26,6 +27,7 @@ use perennial_core_model::core::frame_values::{
 use perennial_core_model::core::reported_work::{
     BlockedWhere, DispatchNumber, LeftoverName, LoopHoldsTasks, RssReading, StuckWork,
 };
+use perennial_core_model::core::task::retry::MAX_TASK_TIMEOUT_MICROS;
 use perennial_core_model::core::value_codec::PlainStoredValue;
 use perennial_core_model::events::AttemptStart;
 
@@ -319,6 +321,22 @@ pub struct HostSeatFrame {
     pub report: HostSeatReport,
 }
 
+/// The timeout of a run on a shared async child was due, and its body had waited
+/// for its host in that time: the body has `left` of its timeout from now on.
+///
+/// The child sends it when the timeout is due, not before, so a run that ends in
+/// time sends none. While the body still waits, the child sends it again, before
+/// the parent would check the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadlineMovedFrame {
+    pub run: RunRef,
+    pub left: TimeLeftMicros,
+}
+
+/// What a body has left of its timeout, in whole microseconds: at most the
+/// longest timeout of a task.
+pub type TimeLeftMicros = BoundedCount<0, MAX_TASK_TIMEOUT_MICROS>;
+
 /// The body of an isolated run returned before its deadline, and its end
 /// path works. `work` is the count of that end path so far, as in
 /// [`EndProgressFrame`].
@@ -499,6 +517,9 @@ pub enum ChildFrame {
     IsolatedEndPath(IsolatedEndPathFrame),
     /// The seat of the host that a run waits for starts, or is ready.
     HostSeat(HostSeatFrame),
+    /// The deadline of a run on a shared async child is later than its timeout
+    /// says.
+    DeadlineMoved(DeadlineMovedFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
     /// The feed events that the child committed, for the handlers of the app.
@@ -642,6 +663,11 @@ enum ChildWire<'a> {
         task_id: Uuid,
         claim_generation: Option<i64>,
         report: &'static str,
+    },
+    DeadlineMoved {
+        dispatch: u64,
+        task_id: Uuid,
+        left_micros: u64,
     },
     LoopBlocked {
         culprit: CulpritWire,
@@ -1073,6 +1099,14 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::DeadlineMoved(moved) => pack(
+            &ChildWire::DeadlineMoved {
+                dispatch: moved.run.dispatch.get(),
+                task_id: moved.run.task_id,
+                left_micros: moved.left.get(),
+            },
+            NO_BODY,
+        ),
         ChildFrame::IsolatedEndPath(end_path) => pack(
             &ChildWire::IsolatedEndPath {
                 task_id: end_path.task_id,
@@ -1195,6 +1229,7 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
             ChildFrame::IsolatedEndPath(decode_isolated_end_path(&fields, &body)?)
         }
         "host_seat" => ChildFrame::HostSeat(decode_host_seat(&fields, &body)?),
+        "deadline_moved" => ChildFrame::DeadlineMoved(decode_deadline_moved(&fields, &body)?),
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         "notice_events" => ChildFrame::NoticeEvents(decode_notice_events(&fields, body)?),
@@ -1672,6 +1707,20 @@ fn decode_end_progress(
     Ok(EndProgressFrame {
         run: decode_run_ref(fields)?,
         work,
+    })
+}
+
+fn decode_deadline_moved(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<DeadlineMovedFrame, MalformedFrame> {
+    fields.only(&["kind", "dispatch", "task_id", "left_micros"])?;
+    no_body("deadline_moved", body)?;
+    let left = TimeLeftMicros::new(fields.whole("left_micros")?)
+        .ok_or_else(|| fields.out_of_bounds("left_micros"))?;
+    Ok(DeadlineMovedFrame {
+        run: decode_run_ref(fields)?,
+        left,
     })
 }
 

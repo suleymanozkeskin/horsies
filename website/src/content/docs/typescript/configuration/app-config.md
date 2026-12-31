@@ -231,7 +231,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `storedValueLimit` | `StoredValueLimit.atMostBytes(8_388_608)` | The largest encoded size of one stored input, output, payload or published value (1 KiB to 255 MiB). `StoredValueLimit.LARGEST_STORABLE` is the largest value that Perennial can store. |
-| `repeatRecords` | 1 day | How long the records of lost-reply repairs are kept (whole days, 1 to 1,825). |
+| `repeatRecords` | 1 day | How long the records of lost-reply repairs are kept, also the answers of operator commands such as a cancel (whole days, 1 to 1,825). |
 | `workerSnapshots` | 7 days | How long worker health snapshots are kept (whole days, 1 to 1,825). |
 | `incidentRecords` | 30 days | How long records of child process crashes are kept (whole days, 1 to 1,825). |
 | `batchesAtOnce` | 4 | The expected count of large batches at once. It sizes the lock-table live check (0 to 10,000). |

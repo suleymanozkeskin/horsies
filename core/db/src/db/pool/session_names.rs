@@ -10,7 +10,8 @@
 //! whole pool in doubt. Every connection that opened before it is closed at its next use, and
 //! no checkout passes until a new check shows that a session of the URL keeps its state: a
 //! `LISTEN` on one connection gets the `NOTIFY` of another one. A pooler in transaction mode
-//! never delivers it.
+//! never delivers it. A connection that opens during the doubt runs nothing before that check:
+//! a checkout that waited for its place asks again when it has a connection.
 //!
 //! The doubt starts at a refusal, so it cannot undo a wrong statement that ran before it.
 
@@ -109,7 +110,8 @@ impl SessionNames {
         }
     }
 
-    fn in_doubt(&self) -> bool {
+    /// Whether a connection lost a name and no check has passed since.
+    pub fn in_doubt(&self) -> bool {
         self.checked.load(Ordering::Acquire) != self.epoch()
     }
 
@@ -193,9 +195,12 @@ impl NamesOfConnection {
         }
     }
 
-    /// Whether the connection opened before the last doubt.
-    pub fn are_outdated(&self) -> bool {
-        self.names.epoch() != self.epoch
+    /// Whether no check has passed for the sessions of this connection: a connection of the
+    /// pool lost a name after this one opened, or it opened after the loss and before a check
+    /// passed. No statement may run by its name then.
+    pub fn are_unchecked(&self) -> bool {
+        // `checked` first: a doubt between the two reads is seen in the second one.
+        self.names.checked.load(Ordering::Acquire) != self.epoch || self.names.epoch() != self.epoch
     }
 
     /// Puts the pool of this connection in doubt.

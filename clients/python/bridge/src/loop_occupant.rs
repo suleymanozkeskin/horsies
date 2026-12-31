@@ -27,9 +27,9 @@
 )]
 
 use std::cell::Cell;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use perennial_core::host::HostLoop;
+use perennial_core::host::{HostLoop, HostWait};
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
@@ -138,6 +138,30 @@ impl LoopOccupant {
         }
     }
 
+    /// [`Self::steps_of`] for the coroutine of a body: `host_wait`, the wait of
+    /// its run for its host, ends at the first step. On a loop that the core does
+    /// not watch it ends now.
+    pub(crate) fn steps_of_body<'py>(
+        &self,
+        coroutine: Bound<'py, PyAny>,
+        host_wait: Option<HostWait>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let LoopWatch::Watched(host_loop) = &self.watch else {
+            return Ok(coroutine);
+        };
+        if coroutine.is_instance_of::<HeldCoroutine>() {
+            return Ok(coroutine);
+        }
+        let py = coroutine.py();
+        let held = HeldCoroutine {
+            coroutine: coroutine.unbind(),
+            host_loop: Arc::clone(host_loop),
+            holder: self.holder,
+            host_wait: Mutex::new(host_wait),
+        };
+        Ok(Bound::new(py, held)?.into_any())
+    }
+
     /// Whether the marked code belongs to `run`. Pure.
     pub(crate) fn is_of_run(&self, run: &Arc<RunTasks>) -> bool {
         std::ptr::eq(self.run.as_ptr(), Arc::as_ptr(run))
@@ -154,19 +178,7 @@ impl LoopOccupant {
         &self,
         coroutine: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let LoopWatch::Watched(host_loop) = &self.watch else {
-            return Ok(coroutine);
-        };
-        if coroutine.is_instance_of::<HeldCoroutine>() {
-            return Ok(coroutine);
-        }
-        let py = coroutine.py();
-        let held = HeldCoroutine {
-            coroutine: coroutine.unbind(),
-            host_loop: Arc::clone(host_loop),
-            holder: self.holder,
-        };
-        Ok(Bound::new(py, held)?.into_any())
+        self.steps_of_body(coroutine, None)
     }
 
     /// Hold `call`, the `concurrent.futures.Future` of a call that the
@@ -203,6 +215,9 @@ struct HeldCoroutine {
     coroutine: Py<PyAny>,
     host_loop: Arc<HostLoop>,
     holder: LoopHolder,
+    /// The wait of the run for its host, when the coroutine is a body; until its
+    /// first step.
+    host_wait: Mutex<Option<HostWait>>,
 }
 
 impl HeldCoroutine {
@@ -214,6 +229,13 @@ impl HeldCoroutine {
         method: &str,
         arguments: Bound<'py, PyTuple>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        // The first step is the begin of the body.
+        let host_wait = self
+            .host_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(host_wait);
         let around = HOLDER_OF_THE_STEP.replace(Some(self.holder));
         self.holder.hold(&self.host_loop);
         let stepped = self.coroutine.bind(py).call_method1(method, arguments);

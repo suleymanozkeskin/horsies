@@ -112,6 +112,7 @@ fn route(frame: ChildFrame) -> Routed {
         | ChildFrame::SecondCancel(run)
         | ChildFrame::CancelFired(run) => Place::Control(run.dispatch),
         ChildFrame::RunStuck(stuck) => Place::Control(stuck.run.dispatch),
+        ChildFrame::DeadlineMoved(moved) => Place::Control(moved.run.dispatch),
         ChildFrame::HostSeat(seat) => match seat.occupant.dispatch() {
             Some(dispatch) => Place::Control(dispatch),
             None => Place::Body(FrameOf::IsolatedRun),
