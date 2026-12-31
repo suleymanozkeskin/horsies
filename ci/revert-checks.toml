@@ -3522,3 +3522,55 @@ replace = ""
 command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_memory_limit_alone_proves_the_task_with_its_own_cause --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-recorded-invalid-call-keeps-the-field-of-its-conversion"
+file = "core/durable/src/durable/recorded_calls/send_start.rs"
+find = '''
+        Ok(StoredRefusalCode::InvalidCall { code, field }) => {
+            RecordedCallRefusal::InvalidCall { code, field }
+        }
+'''
+replace = '''
+        Ok(StoredRefusalCode::InvalidCall { code, field: _ }) => {
+            RecordedCallRefusal::InvalidCall { code, field: CallField::Input }
+        }
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_refused_argument_is_recorded_with_the_code_and_the_field_of_its_conversion --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-run-id-that-cannot-be-made-defers-the-recorded-call"
+file = "core/durable/src/durable/recorded_calls/send_start.rs"
+find = '''
+        Ok(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::IdGenerationFailed,
+            field: _,
+        }) => RecordedCallRefusal::IdGenerationFailed,
+'''
+replace = '''
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_new_run_id_that_the_engine_cannot_make_defers_the_call_and_records_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-recorded-call-refusal-outside-its-contract-is-a-defect"
+file = "core/durable/src/durable/recorded_calls/send_start.rs"
+find = '''
+        Err(Failure::Refused { kind, .. }) => PerennialDefect {
+            subject: DefectSubject::Call(call),
+            cause: DefectCause::RefusalOutsideCallContract { code: kind.code() },
+        }
+        .raise(),
+'''
+replace = '''
+        Err(Failure::Refused { .. }) => RecordedCallRefusal::InvalidCall {
+            code: InvalidCallCode::NameInvalid,
+            field: CallField::Input,
+        },
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_refusal_that_is_no_deployment_cause_and_no_invalid_call_is_a_defect_of_the_call --exact'
+expect = "fail"
+timeout_minutes = 45
