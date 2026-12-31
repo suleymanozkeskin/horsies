@@ -13,9 +13,6 @@ from perennial._runs import TraceLink
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-perennial-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 
-_WEBSOCKET_POLICY_VIOLATION: Final = 1008
-"""The close code of RFC 6455 for a request that the server does not allow."""
-
 # SAFETY: an ASGI message is the `MutableMapping[str, Any]` of the ASGI spec, the type that FastAPI and Starlette give a
 # mounted app (a narrower type does not mount, see tests/typing/test_driver_connections.py); each read narrows the value.
 type _AsgiMessage = MutableMapping[str, Any]  # kein-slop: ignore[no-unsafe-dict-values] -- the ASGI spec types the message values as Any
@@ -112,9 +109,10 @@ class AsgiWebUi:
         receive: Callable[[], Awaitable[_AsgiMessage]],
         send: Callable[[_AsgiMessage], Awaitable[None]],
     ) -> None:
-        """The UI has no WebSocket route. A close before the accept makes the server answer the handshake with 403."""
+        """The UI has no WebSocket route. A close before the accept makes the server answer the handshake with 403. The
+        code 1008 is the policy violation of RFC 6455."""
         await receive()
-        await send({'type': 'websocket.close', 'code': _WEBSOCKET_POLICY_VIOLATION})
+        await send({'type': 'websocket.close', 'code': 1008})
 
     async def _handle_http(
         self,
