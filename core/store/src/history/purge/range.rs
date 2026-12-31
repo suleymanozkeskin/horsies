@@ -41,12 +41,12 @@ static PURGE_CANDIDATE_RANGES: TypedStatement = TypedStatement::new(
          JOIN perennial.perennial_retention_classes c \
            ON c.retention_class_id = p.retention_class_id \
          WHERE c.kind = 1 \
-           AND perennial.perennial_now() >= perennial.perennial_uuid_time(p.upper_id) + ",
+           AND perennial.perennial_uuid_time(p.upper_id) <= perennial.perennial_retention_cutoff(",
         sql_days!("c.period_days"),
-        " AND (p.state IN (1, 5) \
-                OR (p.state = 2 AND p.closed_at + ",
+        ") AND (p.state IN (1, 5) \
+                OR (p.state = 2 AND p.closed_at > perennial.perennial_retention_cutoff(",
         sql_days!("c.period_days"),
-        " > perennial.perennial_now() + ",
+        ") + ",
         sql_days!("c.leaf_days"),
         ")) ORDER BY p.range_id",
     ),

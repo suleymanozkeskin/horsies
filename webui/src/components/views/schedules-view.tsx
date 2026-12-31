@@ -16,6 +16,7 @@ import { useInView } from '@/hooks/use-in-view';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
 import { usePages } from '@/hooks/use-pages';
+import { commandAccess, type CommandAccess } from '@/lib/command-access';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { nowAxis, nowPct, nowTicks, type NowAxis } from '@/lib/now-axis';
 import { LIVE_LIST_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
@@ -165,7 +166,7 @@ const OWNER_HINT: Record<DataSchedule['owner'], string> = {
   DATA: 'The app set this schedule at run time.',
 };
 
-function ScheduleRow({ schedule, axis, nowMs, canAct, onOpen }: { schedule: DataSchedule; axis: NowAxis; nowMs: number; canAct: boolean; onOpen: (run: RunToOpen) => void }): ReactNode {
+function ScheduleRow({ schedule, axis, nowMs, access, onOpen }: { schedule: DataSchedule; axis: NowAxis; nowMs: number; access: CommandAccess; onOpen: (run: RunToOpen) => void }): ReactNode {
   const isPaused = schedule.firing_state === 'PAUSED';
   return (
     <li className={cn(COLUMNS, 'min-h-11 border-t border-hairline py-1 text-xs')}>
@@ -197,7 +198,7 @@ function ScheduleRow({ schedule, axis, nowMs, canAct, onOpen }: { schedule: Data
         <CommandButton
           label={isPaused ? 'Resume' : 'Pause'}
           hint="Pause or resume the firing of this schedule."
-          enabled={canAct}
+          access={access}
           isMain={isPaused}
           subject={`schedule ${schedule.name}`}
           title={`${isPaused ? 'Resume' : 'Pause'} the schedule ${schedule.name}`}
@@ -251,7 +252,7 @@ function FireKey(): ReactNode {
 function Schedules({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const nowMs = useNow(TICK_MS);
   const { meta } = useMeta();
-  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
+  const access = commandAccess(meta);
   // A fire comes by an event, and a schedule is no run.
   const pages = usePages<DataSchedule>(['schedules'], { size: 100, next_fires: NEXT_FIRES }, listSchedules, () => false);
   const schedules = [...pages.entries].sort((a, b) => instantMs(a.next_fire_at) - instantMs(b.next_fire_at));
@@ -274,7 +275,7 @@ function Schedules({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode 
             </div>
             <ul aria-label="Schedules">
               {schedules.map(schedule => (
-                <ScheduleRow key={schedule.name} schedule={schedule} axis={axis} nowMs={nowMs} canAct={canAct} onOpen={onOpen} />
+                <ScheduleRow key={schedule.name} schedule={schedule} axis={axis} nowMs={nowMs} access={access} onOpen={onOpen} />
               ))}
             </ul>
           </div>

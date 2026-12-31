@@ -72,6 +72,7 @@ pub use report::{PurgeEnd, PurgePassReport, RangePurgeOutcome, RangePurged, Seal
 use std::collections::BTreeSet;
 
 use crate::broker::core_rows::StatementLog;
+use crate::history::commands::DropOptions;
 use crate::history::errors::HistoryError;
 use crate::history::outcomes::{contain_unit, PartitionUnit, PartitionUnitFailure};
 use crate::history::purge::family_one::purge_task_family;
@@ -82,10 +83,12 @@ use crate::history::purge::leaf_upkeep::{
 use crate::history::purge::range::{list_purge_ranges, PurgeRange, RangeJob, RangeLeaves};
 use crate::history::purge::seal::{seal_range, SealStep};
 use crate::history::purge::walk::FamilyOutcome;
+use crate::history::retention_clock::count_time_of_retention;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::RetentionFamily;
 
-/// Runs one purge pass on `pool`, a pool of session connections.
+/// Runs one purge pass on `pool`, a pool of session connections. It first writes the clock
+/// of retention ([`count_time_of_retention`]), from which the server computes each cutoff.
 ///
 /// The pass handles every range that qualifies, oldest first. Each range gets
 /// at most `options.max_batches_per_pass` delete transactions and pages of
@@ -109,10 +112,14 @@ pub async fn run_purge_pass(
     options: &PurgeOptions,
     places: &mut PurgePlaces,
 ) -> Result<PurgePassReport, HistoryError> {
+    let clock = count_time_of_retention(pool, log, DropOptions::default().feed_keep).await?;
     let ranges = list_purge_ranges(pool, log).await?;
     let qualifying: BTreeSet<i32> = ranges.iter().map(|range| range.range_id).collect();
     places.keep_only(&qualifying);
-    let mut report = PurgePassReport::default();
+    let mut report = PurgePassReport {
+        time_not_counted: clock.not_counted,
+        ..PurgePassReport::default()
+    };
     for range in &ranges {
         let failures = &mut report.failures;
         let purge = purge_one_range(pool, log, range, options, places, failures);

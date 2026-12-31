@@ -12,7 +12,7 @@
 //! - Drop pass (`drop_expired_ranges` / `drop_expired_feed_leaves`):
 //!   Finalizes `state = 3` fact ranges (and `state = 2` feed leaves) first via
 //!   `DETACH PARTITION ... FINALIZE` when `pg_inherits.inhdetachpending` is set.
-//!   For closed expired fact ranges (`perennial_now() >= closed_at + period_days`),
+//!   For closed expired fact ranges (`closed_at <= perennial_retention_cutoff(period)`),
 //!   moves `state 2 -> 3`, re-probes live work, detaches each leaf with
 //!   `DETACH PARTITION ... CONCURRENTLY` under a session `lock_timeout` and
 //!   `statement_timeout` (yielding `DetachDeferred` on SQLSTATE `55P03` or
@@ -54,6 +54,7 @@ use crate::history::partitions::session_timeouts::{
     reset_session_timeouts_on, set_session_timeouts_on, StatementTimeouts,
 };
 use crate::history::periods::{first_day_of_range, sql_days};
+use crate::history::retention_clock::count_time_of_retention;
 use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
     SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
@@ -156,9 +157,9 @@ static DROP_CANDIDATES: TypedStatement = TypedStatement::new(
          WHERE r.state = 3 \
             OR (r.state = 2 \
                 AND c.kind = 1 \
-                AND r.closed_at + ",
+                AND r.closed_at <= perennial.perennial_retention_cutoff(",
         sql_days!("c.period_days"),
-        " <= perennial.perennial_now()) \
+        ")) \
          ORDER BY (r.state = 3) DESC, r.range_id ASC",
     ),
     &[],
@@ -523,7 +524,9 @@ fn refuse_an_unbounded_detach(options: &DropOptions) -> Result<(), ContractBreac
 }
 
 /// Drops expired closed fact ranges (`state 2 -> 3 -> 4`), finalizes any
-/// pending `state = 3` detaches first, and drops expired feed leaves.
+/// pending `state = 3` detaches first, and drops expired feed leaves. It first
+/// writes the clock of retention ([`count_time_of_retention`]), from which the
+/// server computes each cutoff.
 pub async fn drop_expired_ranges(
     pool: &CorePool,
     log: StatementLog,
@@ -531,6 +534,7 @@ pub async fn drop_expired_ranges(
 ) -> Result<DropPassReport, HistoryError> {
     refuse_an_unbounded_detach(options)?;
 
+    count_time_of_retention(pool, log, options.feed_keep).await?;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, DROP_CANDIDATES.name(), deadline).await?;
     let rows = read_on(&mut conn, log, &DROP_CANDIDATES.bind().finish(), deadline).await?;

@@ -31,6 +31,15 @@ export const LIVE_DETAIL_REFRESH_MS = 2_000;
  */
 export const LIVE_LIST_REFRESH_MS = 10_000;
 
+/**
+ * Every answer that the feed drives, while the feed does not answer.
+ *
+ * Engine tuning. A longer time shows a change later while the feed is away; a
+ * shorter one reads every open list more often. It is the time of a list with
+ * a live run, so a page that lost the feed is no slower than such a list.
+ */
+export const LOST_FEED_REFRESH_MS = LIVE_LIST_REFRESH_MS;
+
 /** The timer of an answer that shows a live run: `false` is no timer. */
 export function whileLive(live: boolean, everyMs: number): number | false {
   return live ? everyMs : false;

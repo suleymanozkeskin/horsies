@@ -328,7 +328,8 @@ async fn probe_ends(
     Ok(None)
 }
 
-/// The classes to probe, in ascending class order.
+/// The classes to probe, in the order of the probes: the class of the last ended run of
+/// the expected task, the other periods, and the forever class.
 struct CandidateClasses {
     classes: Vec<(i16, RetentionClassMeta)>,
     /// Whether the classes came from a list that a later class can be missing
@@ -355,22 +356,21 @@ async fn candidate_classes(
             may_miss_new_classes: false,
         });
     }
-    if let Some(listed) = conn.retention_class_cache().family(family) {
-        return Ok(CandidateClasses {
-            classes: listed
-                .into_iter()
-                .map(|(id, class)| (id, class.meta))
-                .collect(),
-            may_miss_new_classes: true,
-        });
+    let (listed, may_miss_new_classes) = match conn.retention_class_cache().family(family) {
+        Some(cached) => (cached, true),
+        None => (load_family_on(conn, request, family).await?, false),
+    };
+    let mut classes: Vec<(i16, RetentionClassMeta)> = listed
+        .into_iter()
+        .map(|(id, class)| (id, class.meta))
+        .collect();
+    if let ExpectedTaskName::Named(name) = request.expected {
+        conn.retention_class_cache()
+            .put_class_of_task_first(name, &mut classes);
     }
-    let read = load_family_on(conn, request, family).await?;
     Ok(CandidateClasses {
-        classes: read
-            .into_iter()
-            .map(|(id, class)| (id, class.meta))
-            .collect(),
-        may_miss_new_classes: false,
+        classes,
+        may_miss_new_classes,
     })
 }
 
@@ -457,6 +457,10 @@ async fn probe_class(
         return Ok(ClassProbe::Found(ProbedRun::Open {
             retention_class_id: class_id,
         }));
+    }
+    if let ExpectedTaskName::Named(name) = request.expected {
+        conn.retention_class_cache()
+            .remember_class_of_task(name, class_id);
     }
     let facts = tree_facts_of_end_row(&row)?;
     let codec_root = codec_root_of_end_row(conn, request, class_id, meta, facts).await?;

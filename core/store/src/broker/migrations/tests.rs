@@ -1356,7 +1356,7 @@ const BOUND_SEARCH_PATH: &str = "search_path=perennial, pg_temp";
 
 /// The functions `<table>_row_rules` of `0002_row_rules.sql`, one for each table of
 /// `0001_schema.sql` that has a CHECK.
-const ROW_RULE_FUNCTIONS: usize = 57;
+const ROW_RULE_FUNCTIONS: usize = 59;
 
 /// Whether `name` is a row rule function. A statement calls `<table>_row_rules`
 /// once per written row, and `<table>_refuse_row` runs for a row that breaks a
