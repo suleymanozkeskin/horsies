@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use perennial_core::client::ClientCore;
 use perennial_core::web::{
-    AccessGrant, AccessNeed, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict, WebHandler,
+    AccessGrant, AccessNeed, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict,
+    WebHandler,
 };
 
 use super::LifeFailure;

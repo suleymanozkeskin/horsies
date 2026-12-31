@@ -84,7 +84,10 @@ fn host_of_header(text: &str) -> Option<String> {
         Some(rest) => {
             let (address, after) = rest.split_once(']')?;
             let _address: std::net::Ipv6Addr = address.parse().ok()?;
-            (address, after.strip_prefix(':').or(after.is_empty().then_some("")))
+            (
+                address,
+                after.strip_prefix(':').or(after.is_empty().then_some("")),
+            )
         }
         None if text.parse::<std::net::Ipv6Addr>().is_ok() => (text, Some("")),
         None => match text.split_once(':') {
@@ -116,12 +119,29 @@ mod tests {
 
     #[test]
     fn a_host_name_has_no_scheme_no_port_no_path_and_no_wildcard() {
-        for name in ["localhost", "ops.example.com", "127.0.0.1", "::1", "[::1]", "OPS"] {
+        for name in [
+            "localhost",
+            "ops.example.com",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "OPS",
+        ] {
             assert!(ServedHosts::only(&[name]).is_ok(), "{name}");
         }
         for refused in [
-            "", ".", "localhost:8000", "[::1]:8000", "localhost:", "http://localhost", "a/b", "*",
-            "*.example.com", "a b", "[::1", "a,b",
+            "",
+            ".",
+            "localhost:8000",
+            "[::1]:8000",
+            "localhost:",
+            "http://localhost",
+            "a/b",
+            "*",
+            "*.example.com",
+            "a b",
+            "[::1",
+            "a,b",
         ] {
             let expected = ServedHostsRefused::NotAHostName {
                 text: refused.to_owned(),
@@ -137,15 +157,30 @@ mod tests {
         let hosts =
             ServedHosts::only(&["localhost", "::1", "Ops.Example.com"]).expect("host names");
         for served in [
-            "localhost", "localhost:8000", "LOCALHOST:1", "localhost.", "localhost.:80",
-            "[::1]:8000", "[::1]", "ops.example.com",
+            "localhost",
+            "localhost:8000",
+            "LOCALHOST:1",
+            "localhost.",
+            "localhost.:80",
+            "[::1]:8000",
+            "[::1]",
+            "ops.example.com",
         ] {
             assert!(hosts.serves(Some(served)), "{served}");
         }
         for foreign in [
-            "rebind.attacker.example:8000", "localhost.attacker.example", "xlocalhost",
-            "localhost@attacker.example", "localhost:80:80", "localhost:8000/x", "localhost, a",
-            "", ":8000", "127.0.0.1", "[::1]x", "[localhost]",
+            "rebind.attacker.example:8000",
+            "localhost.attacker.example",
+            "xlocalhost",
+            "localhost@attacker.example",
+            "localhost:80:80",
+            "localhost:8000/x",
+            "localhost, a",
+            "",
+            ":8000",
+            "127.0.0.1",
+            "[::1]x",
+            "[localhost]",
         ] {
             assert!(!hosts.serves(Some(foreign)), "{foreign:?}");
         }

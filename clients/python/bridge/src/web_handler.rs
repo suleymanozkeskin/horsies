@@ -19,8 +19,8 @@ use std::sync::Arc;
 use perennial_core::catalog::InvalidCallCode;
 use perennial_core::web::{
     AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, ServedHosts, TraceLink, TraceLinkRefusal, TraceLinkTemplate, Verdict,
-    WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
+    RouteAccess as CoreRouteAccess, ServedHosts, TraceLink, TraceLinkRefusal, TraceLinkTemplate,
+    Verdict, WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

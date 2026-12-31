@@ -229,7 +229,12 @@ async fn assert_the_web_ui_under_a_mount(app: &perennial::Client) {
     let link: perennial::TraceLink = TEMPLATE.parse().expect("a trace link");
     let web = app
         .ops()
-        .web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), true)
+        .web_ui(
+            perennial::WebAccess::checked_by(|_| async {
+                perennial::WebAccessLevel::ViewAndCommand
+            }),
+            true,
+        )
         .trace_link(&link)
         .style_sheet_url("/brand.css");
     let get = |path: &str| WebUiRequest {
@@ -392,7 +397,12 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 matches!(replay, perennial::ReplayAnswer::ReplayClean { .. }),
                 "{replay:?}"
             );
-            let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+            let web = app.ops().web_ui(
+                perennial::WebAccess::checked_by(|_| async {
+                    perennial::WebAccessLevel::ViewAndCommand
+                }),
+                false,
+            );
             let answer = web.handle(perennial::WebUiRequest::get("/api/meta")).await;
             let body = String::from_utf8_lossy(&answer.body);
             assert_eq!(answer.status, 200, "unexpected /api/meta body: {body}");

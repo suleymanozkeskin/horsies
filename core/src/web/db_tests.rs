@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::{
-    AccessGrant, Actions, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict, WebHandler,
-    WebHandlerConfig, WebUiConfig,
+    AccessGrant, Actions, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict,
+    WebHandler, WebHandlerConfig, WebUiConfig,
 };
 use crate::client::client_core::tests::empty_definitions;
 use crate::client::operation_tests::wire_sends_test_support::{
@@ -477,10 +477,20 @@ async fn a_handler_of_a_client_serves_the_database_of_the_client_and_reports_its
     .await;
     assert_eq!((status, queues), (StatusCode::OK, serde_json::json!([])));
 
-    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, false)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(
+        Arc::clone(&client),
+        ServedHosts::Every,
+        false,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "DISABLED", "{meta}");
-    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, true)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(
+        Arc::clone(&client),
+        ServedHosts::Every,
+        true,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "ENABLED", "{meta}");
 }

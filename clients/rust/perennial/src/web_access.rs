@@ -202,7 +202,14 @@ mod tests {
                     act: NotAsked,
                 };
                 assert_eq!(grant(Public), none, "{level:?}");
-                assert_eq!(grant(View), AccessGrant { view, act: NotAsked }, "{level:?}");
+                assert_eq!(
+                    grant(View),
+                    AccessGrant {
+                        view,
+                        act: NotAsked
+                    },
+                    "{level:?}"
+                );
                 assert_eq!(grant(ViewReportAct), both, "{level:?} {allow_commands}");
                 assert_eq!(grant(ViewAndAct), both, "{level:?} {allow_commands}");
             }
