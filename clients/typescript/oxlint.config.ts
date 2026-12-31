@@ -80,6 +80,8 @@ export default defineConfig({
         "perennial/src/api/write_outcomes.ts",
         // The exports of a user module and the answer of its function have any type: this file is where they enter.
         "perennial/src/engine/created_app.ts",
+        // An untyped web access rule can return any value inside ok(...) or err(...).
+        "perennial/src/engine/web_access.ts",
         // Tests narrow the outcomes and the caught values that the code under test gives.
         "tests/**",
       ],
