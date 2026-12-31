@@ -1957,8 +1957,11 @@ async fn unnamed_statements_stay_correct_under_transaction_pooling() {
 const SYNC_STANDBY_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY";
 
 /// The table of the synchronous-standby tests. Each test writes rows with
-/// its own ids, so runs do not meet.
+/// its own ids, so runs do not meet. The tests start at the same time, and two
+/// sessions that create one table at once can fail also with `IF NOT EXISTS`:
+/// the lock, held to the end of these statements, lets one go after the other.
 const SYNC_STANDBY_TABLE_SQL: &str = "SET synchronous_commit = local; \
+     SELECT pg_catalog.pg_advisory_xact_lock(7302554); \
      CREATE TABLE IF NOT EXISTS public.stmt_sync_standby_items (id uuid PRIMARY KEY)";
 
 static INSERT_SYNC_STANDBY_ITEM: TypedStatement = TypedStatement::new(

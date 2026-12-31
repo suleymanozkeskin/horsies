@@ -123,6 +123,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
+  transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
+  and its `COMMIT` also committed what the program wrote on the connection before the call.
+  Put those statements in the body. A driver that does not report its transaction status
+  gets two more round trips for each call.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -309,6 +314,28 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: the end of a child process that ends itself is read by its exit code.** A
+  run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
+  death of the child. Now:
+  - a child above its memory limit (exit 81) ends the run with the new built-in code
+    `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, a new member of `BuiltInCode` in the Python,
+    TypeScript and Rust clients. The run is blamed, and its task runs alone with the new
+    cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of the cause of
+    `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
+    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
+    A wake-up gets the new wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`
+    (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
+    the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
+    without them;
+  - a child that ends at a defect of Perennial (exit 80, 84 or 72, or a frame that breaks
+    the protocol) ends each run in it with `ATTEMPT_LOST_SEAT_DEFECT`, and blames none.
+    That code is in `PROCESS_LOSS_CODES`, so a policy with that set now retries these runs;
+  - TypeScript: a thread seat that cannot start, or ends before it is ready, ends its run
+    with `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on. A fault of the messages of
+    a seat that holds a run ends the child with exit 80.
+
+  A match over every member of these closed sets needs the new cases. See
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-end-of-a-child-process-that-ends-itself).
 - **Breaking: a cancel of a task run that it does not find gives the reason of the
   absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
   id window of the run was still open. A transaction of a caller could then commit the
@@ -319,6 +346,19 @@ marked **Breaking** below.
   an inline step or a database step whose body runs gives
   `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
   it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A worker whose registration a failover lost stops itself at its next beat.** The
+  new primary can give the number of that worker to another process. Both then wrote
+  their beats into one row and went on under one number, and each could release or stop
+  the work of the other. The worker with the lost registration now ends with exit code
+  5 at its next beat, and its supervisor starts it again under a new number. Until that
+  beat its beats, its releases and its stop leave the other process alone.
+  The process that has the number now ends the work that the other one left under it.
+- **A worker that stops right after a failover gives back its lost wake-ups.** When
+  the new primary did not have the end of a workflow wake-up, and the worker got its
+  stop before it had looked at the new primary, the wake-up stayed claimed. The
+  workflow then went on only when the worker was declared dead, 185 seconds later with
+  the default times. The stop now releases such a wake-up, and the workflow goes on
+  at once.
 - **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
   copies the answer of `encode` and `decode` before the codec can run again. Before, a call
   could store the bytes of another call when a codec used its output buffer again. The same

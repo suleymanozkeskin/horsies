@@ -121,7 +121,7 @@ Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](
 
 ## The Live Check Reports a Server That Is Not Verified
 
-`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/broker-config/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
+`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/database-tls-and-rights/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
 
 ## Step Reads After Retention
 
@@ -180,6 +180,10 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 ## Rust: Statements of a Caller Transaction
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
+
+## TypeScript: A Connection with an Open Transaction
+
+`app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).
 
 ## Rust: The Core Is Divided into Crates
 

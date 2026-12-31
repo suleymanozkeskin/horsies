@@ -127,7 +127,7 @@ use perennial_core_store::broker::pools::PoolSettingsError;
 use perennial_core_store::broker::process_listener::ProcessListener;
 use perennial_core_store::broker::registries::{
     register_worker_with_codec, RegisteredIds, RegisteredWorker, RegistrationError,
-    RegistrationRequest, StartedConfiguration, WorkerIdentity,
+    RegistrationRequest, StartedConfiguration, WorkerIdentity, WorkerRegistration,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::broker::worker_state::HandlerChildSnapshotState;
@@ -564,7 +564,7 @@ pub(super) struct StartedBeats {
 }
 
 impl StartedBeats {
-    /// The beat writer and the watchdog of worker `worker_id`, on a beat
+    /// The beat writer and the watchdog of the worker `registration`, on a beat
     /// pool of its own beside `main`, the main pool of the worker; `self_stop` ends the worker at a self-stop.
     ///
     /// Errors: [`WorkerStartRefused::BeatPool`],
@@ -572,7 +572,7 @@ impl StartedBeats {
     fn start(
         plan: &BootPlan,
         main: &CorePool,
-        worker_id: i32,
+        registration: WorkerRegistration,
         self_stop: &Arc<dyn SelfStopHook>,
         log: StatementLog,
     ) -> Result<StartedBeats, WorkerStartRefused> {
@@ -602,7 +602,7 @@ impl StartedBeats {
             self_stop_hook: Arc::clone(self_stop),
             regains: regains.clone(),
             ..WorkerBeatRuntimeConfig::production(
-                worker_id,
+                registration,
                 plan.timing,
                 log,
                 ProcessExit::Standard,
@@ -906,7 +906,11 @@ async fn boot_connected(
     .await
     .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
-    let beats = StartedBeats::start(plan, pools.main(), ids.worker_id, &start.self_stop, log)?;
+    let registration = WorkerRegistration {
+        worker_id: ids.worker_id,
+        booted_at,
+    };
+    let beats = StartedBeats::start(plan, pools.main(), registration, &start.self_stop, log)?;
     let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
     let context = BootContext {
         start,

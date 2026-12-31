@@ -142,6 +142,7 @@ export default defineConfig({
 							label: 'Configuration',
 							items: [
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
+								{ label: 'Database TLS and Rights', slug: 'configuration/database-tls-and-rights' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
 						},
@@ -178,6 +179,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Deploy Checklist', slug: 'operations/deploy-checklist' },
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
 								{ label: 'Versions and Breaking Changes', slug: 'operations/versions-and-breaking-changes' },
 								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
