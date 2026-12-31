@@ -663,6 +663,16 @@ marked **Breaking** below.
   `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
   Errors Reference, name each cause now. No code changed.
 
+- **TypeScript: a `Uint8Array` whose memory is a `SharedArrayBuffer` is refused where
+  Perennial reads bytes of JavaScript**: a statement parameter of a database step or
+  of a caller transaction, an answer of a body, of a `ValueCodec` or of a driver, and
+  the body of a request to the web handler. Another thread (`worker_threads`) can
+  write that memory while Perennial copies it, and the copy then mixes bytes of two
+  states. The refusal is that of a value of another type. A parameter and a request
+  body give a `PerennialDefect` that names the field and says to pass a copy
+  (`view.slice()`); an answer ends its call as an answer of another type does. The
+  check is one more Node-API call for each value: about 5 ns on Node 26, about 35 ns
+  on Bun 1.4.
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
   `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
