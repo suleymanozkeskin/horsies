@@ -931,6 +931,22 @@ async fn several_end_batches_lock_the_task_names_in_the_order_of_their_ids() {
     assert_eq!(open, 0);
 }
 
+/// The item of a begin batch for `attempt`, a run of a caller with no limit. Pure.
+fn begin_item(attempt: &ClaimedAttempt) -> BeginAttemptItem {
+    BeginAttemptItem {
+        task_run_id: attempt.task_run_id,
+        claim_generation: attempt.claim_generation,
+        retention_class_id: attempt.retention_class_id,
+        origin: 1,
+        attempt: 1,
+        deadline: None,
+        deadline_scope: None,
+        workflow_run_id: None,
+        run_limit_id: None,
+        limit_key_digest: None,
+    }
+}
+
 /// A begin batch settles each attempt whose deadline passed with a statement of its own. It
 /// takes the rows of their task names before the first one, in one order.
 #[tokio::test]
@@ -945,21 +961,7 @@ async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids
              SET deadline = perennial.perennial_now() - interval '1 minute'",
         )
         .await;
-    let items: Vec<BeginAttemptItem> = claimed
-        .iter()
-        .map(|attempt| BeginAttemptItem {
-            task_run_id: attempt.task_run_id,
-            claim_generation: attempt.claim_generation,
-            retention_class_id: attempt.retention_class_id,
-            origin: 1,
-            attempt: 1,
-            deadline: None,
-            deadline_scope: None,
-            workflow_run_id: None,
-            run_limit_id: None,
-            limit_key_digest: None,
-        })
-        .collect();
+    let items: Vec<BeginAttemptItem> = claimed.iter().map(begin_item).collect();
     let worker_id = shared.fx.ids.worker_id;
     let drain = NoticeDrain::LeaveInOutbox;
     let begun = waits_for_the_lower_name_first(
@@ -975,6 +977,107 @@ async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids
         .await
         .expect("the entries");
     assert_eq!(left, 0, "both ended");
+}
+
+/// A begin batch settles two attempts, and only the first one was sent alone. Another writer
+/// holds the entry of the second one. The begin waits for that entry before it holds the task
+/// name: a writer that has the entry can lock the name next.
+#[tokio::test]
+async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| attempt.task_run_id);
+    let [alone, plain] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_now() - interval '1 minute', \
+                 sent_alone = CASE WHEN task_run_id = '{}' THEN 1::smallint END",
+            alone.task_run_id
+        ))
+        .await;
+    shared
+        .execute(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 2, incident_streak = 1, tests_open = 1, \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = 'plain_task'",
+        )
+        .await;
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&plain.task_run_id],
+        )
+        .await
+        .expect("the entry");
+    let items = [begin_item(alone), begin_item(plain)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits().await;
+            let is_free = shared.is_free(TASK).await;
+            holder.commit().await.expect("the release of the entry");
+            assert!(is_free, "the begin holds the task name and waits for an entry");
+        }
+    );
+    assert_eq!(begun.expect("the begin").outcomes.len(), 2);
+}
+
+/// A begin batch settles two plain attempts that its caller gives against the order of their
+/// ids. It waits for the entry with the lower id before it holds the other one.
+#[tokio::test]
+async fn a_begin_batch_locks_its_entries_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| std::cmp::Reverse(attempt.task_run_id));
+    let [high, low] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared
+        .execute(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_now() - interval '1 minute'",
+        )
+        .await;
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&low.task_run_id],
+        )
+        .await
+        .expect("the entry");
+    let items = [begin_item(high), begin_item(low)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits().await;
+            let free: i64 = sql::query_scalar(
+                "SELECT count(*) FROM ( \
+                     SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
+                     FOR UPDATE SKIP LOCKED) free",
+            )
+            .bind(high.task_run_id)
+            .fetch_one(&shared.fx.pool)
+            .await
+            .expect("a probe of the entry");
+            holder.commit().await.expect("the release of the entry");
+            assert_eq!(free, 1, "the begin holds the higher entry and waits for the lower");
+        }
+    );
+    assert_eq!(begun.expect("the begin").outcomes.len(), 2);
 }
 
 /// A deploy adds a cap to a queue while an attempt of it that was sent alone ends. The end

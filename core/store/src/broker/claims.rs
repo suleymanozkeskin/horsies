@@ -214,7 +214,6 @@ static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
          q.deadline, \
          q.stop_cause, \
          q.stop_requested_at, \
-         q.sent_alone IS NOT NULL AS was_sent_alone, \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS db_clock \
      FROM perennial.perennial_attempt_queue q \
@@ -1882,9 +1881,15 @@ struct LiveQueueRow {
     deadline: Option<DateTime<Utc>>,
     stop_cause: Option<i16>,
     stop_requested_at: Option<DateTime<Utc>>,
-    was_sent_alone: bool,
     db_now: DateTime<Utc>,
     db_clock: DateTime<Utc>,
+}
+
+impl LiveQueueRow {
+    /// Whether `worker_id` has the claim that `item` names. Pure.
+    fn has_claim_of(&self, worker_id: i32, item: &BeginAttemptItem) -> bool {
+        self.worker_id == Some(worker_id) && self.claim_generation == Some(item.claim_generation)
+    }
 }
 
 enum WorkflowStateProbe {
@@ -2122,16 +2127,21 @@ async fn classify_unbegun(
                     &READ_ATTEMPT_QUEUE_FOR_CLASSIFY,
                     "stop_requested_at",
                 )?,
-                was_sent_alone: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "was_sent_alone")?,
                 db_now: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_now")?,
                 db_clock: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_clock")?,
             },
         );
     }
 
-    // Each item is settled by a statement of its own, and an attempt that was sent alone also
-    // locks the row of its task name. Several of them take these rows first, in one order.
-    if live_by_id.values().filter(|row| row.was_sent_alone).count() > 1 {
+    // Each claim that did not begin is settled by a statement of its own, which locks its entry
+    // and then other rows, such as the task name of an attempt that was sent alone. Every other
+    // writer locks all its entries first, in the order of their ids. So several of them do too.
+    let claims_not_begun = remaining.iter().filter(|item| {
+        live_by_id
+            .get(&item.task_run_id)
+            .is_some_and(|row| row.state == 2 && row.has_claim_of(worker_id, item))
+    });
+    if claims_not_begun.count() > 1 {
         lock_entries_of_several_ends(tx, log, &rem_ids, deadline).await?;
     }
     for item in remaining {
@@ -2143,8 +2153,7 @@ async fn classify_unbegun(
             outcomes.insert(item.task_run_id, ended_or_lost);
             continue;
         };
-        if live.worker_id != Some(worker_id) || live.claim_generation != Some(item.claim_generation)
-        {
+        if !live.has_claim_of(worker_id, item) {
             outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
             continue;
         }
