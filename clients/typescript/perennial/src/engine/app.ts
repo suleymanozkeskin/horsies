@@ -1352,6 +1352,7 @@ export async function runTaskBodyAttempt(options: {
     const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value))).finally(bodyEnded);
 
     step = "AFTER_BODY";
+
     if (!answersStopRequest(result)) {
       const first = await unwrapAsyncAtOnce("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
 
@@ -1516,6 +1517,7 @@ export function createHostCallbacks(
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
 
             step = "ENCODE";
+
             // The transaction is still open: this work waits for no other body.
             return await inTurns(
               taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger),
