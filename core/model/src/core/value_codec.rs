@@ -36,9 +36,7 @@ pub const CODEC_HEADER_CUSTOM: u8 = 0x01;
 
 /// Maximum stored byte length for a raw user value column (255 MiB).
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
-
-/// Extra byte margin for engine wrapper columns around a stored user value (1 MiB).
-pub const STORED_VALUE_WRAPPER_MARGIN: usize = 1_048_576;
+pub use crate::core::defaults::STORED_VALUE_WRAPPER_MARGIN;
 
 /// Maximum stored byte length for engine wrapper columns (`error_data`, envelopes).
 pub const STORED_WRAPPER_MAXIMUM: usize = STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN;

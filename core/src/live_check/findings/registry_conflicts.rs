@@ -253,6 +253,7 @@ impl RegistryConflict {
             | RegistrationError::ReservedSignalName { .. }
             | RegistrationError::SignalOnGraphWorkflow { .. }
             | RegistrationError::RunLimitWaitCycle { .. }
+            | RegistrationError::ScheduleInputOverLimit { .. }
             | RegistrationError::ClusterCapWithPrefetch
             | RegistrationError::InvalidDeclaration(_)
             | RegistrationError::RefusedByCheckRule { .. }

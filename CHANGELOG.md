@@ -84,6 +84,13 @@ and there is no migration contract between pre-1.0 versions.
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
+- **A code schedule whose stored input is above the stored value limit is
+  refused before it runs.** The stored form of an input has one header byte
+  before the JSON text. `perennial check` now counts that byte, so an input of
+  exactly the limit is `SCHEDULE_INPUT_TOO_LARGE`. Before, it passed, and each fire
+  of the schedule was refused. When a value codec makes the stored input larger
+  than the limit, the worker does not start and gives
+  `VALUE_OVER_REGISTERED_LIMIT`.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
   result or its error on the end row of that task run,
