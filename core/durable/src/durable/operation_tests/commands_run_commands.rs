@@ -190,16 +190,38 @@ async fn a_cancel_of_a_waiting_task_run_applies_and_its_repeat_answers_the_store
     assert_eq!(repeated.applied_at(), first.applied_at());
 }
 
+/// A cancel of an id that names no run is refused with the reason of the
+/// absence, and names the run. A young id is in an open id window: a
+/// transaction of a caller may still commit its run. Once the id ranges that
+/// cover it are closed, the run is not found.
 #[tokio::test]
-async fn a_cancel_of_an_absent_task_run_is_refused_with_run_not_found_and_names_the_run() {
+async fn a_cancel_of_an_absent_task_run_is_refused_with_the_reason_of_its_absence_and_names_the_run(
+) {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let absent = mint_task_id().expect("an id");
-    let refusal = refusal_of(run_first(&on, cancel_task(absent, CancelScope::StopIfRunning)).await);
-    assert_eq!(refusal.kind, RefusalKind::RunNotFound);
-    assert_eq!(refusal.subject.call, CallName::CancelRun);
+    let open = refusal_of(run_first(&on, cancel_task(absent, CancelScope::StopIfRunning)).await);
+    assert_eq!(open.kind, RefusalKind::RunNotFoundMayStillCommit);
+    assert_eq!(open.subject.call, CallName::CancelRun);
     assert_eq!(
-        refusal.subject.target,
+        open.subject.target,
+        SubjectTarget::Run(RunId::Task(TaskRunId::new(absent)))
+    );
+    let closed = sql::query(
+        "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = now() \
+         WHERE lower_id <= $1 AND upper_id > $1",
+    )
+    .bind(absent)
+    .execute(&fx.pool)
+    .await
+    .expect("the id ranges close")
+    .rows_affected();
+    assert!(closed > 0, "no id range covers {absent}");
+    let not_found =
+        refusal_of(run_first(&on, cancel_task(absent, CancelScope::StopIfRunning)).await);
+    assert_eq!(not_found.kind, RefusalKind::RunNotFound);
+    assert_eq!(
+        not_found.subject.target,
         SubjectTarget::Run(RunId::Task(TaskRunId::new(absent)))
     );
 }
