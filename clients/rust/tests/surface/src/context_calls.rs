@@ -362,7 +362,7 @@ pub async fn recorded_writes(
     match ctx.move_to_version(&run, 2, "move").await {
         Ok(moved) => read(moved.version),
         Err(reason) => {
-            reasons!(reason, RecordedVersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
+            reasons!(reason, RecordedVersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError, InvalidCall})
         }
     }
     Ok(())
