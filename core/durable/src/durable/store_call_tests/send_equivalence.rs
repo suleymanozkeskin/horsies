@@ -20,6 +20,7 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::test_support::owed_notices::send_every_owed_notice;
 use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
+use perennial_core_store::test_support::schema_rules::short_test_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::ReceivedNotice;
 use std::collections::HashMap;
@@ -119,6 +120,14 @@ async fn warm(fx: &TaskSendFixture) {
     for class in [fx.period_14d_class, fx.period_30d_class, fx.forever_class] {
         let item = TaskSendItem::new("plain_task", class, b"0".to_vec());
         let _sent = send(fx, Way::Transaction, &prepared(vec![item])).await;
+    }
+}
+
+/// A send of the transaction for the items of each case, so that every route has the row of
+/// its priority: the form for one item writes only when that row exists.
+async fn warm_the_route_priorities(fx: &TaskSendFixture) {
+    for (_name, items) in cases(fx, "priorities") {
+        let _sent = send(fx, Way::Transaction, &prepared(items)).await;
     }
 }
 
@@ -332,6 +341,7 @@ async fn left_by(
 async fn each_send_leaves_the_same_rows_on_each_way() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
+    warm_the_route_priorities(&fx).await;
     let mut doorbells = listen_to_the_doorbells(&fx).await;
     let mut different = Vec::new();
     let on_other_ways = cases(&fx, "long").into_iter().zip(cases(&fx, "list"));
@@ -390,6 +400,86 @@ async fn a_send_of_one_item_that_writes_nothing_rings_no_doorbell() {
             Vec::<ReceivedNotice>::new(),
             "{form}"
         );
+    }
+}
+
+/// How many routes have a row for the priority `priority`.
+async fn routes_with_priority(fx: &TaskSendFixture, priority: i16) -> i64 {
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    client
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_route_priorities WHERE priority = $1",
+            &[&priority],
+        )
+        .await
+        .expect("count the route priorities")
+        .get(0)
+}
+
+/// The first send of one item to a route with a new priority: the statement finds no row of
+/// the route and the priority, so it writes nothing, with a key and without one. The
+/// transaction writes that row with its send, and the statement writes each send after it.
+/// A claim reads only routes with such a row, so an entry without one would never be claimed.
+#[tokio::test]
+async fn the_form_for_one_item_writes_only_when_the_route_has_its_priority() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+    let key = SendOnce::new("new-priority", 3_600).expect("a key");
+    for (priority, once) in [(41, None), (42, Some(key))] {
+        let item = TaskSendItem {
+            priority,
+            ..plain(&fx)
+        };
+        let first = prepared(vec![TaskSendItem {
+            once,
+            ..item.clone()
+        }]);
+
+        let answer = try_statement(&fx, &first, None, None).await;
+
+        assert_eq!(answer, nothing, "priority {priority}");
+        assert_eq!(rows_of(&fx, &[first.items[0].task_run_id]).await, "");
+        assert_eq!(routes_with_priority(&fx, priority).await, 0);
+        let _by_transaction = send(&fx, Way::Transaction, &first).await;
+        assert_eq!(routes_with_priority(&fx, priority).await, 1);
+        let _by_statement = send(&fx, Way::OneStatement, &prepared(vec![item])).await;
+    }
+}
+
+/// Each row of a send passes the short test of its table, on each way of the send: the
+/// row rule function returns after that test and does not read every rule. A row that fails it
+/// is as right, and it costs the server more at each send.
+#[tokio::test]
+async fn each_row_of_a_send_passes_the_short_test_of_its_table() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    warm_the_route_priorities(&fx).await;
+    for (tag, way) in [
+        ("short", Way::OneStatement),
+        ("list", Way::ListForm),
+        ("long", Way::Transaction),
+    ] {
+        for (_name, items) in cases(&fx, tag) {
+            let _sent = send(&fx, way, &prepared(items)).await;
+        }
+    }
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    for table in ["perennial_task_runs", "perennial_attempt_queue"] {
+        let short_test = short_test_of(&client, table).await;
+        let row = client
+            .query_one(
+                &format!(
+                    "SELECT count(*), count(*) FILTER (WHERE ({short_test}) IS NOT TRUE) \
+                     FROM perennial.{table}"
+                ),
+                &[],
+            )
+            .await
+            .expect("test the rows");
+        let (rows, failed): (i64, i64) = (row.get(0), row.get(1));
+        assert!(rows > 30, "{table} has the rows of the sends: {rows}");
+        assert_eq!(failed, 0, "{table}: rows that fail `{short_test}`");
     }
 }
 

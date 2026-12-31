@@ -1180,8 +1180,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/store/src/broker/send_in_one_statement/one_item.rs"
-find = "WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \\"
-replace = "WHEN $27::integer > 0 \\"
+find = "WHEN pg_try_advisory_xact_lock($24::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $24::integer > 0 \\"
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3389,6 +3389,25 @@ file = "core/store/baseline/0002_row_rules.sql"
 find = "(state <> 4 OR envelope IS NOT NULL OR outcome_signal_seq IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL) OR kind IN (15, 17) OR (kind = 5 AND segment IS NOT NULL)) IS NOT FALSE"
 replace = "TRUE"
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_ddl_checks_row_rules --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-short-test-leaves-out-only-rules-that-are-proven"
+file = "core/store/baseline/0002_row_rules.sql"
+find = """           AND claims = 0
+"""
+replace = ""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-needs-the-priority-of-its-route"
+file = "core/store/src/broker/send_in_one_statement/one_item.rs"
+find = "                 WHEN NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \\"
+replace = "                 WHEN false AND NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \\"
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::the_form_for_one_item_writes_only_when_the_route_has_its_priority --exact'
 expect = "fail"
 timeout_minutes = 45
 
