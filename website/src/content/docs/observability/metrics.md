@@ -122,7 +122,7 @@ The [Metric Reference](/perennial/observability/metric-reference/) lists every m
 | Claim loop and database | `perennial.worker.claim.passes`, `perennial.worker.beats.failed`, `perennial.worker.listener.events`, `perennial.db.pool.oversized_evictions` |
 | Memory | `perennial.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |
 | Feed | `perennial.feed.events`, `perennial.feed.sequencer.groups`, `perennial.feed.sequencer.stalled_for`, `perennial.feed.pending.groups`, `perennial.runs.ended` |
-| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age` |
+| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age`, `perennial.retention.clock.not_counted` |
 | Telemetry | `perennial.telemetry.events.dropped`, `perennial.telemetry.series.dropped`, `perennial.telemetry.handler.errors`, `perennial.telemetry.handler.dropped` |
 | Identity | `perennial.worker.info`, always 1, with the labels `version` and `profile`. `profile` holds the name of the `Worker` |
 

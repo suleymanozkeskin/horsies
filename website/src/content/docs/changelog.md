@@ -332,6 +332,13 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A step of the server clock deletes no record early.** Retention compared
+  the end of a run with the clock of the database server, so a clock that
+  stepped ahead by days dropped and purged records before their retention
+  ended. Retention now counts only time that a worker saw go by. A gap of more
+  than one hour between two passes does not count, and records live longer by
+  it: also after a stop of all workers. The worker warns, and the gauge
+  `perennial.retention.clock.not_counted` shows the time.
 - **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
   A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
   nothing. Before, it committed at once, and a rollback of your transaction could not take
