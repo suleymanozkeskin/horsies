@@ -126,7 +126,7 @@ describe("the facts of a live worker", () => {
           assert.deepEqual([child.state, child.stuck, child.drain], ["SERVING", 0, { kind: "NO_DRAIN_CLOCK" }], JSON.stringify(child));
         }
 
-        const fleet = await app.ops.webUi({ allowCommands: false }).handle({
+        const fleet = await app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false }).handle({
           method: "GET",
           path: "/metrics",
           headers: new Map<string, string>(),

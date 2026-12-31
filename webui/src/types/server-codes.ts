@@ -343,6 +343,7 @@ export type FeedEventKind = (typeof FEED_EVENT_KINDS)[number];
 export const API_CODES = [
   'NOT_AUTHORIZED',
   'INTENT_HEADER_MISSING',
+  'HOST_NOT_SERVED',
   'INVALID_INPUT',
   'QUERY_VALUE_NOT_ACCEPTED',
   'ROUTE_NOT_FOUND',

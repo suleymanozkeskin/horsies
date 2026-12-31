@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use perennial::{Client, WebUi, WebUiRequest};
+use perennial::{Client, WebAccess, WebUi, WebUiRequest};
 use perennial_fault_worker::{build_client, run_ctl};
 
 #[derive(Clone)]
@@ -91,6 +91,9 @@ async fn serve_ui(
     served
 }
 
+/// The names under which the lab reaches this process: its service in the compose file, and the host of a local run.
+const SERVED_HOSTS: [&str; 3] = ["web-rust", "localhost", "127.0.0.1"];
+
 fn run_web_mount(args: &[String]) -> ExitCode {
     let mut host = "0.0.0.0".to_owned();
     let mut port: u16 = 8081;
@@ -124,7 +127,7 @@ fn run_web_mount(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ui = Arc::new(app.ops().web_ui(true));
+    let ui = Arc::new(app.ops().web_ui(WebAccess::open_to_every_caller(SERVED_HOSTS), true));
     let bind_addr = format!("{host}:{port}");
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

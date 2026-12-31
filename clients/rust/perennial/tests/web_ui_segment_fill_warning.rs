@@ -68,7 +68,7 @@ async fn a_web_workflow_detail_carries_the_declared_segment_fill_warning() {
                 .await
                 .expect("the test runtime goes idle");
             assert!(steps >= 1, "the test runtime ran no step");
-            let web = runtime.app().ops().web_ui(false);
+            let web = runtime.app().ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
             let path = format!("/api/workflows/{}", uuid_of(started.run.id()));
             let answer = web
                 .handle(perennial::WebUiRequest::get(path.as_str()))

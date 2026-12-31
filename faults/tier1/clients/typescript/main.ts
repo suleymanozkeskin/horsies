@@ -6,7 +6,7 @@ import { isMainThread } from "node:worker_threads";
 import pg from "pg";
 import postgres from "postgres";
 
-import { Duration, HeldCall, Perennial, Once, TaskRunId, TaskRunRef } from "../../../../clients/typescript/perennial/src/index.ts";
+import { Duration, HeldCall, Perennial, Once, TaskRunId, TaskRunRef, WebAccess } from "../../../../clients/typescript/perennial/src/index.ts";
 import type {
   Instant,
   AttemptFacts,
@@ -1057,6 +1057,9 @@ function forwardHeaders(headers: ReadonlyMap<string, string>): Record<string, st
   return out;
 }
 
+/** The names under which the lab reaches this process: its service in the compose file, and the host of a local run. */
+const SERVED_HOSTS = ["web-ts", "localhost", "127.0.0.1"];
+
 async function runWebMount(app: PerennialApp, args: readonly string[]): Promise<number> {
   let host = "0.0.0.0";
   let port = 8082;
@@ -1072,7 +1075,7 @@ async function runWebMount(app: PerennialApp, args: readonly string[]): Promise<
       return 2;
     }
   }
-  const webUi = app.ops.webUi({ allowCommands: true });
+  const webUi = app.ops.webUi({ access: WebAccess.openToEveryCaller({ hosts: SERVED_HOSTS }), allowCommands: true });
   const server = createServer((incoming: IncomingMessage, outgoing: ServerResponse) => {
     void (async () => {
       try {

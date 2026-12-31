@@ -1,0 +1,112 @@
+//! Who reaches the web UI: each `WebAccess`, each level of a rule, and each refused mount. No database: the page needs
+//! none, and a command that may run answers `INTENT_HEADER_MISSING` before it connects.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use perennial::{
+    Client, Config, Database, Definitions, PerennialDefect, WebAccess, WebAccessLevel,
+    WebAccessRequest, WebUi, WebUiRequest,
+};
+
+const COMMAND: &str = "/api/queues/reports/pause";
+const LOCALHOST: (&str, &str) = ("Host", "localhost:8000");
+
+fn mount(access: WebAccess, allow_commands: bool) -> WebUi {
+    let database = Database::new("postgresql://u@127.0.0.1:1/never_reached");
+    let app = Client::create(Definitions::new(), Config::new(database)).expect("a client");
+    app.ops().web_ui(access, allow_commands)
+}
+
+/// The status and the code of the answer; the code of an answer that is no refusal is empty.
+async fn call(web: &WebUi, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let pair = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+    let request = WebUiRequest {
+        method: method.to_owned(),
+        headers: headers.iter().map(pair).collect(),
+        ..WebUiRequest::get(path)
+    };
+    let answer = web.handle(request).await;
+    let code = match answer.status {
+        200 => String::new(),
+        _ => {
+            let body: serde_json::Value = serde_json::from_slice(&answer.body).expect("JSON");
+            body["code"].as_str().expect("a code").to_owned()
+        }
+    };
+    (answer.status, code)
+}
+
+fn refused(status: u16, code: &str) -> (u16, String) {
+    (status, code.to_owned())
+}
+
+#[tokio::test]
+async fn an_open_mount_serves_its_hosts_and_refuses_another_host_and_none() {
+    let web = mount(WebAccess::open_to_every_caller(["localhost"]), true);
+    assert_eq!(call(&web, "GET", "/", &[LOCALHOST]).await.0, 200);
+    assert_eq!(call(&web, "GET", "/", &[(":authority", "localhost")]).await.0, 200);
+    let command = call(&web, "POST", COMMAND, &[LOCALHOST]).await;
+    assert_eq!(command, refused(403, "INTENT_HEADER_MISSING"));
+
+    let rebound = ("host", "rebind.attacker.example:8000");
+    let foreign: [&[(&str, &str)]; 3] = [&[rebound], &[LOCALHOST, rebound], &[]];
+    for headers in foreign {
+        for (method, path) in [("GET", "/"), ("GET", "/api/tasks"), ("POST", COMMAND)] {
+            let answer = call(&web, method, path, headers).await;
+            assert_eq!(answer, refused(421, "HOST_NOT_SERVED"), "{path} {headers:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_command_runs_only_with_its_level_and_with_the_commands_on() {
+    for (level, allow_commands, code) in [
+        (WebAccessLevel::NoAccess, true, "NOT_AUTHORIZED"),
+        (WebAccessLevel::View, true, "NOT_AUTHORIZED"),
+        (WebAccessLevel::ViewAndCommand, false, "NOT_AUTHORIZED"),
+        (WebAccessLevel::ViewAndCommand, true, "INTENT_HEADER_MISSING"),
+    ] {
+        let web = mount(WebAccess::checked_by(move |_| async move { level }), allow_commands);
+        let answer = call(&web, "POST", COMMAND, &[]).await;
+        assert_eq!(answer, refused(403, code), "{level:?} {allow_commands}");
+    }
+}
+
+#[tokio::test]
+async fn a_rule_sees_each_read_and_command_and_not_the_page() {
+    let asked: Arc<Mutex<Vec<WebAccessRequest>>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    let access = WebAccess::checked_by(move |request| {
+        seen.lock().expect("no panic").push(request);
+        async { WebAccessLevel::NoAccess }
+    });
+    let web = mount(access, true);
+
+    assert_eq!(call(&web, "GET", "/", &[]).await.0, 200);
+    assert!(asked.lock().expect("no panic").is_empty());
+    let answer = call(&web, "GET", "/api/tasks?size=1", &[("Authorization", "Bearer a")]).await;
+    assert_eq!(answer, refused(403, "NOT_AUTHORIZED"));
+    let expected = WebAccessRequest {
+        method: "GET".to_owned(),
+        path: "/api/tasks".to_owned(),
+        headers: BTreeMap::from([("authorization".to_owned(), "Bearer a".to_owned())]),
+    };
+    assert_eq!(*asked.lock().expect("no panic"), [expected]);
+}
+
+#[tokio::test]
+async fn an_open_mount_with_no_host_or_with_a_text_that_is_none_is_a_defect() {
+    let none: &[&str] = &[];
+    for (hosts, text) in [
+        (none, "the list of hosts is empty"),
+        (&["localhost:8000"], "is no host name"),
+        (&["*"], "is no host name"),
+    ] {
+        let access = WebAccess::open_to_every_caller(hosts.iter().copied());
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mount(access, false)));
+        let panic = made.expect_err("a defect");
+        let defect = panic.downcast_ref::<PerennialDefect>().expect("the payload");
+        assert!(defect.cause.contains(text), "{hosts:?}: {}", defect.cause);
+    }
+}

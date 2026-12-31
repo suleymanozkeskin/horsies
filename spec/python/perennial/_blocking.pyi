@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from ._app import (
     AppDatabase, AsgiApp, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter, Scheduler, SendItem,
-    StartItem, StatementAnswer, Telemetry, ValueCodec, Worker, WorkerStopped,
+    StartItem, StatementAnswer, Telemetry, ValueCodec, WebAccess, Worker, WorkerStopped,
 )
 from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,

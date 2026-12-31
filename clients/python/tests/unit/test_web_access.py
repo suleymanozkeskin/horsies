@@ -1,0 +1,128 @@
+"""Who reaches the web UI: each `WebAccess`, each level of a rule, and each refused mount. No database: the page needs none, and
+a command that may run answers `INTENT_HEADER_MISSING` before it connects."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import MutableMapping
+from typing import Any
+
+import pytest
+
+import perennial
+from perennial import WebAccess, WebAccessLevel, WebAccessRequest
+
+COMMAND = '/api/queues/reports/pause'
+LOCALHOST = (b'Host', b'localhost:8000')
+
+
+def _app() -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(), database=perennial.Database(url='postgresql://u@127.0.0.1:1/never_reached')
+    )
+    assert isinstance(created, perennial.Ok), created
+    return created.value
+
+
+def _mount(access: WebAccess, *, allow_commands: bool = True) -> perennial.AsgiApp:
+    return _app().ops.web_ui(access=access, allow_commands=allow_commands)
+
+
+async def _call(web: perennial.AsgiApp, method: str, path: str, *headers: tuple[bytes, bytes]) -> tuple[int, str]:
+    """The status and the code of the answer; the code of an answer that is no refusal is empty."""
+    status = 0
+    body = b''
+
+    async def receive() -> MutableMapping[str, Any]:  # SAFETY: the ASGI protocol types a message as a dict of any value
+        return {'type': 'http.request', 'body': b'{}', 'more_body': False}
+
+    async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types a message as a dict of any value
+        nonlocal status, body
+        if message['type'] == 'http.response.start':
+            status = int(message['status'])
+        else:
+            body += message['body']
+
+    await web({'type': 'http', 'method': method, 'path': path, 'headers': headers, 'root_path': ''}, receive, send)
+    return status, '' if status == 200 else str(json.loads(body)['code'])
+
+
+@pytest.mark.asyncio
+async def test_an_open_mount_serves_its_hosts_and_refuses_another_host_and_none() -> None:
+    web = _mount(WebAccess.open_to_every_caller(hosts=['localhost']))
+    assert await _call(web, 'GET', '/', LOCALHOST) == (200, '')
+    assert await _call(web, 'POST', COMMAND, LOCALHOST) == (403, 'INTENT_HEADER_MISSING')
+    for foreign in ([(b'host', b'rebind.attacker.example:8000')], [LOCALHOST, (b'host', b'rebind.attacker.example')], []):
+        for method, path in (('GET', '/'), ('GET', '/api/tasks'), ('POST', COMMAND)):
+            assert await _call(web, method, path, *foreign) == (421, 'HOST_NOT_SERVED'), (foreign, path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('level', 'allow_commands', 'code'),
+    [
+        (WebAccessLevel.NO_ACCESS, True, 'NOT_AUTHORIZED'),
+        (WebAccessLevel.VIEW, True, 'NOT_AUTHORIZED'),
+        (WebAccessLevel.VIEW_AND_COMMAND, False, 'NOT_AUTHORIZED'),
+        (WebAccessLevel.VIEW_AND_COMMAND, True, 'INTENT_HEADER_MISSING'),
+    ],
+)
+async def test_a_command_runs_only_with_its_level_and_with_the_commands_on(
+    level: WebAccessLevel, allow_commands: bool, code: str
+) -> None:
+    async def rule(_request: WebAccessRequest) -> WebAccessLevel:
+        return level
+
+    web = _mount(WebAccess.checked_by(rule), allow_commands=allow_commands)
+    assert await _call(web, 'POST', COMMAND) == (403, code)
+
+
+@pytest.mark.asyncio
+async def test_a_rule_sees_each_read_and_command_and_not_the_page() -> None:
+    asked: list[WebAccessRequest] = []
+
+    async def rule(request: WebAccessRequest) -> WebAccessLevel:
+        asked.append(request)
+        return WebAccessLevel.NO_ACCESS
+
+    web = _mount(WebAccess.checked_by(rule))
+    assert await _call(web, 'GET', '/') == (200, '')
+    assert asked == []
+    assert await _call(web, 'GET', '/api/tasks', (b'Authorization', b'Bearer a')) == (403, 'NOT_AUTHORIZED')
+    assert asked == [WebAccessRequest(method='GET', path='/api/tasks', headers={'authorization': 'Bearer a'})]
+
+
+@pytest.mark.asyncio
+async def test_a_rule_that_raises_or_answers_no_level_gives_the_caller_nothing() -> None:
+    async def fails(_request: WebAccessRequest) -> WebAccessLevel:
+        raise LookupError('the session store is down')
+
+    async def answers_a_boolean(_request: WebAccessRequest) -> Any:  # SAFETY: an app with no type check can answer any value
+        return True
+
+    with pytest.raises(LookupError, match='the session store is down'):
+        await _call(_mount(WebAccess.checked_by(fails)), 'GET', '/api/tasks')
+    with pytest.raises(perennial.PerennialDefect, match='answered True, which is no WebAccessLevel'):
+        await _call(_mount(WebAccess.checked_by(answers_a_boolean)), 'GET', '/api/tasks')
+
+
+def test_a_mount_with_no_access_or_with_another_value_is_refused_where_it_is_made() -> None:
+    ops: Any = _app().ops  # SAFETY: an app with no type check can call the mount with any arguments
+    with pytest.raises(TypeError, match='access'):
+        ops.web_ui(allow_commands=False)
+    with pytest.raises(perennial.PerennialDefect, match='access is True'):
+        ops.web_ui(access=True, allow_commands=False)
+
+
+@pytest.mark.parametrize(
+    ('hosts', 'text'),
+    [([], 'the list of hosts is empty'), (['localhost:8000'], 'is no host name'), (['*'], 'is no host name')],
+)
+def test_an_open_mount_with_no_host_or_with_a_text_that_is_none_is_refused_where_it_is_made(hosts: list[str], text: str) -> None:
+    with pytest.raises(perennial.PerennialDefect, match=text):
+        _mount(WebAccess.open_to_every_caller(hosts=hosts))
+
+
+def test_a_text_is_no_list_of_hosts() -> None:
+    with pytest.raises(perennial.PerennialDefect, match='is a list of names'):
+        WebAccess.open_to_every_caller(hosts='localhost')

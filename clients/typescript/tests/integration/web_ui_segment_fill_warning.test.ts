@@ -13,6 +13,7 @@ import {
   h,
   implement,
   ok,
+  WebAccess,
 } from "../../perennial/src/index.ts";
 import { workflowRunIdToUuid } from "../../perennial/src/engine/ids.ts";
 import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
@@ -53,7 +54,7 @@ describe("the web UI segment fill warning", () => {
         const steps = assertOk(await rt.runUntilIdle({ maxItems: 100 }));
 
         assert.ok(steps >= 1, `the test runtime ran no step: ${String(steps)}`);
-        const web = rt.app.ops.webUi({ allowCommands: false });
+        const web = rt.app.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
         const path = `/api/workflows/${workflowRunIdToUuid(started.run.id)}`;
 
         const response = await web.handle({

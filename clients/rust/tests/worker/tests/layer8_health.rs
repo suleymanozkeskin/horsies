@@ -57,7 +57,7 @@ async fn test_health_report_lists_both_live_workers_and_web_ui_serves() {
         "expected >= 2 workers: {report:?}"
     );
 
-    let web = suite.app.ops().web_ui(false);
+    let web = suite.app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
     let answer = web.handle(perennial::WebUiRequest::get("/")).await;
     assert_eq!(answer.status, 200);
 }

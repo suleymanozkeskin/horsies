@@ -486,6 +486,7 @@ mod tests {
         match code {
             ApiCode::NotAuthorized => "NOT_AUTHORIZED",
             ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
+            ApiCode::HostNotServed => "HOST_NOT_SERVED",
             ApiCode::InvalidInput => "INVALID_INPUT",
             ApiCode::QueryValueNotAccepted => "QUERY_VALUE_NOT_ACCEPTED",
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
@@ -543,9 +544,10 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 51] = [
+    const EVERY_CODE: [ApiCode; 52] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
+        ApiCode::HostNotServed,
         ApiCode::InvalidInput,
         ApiCode::QueryValueNotAccepted,
         ApiCode::RouteNotFound,

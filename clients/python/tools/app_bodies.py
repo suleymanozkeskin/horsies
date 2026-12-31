@@ -205,6 +205,7 @@ if TYPE_CHECKING:
         StartItem,
         Telemetry,
         ValueCodec,
+        WebAccess,
         Worker,
         WorkerStopped,
     )

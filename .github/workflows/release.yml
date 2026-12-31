@@ -594,7 +594,7 @@ jobs:
               )
               assert isinstance(created, perennial.Ok), created
               app = created.value
-              web = app.ops.web_ui(allow_commands=False)
+              web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['check']), allow_commands=False)
               transport = ASGITransport(app=web)
               async with AsyncClient(transport=transport, base_url='http://check') as client:
                   page = await client.get('/')
