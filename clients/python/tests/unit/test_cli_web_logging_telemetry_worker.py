@@ -606,7 +606,7 @@ def _bind_with_prctl_answer(monkeypatch: pytest.MonkeyPatch, answer: int) -> _Re
     EPERM after it."""
     libc = _RecordedPrctl(answer)
 
-    def recorded_library(name: object, use_errno: bool) -> _RecordedPrctl:
+    def recorded_library(name: str | None, use_errno: bool) -> _RecordedPrctl:
         assert (name, use_errno) == (None, True)
         return libc
 
@@ -649,7 +649,7 @@ def test_preload_main_prctl_passes_the_four_values_that_the_c_library_reads(monk
     both calls of the preload process pass the option as a C `int` and four values, none narrower than `unsigned long`."""
     libc = _RecordedPrctl()
 
-    def recorded_library(name: object, use_errno: bool) -> _RecordedPrctl:
+    def recorded_library(name: str | None, use_errno: bool) -> _RecordedPrctl:
         assert (name, use_errno) == (None, True)
         return libc
 
