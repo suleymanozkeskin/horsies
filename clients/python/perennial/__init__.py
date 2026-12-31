@@ -14,6 +14,7 @@ perennial._build_check.refuse_another_build(_core, perennial._build_text.BUILD_T
 
 import perennial._outcomes
 from perennial._app import (
+    AccessRuleFailed as AccessRuleFailed,
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
     AsyncCallerTransaction as AsyncCallerTransaction,
@@ -642,6 +643,7 @@ _core.set_defect_class(PerennialDefect)
 
 __all__ = [
     '__version__',
+    'AccessRuleFailed',
     'AllOf',
     'AlreadyFired',
     'AlreadyInTargetState',

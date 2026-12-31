@@ -3,6 +3,7 @@
 from . import sets as sets
 
 from ._app import (
+    AccessRuleFailed as AccessRuleFailed,
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
     AsyncCallerTransaction as AsyncCallerTransaction,

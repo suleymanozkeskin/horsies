@@ -5806,6 +5806,12 @@ export interface Feed {
  * with `allowCommands: true`. */
 export type WebAccessLevel = "NO_ACCESS" | "VIEW" | "VIEW_AND_COMMAND";
 
+/** The rule of `WebAccess.checkedBy` could not decide, for example because a session store is down: `err({ cause })`. The
+ * caller gets 503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never. */
+export interface AccessRuleFailed {
+  readonly cause: string;
+}
+
 /** One request of the web UI, for the rule of `WebAccess.checkedBy`. */
 export interface WebAccessRequest {
   readonly method: string;
@@ -5821,10 +5827,11 @@ export interface WebAccess {
   readonly [brand]: "WebAccess";
 }
 export declare const WebAccess: {
-  /** `rule` answers for each read and each command. When it throws, the caller gets nothing. A rule that gives `VIEW` must
-   * read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
+  /** `rule` answers for each read and each command: `ok(level)`, or `err({ cause })` when it cannot decide. The caller of a
+   * failed rule gets 503 and no fact of a run. An error that the rule throws is a defect: `handle` rejects with it, and the
+   * caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
    * `host`, as `openToEveryCaller` does. */
-  checkedBy(rule: (request: WebAccessRequest) => Promise<WebAccessLevel>): WebAccess;
+  checkedBy(rule: (request: WebAccessRequest) => Promise<Ok<WebAccessLevel> | Err<AccessRuleFailed>>): WebAccess;
   /** Each caller that reaches the server reads every run, and gives commands with `allowCommands: true`: for a server that
    * checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the page is served, such as
    * `localhost`, with no port; a request to another host gets 421. */

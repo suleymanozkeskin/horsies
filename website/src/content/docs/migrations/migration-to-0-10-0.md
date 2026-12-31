@@ -182,7 +182,7 @@ In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount ne
 Choose the value of `access` by what stands in front of the mount today:
 
 - **Your server checks the callers before the mount, or only trusted callers reach it.** Keep that check, and open the mount under the host names of the page: `WebAccess.open_to_every_caller(hosts=["ops.example.com"])` in Python, `WebAccess.openToEveryCaller({ hosts: ["ops.example.com"] })` in TypeScript, `WebAccess::open_to_every_caller(["ops.example.com"])` in Rust. List each name that a browser, a proxy or a scraper of `/metrics` puts in `Host`, with no port. A request with another host gets 421 `HOST_NOT_SERVED`.
-- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request.
+- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request, or a failure with its cause when it cannot decide.
 
 See Web UI Mount for [Python](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/#who-reaches-the-web-ui) and [Rust](/perennial/rust/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 

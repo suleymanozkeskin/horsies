@@ -426,7 +426,10 @@ mod tests {
         );
         for unexplained in [85, 1, 71] {
             assert!(
-                matches!(exited(unexplained), ChildExitTrigger::UnexpectedDeath { .. }),
+                matches!(
+                    exited(unexplained),
+                    ChildExitTrigger::UnexpectedDeath { .. }
+                ),
                 "exit code {unexplained}"
             );
         }

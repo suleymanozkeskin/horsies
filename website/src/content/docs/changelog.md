@@ -147,6 +147,9 @@ marked **Breaking** below.
   argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
   an async rule of the app for each read and each command, and the rule gives
   `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  A rule that cannot decide gives `Err(AccessRuleFailed(cause))` (TypeScript
+  `err({ cause })`, Rust `Err(AccessRuleFailed { cause })`): the caller gets HTTP 503
+  and the new code `ACCESS_RULE_FAILED`, and only the log gets the cause.
   `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
   names that it lists, and answers another `Host` with HTTP 421 and the new code
   `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
@@ -374,6 +377,19 @@ marked **Breaking** below.
   an inline step or a database step whose body runs gives
   `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
   it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A worker start that adds a cap to a queue or to the cluster can no longer
+  deadlock with running work.** The registration locked the task names before the
+  running attempts of the queue, and the attempts queue by queue. The end of an attempt
+  takes both in the other order, and an end batch takes its attempts by their ids, so
+  PostgreSQL could end one of the two transactions (`40P01`). The registration now
+  makes its new caps first, and locks the running attempts and wake-ups of all of them
+  in the order of their ids. A cap that is stored already changes last, as before.
+- **A worker registers again when PostgreSQL rolled its registration back for a
+  deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
+  with the exit code 4. The repeats follow the waits of the database connect at a
+  start: at most 16, with waits from 0.5 s to 30 s. Nothing of a rolled-back
+  registration is stored, so a repeat is safe. A registration whose reply was lost is
+  not repeated.
 - **The Python encoder reads no freed value when a time zone changes the object that it
   encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
   replaces or removes a later attribute of the same dataclass. The process could crash or
