@@ -2778,6 +2778,30 @@ fn the_largest_storable_value_is_no_problem_and_bounds_a_schedule_input_by_the_c
     assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
 }
 
+/// The stored form of an input has a header byte before the plain bytes.
+#[test]
+fn a_schedule_input_is_judged_by_its_stored_form_at_the_limit_and_one_byte_over() {
+    let limit = 1_024;
+    for (plain_bytes, refused) in [(limit - 1, false), (limit, true)] {
+        let mut fixture = Fixture::clean();
+        fixture.defs.cluster_settings.stored_value_limit =
+            perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                1_024,
+            );
+        fixture.defs.code_schedules =
+            perennial_core_model::core::declarations::CodeSchedules::test_set(vec![schedule(
+                "s",
+                vec![0; plain_bytes],
+            )]);
+        let found = fixture.problems();
+        assert_eq!(
+            found.contains(&CheckProblemCode::ScheduleInputTooLarge),
+            refused,
+            "{plain_bytes} plain bytes"
+        );
+    }
+}
+
 #[test]
 fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
     let mut fixture = Fixture::clean();

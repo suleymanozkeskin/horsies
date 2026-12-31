@@ -2704,6 +2704,120 @@ fn declared_task_options_that_break_a_rule_give_every_refusal() {
     );
 }
 
+/// A codec whose stored form is `added` bytes longer than the plain one.
+struct PaddingCodec {
+    added: usize,
+}
+
+impl perennial_core_model::core::value_codec::ValueCodec for PaddingCodec {
+    fn encode(
+        &self,
+        plain: &[u8],
+        _context: &perennial_core_model::core::value_codec::CodecContext,
+    ) -> Vec<u8> {
+        [plain, &vec![b' '; self.added]].concat()
+    }
+
+    fn decode(
+        &self,
+        stored: &[u8],
+        _context: &perennial_core_model::core::value_codec::CodecContext,
+    ) -> Option<Vec<u8>> {
+        Some(stored[..stored.len() - self.added].to_vec())
+    }
+}
+
+/// A registration at the smallest stored value limit, with one code schedule whose plain
+/// input has `plain_bytes` bytes.
+fn request_with_schedule_input(plain_bytes: usize) -> RegistrationRequest {
+    let retention = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let mut req = empty_request("schedule-input-worker");
+    req.cluster_settings.stored_value_limit =
+        perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+            STORED_VALUE_MIN_BYTES,
+        );
+    req.retention_classes.push(retention);
+    req.queues.push(uncapped_queue("default", 50));
+    let task = queued_task("t.scheduled", "default", ExecutionMode::Isolated);
+    req.tasks.push(task);
+    let schedule = CodeScheduleDeclaration {
+        name: "sched.at_the_limit".to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "t.scheduled".to_owned(),
+            priority: None,
+            deadline_after: None,
+            retention: retention.kind,
+        },
+        pattern: perennial_core_model::core::SchedulePattern::Interval(
+            perennial_core_model::core::IntervalSchedule {
+                every: Duration::from_secs(300),
+            },
+        ),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: format!("\"{}\"", "x".repeat(plain_bytes - 2)).into_bytes(),
+    };
+    req.code_schedules.listed_mut().push(schedule);
+    req
+}
+
+/// The limit judges the stored input: the header, and what the codec gives. A schedule with a
+/// larger one would register, and each of its fires would be refused.
+#[tokio::test]
+async fn a_code_schedule_registers_with_a_stored_input_of_the_limit_and_not_one_byte_over() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let limit = usize::try_from(STORED_VALUE_MIN_BYTES).expect("the limit is a length");
+    let padding = PaddingCodec { added: 100 };
+    let codecs: [(
+        Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
+        usize,
+    ); 2] = [(None, 1), (Some(&padding), 101)];
+
+    for (codec, added) in codecs {
+        let over = request_with_schedule_input(limit - added + 1);
+        let refused = register_worker_with_codec(&mut client, &over, codec).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(RegistrationError::ScheduleInputOverLimit { name, actual_bytes, limit_bytes })
+                    if name == "sched.at_the_limit"
+                        && *actual_bytes == limit + 1
+                        && *limit_bytes == limit
+            ),
+            "{added}: {:?}",
+            refused.err()
+        );
+        let written: i64 = client
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_schedule_definitions \
+                 WHERE octet_length(input) > $1::bigint",
+                &[&STORED_VALUE_MIN_BYTES],
+            )
+            .await
+            .expect("count the definitions")
+            .get(0);
+        assert_eq!(written, 0, "{added}: a refused registration writes nothing");
+
+        let at_the_limit = request_with_schedule_input(limit - added);
+        register_worker_with_codec(&mut client, &at_the_limit, codec)
+            .await
+            .expect("a stored input of the limit registers");
+        let stored: i32 = client
+            .query_one(
+                "SELECT octet_length(input) FROM perennial.perennial_schedule_definitions",
+                &[],
+            )
+            .await
+            .expect("read the stored input")
+            .get(0);
+        assert_eq!(i64::from(stored), STORED_VALUE_MIN_BYTES, "{added}");
+    }
+}
+
 #[tokio::test]
 async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_clock_next_fire_at() {
     let db = crate::test_support::installed_database().await;

@@ -172,7 +172,7 @@ pub const APP_OUTBOX_TABLE: &str = "perennial_app_outbox";
 /// Maximum encoded byte length of a caller command or app-outbox payload
 /// (`STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN`).
 pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
-    (STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN) as usize;
+    STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN;
 
 pub const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;

@@ -150,6 +150,14 @@ and there is no migration contract between pre-1.0 versions.
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
+- **Breaking: a code schedule whose stored input is above the stored value
+  limit is refused.** Definitions that 0.9.0 accepted can be refused by the check
+  or at the start of the worker. Make the input smaller, or raise the limit. The
+  stored form of an input has one header byte before the JSON text.
+  `perennial check` now counts that byte, so an input of exactly the limit is
+  `SCHEDULE_INPUT_TOO_LARGE`. Before, it passed, and each fire of the schedule was
+  refused. When a value codec makes the stored input larger than the limit, the
+  worker does not start and gives `VALUE_OVER_REGISTERED_LIMIT`.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
   result or its error on the end row of that task run,
@@ -237,6 +245,13 @@ and there is no migration contract between pre-1.0 versions.
   `default_transaction_isolation`, `default_transaction_read_only`,
   `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
   message more.
+- **A graph run with large inputs no longer stops for ever.** The inputs of the
+  steps that one wake-up starts, and those of a graph build, went to the database in
+  one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
+  17 MiB, and each next wake-up met the same steps again. The inputs now go in parts
+  of at most 8 MiB, or one larger input alone. With the default limit of
+  a stored value, 8 MiB, only the build of a graph with 128 or more inputs of that
+  size met this.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as
