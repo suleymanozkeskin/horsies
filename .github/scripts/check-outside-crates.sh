@@ -4,12 +4,14 @@
 # The commands on the root workspace do not reach these crates: the examples, the test crates of the Rust client, the
 # worker of the fault suite. The list comes from the repository, so a new crate is checked from its first commit.
 #
-# Usage: .github/scripts/check-outside-crates.sh [--list | --format]
+# Usage: .github/scripts/check-outside-crates.sh [--list | --format | --compile <folder>...]
 #   --list     print the folders that a run compiles, and check nothing
 #   --format   check the format alone: no compile
+#   --compile  compile the crates of these folders alone, and check no format. Each folder must be one that --list prints.
+#              A caller can so compile several groups of the crates at the same time, each with its own CARGO_TARGET_DIR.
 #
-# Exit status: nonzero if a crate is not formatted, if it does not compile, if its Cargo.lock is not complete, or if git lists
-# no such crate.
+# Exit status: nonzero if a crate is not formatted, if it does not compile, if its Cargo.lock is not complete, if git lists
+# no such crate, or if --compile gets no folder or one that --list does not print.
 # Every crate is checked, also after a failure.
 set -euo pipefail
 
@@ -42,6 +44,40 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
+# Compiles the crate of each folder that is given, and ends with 1 when one of them does not compile.
+compile() {
+  local folder failed=()
+  for folder in "$@"; do
+    echo "::group::cargo check $folder"
+    # --workspace: the workspaces of the programs have more than one member.
+    if ! cargo check --locked --workspace --all-targets --manifest-path "$folder/Cargo.toml"; then
+      failed+=("$folder")
+    fi
+    echo "::endgroup::"
+  done
+  if [ "${#failed[@]}" -gt 0 ]; then
+    echo "::error::these crates do not compile, or their Cargo.lock is not complete: ${failed[*]}"
+    return 1
+  fi
+  echo "$# crates outside the root workspace compile"
+}
+
+if [ "${1:-}" = "--compile" ]; then
+  shift
+  if [ "$#" -eq 0 ]; then
+    echo "::error::--compile needs the folder of at least one crate" >&2
+    exit 1
+  fi
+  for folder in "$@"; do
+    if ! printf '%s\n' "${folders[@]}" | grep -Fxq -- "$folder"; then
+      echo "::error::$folder is no folder that --list prints" >&2
+      exit 1
+    fi
+  done
+  compile "$@"
+  exit
+fi
+
 # Checks the format of each member of the workspace in the folder $1. The members are named: `cargo fmt` alone takes the root
 # package only, and `--all` takes also each crate that a member uses.
 format_is_right() {
@@ -68,19 +104,5 @@ if [ "${1:-}" = "--format" ]; then
   exit
 fi
 
-failed=()
-for folder in "${folders[@]}"; do
-  echo "::group::cargo check $folder"
-  # --workspace: the workspaces of the programs have more than one member.
-  if ! cargo check --locked --workspace --all-targets --manifest-path "$folder/Cargo.toml"; then
-    failed+=("$folder")
-  fi
-  echo "::endgroup::"
-done
-
-if [ "${#failed[@]}" -gt 0 ]; then
-  echo "::error::these crates do not compile, or their Cargo.lock is not complete: ${failed[*]}"
-  exit 1
-fi
-echo "${#folders[@]} crates outside the root workspace compile"
+compile "${folders[@]}"
 [ "${#unformatted[@]}" -eq 0 ]
