@@ -3416,3 +3416,12 @@ replace = "        hook_targets: { static KEPT: std::sync::LazyLock<Arc<HookTarg
 command = 'cargo test -p perennial-core-durable --lib -- durable::hook_tests::main_paths::a_step_hook_is_found_again_when_its_target_was_lost_and_its_id_is_of_another_task --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-wait-looks-first-in-the-class-of-the-last-ended-run-of-its-task"
+file = "core/store/src/broker/history_reads/end_read.rs"
+find = "            .put_class_of_task_first(name, &mut classes);"
+replace = "            .remember_class_of_task(name, 0);"
+command = 'cargo test -p perennial-core-operations --lib -- operations::store_tests::round_trip_ceilings::a_typed_wait_on_an_ended_run_stays_within_its_ceiling_in_every_class --exact'
+expect = "fail"
+timeout_minutes = 45
