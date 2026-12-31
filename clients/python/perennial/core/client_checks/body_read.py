@@ -71,20 +71,18 @@ _KEPT_READS: Final[weakref.WeakKeyDictionary[types.FunctionType, _KeptRead]] = w
 def read_body(fn: Callable[..., object]) -> BodyRead:
     """Reads the source of `fn` and parses it. Does not scan it. Keeps the read of a Python function for its next
     call under the same scan bounds; reads every other callable again."""
-    match fn:
-        case types.FunctionType():
-            kept = _KEPT_READS.get(fn)
-            if (
-                kept is not None
-                and kept.source_maximum_bytes == BODY_SCAN_SOURCE_MAXIMUM_BYTES
-                and kept.depth_maximum == BODY_SCAN_DEPTH_MAXIMUM
-            ):
-                return kept.read
-            read = _read_body_uncached(fn)
-            _KEPT_READS[fn] = _KeptRead(BODY_SCAN_SOURCE_MAXIMUM_BYTES, BODY_SCAN_DEPTH_MAXIMUM, read)
-            return read
-        case _:
-            return _read_body_uncached(fn)
+    if not inspect.isfunction(fn):
+        return _read_body_uncached(fn)
+    kept = _KEPT_READS.get(fn)
+    if (
+        kept is not None
+        and kept.source_maximum_bytes == BODY_SCAN_SOURCE_MAXIMUM_BYTES
+        and kept.depth_maximum == BODY_SCAN_DEPTH_MAXIMUM
+    ):
+        return kept.read
+    read = _read_body_uncached(fn)
+    _KEPT_READS[fn] = _KeptRead(BODY_SCAN_SOURCE_MAXIMUM_BYTES, BODY_SCAN_DEPTH_MAXIMUM, read)
+    return read
 
 
 def _read_body_uncached(fn: Callable[..., object]) -> BodyRead:

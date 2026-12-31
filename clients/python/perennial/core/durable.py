@@ -1601,8 +1601,12 @@ class DurableContextEngine:
         try:
             return read()
         except _UnreadableRecord as unreadable:
-            self._ended_by = self._ended_by or unreadable
+            self._keep_unreadable(unreadable)
             raise
+
+    def _keep_unreadable(self, unreadable: _UnreadableRecord) -> None:
+        """Keeps the first record that the body could not read, when nothing ended the wake-up before it."""
+        self._ended_by = self._ended_by or unreadable
 
     def keep_refusal(self, refused: PerennialDefect) -> None:
         """Keeps the defect of a call that the core did not get, when nothing ended the wake-up before it."""
@@ -1662,10 +1666,11 @@ class DurableContextEngine:
         its own; the reason of a refusal keeps `call`."""
         tracked_name = named_as if named_as is not None else call.value
         if answered:
+            # The decode runs here and not through `reading`: no closure is made for each answer.
             try:
                 decoded = decode_fn(ans_meta, ans_values)
             except _UnreadableRecord as unreadable:
-                self._ended_by = self._ended_by or unreadable
+                self._keep_unreadable(unreadable)
                 raise
             return track_if_failed(decoded, tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)

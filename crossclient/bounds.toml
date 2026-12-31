@@ -1462,7 +1462,7 @@ reason = "The process exit codes of the worker, one number per code of the close
 [[structural]]
 language = "python"
 file = "clients/python/perennial/core/caller_tx.py"
-scopes = ["_decode_step_cell"]
+scopes = ["_is_json_step_cell"]
 values = [2]
 reason = "The length of the `('JSON', text)` pair that a step cell holds."
 
@@ -1995,6 +1995,13 @@ file = "clients/typescript/perennial/src/engine/json_text.ts"
 scopes = ["utf8Length"]
 values = [2, 127, 2047, 55296, 57343]
 reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up to U+07FF 2 bytes, and up to U+FFFF 3 bytes, so 2 more than its one UTF-16 unit; U+D800 to U+DFFF are the surrogates, and a pair has 4 bytes."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec.py"
+scopes = ["ValueCodecBridgeAdapter._build_context"]
+values = [16]
+reason = "The byte length of a UUID (RFC 9562): the codec root of the core comes as the 16 bytes of its id."
 
 [[structural]]
 language = "python"

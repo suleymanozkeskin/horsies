@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any, Final, Literal, Protocol, cast, final
+from typing import Any, Final, Literal, Protocol, TypeIs, cast, final
 
 import perennial._core as _core
 from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCallCode, ReasonSubject
@@ -802,19 +802,14 @@ def _encode_step_param(val: object) -> tuple[str, object]:
 
 # SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only the `('JSON', text)` pair is decoded, every other cell is returned unchanged.
 def _decode_step_cell(cell: object) -> object:
-    if isinstance(cell, tuple):
-        # SAFETY: `isinstance(cell, tuple)` above; the elements are only compared and indexed.
-        tup = cast('tuple[object, ...]', cell)
-        if len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str):
-            return json.loads(tup[1])
-        return tup
-    return cell
+    return json.loads(cell[1]) if _is_json_step_cell(cell) else cell
 
 
-# SAFETY: a database step cell has the type that the driver gives; only a tuple is looked at.
-def _is_json_step_cell(cell: object) -> bool:
+# SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only a tuple is looked at.
+def _is_json_step_cell(cell: object) -> TypeIs[tuple[str, str]]:
+    """Whether `cell` is the `('JSON', text)` pair of a JSON value."""
     if isinstance(cell, tuple):
-        # SAFETY: `isinstance(cell, tuple)` above; elements are only compared and type-checked.
+        # SAFETY: `isinstance(cell, tuple)` above; the elements are only compared and type-checked.
         tup = cast('tuple[object, ...]', cell)
         return len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str)
     return False
