@@ -77,9 +77,9 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
 
-### Three New Findings of `perennial check --live`
+### Four New Findings of `perennial check --live`
 
-`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS` and `TASK_RUNS_ALONE` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
+`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
 
 ## Definitions That the Check Now Refuses
 
@@ -90,6 +90,10 @@ The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TAS
 - **`SCHEDULE_INPUT_TOO_LARGE` counts the stored form of the input of a code schedule.** The stored form has one header byte before the JSON text, so an input of exactly the stored value limit is refused. 0.9.0 took it, and then refused each fire of the schedule. With a value codec that makes the input longer, the check passes and the worker does not start: it gives `VALUE_OVER_REGISTERED_LIMIT`. Make the input smaller, or raise the limit.
 
 Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](#upgrade-order)).
+
+## The Live Check Reports a Server That Is Not Verified
+
+`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/broker-config/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
 
 ## Step Reads After Retention
 

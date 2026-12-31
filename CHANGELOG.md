@@ -63,10 +63,11 @@ and there is no migration contract between pre-1.0 versions.
   `WakeUpEndCode` in the three clients: the same state for a turn of a workflow
   run. 0.9.0 gave such a turn `WORKER_LOST`. A match over every member of
   `WakeUpEndCode` needs the new case.
-- **Breaking: `CheckProblemCode` has three new members**, in the Python,
+- **Breaking: `CheckProblemCode` has four new members**, in the Python,
   TypeScript and Rust clients: `STATEMENT_TIMEOUT_OFF`,
-  `POOLED_SESSION_LACKS_PLANNER_SETTINGS` and `TASK_RUNS_ALONE`. A match over every
-  member needs the new cases. All three are findings of `perennial check --live`.
+  `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and
+  `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. A match over every member needs the new
+  cases. All four are findings of `perennial check --live`.
   So a check that ended with the exit code 0 on 0.9.0 can end with 7 now, and a CI
   job that accepts only 0 fails. The exit numbers do not change.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
@@ -77,6 +78,13 @@ and there is no migration contract between pre-1.0 versions.
   Perennial sets on a direct connection. A claim can then be slower. The finding
   gives the `connect_query` for the entry in `pgbouncer.ini`, and a worker logs it
   at its start.
+- **Breaking: `perennial check --live` reports
+  `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`**, a finding, when a URL of the app names
+  a server that is not local, with an `sslmode` below `verify-full` and without
+  `channel_binding=require`. The check can now exit with 7 where 0.9.0 gave 0, for
+  example with the database in another container. A worker logs the same line
+  before it connects. The default stays that of libpq: a URL with no `sslmode`
+  has `prefer`. The page Database Config has a new section, TLS.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or
@@ -251,6 +259,11 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Two log lines of a worker and its children no longer stand in one line.** Each line
+  went to stderr in two writes, the text and then the line break, and a line of another
+  process could come between. A JSON line was then no JSON. Each line and its line break
+  is one write now. In a pipe the system guarantees this for lines of up to 4,096 bytes
+  (Linux).
 - **A function and a statement of Perennial name `pg_catalog` for each built-in
   that another schema can take over.** 126 functions run with the search path of
   the writer. The statements that Perennial sends behind a transaction pooler,

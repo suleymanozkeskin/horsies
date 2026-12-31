@@ -180,7 +180,6 @@ class _TaskBuilder:
         timeout = timedelta(seconds=60) if timeout_ms is None else timedelta(milliseconds=timeout_ms)
         new_execution = _redesigned_execution(execution)
         retry = _redesigned_retry(retry_policy, retry_on=retry_on)
-        cancel_grace = None if cancel_grace_ms is None else timedelta(milliseconds=cancel_grace_ms)
 
         def decorate(body: Any) -> perennial.Task[Any, Any, Any]:
             takes_runtime = _has_runtime_parameter(body)
@@ -212,13 +211,18 @@ class _TaskBuilder:
                         f'perennial.TaskResult[Any, {declared_error.__name__}]'
                     )
                 body_to_register = sync_wrapped
-            task: perennial.Task[Any, Any, Any] = perennial.task(
-                name,
-                execution=new_execution,
-                timeout=timeout,
-                retry=retry,
-                cancel_grace=cancel_grace,
-            )(body_to_register)
+            declared = (
+                perennial.task(name, execution=new_execution, timeout=timeout, retry=retry)
+                if cancel_grace_ms is None
+                else perennial.task(
+                    name,
+                    execution=new_execution,
+                    timeout=timeout,
+                    retry=retry,
+                    cancel_grace=timedelta(milliseconds=cancel_grace_ms),
+                )
+            )
+            task: perennial.Task[Any, Any, Any] = declared(body_to_register)
             self.tasks.append(task)
             return task
 

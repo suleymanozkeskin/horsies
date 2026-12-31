@@ -40,6 +40,7 @@ pub mod client_settings;
 pub mod compiled_once;
 pub mod core;
 pub mod events;
+pub mod line_output;
 pub mod manifest;
 pub mod manifest_schema;
 #[cfg(any(test, feature = "test-support"))]

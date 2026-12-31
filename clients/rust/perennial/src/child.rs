@@ -13,6 +13,7 @@ use perennial_core::host::{
     HostCoreWatch, LeaseEndLog, ServedApp, child_mode, run_child_host,
 };
 use perennial_core::process_exit::ProcessExit;
+use perennial_core::telemetry::logs::write_line;
 
 use crate::child_boot::HostStart;
 use crate::client::Config;
@@ -55,7 +56,10 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
             })
         }
         ChildMode::BadArguments(refused) => {
-            eprintln!("the child arguments are refused: {refused}");
+            let _write_refused = write_line(
+                &mut std::io::stderr(),
+                format!("the child arguments are refused: {refused}"),
+            );
             std::process::exit(CHILD_REFUSED_EXIT_CODE)
         }
     }
@@ -98,7 +102,10 @@ pub(crate) fn serve_child(
         Ok(Ok(code)) => code,
         Ok(Err(_panicked)) => CHILD_REFUSED_EXIT_CODE,
         Err(spawn_failed) => {
-            eprintln!("the child host does not start: {spawn_failed}");
+            let _write_refused = write_line(
+                &mut std::io::stderr(),
+                format!("the child host does not start: {spawn_failed}"),
+            );
             crate::child_boot::note_host_thread_refused(&spawn_failed);
             CHILD_REFUSED_EXIT_CODE
         }
