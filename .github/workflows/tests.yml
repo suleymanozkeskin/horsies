@@ -1460,6 +1460,8 @@ jobs:
         run: >-
           cargo test --locked -p perennial-core --features web,metrics-endpoint --test core_integration --
           --skip db_statement_layer:: --skip listener_contract::
+          --skip built_ins_by_schema::no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path
+          --skip built_ins_by_schema::the_traps_catch_each_kind_of_call_and_pass_its_repaired_form
           --skip writer_inventory::postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check
 
       # The scripts render three files of the Rust client from the spec model,

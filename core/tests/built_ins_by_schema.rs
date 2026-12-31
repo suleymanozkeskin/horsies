@@ -17,7 +17,7 @@
 //! 3. Each text is parsed again with the path `trap, public`. A trap that PostgreSQL picks is a dependency of the
 //!    function (`pg_depend`), or the text does not parse any more: the traps answer `boolean`.
 //!
-//! A function that takes any type is also checked by its name in every text, so in a part of a statement too.
+//! A function that takes any type is also checked by its name ([`BUILT_INS_TO_QUALIFY`]). That scan needs no server.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,21 +30,42 @@ const QUERY_WORDS: [&str; 5] = ["SELECT", "WITH", "INSERT", "UPDATE", "DELETE"];
 
 /// The first words of a text that is no query. None of them calls a function, but for `CREATE` and `DO`, whose texts
 /// are in [`CHECKED_BY_HAND`].
-const OTHER_WORDS: [&str; 9] =
-    ["SAVEPOINT", "RELEASE", "ROLLBACK", "COMMIT", "SET", "RESET", "BEGIN", "LISTEN", "UNLISTEN"];
+const OTHER_WORDS: [&str; 9] = [
+    "SAVEPOINT",
+    "RELEASE",
+    "ROLLBACK",
+    "COMMIT",
+    "SET",
+    "RESET",
+    "BEGIN",
+    "LISTEN",
+    "UNLISTEN",
+];
 
 /// The beginning of each text that PostgreSQL cannot store and that calls functions, with the reason that no trap
 /// takes one over.
 const CHECKED_BY_HAND: [(&str, &str); 4] = [
-    ("DO $wait$ DECLARE v_held integer[]", "each function has its schema, and each operator has its exact types"),
+    (
+        "DO $wait$ DECLARE v_held integer[]",
+        "each function has its schema, and each operator has its exact types",
+    ),
     ("CREATE SCHEMA perennial", "it calls nothing"),
-    ("CREATE TABLE IF NOT EXISTS \"public\".perennial_app_outbox", "now() and octet_length(bytea) have their exact types"),
-    ("CREATE INDEX IF NOT EXISTS perennial_app_outbox_queued", "it calls nothing"),
+    (
+        "CREATE TABLE IF NOT EXISTS \"public\".perennial_app_outbox",
+        "now() and octet_length(bytea) have their exact types",
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS perennial_app_outbox_queued",
+        "it calls nothing",
+    ),
 ];
 
 /// The beginning and the end of each text that is only the first part of a statement. The whole statement is judged.
 const FIRST_PARTS: [(&str, &str); 2] = [
-    ("WITH leaves_in_drop_order AS (", "WITH leaves_in_drop_order AS ("),
+    (
+        "WITH leaves_in_drop_order AS (",
+        "WITH leaves_in_drop_order AS (",
+    ),
     ("WITH lock_acq AS MATERIALIZED (", "RETURNING command_id )"),
 ];
 
@@ -56,6 +77,27 @@ const TYPES_BY_HAND: [(&str, &str, &str); 2] = [
         "INSERT INTO",
         "uuid,int2,timestamptz,int4,bytea,int2,int2,int4[],uuid[],uuid[],int4[],text[],int8,int4[],bytea[]",
     ),
+];
+
+/// The built-ins that a text names with `pg_catalog`, because another schema can have a form that fits better: they take
+/// a value of any type, or the name of a relation. The test with a server compares the list with what the texts use.
+const BUILT_INS_TO_QUALIFY: [&str; 16] = [
+    "array_agg",
+    "array_lower",
+    "array_ndims",
+    "array_position",
+    "array_positions",
+    "array_to_string",
+    "cardinality",
+    "count",
+    "jsonb_agg",
+    "jsonb_build_object",
+    "nextval",
+    "num_nonnulls",
+    "num_nulls",
+    "pg_relation_size",
+    "to_jsonb",
+    "unnest",
 ];
 
 /// How many combinations of fact tables one text with open tables may try. Three open tables of 14 give 2,744.
@@ -102,7 +144,9 @@ fn quoted_length(text: &str) -> Option<usize> {
         '\'' | '"' => Some(text[1..].find(first)? + 2),
         '$' => {
             let tag = &text[..text[1..].find('$')? + 2];
-            let is_tag = tag[1..tag.len() - 1].chars().all(|c| c.is_ascii_alphabetic() || c == '_');
+            let is_tag = tag[1..tag.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || c == '_');
             is_tag.then(|| text[tag.len()..].find(tag).map(|end| end + 2 * tag.len()))?
         }
         _ => None,
@@ -117,19 +161,30 @@ fn statements(script: &str) -> Vec<String> {
         let length = quoted_length(&script[at..]).unwrap_or(c.len_utf8());
         match c {
             ';' => found.push(String::new()),
-            _ => found.last_mut().expect("one statement").push_str(&script[at..at + length]),
+            _ => found
+                .last_mut()
+                .expect("one statement")
+                .push_str(&script[at..at + length]),
         }
         at += length;
     }
-    found.iter().map(|one| spaced(one)).filter(|one| !one.is_empty()).collect()
+    found
+        .iter()
+        .map(|one| spaced(one))
+        .filter(|one| !one.is_empty())
+        .collect()
 }
 
 /// `true`: PostgreSQL can store the statement, so the server judges it.
 ///
 /// Panics: a statement of no known kind.
 fn is_judged(place: &str, statement: &str) -> bool {
-    let by_hand = CHECKED_BY_HAND.iter().any(|(beginning, _)| statement.starts_with(beginning));
-    let is_part = FIRST_PARTS.iter().any(|(beginning, end)| statement.starts_with(beginning) && statement.ends_with(end));
+    let by_hand = CHECKED_BY_HAND
+        .iter()
+        .any(|(beginning, _)| statement.starts_with(beginning));
+    let is_part = FIRST_PARTS
+        .iter()
+        .any(|(beginning, end)| statement.starts_with(beginning) && statement.ends_with(end));
     if by_hand || is_part {
         return false;
     }
@@ -137,14 +192,24 @@ fn is_judged(place: &str, statement: &str) -> bool {
     if QUERY_WORDS.contains(&first) {
         return true;
     }
-    assert!(OTHER_WORDS.contains(&first), "{place}: is a text that begins with {first} free of functions? {statement}");
+    assert!(
+        OTHER_WORDS.contains(&first),
+        "{place}: is a text that begins with {first} free of functions? {statement}"
+    );
     false
 }
 
 /// The types of the parameters of `sql` as the server finds them; the error says why it does not parse.
 async fn parameter_types(client: &Client, sql: &str, declared: &str) -> Result<String, String> {
-    let list = if declared.is_empty() { String::new() } else { format!("({declared})") };
-    client.batch_execute(&format!("PREPARE probe{list} AS {sql}")).await.map_err(|error| reason(&error))?;
+    let list = if declared.is_empty() {
+        String::new()
+    } else {
+        format!("({declared})")
+    };
+    client
+        .batch_execute(&format!("PREPARE probe{list} AS {sql}"))
+        .await
+        .map_err(|error| reason(&error))?;
     let types = client
         .query_one(
             "SELECT array_to_string(parameter_types::text[], ',') FROM pg_prepared_statements WHERE name = 'probe'",
@@ -153,7 +218,10 @@ async fn parameter_types(client: &Client, sql: &str, declared: &str) -> Result<S
         .await
         .expect("read the types of the parameters")
         .get(0);
-    client.batch_execute("DEALLOCATE probe").await.expect("drop the prepared text");
+    client
+        .batch_execute("DEALLOCATE probe")
+        .await
+        .expect("drop the prepared text");
     Ok(types)
 }
 
@@ -161,7 +229,11 @@ async fn parameter_types(client: &Client, sql: &str, declared: &str) -> Result<S
 fn open_tables(sql: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for part in sql.split(OPEN_TABLE[0]).skip(1) {
-        let name = part.split(OPEN_TABLE[1]).next().unwrap_or_default().to_owned();
+        let name = part
+            .split(OPEN_TABLE[1])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         if !found.contains(&name) {
             found.push(name);
         }
@@ -171,14 +243,24 @@ fn open_tables(sql: &str) -> Vec<String> {
 
 /// `tables`, the ones whose name has the most words of `open` first.
 fn by_likeness<'tables>(open: &str, tables: &'tables [String]) -> Vec<&'tables str> {
-    let words: Vec<&str> = open.split(|c: char| !c.is_ascii_alphabetic()).filter(|word| word.len() > 2).collect();
+    let words: Vec<&str> = open
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| word.len() > 2)
+        .collect();
     let mut ordered: Vec<&str> = tables.iter().map(String::as_str).collect();
-    ordered.sort_by_key(|table| std::cmp::Reverse(words.iter().filter(|word| table.contains(*word)).count()));
+    ordered.sort_by_key(|table| {
+        std::cmp::Reverse(words.iter().filter(|word| table.contains(*word)).count())
+    });
     ordered
 }
 
 /// `sql` with a table for each open one, so that PostgreSQL parses it, and the types of its parameters.
-async fn closed(client: &Client, sql: &str, declared: &str, tables: &[String]) -> Result<(String, String), String> {
+async fn closed(
+    client: &Client,
+    sql: &str,
+    declared: &str,
+    tables: &[String],
+) -> Result<(String, String), String> {
     let open = open_tables(sql);
     let choices: Vec<Vec<&str>> = open.iter().map(|name| by_likeness(name, tables)).collect();
     let combinations: usize = choices.iter().map(Vec::len).product();
@@ -187,7 +269,10 @@ async fn closed(client: &Client, sql: &str, declared: &str, tables: &[String]) -
         let mut rest = combination;
         let mut text = sql.to_owned();
         for (name, tables) in open.iter().zip(&choices) {
-            text = text.replace(&format!("{}{name}{}", OPEN_TABLE[0], OPEN_TABLE[1]), tables[rest % tables.len()]);
+            text = text.replace(
+                &format!("{}{name}{}", OPEN_TABLE[0], OPEN_TABLE[1]),
+                tables[rest % tables.len()],
+            );
             rest /= tables.len();
         }
         match parameter_types(client, &text, declared).await {
@@ -211,26 +296,39 @@ fn sql_types(declared: &[String]) -> String {
 async fn texts_of_the_source(client: &Client, tables: &[String]) -> Vec<Text> {
     let mut texts = Vec::new();
     let mut failed = Vec::new();
-    for SqlOfSource { place, sql, parameters } in sql_of_the_source() {
+    for SqlOfSource {
+        place,
+        sql,
+        parameters,
+    } in sql_of_the_source()
+    {
         for statement in statements(&sql) {
             if !is_judged(&place, &statement) {
                 continue;
             }
-            let by_hand = TYPES_BY_HAND
-                .iter()
-                .find(|(file, beginning, _)| place.starts_with(file) && statement.starts_with(beginning));
+            let by_hand = TYPES_BY_HAND.iter().find(|(file, beginning, _)| {
+                place.starts_with(file) && statement.starts_with(beginning)
+            });
             let declared = match (&parameters, by_hand) {
                 (ParameterTypes::Declared(types), _) => sql_types(types),
                 (ParameterTypes::NotDeclared, Some((_, _, types))) => (*types).to_owned(),
                 (ParameterTypes::NotDeclared, None) => String::new(),
             };
             match closed(client, &statement, &declared, tables).await {
-                Ok((sql, parameters)) => texts.push(Text { place: place.clone(), sql, parameters }),
+                Ok((sql, parameters)) => texts.push(Text {
+                    place: place.clone(),
+                    sql,
+                    parameters,
+                }),
                 Err(reason) => failed.push(format!("{place}: {reason}\n    {statement}")),
             }
         }
     }
-    assert!(failed.is_empty(), "texts that PostgreSQL does not parse:\n{}", failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "texts that PostgreSQL does not parse:\n{}",
+        failed.join("\n")
+    );
     texts
 }
 
@@ -241,7 +339,9 @@ fn condition_and_rest(text: &str) -> Option<(&str, &str)> {
         match c {
             '(' => depth += 1,
             ')' => depth -= 1,
-            ' ' if depth == 0 && text[at..].starts_with(" THEN ") => return Some((&text[..at], &text[at + 6..])),
+            ' ' if depth == 0 && text[at..].starts_with(" THEN ") => {
+                return Some((&text[..at], &text[at + 6..]))
+            }
             _ => {}
         }
     }
@@ -251,8 +351,11 @@ fn condition_and_rest(text: &str) -> Option<(&str, &str)> {
 /// The queries of a PL/pgSQL body: each condition, each assigned value, each answer and each statement.
 fn queries_of_body(body: &str) -> Vec<String> {
     const LEADING: [&str; 6] = ["BEGIN ", "ELSE ", "THEN ", "LOOP ", "DECLARE ", "END "];
-    let without_comments: String =
-        body.lines().map(|line| line.split("--").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    let without_comments: String = body
+        .lines()
+        .map(|line| line.split("--").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut found = Vec::new();
     for part in statements(&without_comments) {
         let mut rest = part.as_str();
@@ -263,7 +366,9 @@ fn queries_of_body(body: &str) -> Vec<String> {
             }
             for word in ["IF ", "ELSIF ", "WHEN "] {
                 let after = rest.strip_prefix("EXCEPTION ").unwrap_or(rest);
-                if let Some((condition, after)) = after.strip_prefix(word).and_then(condition_and_rest) {
+                if let Some((condition, after)) =
+                    after.strip_prefix(word).and_then(condition_and_rest)
+                {
                     if word != "WHEN " {
                         found.push(format!("SELECT {condition}"));
                     }
@@ -274,9 +379,15 @@ fn queries_of_body(body: &str) -> Vec<String> {
                 break;
             }
         }
-        if let Some((_, value)) = rest.split_once(" := ").filter(|(name, _)| !name.contains(['(', '\''])) {
+        if let Some((_, value)) = rest
+            .split_once(" := ")
+            .filter(|(name, _)| !name.contains(['(', '\'']))
+        {
             found.push(format!("SELECT {value}"));
-        } else if let Some(query) = rest.strip_prefix("PERFORM ").or_else(|| rest.strip_prefix("RETURN ")) {
+        } else if let Some(query) = rest
+            .strip_prefix("PERFORM ")
+            .or_else(|| rest.strip_prefix("RETURN "))
+        {
             found.push(format!("SELECT {query}"));
         } else if QUERY_WORDS.iter().any(|word| rest.starts_with(word)) {
             found.push(without_targets(rest));
@@ -298,9 +409,17 @@ fn without_targets(query: &str) -> String {
 
 /// The local names of a PL/pgSQL body with their types, as more parameters. Each body has the name `FOUND`.
 fn local_names(body: &str) -> Vec<String> {
-    let declared = body.split_once("DECLARE").and_then(|(_, rest)| rest.split_once("BEGIN")).map_or("", |(names, _)| names);
+    let declared = body
+        .split_once("DECLARE")
+        .and_then(|(_, rest)| rest.split_once("BEGIN"))
+        .map_or("", |(names, _)| names);
     let of_the_body = statements(declared);
-    let names = of_the_body.iter().map(|one| one.split(" := ").next().unwrap_or_default().replace(" CONSTANT ", " "));
+    let names = of_the_body.iter().map(|one| {
+        one.split(" := ")
+            .next()
+            .unwrap_or_default()
+            .replace(" CONSTANT ", " ")
+    });
     names.chain(["found boolean".to_owned()]).collect()
 }
 
@@ -320,7 +439,10 @@ async fn texts_of_unbound_functions(client: &Client) -> (usize, Vec<Text>) {
     let mut texts = Vec::new();
     for row in &rows {
         let (name, language, body): (String, String, String) = (row.get(0), row.get(1), row.get(2));
-        let mut parameters: Vec<String> = Some(row.get::<_, String>(3)).filter(|list| !list.is_empty()).into_iter().collect();
+        let mut parameters: Vec<String> = Some(row.get::<_, String>(3))
+            .filter(|list| !list.is_empty())
+            .into_iter()
+            .collect();
         let queries = match language.as_str() {
             "sql" => statements(&body),
             "plpgsql" => {
@@ -329,27 +451,45 @@ async fn texts_of_unbound_functions(client: &Client) -> (usize, Vec<Text>) {
             }
             other => panic!("{name}: no reader for the language {other}"),
         };
-        assert!(!queries.is_empty(), "{name}: the reader finds no query in the body");
+        assert!(
+            !queries.is_empty(),
+            "{name}: the reader finds no query in the body"
+        );
         let parameters = parameters.join(", ");
-        texts.extend(queries.into_iter().map(|sql| Text { place: name.clone(), sql, parameters: parameters.clone() }));
+        texts.extend(queries.into_iter().map(|sql| Text {
+            place: name.clone(),
+            sql,
+            parameters: parameters.clone(),
+        }));
     }
     (rows.len(), texts)
 }
 
 /// Stores `text` under the search path `path` and gives what `read` reads of it. Nothing stays.
-async fn stored(client: &Client, text: &Text, path: &str, read: &str) -> Result<Vec<tokio_postgres::Row>, String> {
+async fn stored(
+    client: &Client,
+    text: &Text,
+    path: &str,
+    read: &str,
+) -> Result<Vec<tokio_postgres::Row>, String> {
     let script = format!(
         "BEGIN; SET LOCAL search_path = {path}; \
          CREATE FUNCTION {PROBE}({}) RETURNS void LANGUAGE sql BEGIN ATOMIC {}; END; \
          SET LOCAL search_path = pg_catalog",
         text.parameters, text.sql
     );
-    let made = client.batch_execute(&script).await.map_err(|error| reason(&error));
+    let made = client
+        .batch_execute(&script)
+        .await
+        .map_err(|error| reason(&error));
     let rows = match made {
         Ok(()) => Ok(client.query(read, &[]).await.expect("read the stored text")),
         Err(reason) => Err(reason),
     };
-    client.batch_execute("ROLLBACK").await.expect("drop the stored text");
+    client
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("drop the stored text");
     rows
 }
 
@@ -358,7 +498,11 @@ fn ids(form: &str, names: &[&str]) -> BTreeSet<u32> {
     let words: Vec<&str> = form.split_whitespace().collect();
     words
         .windows(2)
-        .filter(|pair| pair[0].strip_prefix(':').is_some_and(|field| names.contains(&field)))
+        .filter(|pair| {
+            pair[0]
+                .strip_prefix(':')
+                .is_some_and(|field| names.contains(&field))
+        })
         .filter_map(|pair| pair[1].parse().ok())
         .filter(|id| *id != 0)
         .collect()
@@ -378,15 +522,32 @@ async fn names_of(client: &Client, texts: &[Text]) -> Vec<Names> {
                     operators: ids(&form, &["opno"]),
                     types: ids(
                         &form,
-                        &["consttype", "vartype", "paramtype", "funcresulttype", "opresulttype", "aggtype", "wintype",
-                          "resulttype", "coalescetype", "minmaxtype", "casetype", "array_typeid", "element_typeid"],
+                        &[
+                            "consttype",
+                            "vartype",
+                            "paramtype",
+                            "funcresulttype",
+                            "opresulttype",
+                            "aggtype",
+                            "wintype",
+                            "resulttype",
+                            "coalescetype",
+                            "minmaxtype",
+                            "casetype",
+                            "array_typeid",
+                            "element_typeid",
+                        ],
                     ),
                 });
             }
             Err(reason) => failed.push(format!("{}: {reason}\n    {}", text.place, text.sql)),
         }
     }
-    assert!(failed.is_empty(), "texts that PostgreSQL does not store:\n{}", failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "texts that PostgreSQL does not store:\n{}",
+        failed.join("\n")
+    );
     found
 }
 
@@ -435,22 +596,35 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_operator o WHERE o.oprname = s.oprname AND o.
 
 /// Makes the traps for what the texts name. Gives their count.
 async fn set_the_traps(client: &Client, names: &[Names]) -> usize {
-    client.batch_execute("CREATE SCHEMA trap").await.expect("make the schema of the traps");
+    client
+        .batch_execute("CREATE SCHEMA trap")
+        .await
+        .expect("make the schema of the traps");
     let mut functions = BTreeSet::new();
     let mut operators = BTreeSet::new();
     let list = |ids: &BTreeSet<u32>| ids.iter().copied().collect::<Vec<u32>>();
     for one in names {
         let given = [list(&one.functions), list(&one.operators), list(&one.types)];
-        let rows = client.query(TRAPS_SQL, &[&given[0], &given[1], &given[2]]).await.expect("choose the traps");
+        let rows = client
+            .query(TRAPS_SQL, &[&given[0], &given[1], &given[2]])
+            .await
+            .expect("choose the traps");
         for make in rows.iter().map(|row| row.get::<_, String>(0)) {
-            let kind = if make.starts_with("CREATE OPERATOR") { &mut operators } else { &mut functions };
+            let kind = if make.starts_with("CREATE OPERATOR") {
+                &mut operators
+            } else {
+                &mut functions
+            };
             let _is_new = kind.insert(make);
         }
     }
     // An operator needs its function, so all functions come first.
     let all: Vec<String> = functions.into_iter().chain(operators).collect();
     for some in all.chunks(OBJECTS_OF_A_TRANSACTION) {
-        client.batch_execute(&some.join("; ")).await.expect("make some traps");
+        client
+            .batch_execute(&some.join("; "))
+            .await
+            .expect("make some traps");
     }
     all.len()
 }
@@ -468,7 +642,11 @@ async fn taken_over(client: &Client, texts: &[Text]) -> Vec<String> {
     for text in texts {
         let how = match stored(client, text, "trap, public", PICKED_SQL).await {
             Ok(rows) if rows.is_empty() => continue,
-            Ok(rows) => rows.iter().map(|row| row.get::<_, String>(0)).collect::<Vec<_>>().join(", "),
+            Ok(rows) => rows
+                .iter()
+                .map(|row| row.get::<_, String>(0))
+                .collect::<Vec<_>>()
+                .join(", "),
             Err(reason) => format!("it parses with no trap only: {reason}"),
         };
         found.push(format!("{}: {how}\n    {}", text.place, text.sql));
@@ -476,18 +654,22 @@ async fn taken_over(client: &Client, texts: &[Text]) -> Vec<String> {
     found
 }
 
-/// The built-ins that take a value of any type and that the texts use, by name.
-async fn built_ins_of_any_type(client: &Client, names: &[Names]) -> BTreeSet<String> {
-    let functions: BTreeSet<u32> = names.iter().flat_map(|one| one.functions.iter().copied()).collect();
+/// The built-ins that the texts use and that take a value of any type or the name of a relation, by name.
+async fn built_ins_to_qualify(client: &Client, names: &[Names]) -> BTreeSet<String> {
+    let functions: BTreeSet<u32> = names
+        .iter()
+        .flat_map(|one| one.functions.iter().copied())
+        .collect();
     client
         .query(
             "SELECT DISTINCT p.proname::text FROM pg_proc p, unnest(p.proargtypes::oid[]) AS a(type) \
              JOIN pg_type t ON t.oid = a.type \
-             WHERE p.oid = ANY($1::oid[]) AND p.pronamespace = 'pg_catalog'::regnamespace AND t.typtype = 'p'",
+             WHERE p.oid = ANY($1::oid[]) AND p.pronamespace = 'pg_catalog'::regnamespace \
+               AND (t.typtype = 'p' OR t.oid = 'regclass'::regtype)",
             &[&functions.into_iter().collect::<Vec<u32>>()],
         )
         .await
-        .expect("read the built-ins of any type")
+        .expect("read the built-ins to qualify")
         .iter()
         .map(|row| row.get(0))
         .collect()
@@ -499,7 +681,9 @@ async fn built_ins_of_any_type(client: &Client, names: &[Names]) -> BTreeSet<Str
 fn calls_without_schema(sql: &str, names: &BTreeSet<String>) -> Vec<String> {
     let mut found = Vec::new();
     for (at, _) in sql.match_indices('(') {
-        let name_at = sql[..at].rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_').map_or(0, |place| place + 1);
+        let name_at = sql[..at]
+            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map_or(0, |place| place + 1);
         let name = &sql[name_at..at];
         if !names.contains(&name.to_lowercase()) || sql[..name_at].ends_with('.') {
             continue;
@@ -524,6 +708,15 @@ fn calls_without_schema(sql: &str, names: &BTreeSet<String>) -> Vec<String> {
     found
 }
 
+/// One line for each call of a [`BUILT_INS_TO_QUALIFY`] in `sql` that has no schema.
+fn without_schema(place: &str, sql: &str) -> Vec<String> {
+    let names = BUILT_INS_TO_QUALIFY.map(str::to_owned).into();
+    calls_without_schema(sql, &names)
+        .iter()
+        .map(|call| format!("{place}: write pg_catalog. before {call}"))
+        .collect()
+}
+
 async fn fact_tables(client: &Client) -> Vec<String> {
     client
         .query(
@@ -540,13 +733,33 @@ async fn fact_tables(client: &Client) -> Vec<String> {
 
 /// The objects that a statement names and that the install does not make: the outbox of an app, and the test clock.
 async fn make_the_other_objects(client: &Client, source: &[SqlOfSource]) {
-    for text in source.iter().filter(|text| text.sql.starts_with("CREATE TABLE IF NOT EXISTS")) {
-        client.batch_execute(&text.sql).await.expect("make a table of the outbox");
+    for text in source
+        .iter()
+        .filter(|text| text.sql.starts_with("CREATE TABLE IF NOT EXISTS"))
+    {
+        client
+            .batch_execute(&text.sql)
+            .await
+            .expect("make a table of the outbox");
     }
     client
         .batch_execute(perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL)
         .await
         .expect("install the test clock");
+}
+
+/// The part of the check that needs no server: a call of a built-in that takes any type has its schema.
+#[test]
+fn each_call_of_a_built_in_that_takes_any_type_names_pg_catalog() {
+    let faults: Vec<String> = sql_of_the_source()
+        .iter()
+        .flat_map(|text| without_schema(&text.place, &text.sql))
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "another schema can take over a built-in:\n{}",
+        faults.join("\n")
+    );
 }
 
 /// Every function that binds no path, and every statement of the source, names the built-ins so that no other schema of
@@ -556,21 +769,25 @@ async fn no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path() 
     let database = crate::installed_database::installed_database().await;
     let client = database.client();
     make_the_other_objects(client, &sql_of_the_source()).await;
-    client.batch_execute("SET search_path = public").await.expect("the path of an app");
+    client
+        .batch_execute("SET search_path = public")
+        .await
+        .expect("the path of an app");
     let tables = fact_tables(client).await;
 
     let (functions, mut texts) = texts_of_unbound_functions(client).await;
     let of_functions = texts.len();
     texts.extend(texts_of_the_source(client, &tables).await);
     let names = names_of(client, &texts).await;
-    let any_type = built_ins_of_any_type(client, &names).await;
+    let to_qualify = built_ins_to_qualify(client, &names).await;
+    assert_eq!(
+        to_qualify.iter().collect::<Vec<_>>(),
+        BUILT_INS_TO_QUALIFY.iter().collect::<Vec<_>>(),
+        "the list BUILT_INS_TO_QUALIFY, left: what the texts use"
+    );
     let mut faults: Vec<String> = texts
         .iter()
-        .flat_map(|text| {
-            calls_without_schema(&text.sql, &any_type)
-                .into_iter()
-                .map(|call| format!("{}: a built-in that takes any type has no pg_catalog: {call}", text.place))
-        })
+        .flat_map(|text| without_schema(&text.place, &text.sql))
         .collect();
     let traps = set_the_traps(client, &names).await;
     faults.extend(taken_over(client, &texts).await);
@@ -579,7 +796,11 @@ async fn no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path() 
         texts.len() - of_functions,
         faults.len()
     );
-    assert!(faults.is_empty(), "another schema can take over a built-in:\n{}", faults.join("\n"));
+    assert!(
+        faults.is_empty(),
+        "another schema can take over a built-in:\n{}",
+        faults.join("\n")
+    );
     database.drop().await;
 }
 
@@ -589,28 +810,66 @@ async fn the_traps_catch_each_kind_of_call_and_pass_its_repaired_form() {
     let database = crate::installed_database::installed_database().await;
     let client = database.client();
     let kinds: BTreeMap<&str, &str> = BTreeMap::from([
-        ("SELECT nextval('perennial.perennial_feed_pending_seq')",
-         "SELECT pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass)"),
-        ("SELECT u FROM unnest($1::uuid[]) AS u", "SELECT u FROM pg_catalog.unnest($1::uuid[]) AS u"),
-        ("SELECT cardinality($1::int4[])", "SELECT pg_catalog.cardinality($1::int4[])"),
-        ("SELECT num_nulls($1::int4, $2::int4)", "SELECT pg_catalog.num_nulls($1::int4, $2::int4)"),
-        ("SELECT to_char($1::date, 'YYYY')", "SELECT pg_catalog.to_char($1::date, 'YYYY')"),
-        ("SELECT convert_to($1::text, 'UTF8')", "SELECT pg_catalog.convert_to($1::text, 'UTF8')"),
-        ("SELECT $1::int8 * interval '1 second'", "SELECT $1::int8::float8 * interval '1 second'"),
+        (
+            "SELECT nextval('perennial.perennial_feed_pending_seq')",
+            "SELECT pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass)",
+        ),
+        (
+            "SELECT u FROM unnest($1::uuid[]) AS u",
+            "SELECT u FROM pg_catalog.unnest($1::uuid[]) AS u",
+        ),
+        (
+            "SELECT cardinality($1::int4[])",
+            "SELECT pg_catalog.cardinality($1::int4[])",
+        ),
+        (
+            "SELECT num_nulls($1::int4, $2::int4)",
+            "SELECT pg_catalog.num_nulls($1::int4, $2::int4)",
+        ),
+        (
+            "SELECT to_char($1::date, 'YYYY')",
+            "SELECT pg_catalog.to_char($1::date, 'YYYY')",
+        ),
+        (
+            "SELECT convert_to($1::text, 'UTF8')",
+            "SELECT pg_catalog.convert_to($1::text, 'UTF8')",
+        ),
+        (
+            "SELECT $1::int8 * interval '1 second'",
+            "SELECT $1::int8::float8 * interval '1 second'",
+        ),
         ("SELECT 'a_' || $1::int4", "SELECT 'a_' || $1::int4::text"),
-        ("SELECT $1::int4[] @> $2::int4[]", "SELECT $1::int4[] OPERATOR(pg_catalog.@>) $2::int4[]"),
+        (
+            "SELECT $1::int4[] @> $2::int4[]",
+            "SELECT $1::int4[] OPERATOR(pg_catalog.@>) $2::int4[]",
+        ),
     ]);
     let mut texts = Vec::new();
     for sql in kinds.iter().flat_map(|(call, repaired)| [*call, *repaired]) {
-        let parameters = parameter_types(client, sql, "").await.expect("the text parses");
-        texts.push(Text { place: "a kind".to_owned(), sql: sql.to_owned(), parameters });
+        let parameters = parameter_types(client, sql, "")
+            .await
+            .expect("the text parses");
+        texts.push(Text {
+            place: "a kind".to_owned(),
+            sql: sql.to_owned(),
+            parameters,
+        });
     }
     let names = names_of(client, &texts).await;
     let _traps = set_the_traps(client, &names).await;
-    let (open, repaired): (Vec<(usize, Text)>, Vec<(usize, Text)>) =
-        texts.into_iter().enumerate().partition(|(at, _)| at % 2 == 0);
-    let of = |some: Vec<(usize, Text)>| some.into_iter().map(|(_, text)| text).collect::<Vec<Text>>();
+    let (open, repaired): (Vec<(usize, Text)>, Vec<(usize, Text)>) = texts
+        .into_iter()
+        .enumerate()
+        .partition(|(at, _)| at % 2 == 0);
+    let of = |some: Vec<(usize, Text)>| {
+        some.into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<Text>>()
+    };
     assert_eq!(taken_over(client, &of(open)).await.len(), kinds.len());
-    assert_eq!(taken_over(client, &of(repaired)).await, Vec::<String>::new());
+    assert_eq!(
+        taken_over(client, &of(repaired)).await,
+        Vec::<String>::new()
+    );
     database.drop().await;
 }

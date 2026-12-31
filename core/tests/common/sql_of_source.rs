@@ -61,7 +61,14 @@ const SAMPLES: &[(&str, &str, &[&str])] = &[
 ];
 
 /// The first words of a text that is SQL, whatever the source does with it.
-const FIRST_WORDS_OF_SQL: [&str; 6] = ["SELECT ", "WITH ", "INSERT INTO ", "UPDATE ", "DELETE FROM ", "DO $"];
+const FIRST_WORDS_OF_SQL: [&str; 6] = [
+    "SELECT ",
+    "WITH ",
+    "INSERT INTO ",
+    "UPDATE ",
+    "DELETE FROM ",
+    "DO $",
+];
 
 /// The two signs around the name of an open table. No source text holds them.
 pub const OPEN_TABLE: [char; 2] = ['\u{ab}', '\u{bb}'];
@@ -121,7 +128,10 @@ struct Reading {
 impl Reading {
     fn deeper(&self) -> Result<Reading, String> {
         match self.depth.checked_sub(1) {
-            Some(depth) => Ok(Reading { depth, ..self.clone() }),
+            Some(depth) => Ok(Reading {
+                depth,
+                ..self.clone()
+            }),
             None => Err("the text is nested too deep".to_owned()),
         }
     }
@@ -170,20 +180,32 @@ fn parameter_name(part: &[TokenTree]) -> Option<String> {
 fn arms(body: &[TokenTree]) -> Vec<MacroArm> {
     let mut found = Vec::new();
     for (at, token) in body.iter().enumerate() {
-        let (Some(pattern), true, Some(text)) =
-            (group_at(Some(token)), is_punct(body.get(at + 1), '='), group_at(body.get(at + 3)))
-        else {
+        let (Some(pattern), true, Some(text)) = (
+            group_at(Some(token)),
+            is_punct(body.get(at + 1), '='),
+            group_at(body.get(at + 3)),
+        ) else {
             continue;
         };
-        let parameters = arguments(&inside(pattern)).iter().filter_map(|part| parameter_name(part)).collect();
-        found.push(MacroArm { parameters, body: inside(text) });
+        let parameters = arguments(&inside(pattern))
+            .iter()
+            .filter_map(|part| parameter_name(part))
+            .collect();
+        found.push(MacroArm {
+            parameters,
+            body: inside(text),
+        });
     }
     found
 }
 
 /// The tokens up to the next `;`.
 fn up_to_semicolon(tokens: &[TokenTree]) -> Vec<TokenTree> {
-    tokens.iter().take_while(|token| !is_punct(Some(token), ';')).cloned().collect()
+    tokens
+        .iter()
+        .take_while(|token| !is_punct(Some(token), ';'))
+        .cloned()
+        .collect()
 }
 
 fn is_block(token: &TokenTree) -> bool {
@@ -193,7 +215,10 @@ fn is_block(token: &TokenTree) -> bool {
 /// The last expression of a function body: its last `match`, or what stands after its last `;` or block.
 fn answer_of(body: &[TokenTree]) -> Vec<TokenTree> {
     let begin = match body.last() {
-        Some(last) if is_block(last) => body.iter().rposition(|token| is_word(Some(token), "match")).unwrap_or(0),
+        Some(last) if is_block(last) => body
+            .iter()
+            .rposition(|token| is_word(Some(token), "match"))
+            .unwrap_or(0),
         Some(_) | None => body
             .iter()
             .rposition(|token| is_punct(Some(token), ';') || is_block(token))
@@ -204,11 +229,17 @@ fn answer_of(body: &[TokenTree]) -> Vec<TokenTree> {
 
 /// The value of each arm of a `match`, or of the two sides of `if .. {..} else {..}`.
 fn values_of_arms(expression: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let (Some(first), Some(TokenTree::Group(last))) = (expression.first(), expression.last()) else {
+    let (Some(first), Some(TokenTree::Group(last))) = (expression.first(), expression.last())
+    else {
         return Vec::new();
     };
     if is_word(Some(first), "if") {
-        return expression.iter().filter(|token| is_block(token)).filter_map(|token| group_at(Some(token))).map(inside).collect();
+        return expression
+            .iter()
+            .filter(|token| is_block(token))
+            .filter_map(|token| group_at(Some(token)))
+            .map(inside)
+            .collect();
     }
     if !is_word(Some(first), "match") {
         return Vec::new();
@@ -219,8 +250,14 @@ fn values_of_arms(expression: &[TokenTree]) -> Vec<Vec<TokenTree>> {
         if is_punct(Some(token), '=') && is_punct(body.get(at + 1), '>') {
             let value = &body[at + 2..];
             found.push(match value.first() {
-                Some(TokenTree::Group(block)) if block.delimiter() == Delimiter::Brace => inside(block),
-                Some(_) | None => value.iter().take_while(|token| !is_punct(Some(token), ',')).cloned().collect(),
+                Some(TokenTree::Group(block)) if block.delimiter() == Delimiter::Brace => {
+                    inside(block)
+                }
+                Some(_) | None => value
+                    .iter()
+                    .take_while(|token| !is_punct(Some(token), ','))
+                    .cloned()
+                    .collect(),
             });
         }
     }
@@ -229,7 +266,10 @@ fn values_of_arms(expression: &[TokenTree]) -> Vec<Vec<TokenTree>> {
 
 /// The names of the parameters `name: type, ..`.
 fn parameter_names(list: &[TokenTree]) -> Vec<String> {
-    arguments(list).iter().filter_map(|one| one.first().map(ToString::to_string)).collect()
+    arguments(list)
+        .iter()
+        .filter_map(|one| one.first().map(ToString::to_string))
+        .collect()
 }
 
 /// The closure `|name: type, ..| {..}` as a function.
@@ -258,12 +298,19 @@ fn read_names(tokens: &[TokenTree], names: &mut Names) {
                 names.macros.insert(name.to_string(), arms(&inside(body)));
             }
         }
-        if let (true, Some(name), Some(list)) = (is_word(Some(token), "fn"), tokens.get(at + 1), group_at(tokens.get(at + 2))) {
-            let body = tokens[at + 3..]
-                .iter()
-                .find_map(|token| group_at(Some(token)).filter(|group| group.delimiter() == Delimiter::Brace));
+        if let (true, Some(name), Some(list)) = (
+            is_word(Some(token), "fn"),
+            tokens.get(at + 1),
+            group_at(tokens.get(at + 2)),
+        ) {
+            let body = tokens[at + 3..].iter().find_map(|token| {
+                group_at(Some(token)).filter(|group| group.delimiter() == Delimiter::Brace)
+            });
             if let Some(body) = body {
-                let function = TextFunction { parameters: parameter_names(&inside(list)), answer: answer_of(&inside(body)) };
+                let function = TextFunction {
+                    parameters: parameter_names(&inside(list)),
+                    answer: answer_of(&inside(body)),
+                };
                 names.functions.insert(name.to_string(), function);
             }
         }
@@ -280,7 +327,11 @@ fn read_names(tokens: &[TokenTree], names: &mut Names) {
                 names.functions.insert(name.clone(), function);
             }
             let line = token.span().start().line;
-            names.of_the_file.entry(name.clone()).or_default().push((line, value.clone()));
+            names
+                .of_the_file
+                .entry(name.clone())
+                .or_default()
+                .push((line, value.clone()));
             if is_constant {
                 names.constants.insert(name, value);
             }
@@ -294,7 +345,9 @@ fn with_arguments(body: &[TokenTree], values: &BTreeMap<String, Vec<TokenTree>>)
     let mut at = 0;
     while let Some(token) = body.get(at) {
         // `$($name,)+`: the whole list, and the comma after its last part.
-        if let (true, Some(TokenTree::Group(repeated))) = (is_punct(Some(token), '$'), body.get(at + 1)) {
+        if let (true, Some(TokenTree::Group(repeated))) =
+            (is_punct(Some(token), '$'), body.get(at + 1))
+        {
             out.extend(with_arguments(&inside(repeated), values));
             at += 3;
             continue;
@@ -306,16 +359,21 @@ fn with_arguments(body: &[TokenTree], values: &BTreeMap<String, Vec<TokenTree>>)
         match (value, token) {
             (Some(value), _) => {
                 match value.as_slice() {
-                    [TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => out.extend(inside(list)),
+                    [TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => {
+                        out.extend(inside(list))
+                    }
                     value => out.extend(value.iter().cloned()),
                 }
                 at += 1;
             }
             (None, TokenTree::Group(group)) => {
-                let stream: TokenStream = with_arguments(&inside(group), values).into_iter().collect();
+                let stream: TokenStream =
+                    with_arguments(&inside(group), values).into_iter().collect();
                 out.push(TokenTree::Group(Group::new(group.delimiter(), stream)));
             }
-            (None, TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_)) => out.push(token.clone()),
+            (None, TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_)) => {
+                out.push(token.clone())
+            }
         }
         at += 1;
     }
@@ -325,11 +383,17 @@ fn with_arguments(body: &[TokenTree], values: &BTreeMap<String, Vec<TokenTree>>)
 impl Names {
     /// The value of `name` that stands nearest before the line, or a constant of any place.
     fn value_of(&self, name: &str, line: usize) -> Option<&(usize, Vec<TokenTree>)> {
-        self.of_the_file.get(name)?.iter().rev().find(|(at, _)| *at <= line)
+        self.of_the_file
+            .get(name)?
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= line)
     }
 
     fn sample(&self, shown: &str, reading: &Reading) -> Option<String> {
-        let (_, _, forms) = SAMPLES.iter().find(|(file, name, _)| *file == self.file && *name == shown)?;
+        let (_, _, forms) = SAMPLES
+            .iter()
+            .find(|(file, name, _)| *file == self.file && *name == shown)?;
         Some(forms[reading.form % forms.len()].to_owned())
     }
 
@@ -356,13 +420,19 @@ impl Names {
         }
         match tokens {
             [TokenTree::Literal(literal)] => literal_text(literal),
-            [.., TokenTree::Ident(name), TokenTree::Punct(mark), TokenTree::Group(group)] if mark.as_char() == '!' => {
+            [.., TokenTree::Ident(name), TokenTree::Punct(mark), TokenTree::Group(group)]
+                if mark.as_char() == '!' =>
+            {
                 self.text_of_macro(&name.to_string(), &inside(group), reading)
             }
-            [.., TokenTree::Ident(name), TokenTree::Group(call)] if call.delimiter() == Delimiter::Parenthesis => {
+            [.., TokenTree::Ident(name), TokenTree::Group(call)]
+                if call.delimiter() == Delimiter::Parenthesis =>
+            {
                 self.text_of_call(&name.to_string(), &inside(call), reading)
             }
-            [.., TokenTree::Ident(name)] if !tokens.iter().any(|token| is_punct(Some(token), '.')) => {
+            [.., TokenTree::Ident(name)]
+                if !tokens.iter().any(|token| is_punct(Some(token), '.')) =>
+            {
                 self.text_of_name(&name.to_string(), reading)
             }
             _ => Err(format!("no text: {shown}")),
@@ -375,15 +445,29 @@ impl Names {
         }
         match (self.value_of(name, reading.line), self.constants.get(name)) {
             // A name that hides an older one of the same name has its value from before.
-            (Some((line, value)), _) => self.text(value, &Reading { line: line.saturating_sub(1), ..reading.clone() }),
+            (Some((line, value)), _) => self.text(
+                value,
+                &Reading {
+                    line: line.saturating_sub(1),
+                    ..reading.clone()
+                },
+            ),
             (None, Some(value)) => self.text(value, reading),
             (None, None) => Err(format!("no name `{name}` of the source")),
         }
     }
 
     /// The text that the function `name` returns for the arguments. An argument with no text stays an open name.
-    fn text_of_call(&self, name: &str, given: &[TokenTree], reading: &Reading) -> Result<String, String> {
-        let function = self.functions.get(name).ok_or_else(|| format!("no function `{name}`"))?;
+    fn text_of_call(
+        &self,
+        name: &str,
+        given: &[TokenTree],
+        reading: &Reading,
+    ) -> Result<String, String> {
+        let function = self
+            .functions
+            .get(name)
+            .ok_or_else(|| format!("no function `{name}`"))?;
         let given = function
             .parameters
             .iter()
@@ -391,11 +475,26 @@ impl Names {
             .zip(arguments(given))
             .filter_map(|(name, value)| Some((name, self.text(&value, reading).ok()?)))
             .collect();
-        let line = function.answer.first().map_or(0, |token| token.span().start().line);
-        self.text(&function.answer, &Reading { given, line, ..reading.clone() })
+        let line = function
+            .answer
+            .first()
+            .map_or(0, |token| token.span().start().line);
+        self.text(
+            &function.answer,
+            &Reading {
+                given,
+                line,
+                ..reading.clone()
+            },
+        )
     }
 
-    fn text_of_macro(&self, name: &str, given: &[TokenTree], reading: &Reading) -> Result<String, String> {
+    fn text_of_macro(
+        &self,
+        name: &str,
+        given: &[TokenTree],
+        reading: &Reading,
+    ) -> Result<String, String> {
         let given = arguments(given);
         match name {
             "concat" => given.iter().map(|part| self.text(part, reading)).collect(),
@@ -409,7 +508,10 @@ impl Names {
                 self.filled(&form, &given[2..], reading)
             }
             name => {
-                let arms = self.macros.get(name).ok_or_else(|| format!("no macro `{name}!`"))?;
+                let arms = self
+                    .macros
+                    .get(name)
+                    .ok_or_else(|| format!("no macro `{name}!`"))?;
                 let arm = arms
                     .iter()
                     .find(|arm| arm.parameters.len() == given.len())
@@ -421,7 +523,12 @@ impl Names {
     }
 
     /// The form of a `format!` with a text at each placeholder. `given` holds the arguments after the form.
-    fn filled(&self, form: &str, given: &[Vec<TokenTree>], reading: &Reading) -> Result<String, String> {
+    fn filled(
+        &self,
+        form: &str,
+        given: &[Vec<TokenTree>],
+        reading: &Reading,
+    ) -> Result<String, String> {
         let mut by_place = given.iter();
         let mut out = String::new();
         let mut rest = form;
@@ -458,7 +565,9 @@ impl Names {
                     out.push_str(&shown);
                     out.push(OPEN_TABLE[1]);
                 }
-                Err(reason) => return Err(format!("no sample for the placeholder `{shown}`: {reason}")),
+                Err(reason) => {
+                    return Err(format!("no sample for the placeholder `{shown}`: {reason}"))
+                }
             }
             rest = &part[close + 1..];
         }
@@ -469,13 +578,19 @@ impl Names {
     /// The names in `&[ParameterType::A, ..]`, or in the constant that holds them.
     fn types(&self, tokens: &[TokenTree]) -> Result<Vec<String>, String> {
         match tokens {
-            [_, TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => Ok(arguments(&inside(list))
-                .iter()
-                .filter_map(|one| one.last().map(ToString::to_string))
-                .collect()),
+            [_, TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => {
+                Ok(arguments(&inside(list))
+                    .iter()
+                    .filter_map(|one| one.last().map(ToString::to_string))
+                    .collect())
+            }
             [TokenTree::Ident(name)] => {
                 let name = name.to_string();
-                self.types(self.constants.get(&name).ok_or_else(|| format!("no constant `{name}`"))?)
+                self.types(
+                    self.constants
+                        .get(&name)
+                        .ok_or_else(|| format!("no constant `{name}`"))?,
+                )
             }
             _ => Err("no list of parameter types".to_owned()),
         }
@@ -508,7 +623,12 @@ struct FileReader<'names> {
 
 impl FileReader<'_> {
     fn reading(&self, token: &TokenTree, form: usize) -> Reading {
-        Reading { line: token.span().start().line, form, depth: TEXT_DEPTH, given: BTreeMap::new() }
+        Reading {
+            line: token.span().start().line,
+            form,
+            depth: TEXT_DEPTH,
+            given: BTreeMap::new(),
+        }
     }
 
     fn place(&self, token: &TokenTree) -> String {
@@ -520,13 +640,22 @@ impl FileReader<'_> {
         let given = arguments(&inside(call));
         let place = self.place(token);
         let read = || -> Result<SqlOfSource, String> {
-            let sql = self.names.text(given.get(1).ok_or("no text argument")?, &self.reading(token, 0))?;
+            let sql = self.names.text(
+                given.get(1).ok_or("no text argument")?,
+                &self.reading(token, 0),
+            )?;
             let parameters = match (kind, given.get(2)) {
-                ("TypedStatement", Some(types)) => ParameterTypes::Declared(self.names.types(types)?),
+                ("TypedStatement", Some(types)) => {
+                    ParameterTypes::Declared(self.names.types(types)?)
+                }
                 ("TypedStatement", None) => return Err("no list of parameter types".to_owned()),
                 (_, _) => ParameterTypes::NotDeclared,
             };
-            Ok(SqlOfSource { place: place.clone(), sql, parameters })
+            Ok(SqlOfSource {
+                place: place.clone(),
+                sql,
+                parameters,
+            })
         };
         match read() {
             Ok(statement) => self.found.push(statement),
@@ -543,19 +672,42 @@ impl FileReader<'_> {
 
     fn read_form_of_free_text(&mut self, expression: &[TokenTree], form: usize) {
         let place = self.place(&expression[0]);
-        let sql = match self.names.text(expression, &self.reading(&expression[0], form)) {
+        let sql = match self
+            .names
+            .text(expression, &self.reading(&expression[0], form))
+        {
             Ok(sql) => sql,
             Err(reason) => {
-                let source = expression.iter().cloned().collect::<TokenStream>().to_string();
-                if FIRST_WORDS_OF_SQL.iter().any(|word| source.contains(&format!("\"{word}"))) {
+                let source = expression
+                    .iter()
+                    .cloned()
+                    .collect::<TokenStream>()
+                    .to_string();
+                if FIRST_WORDS_OF_SQL
+                    .iter()
+                    .any(|word| source.contains(&format!("\"{word}")))
+                {
                     self.failed.push(format!("{place}: {reason}"));
                 }
                 return;
             }
         };
-        let is_new = self.found.iter().rev().take_while(|one| one.place == place).all(|one| one.sql != sql);
-        if is_new && FIRST_WORDS_OF_SQL.iter().any(|word| sql.trim_start().starts_with(word)) {
-            self.found.push(SqlOfSource { place, sql, parameters: ParameterTypes::NotDeclared });
+        let is_new = self
+            .found
+            .iter()
+            .rev()
+            .take_while(|one| one.place == place)
+            .all(|one| one.sql != sql);
+        if is_new
+            && FIRST_WORDS_OF_SQL
+                .iter()
+                .any(|word| sql.trim_start().starts_with(word))
+        {
+            self.found.push(SqlOfSource {
+                place,
+                sql,
+                parameters: ParameterTypes::NotDeclared,
+            });
         }
     }
 
@@ -566,7 +718,9 @@ impl FileReader<'_> {
             // An attribute, a doc comment too: `#[..]` or `#![..]`.
             let inner = usize::from(is_punct(next, '!'));
             let attribute = group_at(tokens.get(at + 1 + inner));
-            if is_punct(Some(token), '#') && attribute.is_some_and(|group| group.delimiter() == Delimiter::Bracket) {
+            if is_punct(Some(token), '#')
+                && attribute.is_some_and(|group| group.delimiter() == Delimiter::Bracket)
+            {
                 at += 2 + inner;
                 continue;
             }
@@ -585,8 +739,11 @@ impl FileReader<'_> {
                 continue;
             }
             match token {
-                TokenTree::Ident(_) if is_punct(next, '!') && group_at(tokens.get(at + 2)).is_some() => {
-                    let known = matches!(kind.as_str(), "concat" | "format" | "write") || self.names.macros.contains_key(&kind);
+                TokenTree::Ident(_)
+                    if is_punct(next, '!') && group_at(tokens.get(at + 2)).is_some() =>
+                {
+                    let known = matches!(kind.as_str(), "concat" | "format" | "write")
+                        || self.names.macros.contains_key(&kind);
                     if known {
                         self.read_free_text(&tokens[at..at + 3]);
                         at += 3;
@@ -621,11 +778,20 @@ pub fn sql_of_the_source() -> Vec<SqlOfSource> {
         names.of_the_file.clear();
         names.file.clone_from(&file);
         read_names(&tokens, &mut names);
-        let mut reader = FileReader { names: &names, file, found: Vec::new(), failed: Vec::new() };
+        let mut reader = FileReader {
+            names: &names,
+            file,
+            found: Vec::new(),
+            failed: Vec::new(),
+        };
         reader.walk(&tokens);
         found.extend(reader.found);
         failed.extend(reader.failed);
     }
-    assert!(failed.is_empty(), "SQL texts that the reader cannot build:\n{}", failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "SQL texts that the reader cannot build:\n{}",
+        failed.join("\n")
+    );
     found
 }
