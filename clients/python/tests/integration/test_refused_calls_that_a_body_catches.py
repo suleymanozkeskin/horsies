@@ -81,7 +81,7 @@ BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] 
 
 
 @perennial.durable_function(
-    'refused_calls_async', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(ok_task,)
+    'refused_calls_async', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(ok_task,)
 )
 async def hides_async(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
     try:
@@ -92,7 +92,7 @@ async def hides_async(ctx: perennial.AsyncWorkflowContext, call: str) -> perenni
 
 
 @perennial.durable_function(
-    'refused_calls_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(ok_task,)
+    'refused_calls_blocking', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(ok_task,)
 )
 def hides_blocking(ctx: perennial.WorkflowContext, call: str) -> perennial.WorkflowResult[str]:
     try:
