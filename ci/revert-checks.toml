@@ -3527,7 +3527,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-wait-looks-first-in-the-class-of-the-last-ended-run-of-its-task"
+id = "a-task-wait-looks-first-in-the-class-of-its-last-ended-run"
 file = "core/store/src/broker/history_reads/end_read.rs"
 find = "            .put_class_of_task_first(name, &mut classes);"
 replace = "            .remember_class_of_task(name, 0);"
