@@ -886,26 +886,38 @@ pub(super) async fn boot_worker(
             )));
         }
     };
-    let registered =
-        match boot_connected(&start, &plan, (&connection, schedule), stop, endpoint).await {
-            Ok(ConnectedBoot::Registered(registered)) => Ok(*registered),
-            Ok(ConnectedBoot::StoppedBeforeRegistration { last }) => {
-                let _closed = connection.close().await;
-                return Ok(Booted::StoppedDuringBoot(Box::new(
-                    StoppedDuringBoot::Registration { last },
-                )));
-            }
-            Err(refused) => Err(refused),
-        };
-    match registered {
-        Ok((beats, ServingStart::Serving(serving))) => {
-            Ok(Booted::Serving(Box::new(BootedWorker {
-                connection,
-                beats,
-                serving,
-            })))
+    let ended = boot_connected(&start, &plan, (&connection, schedule), stop, endpoint).await;
+    end_of_start(connection, ended).await
+}
+
+/// The answer of a start whose steps after the database start ended with `ended`. A start that
+/// does not serve closes `connection`.
+///
+/// Errors: the refusal in `ended`.
+async fn end_of_start(
+    connection: ProcessConnection,
+    ended: Result<ConnectedBoot, WorkerStartRefused>,
+) -> Result<Booted, WorkerStartRefused> {
+    let (beats, start) = match ended {
+        Ok(ConnectedBoot::Registered(registered)) => *registered,
+        Ok(ConnectedBoot::StoppedBeforeRegistration { last }) => {
+            let _closed = connection.close().await;
+            return Ok(Booted::StoppedDuringBoot(Box::new(
+                StoppedDuringBoot::Registration { last },
+            )));
         }
-        Ok((beats, ServingStart::StoppedDuringStart(serving))) => {
+        Err(refused) => {
+            let _closed = connection.close().await;
+            return Err(refused);
+        }
+    };
+    match start {
+        ServingStart::Serving(serving) => Ok(Booted::Serving(Box::new(BootedWorker {
+            connection,
+            beats,
+            serving,
+        }))),
+        ServingStart::StoppedDuringStart(serving) => {
             let booted = BootedWorker {
                 connection,
                 beats,
@@ -915,10 +927,6 @@ pub(super) async fn boot_worker(
             Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::Children(stopped),
             )))
-        }
-        Err(refused) => {
-            let _closed = connection.close().await;
-            Err(refused)
         }
     }
 }
