@@ -140,6 +140,9 @@ marked **Breaking** below.
   argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
   an async rule of the app for each read and each command, and the rule gives
   `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  A rule that cannot decide gives `Err(AccessRuleFailed(cause))` (TypeScript
+  `err({ cause })`, Rust `Err(AccessRuleFailed { cause })`): the caller gets HTTP 503
+  and the new code `ACCESS_RULE_FAILED`, and only the log gets the cause.
   `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
   names that it lists, and answers another `Host` with HTTP 421 and the new code
   `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
