@@ -40,6 +40,7 @@ use super::{guard, guarded_into_result, CallKind};
 use crate::defect::catch_defect;
 use crate::errors::TooManyPendingCalls;
 use crate::logging::RecordLevel;
+use crate::loop_turns::{turns_of_answers, LoopStep, LoopTurns, TurnUse};
 use crate::process_core::{running_core, Core};
 
 /// Most core calls that one event loop may have in flight, counted from the
@@ -60,9 +61,21 @@ type CallId = u64;
 /// Turns an outcome into its Python value on the loop thread.
 type Completion = Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>;
 
+/// When the answer of a call reaches its future, on a loop whose answers take
+/// turns ([`turns_of_answers`]). On any other loop each answer comes at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnswerTurn {
+    /// In a turn in which no other body is set going.
+    OneEach,
+    /// In the turn that finds it ([`call_async_at_once`]), and the end of a service
+    /// run.
+    AtOnce,
+}
+
 /// One finished operation.
 struct Finished {
     id: CallId,
+    turn: AnswerTurn,
     subject: &'static str,
     completion: Completion,
 }
@@ -138,6 +151,16 @@ enum CancelPlan {
     RequestStop(StopSignal),
 }
 
+impl CancelPlan {
+    /// The plan of a call of `kind`. Pure.
+    fn of(kind: CallKind) -> Self {
+        match kind {
+            CallKind::Read => Self::DropOperation,
+            CallKind::Write => Self::Detach,
+        }
+    }
+}
+
 /// A future that waits for an operation of this loop.
 struct PendingCall {
     future: Py<PyAny>,
@@ -152,6 +175,32 @@ struct LoopQueue {
     wake_reader: UnixStream,
     pending: Mutex<HashMap<CallId, PendingCall>>,
     next_id: AtomicU64,
+    /// The turns that the answers take; `None` when no worker watches the loop.
+    turns: Option<LoopTurns>,
+}
+
+/// The answer of one call, which waits for its turn.
+struct AnswerStep {
+    queue: Arc<LoopQueue>,
+    finished: Mutex<Option<Finished>>,
+}
+
+impl LoopStep for AnswerStep {
+    fn run(&self, py: Python<'_>) -> TurnUse {
+        let finished = self
+            .finished
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match finished.map(|finished| self.queue.hand_over(py, finished)) {
+            None => TurnUse::NotTaken,
+            Some(Ok(used)) => used,
+            Some(Err(error)) => {
+                error.write_unraisable(py, None);
+                TurnUse::NotTaken
+            }
+        }
+    }
 }
 
 impl LoopQueue {
@@ -172,6 +221,7 @@ impl LoopQueue {
             wake_reader,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            turns: turns_of_answers(event_loop)?,
         });
         let wake = Py::new(
             py,
@@ -231,29 +281,51 @@ impl LoopQueue {
         batch
     }
 
-    /// Set every finished future of this loop. Runs on the loop thread. A
-    /// failure to set one future does not stop the others; the first one is
-    /// raised into the loop's exception handler.
-    fn drain(&self, py: Python<'_>) -> PyResult<()> {
+    /// Set every finished future of this loop, or give each its turn
+    /// ([`AnswerTurn`]). Runs on the loop thread. A failure to set one future
+    /// does not stop the others; the first one is raised into the loop's
+    /// exception handler.
+    fn drain(self: &Arc<Self>, py: Python<'_>) -> PyResult<()> {
         let batch = self.take_finished();
         if batch.len() == MAX_DRAIN_BATCH {
             self.channel.wake();
         }
+        let turns = match &self.turns {
+            None => None,
+            Some(turns) => Some((turns, running_loop(py)?)),
+        };
         let mut first_failure: Option<PyErr> = None;
         for finished in batch {
-            self.channel.release();
-            let delivered = match self.take_pending(finished.id) {
-                Some(call) => deliver(py, &call.future, finished.completion),
-                None => {
-                    log_discarded(finished.subject);
-                    Ok(())
+            let given = match (&turns, finished.turn) {
+                (Some((turns, event_loop)), AnswerTurn::OneEach) => turns.add(
+                    event_loop,
+                    Box::new(AnswerStep {
+                        queue: Arc::clone(self),
+                        finished: Mutex::new(Some(finished)),
+                    }),
+                ),
+                (Some(_), AnswerTurn::AtOnce) | (None, _) => {
+                    self.hand_over(py, finished).map(|_used| ())
                 }
             };
-            first_failure = first_failure.or(delivered.err());
+            first_failure = first_failure.or(given.err());
         }
         match first_failure {
             Some(failure) => Err(failure),
             None => Ok(()),
+        }
+    }
+
+    /// Set the future of one finished call. The call is in flight until now, so
+    /// the bound of the loop counts an answer that waits for its turn.
+    fn hand_over(&self, py: Python<'_>, finished: Finished) -> PyResult<TurnUse> {
+        self.channel.release();
+        match self.take_pending(finished.id) {
+            Some(call) => deliver(py, &call.future, finished.completion),
+            None => {
+                log_discarded(finished.subject);
+                Ok(TurnUse::NotTaken)
+            }
         }
     }
 }
@@ -264,17 +336,17 @@ impl LoopQueue {
 /// raises) is caught and set as the exception of the future, a
 /// `PerennialDefect` with its subject and cause: it never unwinds through the
 /// reader callback, which would leave the awaited future pending forever.
-fn deliver(py: Python<'_>, future: &Py<PyAny>, completion: Completion) -> PyResult<()> {
+fn deliver(py: Python<'_>, future: &Py<PyAny>, completion: Completion) -> PyResult<TurnUse> {
     let future = future.bind(py);
     match future.call_method0("done")?.is_truthy()? {
-        true => Ok(()),
+        true => Ok(TurnUse::NotTaken),
         false => {
             let converted = catch_defect(py, CoreComponent::Dispatch, || completion(py));
             let _set = match converted {
                 Ok(value) => future.call_method1("set_result", (value,))?,
                 Err(error) => future.call_method1("set_exception", (error.into_value(py),))?,
             };
-            Ok(())
+            Ok(TurnUse::Taken)
         }
     }
 }
@@ -353,12 +425,17 @@ impl CallDone {
 static GET_RUNNING_LOOP: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static LOOP_QUEUES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
+/// The running loop of this thread. Raises `RuntimeError` when no loop runs.
+fn running_loop(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    GET_RUNNING_LOOP
+        .import(py, "asyncio", "get_running_loop")?
+        .call0()
+}
+
 /// The running loop of this thread and its queue. Raises `RuntimeError`
 /// when no loop runs, as `asyncio.get_running_loop` does.
 fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQueue>)> {
-    let event_loop = GET_RUNNING_LOOP
-        .import(py, "asyncio", "get_running_loop")?
-        .call0()?;
+    let event_loop = running_loop(py)?;
     let queues = LOOP_QUEUES
         .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
             Ok(py
@@ -406,11 +483,40 @@ where
     T: for<'a> IntoPyObject<'a> + Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    let plan = match kind {
-        CallKind::Read => CancelPlan::DropOperation,
-        CallKind::Write => CancelPlan::Detach,
-    };
-    submit(py, core, subject, plan, op)
+    submit(
+        py,
+        core,
+        subject,
+        CancelPlan::of(kind),
+        AnswerTurn::OneEach,
+        op,
+    )
+}
+
+/// [`call_async`] for a call whose answer never waits for a turn of the loop:
+///
+/// - A stop request must reach its body also while many answers wait.
+/// - A call on an open transaction: a wait would hold the transaction and its
+///   connection. The connections bound how many such answers come together.
+pub fn call_async_at_once<'py, T, F>(
+    py: Python<'py>,
+    core: &'static Core,
+    subject: &'static str,
+    kind: CallKind,
+    op: F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    submit(
+        py,
+        core,
+        subject,
+        CancelPlan::of(kind),
+        AnswerTurn::AtOnce,
+        op,
+    )
 }
 
 /// Start the service run `run` on the core runtime and return an asyncio
@@ -430,7 +536,14 @@ where
     T: for<'a> IntoPyObject<'a> + Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    submit(py, core, subject, CancelPlan::RequestStop(stop), run)
+    submit(
+        py,
+        core,
+        subject,
+        CancelPlan::RequestStop(stop),
+        AnswerTurn::AtOnce,
+        run,
+    )
 }
 
 /// The body of [`call_async`] and [`call_service_async`].
@@ -439,6 +552,7 @@ fn submit<'py, T, F>(
     core: &'static Core,
     subject: &'static str,
     plan: CancelPlan,
+    turn: AnswerTurn,
     op: F,
 ) -> PyResult<Bound<'py, PyAny>>
 where
@@ -487,6 +601,7 @@ where
         match outcome {
             Some(outcome) => channel.push(Finished {
                 id,
+                turn,
                 subject,
                 completion: Box::new(move |py: Python<'_>| -> PyResult<Py<PyAny>> {
                     guarded_into_result(py, subject, outcome)?.into_py_any(py)
@@ -524,6 +639,7 @@ mod tests {
             wake_reader,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            turns: None,
         }
     }
 
@@ -531,6 +647,7 @@ mod tests {
     fn finished(id: CallId) -> Finished {
         Finished {
             id,
+            turn: AnswerTurn::OneEach,
             subject: "completion queue test",
             completion: Box::new(|py: Python<'_>| -> PyResult<Py<PyAny>> { Ok(py.None()) }),
         }
@@ -593,5 +710,138 @@ mod tests {
         assert_eq!(ids(&queue.take_finished()), vec![1, 2]);
         queue.channel.push(finished(3));
         assert!(loop_is_woken(&queue), "the drain cleared the wake");
+    }
+
+    /// The calls of a test on the queue of the running loop. Each one is answered
+    /// as soon as it is made, so the answers come together.
+    #[pyclass(frozen)]
+    struct AnsweredCalls;
+
+    #[pymethods]
+    impl AnsweredCalls {
+        /// The future of a call; with `at_once` its answer never waits for a turn.
+        #[staticmethod]
+        fn call(py: Python<'_>, at_once: bool) -> PyResult<Py<PyAny>> {
+            let (event_loop, queue) = running_loop_queue(py)?;
+            let future = event_loop.call_method0("create_future")?.unbind();
+            let id = queue.next_id.fetch_add(1, Ordering::Relaxed);
+            let _in_flight = queue.channel.reserve();
+            queue.insert_pending(
+                id,
+                PendingCall {
+                    future: future.clone_ref(py),
+                    cancel: CancelRoute::Detach,
+                },
+            );
+            let turn = match at_once {
+                true => AnswerTurn::AtOnce,
+                false => AnswerTurn::OneEach,
+            };
+            queue.channel.push(Finished {
+                turn,
+                ..finished(id)
+            });
+            Ok(future)
+        }
+
+        /// The worker watches the running loop.
+        #[staticmethod]
+        fn serve(py: Python<'_>) -> PyResult<()> {
+            crate::loop_turns::give_turns_to_answers(&running_loop(py)?)
+        }
+
+        /// The calls of the running loop that the queue still counts.
+        #[staticmethod]
+        fn in_flight(py: Python<'_>) -> PyResult<usize> {
+            let (_event_loop, queue) = running_loop_queue(py)?;
+            Ok(queue.channel.in_flight.load(Ordering::Acquire))
+        }
+    }
+
+    /// `body(name, future)` awaits an answer and notes its name in `seen`, and in
+    /// `together` how many bodies went on in that turn.
+    const BODIES: &str = "
+import asyncio
+
+seen, together = [], []
+
+async def body(name, future):
+    await future
+    seen.append(name)
+    loop = asyncio.get_running_loop()
+    if not together or together[-1][1]:
+        together.append([0, False])
+        turn = together[-1]
+        loop.call_soon(lambda: turn.__setitem__(1, True))
+    together[-1][0] += 1
+";
+
+    fn run(code: &str) {
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let names = pyo3::types::PyDict::new(py);
+            names.set_item("calls", py.get_type::<AnsweredCalls>())?;
+            let code = std::ffi::CString::new(format!("{BODIES}{code}"))?;
+            py.run(&code, Some(&names), None)
+        })
+        .expect("each assertion of the code holds");
+    }
+
+    #[test]
+    fn answers_that_come_together_get_one_turn_each_on_a_served_loop() {
+        run("
+async def main():
+    calls.serve()
+    await asyncio.gather(*(body(number, calls.call(False)) for number in range(50)))
+    assert seen == list(range(50)), seen
+    assert [count for count, _ in together] == [1] * 50, together
+    assert calls.in_flight() == 0
+
+asyncio.run(main())
+");
+    }
+
+    #[test]
+    fn answers_on_a_loop_that_no_worker_watches_come_together() {
+        run("
+async def main():
+    await asyncio.gather(*(body(number, calls.call(False)) for number in range(50)))
+    assert [count for count, _ in together] == [50], together
+
+asyncio.run(main())
+");
+    }
+
+    #[test]
+    fn a_stop_request_does_not_wait_behind_the_answers() {
+        run("
+async def main():
+    calls.serve()
+    bodies = [body(number, calls.call(False)) for number in range(50)]
+    await asyncio.gather(*bodies, body('stop', calls.call(True)))
+    assert seen.index('stop') < 3, seen
+    assert [name for name in seen if name != 'stop'] == list(range(50)), seen
+
+asyncio.run(main())
+");
+    }
+
+    #[test]
+    fn a_cancelled_call_takes_no_turn() {
+        run("
+async def main():
+    calls.serve()
+    futures = [calls.call(False) for _ in range(6)]
+    bodies = [asyncio.create_task(body(number, future)) for number, future in enumerate(futures)]
+    for number in (1, 2, 4):
+        futures[number].cancel()
+    ends = await asyncio.gather(*bodies, return_exceptions=True)
+    assert seen == [0, 3, 5], seen
+    assert [count for count, _ in together] == [1, 1, 1], together
+    assert [type(end).__name__ for end in ends if end is not None] == ['CancelledError'] * 3, ends
+    assert calls.in_flight() == 0
+
+asyncio.run(main())
+");
     }
 }

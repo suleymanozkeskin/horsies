@@ -37,7 +37,7 @@ use pyo3::types::{PyBytes, PyDict};
 use crate::app_code::{add_py_notice_handler, parse_app_code, EventLoopSlot};
 use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound, SIGNAL_CHECK_SLICE};
-use crate::bridge::completion_queue::{call_async, call_service_async};
+use crate::bridge::completion_queue::{call_async, call_async_at_once, call_service_async};
 use crate::bridge::service_run::{run_blocking, StopSignal};
 use crate::bridge::{guard, guarded_into_result, read_app_call, CallKind};
 use crate::caller_tx::{
@@ -300,7 +300,7 @@ impl CoreClient {
         };
         let mut tx =
             AsyncPyCallerTransaction::new(event_loop.unbind(), driver_runner.clone().unbind());
-        call_async(
+        call_async_at_once(
             py,
             core,
             "CoreClient.run_caller_wire_async",

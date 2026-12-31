@@ -16,7 +16,8 @@
 //!
 //! The step takes one connection of its [`StepPool`] and holds it to its end.
 //! It waits for a free one until the time limit or the cancel of its wake-up:
-//! the step's own timeout starts with its body. The wait and the engine's own
+//! the step's own timeout starts with its body, also when the body waits for a
+//! busy event loop ([`DatabaseStepTx::waits_for_its_host`]). The wait and the engine's own
 //! statements are a database call of Perennial, so a time limit that passes in
 //! them is not blamed on the run.
 //!
@@ -114,6 +115,7 @@ use crate::durable::step_definitions::{ListedTask, STEP_TASK};
 use crate::durable::step_hooks::{read_declared_step_hook_plan_in, read_step_hook_plan_in};
 use crate::durable::step_retry::{AfterFailure, StepRetry};
 use crate::durable::{DeferredCallCause, DurableBodyError};
+use crate::host::running_body::body_time::{HostWait, StepBodyTime};
 use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -500,9 +502,17 @@ pub struct DatabaseStepTx<'a, 'tx> {
     /// comes after the fire of the watchdog.
     pool_role: PoolRole,
     ids: IdClock,
+    body_time: StepBodyTime,
 }
 
 impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
+    /// The body waits for its host (an event loop, a free thread) from now on, until
+    /// the value is dropped: the timeout of the step counts from the begin of the
+    /// body, so this time does not count.
+    pub fn waits_for_its_host(&self) -> HostWait {
+        self.body_time.waits_for_its_host()
+    }
+
     /// Returns the underlying PostgreSQL transaction for direct user SQL.
     pub fn tx(&mut self) -> &mut Transaction<'tx> {
         self.tx
@@ -1636,9 +1646,11 @@ where
 {
     let _code_of_the_step = call.phase.enter(WakeUpPhase::DatabaseStepUserSql);
     let run_stopped = CancellationToken::new();
+    let body_time = StepBodyTime::new();
     let watchdog = BodyWatchdog::arm(WatchdogArm {
         session: tx.cancel_target(),
         budget,
+        body_time: body_time.clone(),
         wake_up_cancel: call.cancel.clone(),
         run_stopped: run_stopped.clone(),
     });
@@ -1657,6 +1669,7 @@ where
             creating_step_seq: call.req.step_seq,
             pool_role: call.target.pool.role(),
             ids: call.target.ids,
+            body_time: body_time.clone(),
         };
         let mut running = body(step_tx);
         tokio::select! {
@@ -1682,7 +1695,7 @@ where
         }
         ended => ended,
     };
-    let ran = started.elapsed();
+    let ran = ran_against(budget.bound, started.elapsed(), body_time.waited());
     let watched = watchdog.disarm_and_join().await;
     match watched.request {
         CancelRequest::NotSent => {}
@@ -1697,6 +1710,17 @@ where
         budget.bound,
         call.cancel.is_cancelled(),
     )
+}
+
+/// The time that counts against a budget of `bound` for a body that ended
+/// `elapsed` after the core handed it over, and that waited for its host for
+/// `waited` of it. The timeout of a step counts from the begin of its body; the
+/// time limit of a wake-up counts each wait in it. Pure.
+fn ran_against(bound: StepBound, elapsed: Duration, waited: Duration) -> Duration {
+    match bound {
+        StepBound::StepTimeout => elapsed.saturating_sub(waited),
+        StepBound::WakeUpLimit => elapsed,
+    }
 }
 
 /// The limit that passed while the body ran for `ran`: the one that the
@@ -1955,6 +1979,8 @@ struct WatchdogArm {
     /// Where a cancel request for the session of the attempt goes.
     session: CancelTarget,
     budget: StepBudget,
+    /// The waits of the body for its host.
+    body_time: StepBodyTime,
     wake_up_cancel: CancellationToken,
     /// Cancelled when the run asks its running steps to stop.
     run_stopped: CancellationToken,
@@ -1973,7 +1999,9 @@ impl BodyWatchdog {
     fn arm(arm: WatchdogArm) -> Self {
         let body_ended = CancellationToken::new();
         let fired = FireRecord::not_fired();
-        let handle = tokio::spawn(watch_body(arm, body_ended.clone(), fired.clone()));
+        // The core calls the body after this, so no wait of the body is older.
+        let begun_at = tokio::time::Instant::now();
+        let handle = tokio::spawn(watch_body(arm, begun_at, body_ended.clone(), fired.clone()));
         Self {
             body_ended,
             fired,
@@ -2013,6 +2041,7 @@ impl BodyWatchdog {
 /// body's own SQL starts after the fire, so the body has no later one.
 async fn watch_body(
     arm: WatchdogArm,
+    begun_at: tokio::time::Instant,
     body_ended: CancellationToken,
     fired: FireRecord,
 ) -> CancelRequest {
@@ -2021,7 +2050,7 @@ async fn watch_body(
         () = body_ended.cancelled() => return CancelRequest::NotSent,
         () = arm.wake_up_cancel.cancelled() => (WatchdogFire::WakeUpLimit, Duration::ZERO),
         () = arm.run_stopped.cancelled() => (WatchdogFire::RunStop, Duration::ZERO),
-        () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => {
+        () = budget_passes(arm.budget, arm.body_time, begun_at) => {
             let server_first = match arm.budget.bound {
                 StepBound::StepTimeout => SERVER_TIMEOUT_FIRST,
                 StepBound::WakeUpLimit => Duration::ZERO,
@@ -2041,6 +2070,20 @@ async fn watch_body(
         outcome = arm.session.send() => log_unsent_request(&outcome),
     }
     CancelRequest::MayArrive
+}
+
+/// Completes when `budget` passed. The timeout of the step does not count the time
+/// in which the body waited for its host.
+async fn budget_passes(
+    budget: StepBudget,
+    body_time: StepBodyTime,
+    begun_at: tokio::time::Instant,
+) {
+    let millis = Duration::from_millis(budget.millis);
+    match budget.bound {
+        StepBound::StepTimeout => body_time.passes(millis, begun_at).await,
+        StepBound::WakeUpLimit => tokio::time::sleep_until(begun_at + millis).await,
+    }
 }
 
 /// The log line of a cancel request that was not sent.

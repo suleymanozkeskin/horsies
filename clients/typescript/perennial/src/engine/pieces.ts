@@ -4,6 +4,8 @@
 // value is large: the other runs of the process stand still, and after 5 s the loop counts as blocked and its process is killed.
 // So the walk over a value pauses after a few milliseconds, and the drivers here run it to its end.
 
+import timers from "node:timers";
+
 /** Work on a value that pauses at each `yield`, and returns a `T`. */
 export type Pieces<T> = Generator<undefined, T, undefined>;
 
@@ -15,8 +17,9 @@ const WALK_PAUSES_AFTER_MS = 5;
  * `WALK_PAUSES_AFTER_MS`. */
 const WALK_LOOKS_EVERY = 16;
 
-/** The `setImmediate` of the runtime: a body can replace the global one, and its timers count as its own work. */
-const nextTurn = globalThis.setImmediate;
+/** The `setImmediate` of the runtime, not the global one: a body or the fake timers of a test runner can replace that, and the
+ * timers of a body count as its own work. */
+const nextTurn = timers.setImmediate;
 
 /** What one walk over a value has done, and where it stops. The walk writes it. */
 export class WalkWork {
@@ -63,8 +66,28 @@ export async function inTurns<T>(pieces: Pieces<T>, afterPiece?: () => void): Pr
     }
 
     afterPiece?.();
-    await new Promise<void>((resolve) => {
-      nextTurn(resolve);
-    });
+    await aTurn();
   }
+}
+
+/**
+ * `inTurns` for the work on a value that a body returned. Many bodies can return at once, and each piece holds the loop: so before
+ * each next piece the bodies that wait to begin or to go on have their turns. `laterTurn` gives the turn behind them (`LoopTurns.later`).
+ * `afterPiece` runs after each piece, and `laterTurn` runs it while the work waits: a run whose body returned must show progress.
+ */
+export async function inLaterTurns<T>(pieces: Pieces<T>, laterTurn: (showProgress?: () => void) => Promise<void>, afterPiece?: () => void): Promise<T> {
+  for (let step = pieces.next(); ; step = pieces.next()) {
+    if (step.done === true) {
+      return step.value;
+    }
+
+    afterPiece?.();
+    await laterTurn(afterPiece);
+  }
+}
+
+function aTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    nextTurn(resolve);
+  });
 }
