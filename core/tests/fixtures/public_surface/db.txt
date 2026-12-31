@@ -150,6 +150,7 @@ use SESSION_LOCK_RECONNECT_LIMIT
 use SESSION_LOCK_STATEMENT_BOUND
 use STATEMENT_POOLING_CHECK_BOUND
 use SchemaChangeText
+use ServerIdentity
 use ServerVerification
 use SessionCheckUnfinished
 use SessionEnd
@@ -192,6 +193,7 @@ use Transience
 use TypedStatement
 use UnknownOutcomeCause
 use UnsupportedReason
+use UnverifiedSslMode
 use UrlComponent
 use UrlError
 use UrlPassword
