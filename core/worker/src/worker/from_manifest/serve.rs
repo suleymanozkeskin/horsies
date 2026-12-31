@@ -724,10 +724,12 @@ async fn reconcile_claimed_wake_ups_after_reconnect(serving: &Serving) {
 }
 
 /// Reconciles the claimed-but-unheld wake-ups at the start of a claim pass
-/// after an error that followed a committed wake-up claim. A failed
+/// after an error that followed a committed wake-up claim, and once for each look for lost
+/// ends ([`look_for_lost_ends`]). A failed
 /// reconcile keeps the flag set so the next claim pass tries again.
 async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
     match try_reconcile_claimed_wake_ups(serving).await {
+        Ok((_, 0, 0)) => {}
         Ok((kept, released, skipped)) => tracing::info!(
             kept,
             released,
@@ -2106,12 +2108,17 @@ async fn recovery_loop(
 
 /// One look for the lost ends of the worker
 /// ([`WorkerCoordinator::look_for_lost_ends`]), on a task of its own; gives
-/// `watch` back. A failed look is logged; the next one tries again.
+/// `watch` back. A failed look is logged; the next one tries again. It also asks the next
+/// claim pass for a reconcile of the claimed wake-ups: a claim pass sends no claim beside
+/// it, so one reading is enough there. Without this look a wake-up that the database
+/// shows claimed by this worker, and that the worker never held, would stay until the
+/// worker stops: its beats keep the claim of it alive.
 async fn look_for_lost_ends(
     coordinator: &Arc<WorkerCoordinator>,
     mut watch: LostEndWatch,
 ) -> LostEndWatch {
     let coordinator = Arc::clone(coordinator);
+    coordinator.note_wake_up_claim_reconcile_needed();
     on_own_task(async move {
         match coordinator
             .look_for_lost_ends(&mut watch, Instant::now())

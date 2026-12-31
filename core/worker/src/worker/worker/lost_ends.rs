@@ -15,7 +15,7 @@
 //!
 //! A wake-up can lose its end in the same way. The look after a reconnect of the listener
 //! releases it ([`WorkerCoordinator::reconcile_claimed_wake_ups`]), and so does a stop that
-//! comes before that look.
+//! comes before that look. The regular look asks for the same release.
 //!
 //! The worker looks at three moments: after its listener reconnected, once in
 //! each [`LostEndRule::look_every`], and at its stop, when an entry that it does

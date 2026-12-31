@@ -356,6 +356,56 @@ async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_
     scene.database.drop().await;
 }
 
+/// A worker serves under a number that a lost registration had before, and the database
+/// shows an attempt that the process of that registration began. The regular look of the
+/// living worker ends it: the first look comes one death span after the start, and the
+/// second one, which confirms it, one kill wait later. Nothing waits for the end of the
+/// worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_living_worker_ends_the_attempt_that_another_process_left_under_its_number() {
+    let recovery = short_timing_recovery();
+    let timing = WorkerLivenessTiming::from_recovery_config(&recovery).expect("a valid timing");
+    let scene = scene_with_a_begun_attempt(&recovery, LostWorker::Beats).await;
+    until_the_serving_worker_takes_a_snapshot(&scene).await;
+    let given: i32 = scene
+        .database
+        .client()
+        .query_one(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET worker_id = (SELECT max(worker_id) FROM perennial.perennial_workers) \
+             WHERE task_run_id = $1 RETURNING worker_id",
+            &[&scene.run],
+        )
+        .await
+        .expect("the attempt names the number of the serving worker")
+        .get(0);
+    assert_ne!(given, scene.lost_worker_id);
+
+    let bound = timing.death_span() * 2
+        + timing.beat_interval.max(timing.child_kill_wait)
+        + WRITE_AND_POLL_ALLOWANCE;
+    let record = tokio::time::timeout(bound, ended_run(&scene.pool, scene.run))
+        .await
+        .unwrap_or_else(|_| panic!("the attempt did not end within {bound:?}"));
+
+    assert_eq!(record.outcome, RunEndKind::Failed);
+    let lives: bool = scene
+        .database
+        .client()
+        .query_one(
+            "SELECT dead_at IS NULL AND stopped_at IS NULL \
+             FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&given],
+        )
+        .await
+        .expect("the row of the serving worker")
+        .get(0);
+    assert!(lives, "the worker that ended the attempt lives on");
+    let _stopped = scene.serving.stop().await;
+    scene.pool.close();
+    scene.database.drop().await;
+}
+
 /// The begun work of a dead worker ends at the end of its settle span, and does
 /// not wait for the regular recovery turn after it. The turns are 8 s apart: the
 /// first one finds the dead worker, its settle span of 1 s ends after it, and the

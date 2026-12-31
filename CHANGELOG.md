@@ -280,6 +280,7 @@ and there is no migration contract between pre-1.0 versions.
   stop the work of the other. A worker whose registration is lost now stops itself at
   its next beat, with exit code 5, and its supervisor starts it again under a new
   number. No write of a worker about itself touches the row of another process.
+  The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its
   stop before it had looked at the new primary, the wake-up stayed claimed. The

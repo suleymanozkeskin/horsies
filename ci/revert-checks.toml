@@ -3425,3 +3425,15 @@ replace = '     WHERE worker_id = $1 AND booted_at >= $3 AND dead_at IS NULL AND
 command = 'cargo test -p perennial-core-worker --lib -- worker::liveness::tests::the_beat_of_a_lost_registration_stops_its_worker_and_leaves_the_other_one_alive --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-regular-look-asks-for-the-lost-wake-ups"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = """    let coordinator = Arc::clone(coordinator);
+    coordinator.note_wake_up_claim_reconcile_needed();
+"""
+replace = """    let coordinator = Arc::clone(coordinator);
+"""
+command = 'cargo test -p perennial-core-worker --lib -- worker::from_manifest::loss_tests::the_regular_look_releases_the_wake_ups_that_another_process_left_under_the_number --exact'
+expect = "fail"
+timeout_minutes = 45

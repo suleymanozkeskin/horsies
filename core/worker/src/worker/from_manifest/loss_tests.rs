@@ -217,6 +217,11 @@ struct ProxiedWorker {
 
 impl ProxiedWorker {
     async fn start() -> Self {
+        Self::start_with(|_document| {}).await
+    }
+
+    /// [`Self::start`] with the manifest that `change` changed.
+    async fn start_with(change: impl FnOnce(&mut serde_json::Value)) -> Self {
         let database = TestDatabase::create_empty().await;
         let proxy = TaskFaultProxy::start_for_url(database.url()).await;
         let pid_directory = TestDir::new();
@@ -227,7 +232,9 @@ impl ProxiedWorker {
             shared_thread: 0,
         };
         let url = proxy.proxy_url_for(database.url());
-        let manifest = parsed(&manifest_document_of(&url, &command, &children, &[]));
+        let mut document = manifest_document_of(&url, &command, &children, &[]);
+        change(&mut document);
+        let manifest = parsed(&document);
         let workflows = vec![Workflow {
             name: LEAF_FLOW,
             form: WorkflowForm::DurableFunction,
@@ -379,6 +386,87 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
             == 0
     })
     .await;
+    pool.close();
+    worker.stop().await;
+}
+
+/// Begins the wake-up of `run` that `worker_id` claimed, as a process does whose
+/// registration a failover then lost: the number belongs to the serving worker now.
+async fn begin_as_another_process(
+    database: &TestDatabase,
+    pool: &CorePool,
+    (run, class): (Uuid, i16),
+    worker_id: i32,
+) {
+    let claim_generation = database
+        .client()
+        .query_one(
+            "UPDATE perennial.perennial_wake_up_queue SET claimed_at = perennial.perennial_now() \
+             WHERE workflow_run_id = $1 RETURNING claim_generation",
+            &[&run],
+        )
+        .await
+        .expect("the claimed entry")
+        .get(0);
+    let request = BeginWakeUpRequest {
+        workflow_run_id: run,
+        retention_class_id: class,
+        worker_id,
+        claim_generation,
+        served_version_ids: None,
+        crash_limit: None,
+    };
+    let begun = begin_wake_up(pool, StatementLog::Off, &request)
+        .await
+        .expect("begin the wake-up");
+    assert!(matches!(begun, BeginWakeUpOutcome::Begun(_)), "{begun:?}");
+}
+
+/// A worker serves under a number that a lost registration had before. The database shows
+/// two wake-ups of that number that this worker never held: one claimed and one begun. No
+/// connection breaks and no claim fails. The regular look releases both, and both runs end
+/// while the worker lives: its beats would keep the claims alive for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_regular_look_releases_the_wake_ups_that_another_process_left_under_the_number() {
+    const LOOK_EVERY: Duration = Duration::from_secs(10);
+    let worker = ProxiedWorker::start_with(|document| {
+        document["recovery"]["claim_lease_micros"] = json!(3_000_000);
+        document["recovery"]["beat_interval_micros"] = json!(1_000_000);
+        document["recovery"]["self_stop_after_micros"] = json!(3_000_000);
+        document["recovery"]["liveness_margin_micros"] = json!(1_000_000);
+    })
+    .await;
+    let worker_id = worker.worker_id().await;
+    let class = workflow_class(&worker.database).await;
+    let pool = session_core_pool_for_test_url(worker.database.url(), 2);
+    let warm = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
+    let _served = ended_workflow_run(&pool, warm).await;
+    pause_the_default_queue(&worker.database, true).await;
+    let claimed = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
+    let begun = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
+    for run in [claimed, begun] {
+        claim_with_a_lost_reply(&worker.database, run, worker_id).await;
+    }
+    begin_as_another_process(&worker.database, &pool, (begun, class), worker_id).await;
+    pause_the_default_queue(&worker.database, false).await;
+
+    let within = LOOK_EVERY * 2 + END_WAIT;
+    let ended_with = [
+        (claimed, vec![SeatEndCode::WorkflowRunEnded]),
+        (
+            begun,
+            vec![SeatEndCode::NotHeldByWorker, SeatEndCode::WorkflowRunEnded],
+        ),
+    ];
+    for (run, seat_ends) in ended_with {
+        let detail = tokio::time::timeout(within, ended_workflow_run(&pool, run))
+            .await
+            .expect("the run ends while the worker lives");
+        assert_eq!(detail.run.state, WorkflowRunState::Completed);
+        let records = wake_up_records(&worker.database, run).await;
+        let ends: Vec<SeatEndCode> = records.iter().map(|(code, _)| *code).collect();
+        assert_eq!(ends, seat_ends);
+    }
     pool.close();
     worker.stop().await;
 }
