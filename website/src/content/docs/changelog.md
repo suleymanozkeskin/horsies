@@ -676,6 +676,11 @@ marked **Breaking** below.
   of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
   `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
   Errors Reference, name each cause now. No code changed.
+- **A missed fire time is no longer refused because its day was met late.** A fire that found
+  missed days first made their storage, and then fired in a second transaction. That one refused
+  with `ID_RANGE_CLOSED` a past day that the first one had not met: it ran out of time, the day
+  ended in between, or another worker fired the same schedule. Such a fire time now stays due,
+  and the next transaction fires it. 0.9.0 lost these fire times too.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

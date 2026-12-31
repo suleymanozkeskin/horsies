@@ -3702,3 +3702,12 @@ replace = "    if to_cancel.is_empty() && !to_ask.is_empty() {"
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-past-day-that-nobody-named-is-left-and-not-refused"
+file = "core/store/src/broker/schedules/over_days.rs"
+find = 'Self::Open { runs, .. } => !runs.contains(run),'
+replace = 'Self::Open { .. } => false,'
+command = 'cargo test -p perennial-core-store --lib -- broker::schedules::day_storage_tests::a_day_that_another_scheduler_moved_on_to_is_left_and_not_refused --exact'
+expect = "fail"
+timeout_minutes = 45
