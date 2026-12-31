@@ -2296,7 +2296,10 @@ mod tests {
                 .split_once("assert_same_workflow")
                 .expect("the assertion");
             let after: String = after.split_whitespace().collect();
-            assert!(after.contains(&format!("<{written}as::perennial::")), "{after}");
+            assert!(
+                after.contains(&format!("<{written}as::perennial::")),
+                "{after}"
+            );
             assert!(!after.contains("Self"), "{after}");
         }
     }

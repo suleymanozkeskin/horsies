@@ -325,7 +325,7 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
-- **Breaking: a failed statement in a caller transaction is always a refusal.** Before,
+- **Breaking: a failed statement in a caller transaction is a refusal.** Before,
   a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
   answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
   Examples are `26000` behind a pooler that keeps no prepared statements, and `0A000` of
@@ -333,7 +333,10 @@ marked **Breaking** below.
   two new members of `CallerTransactionCode` in the Python, TypeScript and Rust clients:
   `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and
   `CALLER_DRIVER_FAILED` (`detail` has the text of the driver). The transaction can only
-  roll back. A match over every cause needs the two new cases.
+  roll back. A match over every cause needs the two new cases. `PerennialDefect` stays for
+  one case: the driver also fails the statement that ends the transaction and gives no
+  answer of the server, so a commit of yours could still succeed. Its text has the text of
+  the driver.
 - **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
   InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
   the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the

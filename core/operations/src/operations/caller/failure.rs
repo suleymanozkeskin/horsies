@@ -228,7 +228,9 @@ mod tests {
                 detail,
                 ..
             } => (cause, detail.as_str().to_owned()),
-            other => panic!("expected a failed caller transaction, met {other:?}"),
+            other @ (Failure::Refused { .. } | Failure::Defect(_)) => {
+                panic!("expected a failed caller transaction, met {other:?}")
+            }
         }
     }
 

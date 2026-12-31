@@ -280,7 +280,7 @@ pub enum ContractDefect {
 
 /// Why the core cannot say that the transaction of the caller is aborted
 /// after a failed call: what the abort statement gave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbortNotConfirmed {
     /// The abort statement could not be built.
     StatementNotBuilt,
@@ -288,17 +288,19 @@ pub enum AbortNotConfirmed {
     StatementSucceeded,
     /// The driver failed the statement with no answer of the server (no
     /// SQLSTATE, a malformed one, or an error of the driver itself): the
-    /// transaction may be open.
-    NoServerAnswer,
+    /// transaction may be open. `driver` is the text of the driver.
+    NoServerAnswer { driver: BoundedText },
 }
 
 impl AbortNotConfirmed {
     /// The words of the cause, for the text of the defect. Pure.
-    pub const fn words(self) -> &'static str {
+    pub fn words(&self) -> String {
         match self {
-            Self::StatementNotBuilt => "the abort statement could not be built",
-            Self::StatementSucceeded => "the abort statement ran to its end",
-            Self::NoServerAnswer => "the abort statement got no answer of the server",
+            Self::StatementNotBuilt => "the abort statement could not be built".to_owned(),
+            Self::StatementSucceeded => "the abort statement ran to its end".to_owned(),
+            Self::NoServerAnswer { driver } => {
+                format!("the abort statement got no answer of the server: {}", driver.as_str())
+            }
         }
     }
 }
