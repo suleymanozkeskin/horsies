@@ -3350,6 +3350,6 @@ id = "a-web-ui-refuses-a-host-that-it-does-not-serve"
 file = "core/src/web/handler.rs"
 find = "        if !self.hosts.serves(request.host.as_deref()) {"
 replace = "        if false {"
-command = 'cargo test -p perennial-core --features web --lib -- web::tests::a_request_with_a_foreign_host_or_with_none_is_421_on_every_route --exact'
+command = 'cargo test -p perennial-core --features web --lib -- web::tests::the_handler_tests_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
