@@ -226,7 +226,6 @@ pub enum DeployCode {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
     DatabaseServerVersionUnsupported,
     /// The wake-up route of a registered workflow version is not registered.

@@ -1735,33 +1735,39 @@ pub struct RegisteredWorkflow {
 /// Why a worker process exited.
 ///
 /// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-/// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5,
-/// `ModuleImportFailed` 6, `UsageInvalid` 64.
+/// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5,
+/// `ModuleImportFailed` 6, `DeploymentProblemMayClear` 9, `UsageInvalid` 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
     ConfigInvalid,
     WorkerConfigMissing,
     DeploymentProblem,
-    DatabaseUnreachable,
+    /// A cause that may clear, for example a database that cannot be reached, a deadlock or a serialization
+    /// conflict. The code in the line on stderr tells which.
+    TransientError,
     SelfStoppedByLiveness,
     ModuleImportFailed,
+    /// The deployment refused the worker for a cause that can pass with no change of the deployment, for example an
+    /// older worker that still runs or a start hook that failed. Start the worker again.
+    DeploymentProblemMayClear,
     UsageInvalid,
 }
 
 impl WorkerExitCode {
     /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
-    /// `UsageInvalid` 64. The numbers are the same in the three clients.
+    /// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `DeploymentProblemMayClear` 9, `UsageInvalid` 64. The numbers are the same in the three clients.
     pub const fn number(self) -> u8 {
         match self {
             Self::Stopped => 0,
             Self::ConfigInvalid => 1,
             Self::WorkerConfigMissing => 2,
             Self::DeploymentProblem => 3,
-            Self::DatabaseUnreachable => 4,
+            Self::TransientError => 4,
             Self::SelfStoppedByLiveness => 5,
             Self::ModuleImportFailed => 6,
+            Self::DeploymentProblemMayClear => 9,
             Self::UsageInvalid => 64,
         }
     }

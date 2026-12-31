@@ -39,9 +39,10 @@ exit code, also for `check`.
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
 
-Any other command line prints the usage on standard error and exits 64. A command takes no word after it; an unknown
-flag is refused before any command runs. The static check is the same pure function as `perennial::check(&definitions)`;
-the live check is the same as `app.ops().check_live().await`.
+Any other command line prints the usage on standard error and exits 64. Both `worker` and `check` accept `-h` or
+`--help`, and `check` also accepts `--live`; any positional argument or unknown flag is refused before any command
+runs. The static check is the same pure function as `perennial::check(&definitions)`; the live check is the same as
+`app.ops().check_live().await`.
 
 The three lines of a problem name what is wrong, where to change it, and the suggested fix:
 
@@ -65,11 +66,12 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 0 | The worker stopped, or the check found nothing. | `worker`, `check` |
 | 1 | The config was refused (`ConfigInvalid`). | `worker` |
 | 2 | The config has no `Worker` (`WorkerConfigMissing`). | `worker` |
-| 3 | The deployment refused the command (`DeploymentProblem`). For `worker`: for example a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), because no worker installed it yet. | `worker`, `check --live` |
-| 4 | A transient fault stopped the command, for example an unreachable database (`DatabaseUnreachable`). | `worker`, `check --live` |
+| 3 | The deployment refused the command (a `DeployError`, `DeploymentProblem`), and the same command again is refused too. For `worker`: for example a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), until a worker installs it. | `worker`, `check --live` |
+| 4 | A transient cause stopped the command (`TransientError`), for example an unreachable database, a deadlock or a serialization conflict. The code in the printed line tells which. The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself by its liveness watchdog. | `worker` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem. | `check` |
+| 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DeploymentProblemMayClear`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong. | all |
 | 70 | A panic stopped the check (`CHECK_CRASHED: <cause>` on stderr). | `check` |
 

@@ -283,12 +283,12 @@ pub(crate) use perennial_core_model::core::keys::key_horizon::{
 };
 
 pub(crate) use perennial_core_model::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
-    EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
-    RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
-    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
-    WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
-    TIMEOUT_CODES,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause,
+    DeployCausePasses, DeployCode, EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace,
+    PauseReason, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode,
+    TransientCode, UnknownCatalogCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
+    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowStateChangeCause, PROCESS_LOSS_CODES, TIMEOUT_CODES,
 };
 pub(crate) use perennial_core_model::core::client_family::ClientFamily;
 pub(crate) use perennial_core_model::core::config::app_databases::{

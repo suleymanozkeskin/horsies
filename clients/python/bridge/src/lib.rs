@@ -142,10 +142,6 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(baseline_sql_files, module)?)?;
     module.add_function(wrap_pyfunction!(client::check_definitions, module)?)?;
     module.add_function(wrap_pyfunction!(client::check_exit_code_of_listed, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        client::check_exit_code_of_not_run,
-        module
-    )?)?;
     module.add_function(wrap_pyfunction!(client::check_exit_code_named, module)?)?;
     module.add_function(wrap_pyfunction!(
         client::render_static_check_report,

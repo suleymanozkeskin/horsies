@@ -161,7 +161,6 @@ class DeployCode(StrEnum):
     DATABASE_SCHEMA_MISSING = 'DATABASE_SCHEMA_MISSING'
     DATABASE_INSTALLATION_NOT_RECORDED = 'DATABASE_INSTALLATION_NOT_RECORDED'
     DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
-    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
     DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
     WAKE_UP_ROUTE_NOT_REGISTERED = 'WAKE_UP_ROUTE_NOT_REGISTERED'
     TASK_NOT_QUEUED = 'TASK_NOT_QUEUED'
@@ -698,7 +697,8 @@ class DeployError[C: DeployCode = DeployCode](_RetryAfterDeploymentChange):
 
 @final
 class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
-    """An argument failed the check at the boundary. Nothing was written. `field` names the argument."""
+    """An argument failed the check at the boundary, or a clock gave no time for a run id (`ID_GENERATION_FAILED`: correct
+    the clock). Nothing was written. `field` names the argument."""
 
     __slots__ = ('_field',)
     def __init__(self, *, code: C, field: str, subject: ReasonSubject, detail: str) -> None:
@@ -782,8 +782,9 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
-    tell whether it committed. Reconcile by `run_ids`."""
+    """Retention removed the record of the first call, so no call can tell whether it committed. From `app.repeat`,
+    `app.held_answer` and a repeated command. Reconcile by `run_ids`. It is empty for a command that names no run: read the
+    state of its target."""
 
     __slots__ = ('_run_ids',)
     def __init__(self, *, run_ids: tuple[TaskRunId | WorkflowRunId, ...], subject: ReasonSubject, detail: str) -> None:

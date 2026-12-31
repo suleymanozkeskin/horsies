@@ -124,7 +124,6 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaMissing,
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
-    RefusalCode::WorkerStoppedDuringCheck,
     RefusalCode::DatabaseServerVersionUnsupported,
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,

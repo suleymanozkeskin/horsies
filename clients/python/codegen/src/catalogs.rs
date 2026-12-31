@@ -15,9 +15,10 @@
 
 use perennial_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
-    DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
-    SeatEndCode, TaskRunStateCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause,
-    WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES, TIMEOUT_CODES,
+    DeployCausePasses, DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition,
+    RunEndKind, SeatEndCode, TaskRunStateCode, WakeUpEndCode, WorkflowCommand,
+    WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    TIMEOUT_CODES,
 };
 use perennial_core::check::CheckProblemCode;
 use perennial_core::client::ClientFamily;
@@ -505,8 +506,21 @@ pub fn render_catalog_module() -> String {
     }
     text.push_str("\n\n# Alias matching the core event contract name.\n");
     text.push_str("WorkflowStateChangeCause = StateChangeCause\n");
-    text.push_str(&render_code_set("PROCESS_LOSS_CODES", &PROCESS_LOSS_CODES));
-    text.push_str(&render_code_set("TIMEOUT_CODES", &TIMEOUT_CODES));
+    text.push_str(&render_code_set(
+        "PROCESS_LOSS_CODES",
+        "BuiltInCode",
+        &PROCESS_LOSS_CODES.map(BuiltInCode::as_str),
+    ));
+    text.push_str(&render_code_set(
+        "TIMEOUT_CODES",
+        "BuiltInCode",
+        &TIMEOUT_CODES.map(BuiltInCode::as_str),
+    ));
+    text.push_str(&render_code_set(
+        "DEPLOY_CODES_THAT_MAY_CLEAR",
+        "DeployCode",
+        &deploy_codes_that_may_clear(),
+    ));
     text.push_str(&render_call_fields());
     text
 }
@@ -520,6 +534,7 @@ fn render_all_exports(specs: &[EnumSpec]) -> String {
         "WorkflowStateChangeCause",
         "PROCESS_LOSS_CODES",
         "TIMEOUT_CODES",
+        "DEPLOY_CODES_THAT_MAY_CLEAR",
         "CALL_FIELDS_PYTHON",
     ] {
         text.push_str(&format!("    {},\n", string_literal(extra)));
@@ -551,11 +566,20 @@ fn render_enum(spec: &EnumSpec) -> String {
     text
 }
 
-/// The tuple `name` of the built-in codes `codes`. Pure.
-fn render_code_set(name: &str, codes: &[BuiltInCode]) -> String {
-    let mut text = format!("\n\n{name}: Final[tuple[BuiltInCode, ...]] = (\n");
+/// The deployment codes whose cause can pass with no change of the deployment. Pure.
+fn deploy_codes_that_may_clear() -> Vec<&'static str> {
+    DeployCode::ALL
+        .into_iter()
+        .filter(|code| code.cause_passes() == DeployCausePasses::WithNoChange)
+        .map(DeployCode::as_str)
+        .collect()
+}
+
+/// The tuple `name` of the members `codes` of the enum `class`. Pure.
+fn render_code_set(name: &str, class: &str, codes: &[&str]) -> String {
+    let mut text = format!("\n\n{name}: Final[tuple[{class}, ...]] = (\n");
     for code in codes {
-        text.push_str(&format!("    BuiltInCode.{},\n", code.as_str()));
+        text.push_str(&format!("    {class}.{code},\n"));
     }
     text.push_str(")\n");
     text

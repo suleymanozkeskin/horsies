@@ -1177,7 +1177,9 @@ fn command_refusal_any(
             code: InvalidCallCode::CountOutOfRange,
             field: "version".to_owned(),
             subject,
-            detail: format!("the version {version} is not registered"),
+            detail: format!(
+                "the version {version} is not registered: start a worker that has it, then make the same call"
+            ),
         }),
         CommandRefusal::RequestRecordLostToRetention { .. } => record_dropped_by_retention(subject),
         CommandRefusal::RunOfAnotherDefinition { found } => {

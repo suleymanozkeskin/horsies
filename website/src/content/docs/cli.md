@@ -72,17 +72,18 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 0 | The command did its work: the worker stopped by a stop signal or a drain request, the check found nothing, the reset or the copy is done. | all |
 | 1 | `worker`: the configuration is not valid, or the object of the locator is not an app. `skills install` and `get-docs`: the command failed. | `worker`, `skills install`, `get-docs` |
 | 2 | The app has no worker configuration. | `worker` |
-| 3 | The deployment refused the command: the schema, a registration, a setting of the database, or child processes that cannot start. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. | `worker`, `check --live`, `installation reset` |
-| 4 | A transient cause stopped the command, for example an unreachable database, or the answer of the reset is lost. The same command again can succeed. | `worker`, `check --live`, `installation reset` |
+| 3 | The deployment refused the command, and the same command again is refused too: the schema, a registration, or a setting of the database. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. | `worker`, `check --live`, `installation reset` |
+| 4 | A transient cause stopped the command, for example an unreachable database, a deadlock or a serialization conflict, or the answer of the reset is lost. The same command again can succeed. | `worker`, `check --live`, `installation reset` |
 | 5 | The liveness watchdog stopped the worker. | `worker` |
 | 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem, or the function of the locator refused the app. | `check`, `installation reset` |
+| 9 | The deployment refused the command for a cause that can pass with no change of the deployment, for example an older worker of a rolling deploy that still runs, a start hook that failed, or a server that takes no writes after a failover. The same command again can succeed. | `worker`, `check --live`, `installation reset` |
 | 64 | The arguments are wrong (all commands), or `check` or `installation reset` does not take the object of the locator. | all |
 | 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. Python itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
-- Run `perennial worker` under a supervisor that starts it again after 4, 5 and 70. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
+- Run `perennial worker` under a supervisor that starts it again after 4, 5, 9 and 70. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ## `perennial worker`
 
@@ -111,10 +112,11 @@ The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMB
 | `STOPPED` | 0 | The line above on stdout. |
 | `CONFIG_INVALID` | 1 | The problems of a refused app or `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
 | `WORKER_CONFIG_MISSING` | 2 | `worker refused (<CODE>): <detail>` on stderr. |
-| `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds, and child processes that cannot start, give it at start or while the worker runs. |
-| `DATABASE_UNREACHABLE` | 4 | `worker transient error (<CODE>): <detail>` on stderr. |
+| `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds gives it at start or while the worker runs. |
+| `TRANSIENT_ERROR` | 4 | `worker transient error (<CODE>): <detail>` on stderr. `<CODE>` tells which transient cause it was, for example `DATABASE_UNREACHABLE`, `DATABASE_DEADLOCK_DETECTED` or `DATABASE_TRANSACTION_CONFLICT`. |
 | `SELF_STOPPED_BY_LIVENESS` | 5 | Error line on stderr. |
 | `MODULE_IMPORT_FAILED` | 6 | `APP_IMPORT_RAISED: <cause>` on stderr. |
+| `DEPLOYMENT_PROBLEM_MAY_CLEAR` | 9 | `worker refused (<CODE>): <detail>` on stderr. The codes are `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. |
 | `USAGE_INVALID` | 64 | The reason on stderr. |
 | `WORKER_DEFECT` | 70 | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
 
@@ -126,7 +128,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED` and the other child process causes) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps.
+After the exit code 3, change the deployment: a restart alone ends in the same way. After the exit code 9, start the worker again. A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s.
 
 ### Exit Codes of a Child Process
 
@@ -216,7 +218,7 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 
 The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. See [Old Transactions on the Same Server](/perennial/operations/autovacuum-tuning/#old-transactions-on-the-same-server). It has three other forms: `no other transaction is open on the server`, `the oldest open transaction of the server is not visible` for a database role that is no member of `pg_read_all_stats`, and `the oldest open transaction of the server could not be read` with the cause.
 
-A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
+A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3, or 9 when its cause can pass with no change of the deployment.
 
 The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem. A `Definitions` object with `--live` gives 64. An exception that stops the check gives 70, with the traceback and `CHECK_CRASHED: <type>: <text>` on stderr.
 

@@ -36,6 +36,7 @@ __all__ = [
     'WorkflowStateChangeCause',
     'PROCESS_LOSS_CODES',
     'TIMEOUT_CODES',
+    'DEPLOY_CODES_THAT_MAY_CLEAR',
     'CALL_FIELDS_PYTHON',
 ]
 
@@ -562,9 +563,6 @@ class RefusalCode(Enum):
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
     DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
-    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
-
-    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
     DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
@@ -1907,8 +1905,6 @@ class DeployCode(Enum):
 
     DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
 
-    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
-
     DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
 
     WAKE_UP_ROUTE_NOT_REGISTERED = 'WAKE_UP_ROUTE_NOT_REGISTERED'
@@ -2517,6 +2513,17 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
 TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = (
     BuiltInCode.TASK_TIMEOUT,
     BuiltInCode.TASK_STUCK,
+)
+
+
+DEPLOY_CODES_THAT_MAY_CLEAR: Final[tuple[DeployCode, ...]] = (
+    DeployCode.DATABASE_SERVER_DISK_FULL,
+    DeployCode.SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS,
+    DeployCode.DATABASE_READ_ONLY,
+    DeployCode.RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD,
+    DeployCode.CHILD_START_HOOK_FAILED,
+    DeployCode.CHILD_BOOT_ATTEMPTS_EXHAUSTED,
+    DeployCode.CHILD_SLOT_DEFECTS_REPEATED,
 )
 
 

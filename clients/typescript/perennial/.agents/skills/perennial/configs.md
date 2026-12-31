@@ -205,11 +205,12 @@ The CLI has no installation reset.
 | Code | Meaning |
 |---|---|
 | 0 | Nothing was listed. |
-| 3 | The deployment refused the live check. |
+| 3 | The deployment refused the live check. Change the deployment. |
 | 4 | A transient fault stopped the live check. Run it again. |
 | 6 | The module raised on import, or exports no app and no `definitions`. |
 | 7 | Findings only. |
 | 8 | At least one problem, or an app that `create` refused. |
+| 9 | The deployment refused the live check for a cause that can pass: `DATABASE_SERVER_DISK_FULL`. Run it again. |
 | 64 | The command line is wrong. |
 | 70 | An error stopped the check. The stack is on stderr. |
 
@@ -230,10 +231,11 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 0 | `STOPPED` | The worker stopped. |
 | 1 | `CONFIG_INVALID` | `create` or `serve` refused the settings. |
 | 2 | `WORKER_CONFIG_MISSING` | The module exports no `app`, or the app has no `worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, also child processes that cannot start or a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
-| 4 | `DATABASE_UNREACHABLE` | A transient error. Start it again. |
+| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, also a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
+| 4 | `TRANSIENT_ERROR` | Any transient cause: an unreachable database, a deadlock, a serialization conflict. The code in the line on stderr tells which. Start it again. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
+| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | A deploy error whose cause can pass with no change: a start hook that failed, child processes that cannot start, an older worker that still runs, a read-only server. Start it again. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. When it ends the same way again, a restart does not repair it: read the log. |
 

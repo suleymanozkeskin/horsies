@@ -173,7 +173,6 @@ pub enum ReasonCode {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
@@ -475,7 +474,6 @@ pub enum CallerStatementCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
@@ -548,7 +546,7 @@ code_parts!(DeployCode => CallerStatementCause {
     AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
     AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
@@ -6437,7 +6435,6 @@ pub enum ServeDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
@@ -6460,9 +6457,8 @@ code_set!(ServeDeploy => DeployCode {
     ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.

@@ -5875,36 +5875,6 @@
       ]
     },
     {
-      "name": "code_DeployCode_WORKER_STOPPED_DURING_CHECK",
-      "wire": [
-        "FeedNotice",
-        [
-          "HeldCallRefused",
-          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-          "SEND",
-          [
-            "Run",
-            [
-              "Task",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
-            ]
-          ],
-          [
-            "Task",
-            "a text"
-          ],
-          [
-            "Absent"
-          ],
-          [
-            "Deploy",
-            "WORKER_STOPPED_DURING_CHECK"
-          ],
-          1700000000123456789
-        ]
-      ]
-    },
-    {
       "name": "code_DeployCode_WORKER_THREADS_ABOVE_MAXIMUM",
       "wire": [
         "FeedNotice",

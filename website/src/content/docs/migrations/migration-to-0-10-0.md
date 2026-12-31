@@ -178,6 +178,26 @@ A limit in a unit names its unit. A limit of a count, such as `Cap.at_most(n)`, 
 
 The meaning of the limit does not change.
 
+## The Exit Codes of the Worker
+
+`perennial worker` gives the exit code 4 for every transient cause: an unreachable database, a deadlock, a serialization conflict and others. Its name now says that.
+
+| Client | 0.9.0 | 0.10.0 |
+| --- | --- | --- |
+| Python | `WorkerExitCode.DATABASE_UNREACHABLE` | `WorkerExitCode.TRANSIENT_ERROR` |
+| TypeScript | `"DATABASE_UNREACHABLE"` of `WorkerExitCode` | `"TRANSIENT_ERROR"` |
+| Rust | `WorkerExitCode::DatabaseUnreachable` | `WorkerExitCode::TransientError` |
+
+- The number stays 4. Change nothing for it in the settings of a supervisor.
+- The transient code `DATABASE_UNREACHABLE` (`TransientCode`) is another thing and keeps its name.
+
+The new exit code 9, `DEPLOYMENT_PROBLEM_MAY_CLEAR` (Rust: `WorkerExitCode::DeploymentProblemMayClear`), takes seven causes out of the exit code 3. They can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. `perennial check --live` gives 9 for `DATABASE_SERVER_DISK_FULL`, the only one of them that it can meet. `perennial installation reset` gives 9 for the ones that it meets.
+
+- Start the worker again after 4, 5, 9 and 70. In systemd, `RestartPreventExitStatus=1 2 3 6 64` stays right.
+- A supervisor that lists the codes after which it starts the worker again needs 9 in its list.
+- A match over every member of `WorkerExitCode` needs the new case.
+- The deployment code `WORKER_STOPPED_DURING_CHECK` is gone. A listener that was closed during its probe gives the transient code `DATABASE_CONNECTION_LOST`.
+
 ## The Deadline of a Workflow
 
 A definition names the kind of its deadline, in the same words in the three clients:

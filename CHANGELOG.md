@@ -116,6 +116,10 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **A wait for an ended task run reads the database twice, however many retention
+  periods the app has.** It looks first in the retention class that held the last ended
+  run of the same task. Before, it looked through the classes one after the other, with
+  one read for each.
 - **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
   call with an unknown option, with a length that has a part below one microsecond, or with
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
@@ -232,6 +236,30 @@ marked **Breaking** below.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
+- **Breaking: the name of the worker exit code 4 is `TRANSIENT_ERROR`, before
+  `DATABASE_UNREACHABLE`** (Rust: `WorkerExitCode::TransientError`), in the
+  Python, TypeScript and Rust clients. The worker gives it for every transient
+  cause, also for a deadlock and a serialization conflict, and the code in its
+  line on stderr tells which. The number stays 4, so the settings of a supervisor
+  do not change. The transient code `DATABASE_UNREACHABLE` keeps its name.
+- **Breaking: `perennial worker` and `perennial check --live` have the new exit code
+  9, `DEPLOYMENT_PROBLEM_MAY_CLEAR`** (Rust:
+  `WorkerExitCode::DeploymentProblemMayClear`), in the Python, TypeScript and Rust
+  clients. The deployment refused the command for a cause that can pass with no
+  change of the deployment: `CHILD_START_HOOK_FAILED`,
+  `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`,
+  `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`,
+  `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and
+  `DATABASE_SERVER_DISK_FULL`. Before, they gave 3, so a supervisor that does not
+  start a worker again after 3 left it down after a short outage of a start hook or a
+  rolling deploy. Now 3 always needs a change of the deployment. Start a worker again
+  after 4, 5, 9 and 70. `perennial installation reset` gives 9 for these codes too. Of
+  them, `check --live` can meet only `DATABASE_SERVER_DISK_FULL`.
+- **Breaking: the deployment code `WORKER_STOPPED_DURING_CHECK` is gone** from
+  `DeployCode` in the Python, TypeScript and Rust clients. It named a listener that
+  was closed during its probe, not the stop of a worker. That cause is now
+  `DATABASE_CONNECTION_LOST`, a transient code. A stop signal at the start of a worker
+  ends it with the exit code 0, as before.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
@@ -384,6 +412,29 @@ marked **Breaking** below.
 
   A match over every member of these closed sets needs the new cases. See
   [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-end-of-a-child-process-that-ends-itself).
+- **The page of the web UI says why it cannot show or do something.**
+  - Under a host that is not in the `hosts` of `open_to_every_caller`, the browser gets
+    a page that names the cause and the setting, with the status 421. The API routes
+    still answer with JSON.
+  - When the first read is refused, the title names the refusal: the host is not
+    served, the access could not be checked, or the web API refused the read. "Could not
+    reach the web API" now means that no answer came.
+  - A command that the viewer or the deployment may not send has a button that says
+    why. Before, it had no button.
+  - A repeated command whose record retention deleted (`OUTCOME_UNKNOWABLE`) reads "not
+    known whether", because the first command can have been done. Before, it read "not".
+- **The lists of the web UI stay current while the event feed does not answer.** Each
+  list and count that the feed drives is read every 10 seconds then, also the count of
+  the quarantined runs. Before, only a list with a live run was read again. After a
+  position that the feed no longer holds (409), the page reads them once, because the
+  events between the two positions do not come.
+- **A step of the server clock deletes no record early.** Retention compared
+  the end of a run with the clock of the database server, so a clock that
+  stepped ahead by days dropped and purged records before their retention
+  ended. Retention now counts only time that a worker saw go by. A gap of more
+  than one hour between two passes does not count, and records live longer by
+  it: also after a stop of all workers. The worker warns, and the gauge
+  `perennial.retention.clock.not_counted` shows the time.
 - **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
   A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
   nothing. Before, it committed at once, and a rollback of your transaction could not take
@@ -654,6 +705,10 @@ marked **Breaking** below.
   stays holds the schedule at that fire time: no later fire time runs until you repair it.**
   The new alert `PerennialScheduleFireDeferred` tells you after 10 minutes, and the new
   metric `perennial_schedule_fires_deferred_total` counts by schedule and cause.
+- Some error texts gave a repair for one cause of a code only. The suggested fixes
+  of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
+  `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
+  Errors Reference, name each cause now. No code changed.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
@@ -1342,7 +1397,8 @@ lists each number.
   session (SQLSTATE 25006, for example on a standby after a failover) answers
   `DeployError` with `DATABASE_READ_ONLY`, not a transient error. A process
   that writes refuses a database URL with `target_session_attrs=read-only`.
-  Point the URL at the primary.
+  Point the URL at the primary. During a failover, start the worker again when the
+  new primary takes writes.
 - **Refusals of a start have their own codes.** `serve` names each cause, for
   example `DATABASE_SCHEMA_NEWER_THAN_CLIENT`,
   `DATABASE_SCHEMA_NOT_OWN_CHAIN` or

@@ -128,9 +128,9 @@ fn main() -> ExitCode {
 | `--help` | The usage, exit 0. |
 | `--version` | The version, exit 0. Any other command line gives the usage and exit 64. |
 
-Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
+Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `TransientError`, 5 `SelfStoppedByLiveness`, 9 `DeploymentProblemMayClear`,
 6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`.
-Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 4 when a transient fault stopped the live check, and 3 when the deployment refused it. A CI gate must fail on every code except 0.
+Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 4 when a transient fault stopped the live check, 3 when the deployment refused it, and 9 when the cause of the refusal can pass. Start a worker again after 4, 5 and 9. A CI gate must fail on every code except 0.
 Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 
 Form 2: your own `main` calls `serve`. Use it when the program needs an async `main`.

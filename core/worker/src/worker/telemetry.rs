@@ -235,6 +235,7 @@ struct PointMetrics {
     workflow_signals: Counter<(SignalOutcome,)>,
     retention_pinned_ranges: Gauge<()>,
     retention_pinned_oldest_open_age: Gauge<()>,
+    retention_clock_not_counted: Gauge<()>,
 }
 
 impl PointMetrics {
@@ -295,6 +296,7 @@ impl PointMetrics {
             retention_pinned_ranges: registry.gauge(MetricId::RetentionPinnedRanges)?,
             retention_pinned_oldest_open_age: registry
                 .gauge(MetricId::RetentionPinnedOldestOpenAge)?,
+            retention_clock_not_counted: registry.gauge(MetricId::RetentionClockNotCounted)?,
         })
     }
 }

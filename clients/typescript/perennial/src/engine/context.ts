@@ -2060,7 +2060,7 @@ function decodeCtxWorkflowCommandRefusal(
     case "run_of_another_definition":
       return makeRunOfAnotherDefinition(call, "RUN_OF_ANOTHER_DEFINITION", true, ref.found);
     case "version_not_registered":
-      return makeInvalidCall("COUNT_OUT_OF_RANGE", call, `version ${ref.version} is not registered`, "version");
+      return makeInvalidCall("COUNT_OUT_OF_RANGE", call, `version ${ref.version} is not registered: start a worker that has it, then make the same call`, "version");
     case "version_move_changes_run_limit":
       return {
         kind: "VERSION_MOVE_CHANGES_RUN_LIMIT",

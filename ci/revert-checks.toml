@@ -3750,3 +3750,12 @@ replace = '''
 command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_refusal_that_is_no_deployment_cause_and_no_invalid_call_is_a_defect_of_the_call --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-task-wait-looks-first-in-the-class-of-its-last-ended-run"
+file = "core/store/src/broker/history_reads/end_read.rs"
+find = "            .put_class_of_task_first(name, &mut classes);"
+replace = "            .remember_class_of_task(name, 0);"
+command = 'cargo test -p perennial-core-operations --lib -- operations::store_tests::round_trip_ceilings::a_typed_wait_on_an_ended_run_stays_within_its_ceiling_in_every_class --exact'
+expect = "fail"
+timeout_minutes = 45

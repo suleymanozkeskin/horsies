@@ -238,8 +238,6 @@ pub enum RefusalCode {
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseInstallationTableMissing,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
-    WorkerStoppedDuringCheck,
-    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerVersionUnsupported,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     WakeUpRouteNotRegistered,
@@ -633,7 +631,6 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseSchemaMissing => Self::DatabaseSchemaMissing,
             DeployCode::DatabaseInstallationNotRecorded => Self::DatabaseInstallationNotRecorded,
             DeployCode::DatabaseInstallationTableMissing => Self::DatabaseInstallationTableMissing,
-            DeployCode::WorkerStoppedDuringCheck => Self::WorkerStoppedDuringCheck,
             DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
             DeployCode::WakeUpRouteNotRegistered => Self::WakeUpRouteNotRegistered,
             DeployCode::TaskNotQueued => Self::TaskNotQueued,

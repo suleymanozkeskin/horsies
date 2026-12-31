@@ -12,9 +12,10 @@ fn exit_code_number(code: WorkerExitCode) -> u8 {
         WorkerExitCode::ConfigInvalid => 1,
         WorkerExitCode::WorkerConfigMissing => 2,
         WorkerExitCode::DeploymentProblem => 3,
-        WorkerExitCode::DatabaseUnreachable => 4,
+        WorkerExitCode::TransientError => 4,
         WorkerExitCode::SelfStoppedByLiveness => 5,
         WorkerExitCode::ModuleImportFailed => 6,
+        WorkerExitCode::DeploymentProblemMayClear => 9,
         WorkerExitCode::UsageInvalid => 64,
     }
 }
@@ -26,14 +27,14 @@ fn exit_code_of_serve(reason: &ServeReason) -> WorkerExitCode {
         }
         ServeReason::InvalidCall(_) => WorkerExitCode::ConfigInvalid,
         ServeReason::DeployError(_) => WorkerExitCode::DeploymentProblem,
-        ServeReason::TransientError(_) => WorkerExitCode::DatabaseUnreachable,
+        ServeReason::TransientError(_) => WorkerExitCode::TransientError,
     }
 }
 
 fn exit_code_of_live_check(reason: &OpsReadReason) -> WorkerExitCode {
     match reason {
         OpsReadReason::DeployError(_) => WorkerExitCode::DeploymentProblem,
-        OpsReadReason::TransientError(_) => WorkerExitCode::DatabaseUnreachable,
+        OpsReadReason::TransientError(_) => WorkerExitCode::TransientError,
     }
 }
 

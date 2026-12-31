@@ -15,12 +15,15 @@
     clippy::unused_result_ok
 )]
 
+use crate::catalog::DeployCausePasses;
+
 /// How a `check` command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckExitCode {
     /// The check ran and listed no problem and no finding (`0`).
     Passed,
-    /// The deployment refused the live check, so it did not run (`3`).
+    /// The deployment refused the live check for a cause that stays until a person changes the
+    /// deployment, so it did not run (`3`).
     DeploymentProblem,
     /// A live check could not run for a cause that may clear (`4`).
     Transient,
@@ -33,6 +36,9 @@ pub enum CheckExitCode {
     Findings,
     /// The check ran and listed at least one problem (`8`).
     Problems,
+    /// The deployment refused the live check for a cause that can pass with no change of the
+    /// deployment, so it did not run (`9`).
+    DeploymentProblemMayClear,
     /// The command line was called wrong: `EX_USAGE` of `sysexits.h` (`64`).
     UsageInvalid,
     /// The check did not come to an end: a defect stopped it. `EX_SOFTWARE` of
@@ -46,19 +52,21 @@ pub enum CheckExitCode {
 pub enum NotRunCause {
     /// The live check hit a fault that may clear.
     TransientFault,
-    /// The deployment refused the live check.
-    DeployRefusal,
+    /// The deployment refused the live check. The code of the refusal says whether its cause
+    /// can pass (`DeployCode::cause_passes`).
+    DeployRefusal(DeployCausePasses),
 }
 
 impl CheckExitCode {
     /// Every variant.
-    pub const ALL: [CheckExitCode; 8] = [
+    pub const ALL: [CheckExitCode; 9] = [
         CheckExitCode::Passed,
         CheckExitCode::DeploymentProblem,
         CheckExitCode::Transient,
         CheckExitCode::AppImportRaised,
         CheckExitCode::Findings,
         CheckExitCode::Problems,
+        CheckExitCode::DeploymentProblemMayClear,
         CheckExitCode::UsageInvalid,
         CheckExitCode::CheckCrashed,
     ];
@@ -72,6 +80,7 @@ impl CheckExitCode {
             CheckExitCode::AppImportRaised => 6,
             CheckExitCode::Findings => 7,
             CheckExitCode::Problems => 8,
+            CheckExitCode::DeploymentProblemMayClear => 9,
             CheckExitCode::UsageInvalid => 64,
             CheckExitCode::CheckCrashed => 70,
         }
@@ -86,6 +95,7 @@ impl CheckExitCode {
             CheckExitCode::AppImportRaised => "APP_IMPORT_RAISED",
             CheckExitCode::Findings => "FINDINGS",
             CheckExitCode::Problems => "PROBLEMS",
+            CheckExitCode::DeploymentProblemMayClear => "DEPLOYMENT_PROBLEM_MAY_CLEAR",
             CheckExitCode::UsageInvalid => "USAGE_INVALID",
             CheckExitCode::CheckCrashed => "CHECK_CRASHED",
         }
@@ -113,7 +123,12 @@ impl CheckExitCode {
     pub const fn of_not_run(cause: NotRunCause) -> CheckExitCode {
         match cause {
             NotRunCause::TransientFault => CheckExitCode::Transient,
-            NotRunCause::DeployRefusal => CheckExitCode::DeploymentProblem,
+            NotRunCause::DeployRefusal(DeployCausePasses::WithNoChange) => {
+                CheckExitCode::DeploymentProblemMayClear
+            }
+            NotRunCause::DeployRefusal(DeployCausePasses::AfterAChange) => {
+                CheckExitCode::DeploymentProblem
+            }
         }
     }
 }
@@ -137,6 +152,7 @@ mod tests {
                 (CheckExitCode::AppImportRaised, 6),
                 (CheckExitCode::Findings, 7),
                 (CheckExitCode::Problems, 8),
+                (CheckExitCode::DeploymentProblemMayClear, 9),
                 (CheckExitCode::UsageInvalid, 64),
                 (CheckExitCode::CheckCrashed, 70),
             ]
@@ -177,8 +193,12 @@ mod tests {
             CheckExitCode::Transient
         );
         assert_eq!(
-            CheckExitCode::of_not_run(NotRunCause::DeployRefusal),
+            CheckExitCode::of_not_run(NotRunCause::DeployRefusal(DeployCausePasses::AfterAChange)),
             CheckExitCode::DeploymentProblem
+        );
+        assert_eq!(
+            CheckExitCode::of_not_run(NotRunCause::DeployRefusal(DeployCausePasses::WithNoChange)),
+            CheckExitCode::DeploymentProblemMayClear
         );
     }
 }

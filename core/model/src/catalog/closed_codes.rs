@@ -1028,7 +1028,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (71 variants)
+// 7. DeployCode
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -1112,7 +1112,6 @@ pub enum DeployCode {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
@@ -1123,7 +1122,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 80] = [
+    pub const ALL: [Self; 79] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1196,7 +1195,6 @@ impl DeployCode {
         Self::DatabaseSchemaMissing,
         Self::DatabaseInstallationNotRecorded,
         Self::DatabaseInstallationTableMissing,
-        Self::WorkerStoppedDuringCheck,
         Self::DatabaseServerVersionUnsupported,
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
@@ -1288,7 +1286,6 @@ impl DeployCode {
             Self::DatabaseSchemaMissing => "DATABASE_SCHEMA_MISSING",
             Self::DatabaseInstallationNotRecorded => "DATABASE_INSTALLATION_NOT_RECORDED",
             Self::DatabaseInstallationTableMissing => "DATABASE_INSTALLATION_TABLE_MISSING",
-            Self::WorkerStoppedDuringCheck => "WORKER_STOPPED_DURING_CHECK",
             Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
@@ -1389,7 +1386,6 @@ impl DeployCode {
             "DATABASE_SCHEMA_MISSING" => Some(Self::DatabaseSchemaMissing),
             "DATABASE_INSTALLATION_NOT_RECORDED" => Some(Self::DatabaseInstallationNotRecorded),
             "DATABASE_INSTALLATION_TABLE_MISSING" => Some(Self::DatabaseInstallationTableMissing),
-            "WORKER_STOPPED_DURING_CHECK" => Some(Self::WorkerStoppedDuringCheck),
             "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
@@ -1400,6 +1396,104 @@ impl DeployCode {
             }
             "DATABASE_PARTITION_MISSING" => Some(Self::DatabasePartitionMissing),
             _ => None,
+        }
+    }
+}
+
+/// Whether the cause of a [`DeployCode`] can pass while the deployment stays as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeployCausePasses {
+    /// The cause can pass by itself, for example an older worker that still runs, or a service
+    /// that a start hook calls: the same worker can start later.
+    WithNoChange,
+    /// A person changes the deployment first: the same worker is refused again.
+    AfterAChange,
+}
+
+impl DeployCode {
+    /// Whether the cause of this code can pass with no change of the deployment. The exit codes of
+    /// `perennial worker` and `perennial check --live` follow it. Pure.
+    pub const fn cause_passes(self) -> DeployCausePasses {
+        match self {
+            Self::DatabaseServerDiskFull
+            | Self::SchemaMigrationBlockedByOlderWorkers
+            | Self::DatabaseReadOnly
+            | Self::RunLimitWaitCycleWithAnotherBuild
+            | Self::ChildStartHookFailed
+            | Self::ChildBootAttemptsExhausted
+            | Self::ChildSlotDefectsRepeated => DeployCausePasses::WithNoChange,
+            Self::DatabaseAuthenticationRefused
+            | Self::DatabasePermissionDenied
+            | Self::DatabaseSchemaObjectMissing
+            | Self::DatabaseSchemaNewerThanClient
+            | Self::DatabaseSchemaOlderThanClient
+            | Self::DatabaseSchemaNotOwnChain
+            | Self::DatabaseSchemaHasNoUpgradePath
+            | Self::DatabaseSchemaVersionDiffersFromClient
+            | Self::DatabaseOfOtherClientFamily
+            | Self::DatabaseConfigurationLimitReached
+            | Self::DatabaseDropped
+            | Self::TaskNotRegistered
+            | Self::WorkflowVersionNotRegistered
+            | Self::NameNeverRegistered
+            | Self::QueueNotRegistered
+            | Self::QueueNotServedForTaskMode
+            | Self::RetentionClassNotRegistered
+            | Self::RunLimitNotRegistered
+            | Self::RunLimitOfDefinitionDiffers
+            | Self::OptionsOfDefinitionDiffer
+            | Self::ScheduleNotRegistered
+            | Self::ScheduleTargetNotRegistered
+            | Self::ClusterSettingsNotRegistered
+            | Self::SendsAndStartsTurnedOff
+            | Self::ClientClockSkewTooLarge
+            | Self::ValueOverRegisteredLimit
+            | Self::BatchTooLarge
+            | Self::CallerConnectionOtherDatabase
+            | Self::AppDatabaseReadRefused
+            | Self::RunValueUnreadable
+            | Self::RunErrorCodeUnknown
+            | Self::ValueCodecRefused
+            | Self::EndHookTargetMaximumReached
+            | Self::DatabaseConnectionSettingsUnreadable
+            | Self::RunLimitDefinitionConflict
+            | Self::TaskRunLimitConflict
+            | Self::WorkflowFormConflict
+            | Self::VersionDefinitionConflict
+            | Self::ScheduleNameOwnedByData
+            | Self::ScheduleNameOwnedByOtherSet
+            | Self::WorkerHostNameInvalid
+            | Self::RegistryIdRangeExhausted
+            | Self::WorkerPlacementNotOnLinux
+            | Self::WorkerAllowedCpusUnreadable
+            | Self::WorkerTooFewCoresForOwnCore
+            | Self::WorkerCpuTopologyUnreadable
+            | Self::WorkerThreadsUnlisted
+            | Self::WorkerThreadsAboveMaximum
+            | Self::WorkerThreadCpusRefused
+            | Self::ChildBaselineOverLimit
+            | Self::AppPreloadRefused
+            | Self::SessionUrlKeepsNoSessionState
+            | Self::AppDatabaseRelayListenNotDelivered
+            | Self::ListenerSubscriptionLimitReached
+            | Self::DatabaseDataCorrupted
+            | Self::AppDatabaseIsEngineDatabase
+            | Self::AppDatabaseOutboxSchemaOld
+            | Self::AppDatabaseOutboxOfAnotherInstallation
+            | Self::DatabaseAuthorizationSpecificationInvalid
+            | Self::DatabaseTableMissing
+            | Self::DatabaseColumnMissing
+            | Self::DatabaseFunctionMissing
+            | Self::DatabaseSchemaMissing
+            | Self::DatabaseInstallationNotRecorded
+            | Self::DatabaseInstallationTableMissing
+            | Self::DatabaseServerVersionUnsupported
+            | Self::WakeUpRouteNotRegistered
+            | Self::TaskNotQueued
+            | Self::DatabaseConnectionVariableRefused
+            | Self::DatabasePasswordMissing
+            | Self::DatabaseAuthenticationFailedInClient
+            | Self::DatabasePartitionMissing => DeployCausePasses::AfterAChange,
         }
     }
 }
@@ -3728,6 +3822,26 @@ mod tests {
     /// refused (`REFUSED_BY_RUN_LIMIT`) and the stored code 23. The former
     /// name is not a code.
     #[test]
+    fn the_deploy_causes_that_pass_with_no_change_are_these_seven() {
+        let passing: Vec<DeployCode> = DeployCode::ALL
+            .into_iter()
+            .filter(|code| code.cause_passes() == DeployCausePasses::WithNoChange)
+            .collect();
+        assert_eq!(
+            passing,
+            [
+                DeployCode::DatabaseServerDiskFull,
+                DeployCode::SchemaMigrationBlockedByOlderWorkers,
+                DeployCode::DatabaseReadOnly,
+                DeployCode::RunLimitWaitCycleWithAnotherBuild,
+                DeployCode::ChildStartHookFailed,
+                DeployCode::ChildBootAttemptsExhausted,
+                DeployCode::ChildSlotDefectsRepeated,
+            ]
+        );
+    }
+
+    #[test]
     fn the_run_limit_refusal_state_change_cause_has_the_name_of_the_refusal() {
         let cause = WorkflowStateChangeCause::RefusedByRunLimit;
         assert_eq!(cause.as_str(), "REFUSED_BY_RUN_LIMIT");
@@ -3837,7 +3951,7 @@ mod tests {
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 80);
+        assert_eq!(DeployCode::ALL.len(), 79);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
