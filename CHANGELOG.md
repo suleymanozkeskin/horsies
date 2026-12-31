@@ -21,6 +21,14 @@ Every change that can break code, a configuration or a definition of 0.9.0 is
 marked **Breaking** below.
 
 ### Added
+- **`perennial check` and `perennial worker` take a function that creates the app**, in
+  Python and TypeScript: `perennial check app:build_app` and
+  `perennial check app.ts:buildApp`. The function returns the result of `create`. A
+  refused app then prints each problem with its place and its fix: `check` exits with 8
+  and `worker` with 1. Before, the documented module raised at its import, so the
+  commands gave `APP_IMPORT_RAISED` and 6, and never the problems. The Python command
+  `perennial installation reset` takes the function too. A locator to a created app
+  works as before. In TypeScript, a colon after the module path can name any export.
 - **Seven alert rules in `deploy/prometheus/perennial-alerts.yaml`, for metrics that had
   none:** `PerennialWorkerDeclaredDead`, `PerennialChildrenCrashLoop`,
   `PerennialOldestWaitingWakeUpTooOld`, `PerennialClaimLatencyHigh`,

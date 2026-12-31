@@ -78,6 +78,8 @@ export default defineConfig({
         "perennial/src/engine/body_end.ts",
         "perennial/src/check/body_scan.ts",
         "perennial/src/api/write_outcomes.ts",
+        // The exports of a user module and the answer of its function have any type: this file is where they enter.
+        "perennial/src/engine/created_app.ts",
         // Tests narrow the outcomes and the caught values that the code under test gives.
         "tests/**",
       ],
