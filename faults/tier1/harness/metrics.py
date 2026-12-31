@@ -121,22 +121,6 @@ def parse_claim_passes(text: str) -> dict[str, int]:
     }
 
 
-def parse_unstarted_released(text: str) -> dict[str, int]:
-    """Parse ``perennial_finalize_unstarted_released_total`` counts by ``from`` label. Pure."""
-    return {
-        src: int(
-            round(
-                parse_prometheus_counter_sum(
-                    text,
-                    'perennial_finalize_unstarted_released_total',
-                    labels={'from': src},
-                ),
-            ),
-        )
-        for src in ('claimed', 'running')
-    }
-
-
 @dataclass(frozen=True, slots=True)
 class FleetMetricsSnapshot:
     """Parsed fleet collector Prometheus metrics from ``GET /metrics``."""

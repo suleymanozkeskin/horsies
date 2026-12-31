@@ -73,6 +73,9 @@ STAGE_TIMEOUT_S: Final = 45.0
 STAGED: Final = 4
 POLL_S: Final = 0.25
 BEATS_AFTER_FAILOVER: Final = 2
+# The worker ends a lost attempt itself at its second look, at least one beat interval after the first one. The stop must
+# come before that, so the row waits for the first beat on the new primary only.
+BEATS_BEFORE_STOP: Final = 1
 
 _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     TimeoutError,
@@ -380,7 +383,7 @@ async def _run_row(env: Tier2FaultEnv, row: str, *, lose: bool, stop: bool) -> N
                     wait_for_beats,
                     env.standby_direct_db_url,
                     staged.worker_id,
-                    beats=BEATS_AFTER_FAILOVER,
+                    beats=BEATS_BEFORE_STOP if stop else BEATS_AFTER_FAILOVER,
                     timeout_s=env.timing.self_stop_after_s,
                 )
                 state = await asyncio.to_thread(env.docker.inspect, 'worker')
