@@ -1162,7 +1162,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
 
     # The notes of all 3 L7 entries name the self-stop of both profiles.
     manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert manifest_text.count('self_stop_after (150 s on default-bounds, 25 s on fast)') == 3
+    assert manifest_text.count('self_stop_after (120 s on default-bounds, 25 s on fast)') == 3
 
 
 def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
@@ -1288,9 +1288,9 @@ def test_profile_timing_follows_the_liveness_rule_of_the_core() -> None:
 
     assert load_profile_timing('default-bounds') is DEFAULT_BOUNDS_TIMING
     assert DEFAULT_BOUNDS_TIMING.effective_connect_timeout_s == 10.0
-    assert (DEFAULT_BOUNDS_TIMING.self_stop_after_s, DEFAULT_BOUNDS_TIMING.held_span_s) == (150.0, 150.0)
-    assert DEFAULT_BOUNDS_TIMING.survivable_outage_s == 120.0
-    assert 'death_span=195s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert (DEFAULT_BOUNDS_TIMING.self_stop_after_s, DEFAULT_BOUNDS_TIMING.held_span_s) == (120.0, 120.0)
+    assert DEFAULT_BOUNDS_TIMING.survivable_outage_s == 90.0
+    assert 'death_span=185s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
 
 
 def test_core_durations_are_read_from_the_constants_of_the_core() -> None:
@@ -1994,7 +1994,7 @@ def test_l39b_window_ends_before_a_worker_may_stop_itself() -> None:
     from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
     from faults.tier1.harness.verdicts import derive_l39b_window
 
-    for timing, outage_s, total_s in ((FAST_TIMING, 4.0, 17.0), (DEFAULT_BOUNDS_TIMING, 33.0, 100.0)):
+    for timing, outage_s, total_s in ((FAST_TIMING, 3.0, 13.5), (DEFAULT_BOUNDS_TIMING, 32.0, 88.5)):
         window = derive_l39b_window(timing)
         assert window.outage_s == outage_s
         assert window.min_outage_s > timing.runner_heartbeat_s
@@ -5195,13 +5195,12 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
 
     # The sum of `stop_grace` of the core: its own test pins the value for a worker with the default times.
     grace_rs = (repo_root / 'core/worker/src/worker/from_manifest/stop_grace.rs').read_text(encoding='utf-8')
-    default_worker = replace(cfg.DEFAULT_BOUNDS_TIMING, running_stale_threshold_ms=240_000)
-    assert f'Duration::from_secs({default_worker.worker_stop_bound_s:g})' in grace_rs
+    assert f'Duration::from_secs({cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s:g})' in grace_rs
     pool_rs = (repo_root / 'core/worker/src/worker/executor/slots/pool.rs').read_text(encoding='utf-8')
     assert 'POOL_STOP_AFTER_DRAIN_DEADLINE: Duration = AFTER_DRAIN_KILL_WAIT.saturating_mul(2);' in pool_rs
     assert 'AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;' in pool_rs
     assert cfg.FAST_TIMING.worker_stop_bound_s == 119.0
-    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 592.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 562.0
 
 
 def _sample_l20_base() -> Any:
@@ -8377,12 +8376,15 @@ def test_lost_attempt_end_span_follows_the_core() -> None:
     ).read_text(encoding='utf-8')
     assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
 
-    # The profile sets self_stop_after to 150 s and liveness_margin to 10 s, so its death span is
-    # not the one of the default settings of a worker (185 s).
+    # The profile has the default times of a worker, so its death span is the one of the defaults.
+    defaults_rs = (Path(__file__).resolve().parents[3] / 'core/model/src/client_settings/defaults.rs').read_text(encoding='utf-8')
     default = load_profile_timing('default-bounds')
-    assert default.death_span_s == 195.0
+    assert f'beat_interval: Duration::from_secs({default.runner_heartbeat_s:g}),' in defaults_rs
+    assert f'self_stop_after: Duration::from_secs({default.self_stop_after_s:g}),' in defaults_rs
+    assert f'liveness_margin: Duration::from_secs({default.liveness_margin_s:g}),' in defaults_rs
+    assert default.death_span_s == 185.0
     assert default.settle_span_ms == 35_000
-    assert default.lost_attempt_end_span_s == 230.0
+    assert default.lost_attempt_end_span_s == 220.0
 
 
 def test_caller_work_bound_pinned_to_core() -> None:

@@ -31,11 +31,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::durable::journal_state::{StoredChangeAnswer, FRAME_HEADER_BYTES};
+use crate::durable::value_batches::STATEMENT_VALUES_BYTES_MAXIMUM;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline,
 };
-use perennial_core_model::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, WAIT_MEMBER_MAXIMUM};
+use perennial_core_model::core::defaults::WAIT_MEMBER_MAXIMUM;
 use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{
@@ -62,11 +63,6 @@ static INSERT_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
 
 /// The name of the statement of [`insert_reply_answers_in_tx`].
 const INSERT_REPLY_ANSWERS: &str = "durable_waits_insert_reply_answers";
-
-/// The most bytes of answers that one insert sends, but for a single larger answer: one
-/// value of the default limit. Engine tuning: a larger bound sends fewer statements and
-/// holds more answers in the memory of the worker. No result depends on it.
-const INSERT_BYTES_MAXIMUM: usize = DEFAULT_STORED_VALUE_LIMIT_BYTES as usize;
 
 static LOAD_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_load_member_answers",
@@ -269,7 +265,7 @@ fn decode_answer(
 }
 
 /// Answers of members of one open wait on their way to the database. One statement
-/// writes as many as [`INSERT_BYTES_MAXIMUM`] holds. A second answer of one member is a
+/// writes as many as [`STATEMENT_VALUES_BYTES_MAXIMUM`] holds. A second answer of one member is a
 /// defect (the primary key refuses it).
 #[derive(Debug)]
 #[must_use = "`finish_in` writes the last answers"]
@@ -313,7 +309,7 @@ impl AnswerInserts {
 
     /// Adds the already-encoded stored answer of `member` without encoding it
     /// again, flushing earlier answers first when adding it would exceed
-    /// [`INSERT_BYTES_MAXIMUM`].
+    /// [`STATEMENT_VALUES_BYTES_MAXIMUM`].
     pub(in crate::durable) async fn add_encoded_in(
         &mut self,
         tx: &mut Transaction<'_>,
@@ -323,7 +319,7 @@ impl AnswerInserts {
         deadline: WorkDeadline,
     ) -> Result<usize, BrokerError> {
         let stored_bytes = encoded.len();
-        if self.bytes.saturating_add(stored_bytes) > INSERT_BYTES_MAXIMUM {
+        if self.bytes.saturating_add(stored_bytes) > STATEMENT_VALUES_BYTES_MAXIMUM {
             self.write_in(tx, log, deadline).await?;
         }
         self.bytes = self.bytes.saturating_add(stored_bytes);

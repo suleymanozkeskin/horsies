@@ -366,7 +366,7 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
     assert fast_l24.beat_interval_s < fast_l24.outage_lower_bound_s
 
     def_l24 = derive_l24_outage_window(DEFAULT_BOUNDS_TIMING)
-    assert (def_l24.outage_lower_bound_s, def_l24.nominal_outage_s, def_l24.outage_upper_bound_s) == (35.0, 47.5, 120.0)
+    assert (def_l24.outage_lower_bound_s, def_l24.nominal_outage_s, def_l24.outage_upper_bound_s) == (35.0, 47.5, 90.0)
     with pytest.raises(ValueError, match='leaves no L24 outage'):
         derive_l24_outage_window(replace(FAST_TIMING, running_stale_threshold_ms=20_000))
     assert def_l24.reaper_min_probe_window_s == 32.0

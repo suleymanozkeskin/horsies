@@ -23,9 +23,12 @@ use super::slice::{SliceContext, SliceState};
 use super::{
     error_code_id_in, inbox_shape_defect, inbox_step_missing, load_ended_child_row_in,
     started_child_step_without_child, try_match_graph_signal_in, upsert_published_value_in,
-    EndedChildRow, InboxRow, StepRowValue, DELETE_INBOX_ITEMS,
+    EndedChildRow, InboxRow, DELETE_INBOX_ITEMS,
 };
 use crate::durable::child_cascade::keep_carried_items_in;
+use crate::durable::step_ends::{
+    write_step_end_rows_in, EndsOfRun, StepEnd as StepRowEnd, StepEndLeaves, StepEndValue,
+};
 use perennial_core_db::db::Transaction;
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_store::broker::contract_breach::ContractBreach;
@@ -42,6 +45,7 @@ use perennial_core_store::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use perennial_core_store::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
 };
+use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
 
 /// What a slice left in the inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,10 +345,11 @@ async fn take_child_end_in(
     };
     let child = Box::pin(read_ended_child_in(tx, ctx, step_seq, child_id)).await?;
     let record = Box::pin(record_child_outcome_in(tx, ctx, state, step_seq, child));
-    let LeafAnswer::Answered(end) = record.await? else {
+    let LeafAnswer::Answered((end, value)) = record.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
     state.steps.end(step_seq, end, ctx.start.db_now);
+    Box::pin(write_child_step_end_in(tx, ctx, state, step_seq, value)).await?;
     publish_after_end_in(tx, ctx, state, step_seq, end).await
 }
 
@@ -385,9 +390,54 @@ async fn read_ended_child_in(
     }
 }
 
-/// Records the outcome of the step `step_seq` from its ended child, and answers
-/// how the step ended. The output of a completed child is copied as stored, and
-/// a failure keeps the code of the child. A child that ended with this run
+/// Writes the end of the child step `step_seq`, which `state` holds already, to its row
+/// with `value`. Each child step has a statement of its own, in the time of its item: the
+/// flush of the slice then sends no value of a child, whatever number of children ended
+/// and however large their outputs are. The flush writes the event of the step.
+///
+/// Errors: the statement failed, or the row does not show the step as started.
+///
+/// Panics (a defect): `state` does not hold the end of the step.
+async fn write_child_step_end_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &SliceState,
+    step_seq: i32,
+    value: StepEndValue,
+) -> Result<(), BrokerError> {
+    let run = ctx.run();
+    let ended = state.steps.row(step_seq);
+    let (Some(ended_rank), Some(step_state)) = (
+        ended.and_then(|step| step.ended_rank),
+        ended.and_then(|step| DurableStepState::from_db_code(step.state)),
+    ) else {
+        panic!(
+            "graph run {}: the end of child step {step_seq} is written before the slice holds it",
+            run.workflow_run_id
+        );
+    };
+    let end = StepRowEnd {
+        step_seq,
+        kind: DurableStepKind::ChildWorkflow,
+        task_run_id: None,
+        state: step_state,
+        ended_rank,
+        value,
+    };
+    let at = EndsOfRun {
+        leaves: StepEndLeaves {
+            steps: ctx.leaves.steps,
+            runs: ctx.leaves.runs,
+        },
+        run,
+        ended_at: ctx.start.db_now,
+    };
+    write_step_end_rows_in(tx, ctx.start.log, at, &[end], ctx.start.deadline).await
+}
+
+/// Holds the outcome of the step `step_seq` from its ended child in `state`, and answers
+/// how the step ended and the value of its row. The database copies the output of a
+/// completed child as stored, and a failure keeps the code of the child. A child that ended with this run
 /// ([`child_ended_with_its_parent`]) cancels the step; else it fails the step.
 /// [`LeafAnswer::LeafGone`]: the leaf of the events with the cause of the end of the
 /// child is gone.
@@ -397,15 +447,18 @@ async fn record_child_outcome_in(
     state: &mut SliceState,
     step_seq: i32,
     child: EndedChildRow,
-) -> Result<LeafAnswer<StepEnd>, BrokerError> {
+) -> Result<LeafAnswer<(StepEnd, StepEndValue)>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let begun = ctx.start.begun;
     let (end, on_the_row, value) = if child.state == WorkflowRunState::Completed.to_db_code() {
         let output = child.result_or_error;
         let output = output.unwrap_or_else(encode_plain_null_bytes);
-        let output = SharedBytes::new(output);
-        let value = HeldStepValue::Succeeded(output.clone());
-        (StepEnd::Succeeded, StepRowValue::Output(output), value)
+        let value = HeldStepValue::Succeeded(SharedBytes::new(output));
+        (
+            StepEnd::Succeeded,
+            StepEndValue::OutputOfChild(child.id),
+            value,
+        )
     } else {
         let ended = EndedChild {
             run: WorkflowRunLocation {
@@ -430,13 +483,12 @@ async fn record_child_outcome_in(
             ContractBreach::does_not_decode(error, cause)
         })?;
         let value = HeldStepValue::Failed(error);
-        let on_the_row = StepRowValue::Error {
+        let on_the_row = StepEndValue::Error {
             error_code_id,
-            packed: SharedBytes::new(envelope),
+            envelope,
         };
         (end, on_the_row, value)
     };
-    state.steps.hold_value(step_seq, on_the_row);
     state.outcomes.insert(step_seq, value);
-    Ok(LeafAnswer::Answered(end))
+    Ok(LeafAnswer::Answered((end, on_the_row)))
 }
