@@ -2357,6 +2357,10 @@ jobs:
           uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
+      # As in the job landing-fault-harness: a landing that changes only a function that the harness calls does not start that job.
+      - name: Check the calls in the fault harness
+        run: uvx --python 3.13 pyright@1.1.414 -p faults
+
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short
 

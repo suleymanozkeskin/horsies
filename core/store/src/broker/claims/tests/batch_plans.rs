@@ -132,6 +132,7 @@ async fn the_plan_of_a_batch_begin_joins_nothing_and_reads_the_queue_by_its_key(
         .expect("a leaf of the workflow runs");
     for sql in [
         BEGIN_UPDATE_BATCH.sql().to_owned(),
+        BEGIN_UPDATE_BATCH_LOCKED.sql().to_owned(),
         begin_update_steps_sql("batch_plan_runs"),
     ] {
         let plan = plan_in_a_core_session(&client, &sql).await;
@@ -173,9 +174,14 @@ async fn no_statement_before_the_bodies_compares_the_members_of_a_batch_with_eac
             begin_values.clone(),
         ),
         (
-            format!("{begin_types}, smallint"),
+            format!("{begin_types}, uuid[]"),
+            BEGIN_UPDATE_BATCH_LOCKED.sql().to_owned(),
+            format!("{begin_values}, {ids}"),
+        ),
+        (
+            format!("{begin_types}, smallint, uuid[]"),
             begin_update_steps_sql("perennial_workflow_runs"),
-            format!("{begin_values}, {class}::smallint"),
+            format!("{begin_values}, {class}::smallint, {ids}"),
         ),
         (input_types.clone(), input_read, input_values.clone()),
         (input_types, owned_input_read, input_values),

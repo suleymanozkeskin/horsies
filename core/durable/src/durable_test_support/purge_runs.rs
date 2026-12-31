@@ -193,6 +193,11 @@ impl PinnedLeaf {
         );
 
         let pool = session_core_pool_for_test_url(h.db.url(), 4);
+        // As each pass does: with no row of the clock of retention, the range is not past its period.
+        let _clock =
+            count_time_of_retention(&pool, StatementLog::Off, DropOptions::default().feed_keep)
+                .await
+                .expect("write the clock of retention");
         PinnedLeaf {
             running: report.running_attempts,
             h,
@@ -249,14 +254,6 @@ impl PinnedLeaf {
     /// closed late.
     pub async fn seal_and_index(&self) {
         let options = PurgeOptions::default();
-        // As each pass does: with no row of the clock, no range is a candidate.
-        let _clock = count_time_of_retention(
-            &self.pool,
-            StatementLog::Off,
-            DropOptions::default().feed_keep,
-        )
-        .await
-        .expect("write the clock of retention");
         for round in 0..4 {
             let ranges = list_purge_ranges(&self.pool, StatementLog::Off)
                 .await

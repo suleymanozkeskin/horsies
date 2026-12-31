@@ -924,10 +924,9 @@ pub async fn run_live_case(case: &Case, plan_json: &Value) -> Result<Value, Stri
     let database = ScratchDatabase::create("live")
         .await
         .map_err(|cause| format!("scratch database: {cause}"))?;
+    // The bodies run in the worker processes, which get the database in their environment (`Workers`); the client of
+    // this process runs none.
     let url = database.url().to_owned();
-    unsafe {
-        std::env::set_var(ledger_gen::DATABASE_URL_VARIABLE, &url);
-    }
     ledger_gen::install(&url)
         .await
         .map_err(|cause| format!("ledger: {cause}"))?;
