@@ -16,11 +16,24 @@ This page builds a program with one task. The program has three files. `tasks.py
 - Python 3.13 or later.
 - No libpq. The core of Perennial opens every connection of Perennial itself. See [psycopg and libpq](/perennial/configuration/broker-connections/#psycopg-and-libpq).
 
+Start a PostgreSQL 18 server with a database `perennial` in Docker:
+
+```bash
+docker run -d --name perennial-pg -p 5432:5432 \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=perennial postgres:18
+```
+
+On a PostgreSQL server that runs already, `createdb perennial` makes the database. An existing database works too: the role of the URL needs the right `CREATE` on it. See [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
+
 ## Install
 
 ```bash
+uv init --python 3.13 perennial-start
+cd perennial-start
 uv add "perennial-engine~=0.10.0"
 ```
+
+`uv add` installs Perennial into the `.venv` folder of the project. Run each command of this page with `uv run`, for example `uv run perennial worker app:build_app`. With pip, make and activate a virtual environment first (`python3.13 -m venv .venv`, then `source .venv/bin/activate`, then `pip install "perennial-engine~=0.10.0"`). The commands then run without `uv run`.
 
 The range takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
@@ -66,12 +79,15 @@ DEFINITIONS = Definitions(tasks=(greet,))
 `app.py`:
 
 ```python title="app.py"
+import logging
 import os
 from datetime import timedelta
 
-from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
 WORKER = Worker(
     "docs-worker",
@@ -83,31 +99,25 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncPerennial:
-    match AsyncPerennial.create(
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
-    ):
-        case Ok(app):
-            return app
-        case Err(error):
-            raise SystemExit(f"invalid Perennial config: {error.problems}")
-
-
-app = build_app()
+    )
 ```
 
 - `AsyncPerennial.create` returns `Ok(app)` or `Err(InvalidConfig)`. `error.problems` lists each problem with its code, its subject, its detail and its place in the code. It opens no connection.
 - `Worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/perennial/quick-start/running-a-worker/).
 - An app without `worker=` can send and read but cannot serve.
-- The module-level name `app` is what the command line loads: `app:app`.
+- The command line loads the function `build_app`: `app:build_app`. It calls the function with no argument. When the configuration is refused, the command prints each problem with its place and its fix. Each child process of the worker calls the function too.
+- `logging.basicConfig` shows the INFO records of Perennial. The worker and each of its child processes import `app.py`, so this line sets up the logs of every process. See [Log Setup](/perennial/observability/log-setup/).
 
 ## 3. Check the App
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
-perennial check app:app
+uv run perennial check app:build_app
 ```
 
 ```text
@@ -120,17 +130,25 @@ check passed: 1 definitions, 0 builders
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
-`perennial check` validates the definitions without a database connection. It prints one `[DEFAULT]` line for each option that a definition does not set, and one `[WORKER]` line with the recovery times of the worker. The exit code is 0 for no finding, 7 for findings only, and 8 for a problem. `perennial check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 3 until a worker has installed the schema.
+`perennial check` validates the definitions without a database connection. It prints one `[DEFAULT]` line for each option that a definition does not set, and one `[WORKER]` line with the recovery times of the worker. The exit code is 0 for no finding, 7 for findings only, and 8 for a problem. `uv run perennial check app:build_app --live` also reads the database and its server settings. A database with no schema gives the exit code 3 until a worker has installed the schema.
 
 ## 4. Run the Worker
 
 ```bash
-perennial worker app:app
+uv run perennial worker app:build_app
 ```
 
-The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It runs until it gets `SIGINT` or `SIGTERM`. Then it drains and prints `worker stopped (STOP_SIGNAL)` with the time.
+The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. When its child processes run, it logs this record:
 
-A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `Sent`. A program that waits first reads `app.ops.health()`: the worker is ready for sends when its entry is a `WorkerFacts` and the check `FUTURE_ID_RANGES` passes. See [Health Reads](/perennial/monitoring/health-reads/).
+```text
+INFO perennial.worker: worker child processes ready: 1/1
+```
+
+Then send the task (step 5). Another record of the start names the stop time of the worker (`worker boot: a graceful stop takes at most ... s`): a process supervisor must give the worker at least that time. See [Deploy Checklist](/perennial/operations/deploy-checklist/).
+
+The worker runs until it gets `SIGINT` (Ctrl+C) or `SIGTERM`. Then it drains and prints `worker stopped (STOP_SIGNAL)` with the time.
+
+A send before the start of a worker is refused and writes nothing. [Health Reads](/perennial/monitoring/health-reads/) names the codes, and the read `app.ops.health()` that shows when a worker is ready for sends.
 
 ## 5. Send the Task and Wait
 
@@ -140,36 +158,44 @@ A new database refuses each send until a worker with the task has started: with 
 import asyncio
 from datetime import timedelta
 
-from perennial import Completed, Sent
+from perennial import AsyncPerennial, Completed, Err, Ok, Sent
 
-from app import app
+from app import build_app
 from tasks import GreetInput, greet
 
 
-async def main() -> None:
-    async with app:
-        match await app.send(greet, GreetInput(name="world")):
-            case Sent(run):
-                pass
-            case other:
-                raise SystemExit(f"greet was not sent: {other}")
+async def greet_world(app: AsyncPerennial) -> None:
+    match await app.send(greet, GreetInput(name="world")):
+        case Sent(run):
+            pass
+        case other:
+            raise SystemExit(f"greet was not sent: {other}")
 
-        match await app.wait(run, max_wait=timedelta(seconds=30)):
-            case Completed(greeting):
-                print(greeting)
-            case other:
-                raise SystemExit(f"greet has no value: {other}")
+    match await app.wait(run, max_wait=timedelta(seconds=30)):
+        case Completed(greeting):
+            print(greeting)
+        case other:
+            raise SystemExit(f"greet has no value: {other}")
+
+
+async def main() -> None:
+    match build_app():
+        case Ok(app):
+            async with app:
+                await greet_world(app)
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 asyncio.run(main())
 ```
 
-The producer uses the app of `app.py`. An app with a `worker=` also sends and reads; only `perennial worker` starts its child processes.
+The producer calls `build_app` of `app.py` and matches on its result. An app with a `worker=` also sends and reads; only `perennial worker` starts its child processes.
 
-In a second terminal, with the same `DATABASE_URL`:
+In a second terminal, in the same folder and with the same `DATABASE_URL`:
 
 ```bash
-python producer.py
+uv run python producer.py
 ```
 
 ```text
@@ -223,7 +249,9 @@ match Perennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_U
 
 ## Next Steps
 
-- [Running a Worker](/perennial/quick-start/running-a-worker/): the child processes of a worker and the command line.
 - [First Graph](/perennial/quick-start/first-graph/): tasks wired into a graph.
 - [First Durable Function](/perennial/quick-start/first-durable-function/): a function that waits for a signal and survives a restart.
+- [Running a Worker](/perennial/quick-start/running-a-worker/): the child processes of a worker and the command line.
+- [Web UI Mount](/perennial/monitoring/web-ui-mount/): see your runs in a browser.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
 - [Task Lifecycle](/perennial/concepts/task-lifecycle/): the states of a task run.
