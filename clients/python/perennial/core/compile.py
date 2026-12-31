@@ -190,6 +190,7 @@ def _compile_cluster_settings(c: Cluster) -> BridgeDict:
         'request_record_days': _td_days(c._repeat_records),
         'batches_at_once': c._batches_at_once,
         'lock_entries_for_other_apps': c._lock_entries_for_other_apps,
+        'suspected_tasks': c._suspected_tasks.value,
         'site': _site_of(c),
     }
 

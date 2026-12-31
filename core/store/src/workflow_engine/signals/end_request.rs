@@ -67,7 +67,7 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
     "SELECT c.command_id, c.kind, c.subject_id, \
             CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
                  THEN m.deleted_below ELSE NULL END AS deleted_below, \
-            coalesce(perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') \
+            coalesce(perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') \
                      < m.deleted_below, false) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
@@ -711,7 +711,7 @@ async fn write_end_window(
     let window_micros = window.num_microseconds().unwrap_or(i64::MAX);
     let requested_at = read_run_locked_clock_in(tx, log, deadline).await?;
     let sql = format!(
-        "UPDATE perennial.{} SET end_window_ends_at = $3::timestamptz + $4 * interval '1 microsecond' \
+        "UPDATE perennial.{} SET end_window_ends_at = $3::timestamptz + $4::float8 * interval '1 microsecond' \
          WHERE id = $1 AND retention_class_id = $2 AND state = 1 AND end_window_ends_at IS NULL \
          RETURNING end_window_ends_at",
         leaves.run

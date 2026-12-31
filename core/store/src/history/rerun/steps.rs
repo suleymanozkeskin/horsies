@@ -1,4 +1,4 @@
-//! Pure 0.9.0 task rerun request validation, source eligibility checks,
+//! Pure task rerun request validation, source eligibility checks,
 //! `ValueCodec` re-framing, and pre-codec rerun digest preparation.
 
 use chrono::{DateTime, Utc};
@@ -201,7 +201,7 @@ pub enum PrepareTaskRerunOutcome {
     Refused(TaskRerunRefusal),
 }
 
-/// Errors produced by 0.9.0 task rerun operations.
+/// Errors produced by task rerun operations.
 #[derive(Debug, thiserror::Error)]
 pub enum TaskRerunError {
     #[error(

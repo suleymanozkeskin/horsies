@@ -48,7 +48,7 @@ It depends on the execution mode of the task.
 - `Execution.ISOLATED`: the run is in a child process that runs one task at a time. A crash, a memory kill or a timeout kill ends that child only.
 - `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
-When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/perennial/workers/execution-modes/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
+When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. Perennial then runs the next attempts of the tasks in that process alone, until it knows which task crashes. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes), [Execution Modes](/perennial/workers/execution-modes/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
 ## What are the two workflow forms?
 

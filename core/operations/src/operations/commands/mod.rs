@@ -44,6 +44,7 @@ pub mod schedules;
 #[cfg(test)]
 mod schedules_tests;
 pub mod support;
+pub mod tasks;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_kit;
 pub mod types;
@@ -63,6 +64,9 @@ pub use schedules::{
     ChangeSchedule, CreateSchedule, FireSchedule, ListScheduleFires, PauseSchedule,
     ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreateAnswer, ScheduleCreated,
     ScheduleDefinition, ScheduleFired, ScheduleStateRead,
+};
+pub use tasks::{
+    ReadTaskState, RunTaskAlone, RunsAloneCause, ShareTaskAgain, TaskSharing, TaskState,
 };
 pub use types::{
     AppliedByRepeat, CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow,

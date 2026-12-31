@@ -154,7 +154,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
            AND t.retention_class_id = coalesce(w.class_id, t.retention_class_id) \
      ), item AS MATERIALIZED ( \
          SELECT u.*, d.due_at, \
-                coalesce(u.deadline_at, c.counts_from + u.deadline_after * interval '1 microsecond') \
+                coalesce(u.deadline_at, c.counts_from + u.deadline_after::float8 * interval '1 microsecond') \
                     AS deadline \
          FROM unnest( \
                   $1::uuid[], $2::bigint[], $3::uuid[], $4::uuid[], $5::uuid[], \
@@ -171,7 +171,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
               ) \
          CROSS JOIN call c \
          CROSS JOIN LATERAL ( \
-             SELECT coalesce(u.due_named, c.counts_from + u.due_after * interval '1 microsecond') \
+             SELECT coalesce(u.due_named, c.counts_from + u.due_after::float8 * interval '1 microsecond') \
                  AS due_at \
          ) d \
      ), id_range AS MATERIALIZED ( \
@@ -187,16 +187,16 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
            AND ", within_value_limit!("$25::bigint", "c"), " \
            AND held.at IS NOT NULL \
            AND ($26::timestamptz IS NULL \
-                OR (held.at - $26::timestamptz <= $28::bigint * interval '1 microsecond' \
-                    AND $27::timestamptz - c.called_at <= $28::bigint * interval '1 microsecond')) \
-           AND (SELECT count(*) FROM target) = cardinality($20::text[]) \
+                OR (held.at - $26::timestamptz <= $28::bigint::float8 * interval '1 microsecond' \
+                    AND $27::timestamptz - c.called_at <= $28::bigint::float8 * interval '1 microsecond')) \
+           AND (SELECT count(*) FROM target) = pg_catalog.cardinality($20::text[]) \
            AND NOT EXISTS (SELECT 1 FROM item i WHERE i.deadline <= i.due_at) \
            AND NOT EXISTS (SELECT 1 FROM id_range g WHERE g.range_id IS NULL) \
      ), admitted AS MATERIALIZED ( \
          SELECT perennial.perennial_id_range_admit(ARRAY(SELECT g.range_id FROM id_range g)) AS not_open \
          FROM fits \
      ), go AS MATERIALIZED ( \
-         SELECT 1 FROM admitted a WHERE cardinality(a.not_open) = 0 \
+         SELECT 1 FROM admitted a WHERE pg_catalog.cardinality(a.not_open) = 0 \
      ), route_priority AS ( \
          INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT DISTINCT t.route_id, i.priority \
@@ -210,14 +210,14 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
              subject_kind, state, end_kind \
          ) \
          SELECT i.key_digest, i.id, i.request_digest, NULL, \
-                i.keep_micros * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
+                i.keep_micros::float8 * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
          FROM item i CROSS JOIN go \
          WHERE i.key_digest IS NOT NULL AND (SELECT count(*) FROM route_priority) >= 0 \
          ON CONFLICT (key_digest) DO NOTHING \
          RETURNING 1 \
      ), writes AS MATERIALIZED ( \
          SELECT 1 FROM go \
-         WHERE (SELECT count(*) FROM new_key) = (SELECT count(i.key_digest) FROM item i) \
+         WHERE (SELECT count(*) FROM new_key) = (SELECT pg_catalog.count(i.key_digest) FROM item i) \
      ), run AS ( \
          INSERT INTO perennial.perennial_task_runs ( \
              id, request_digest, key_digest, trace_id, \
@@ -235,7 +235,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
      ), feed AS ( \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, \
-                nextval('perennial.perennial_feed_pending_seq'), \
+                pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                 count(*)::smallint, \
                 string_agg( \
                     perennial.perennial_feed_event( \

@@ -46,6 +46,7 @@ use perennial_core_store::broker::run_limits::{
     run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
     ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
 };
+use perennial_core_store::broker::task_placements::{read_tasks_not_shared, TaskNotShared};
 use perennial_core_store::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
     LostWorkCause,
@@ -847,6 +848,8 @@ pub struct ReaperPassReport {
     pub grow_pass: StepOutcome<GrowPassReport, BrokerError>,
     /// The idle run limit keys that the sweep deleted.
     pub idle_keys_swept: StepOutcome<usize, BrokerError>,
+    /// The tasks whose attempts do not all share a process.
+    pub tasks_not_shared: StepOutcome<Vec<TaskNotShared>, BrokerError>,
     /// The four partition steps, each with its own [`SubStepOutcome`].
     pub partition_maintenance: StepOutcome<MaintenancePassReport, HistoryError>,
     pub operational_sweep: StepOutcome<OperationalSweepReport, BrokerError>,
@@ -989,6 +992,12 @@ impl ReaperPassReport {
         collect_step(
             RecoveryStep::IdleLimitKeys,
             &self.idle_keys_swept,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::TaskPlacements,
+            &self.tasks_not_shared,
             &mut failures,
             &mut succeeded,
         );
@@ -1284,6 +1293,10 @@ async fn run_limit_steps(
         let result = sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await;
         run.report.idle_keys_swept = run.settle(result);
     }
+    if run.may_run() {
+        let result = read_tasks_not_shared(main_pool, log).await;
+        run.report.tasks_not_shared = run.settle(result);
+    }
 }
 
 /// Runs the purge step when `options` turn it on and it is due on the
@@ -1574,7 +1587,7 @@ mod dead_worker_releaser_tests {
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('perennial.perennial_worker_id'), perennial.perennial_now(), perennial.perennial_now(), 1, 7777, \
+                 pg_catalog.nextval('perennial.perennial_worker_id'::regclass), perennial.perennial_now(), perennial.perennial_now(), 1, 7777, \
                  'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
@@ -1642,7 +1655,7 @@ mod dead_worker_releaser_tests {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1",
@@ -1657,7 +1670,7 @@ mod dead_worker_releaser_tests {
             sql::query(
                 "UPDATE perennial.perennial_attempt_queue \
                  SET state = 3, worker_id = $2, \
-                     claim_generation = nextval('perennial.perennial_claim_generation'), \
+                     claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                      claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
                      lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
                  WHERE task_run_id = $1",
@@ -1672,7 +1685,7 @@ mod dead_worker_releaser_tests {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 5, stop_cause = 3, worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
                  stop_requested_at = perennial.perennial_now(), \
                  lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
@@ -1948,6 +1961,8 @@ mod dead_worker_releaser_tests {
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                suspected_tasks:
+                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
             },
         }
         };
@@ -2285,7 +2300,7 @@ mod dead_worker_releaser_tests {
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('perennial.perennial_worker_id'), perennial.perennial_now(), perennial.perennial_now(), 1, 7788, \
+                 pg_catalog.nextval('perennial.perennial_worker_id'::regclass), perennial.perennial_now(), perennial.perennial_now(), 1, 7788, \
                  'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
@@ -2314,7 +2329,7 @@ mod dead_worker_releaser_tests {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
                  lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",

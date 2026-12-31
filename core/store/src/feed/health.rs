@@ -171,7 +171,7 @@ static READ_READERS: TypedStatement = TypedStatement::new(
     "feed_health_read_readers",
     "SELECT name, position, moved_at, \
             extract(epoch FROM perennial.perennial_now() - moved_at)::float8 AS age_seconds, \
-            round(extract(epoch FROM max_lag)::numeric * 1000000)::int8 AS max_lag_micros \
+            round(extract(epoch FROM max_lag)::numeric * 1000000::numeric)::int8 AS max_lag_micros \
      FROM perennial.perennial_feed_readers ORDER BY name LIMIT $1",
     &[ParameterType::Int8],
 );

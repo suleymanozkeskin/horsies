@@ -35,12 +35,12 @@ use perennial_core_model::core::declarations::RetentionFamily;
 macro_rules! sql_missing_class_partitions {
     ($tables:literal, $class:literal) => {
         concat!(
-            "(SELECT count(*)::integer FROM unnest(",
+            "(SELECT count(*)::integer FROM pg_catalog.unnest(",
             $tables,
             "::text[]) AS fact(table_name) \
               WHERE to_regclass('perennial.' || fact.table_name || '_c' || ",
             $class,
-            ") IS NULL)"
+            "::text) IS NULL)"
         )
     };
 }
@@ -50,7 +50,7 @@ static OPEN_FOREVER_CLASSES: TypedStatement = TypedStatement::new(
     "partition_open_forever_classes",
     concat!(
         "SELECT asked.retention_class_id \
-         FROM unnest($1::smallint[]) AS asked(retention_class_id) \
+         FROM pg_catalog.unnest($1::smallint[]) AS asked(retention_class_id) \
          WHERE ",
         sql_missing_class_partitions!("$2", "asked.retention_class_id"),
         " = 0",

@@ -78,7 +78,7 @@ def test_a_landing_run_skips_only_the_core_integration_tests_that_need_a_server(
         source = (WORKFLOW.parents[2] / 'core' / 'tests' / f'{module}.rs').read_text(encoding='utf-8')
         assert re.search(r'\b(?:test|installed)_database::', source), f'{name} needs no server'
         assert not test or f'async fn {test}(' in source, f'{name} is in no source'
-    assert {name.partition('::')[0] for name in skipped} == {'db_statement_layer', 'listener_contract', 'writer_inventory'}
+    assert {name.partition('::')[0] for name in skipped} == {'built_ins_by_schema', 'db_statement_layer', 'listener_contract', 'writer_inventory'}
 
 
 def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:

@@ -51,7 +51,8 @@ async fn refused_events(fx: &TaskSendFixture) -> Vec<HeldCallRefused> {
             FeedEvent::TaskRun(_)
             | FeedEvent::WorkflowRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_) => None,
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::TaskPlacementChanged(_) => None,
         })
         .collect()
 }

@@ -59,7 +59,7 @@ static READ_RUN_STOP: TypedStatement = TypedStatement::new(
              OR coalesce(least(r.deadline, r.end_window_ends_at) \
                              <= perennial.perennial_now(), false)) AS asks_to_stop, \
             (EXTRACT(EPOCH FROM least(r.deadline, r.end_window_ends_at) \
-                 - perennial.perennial_now()) * 1000000)::int8 AS time_left_in_micros \
+                 - perennial.perennial_now()) * 1000000::numeric)::int8 AS time_left_in_micros \
      FROM perennial.perennial_workflow_runs r \
      WHERE r.id = $1 AND r.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],

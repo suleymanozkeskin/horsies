@@ -23,7 +23,7 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
 1. Change the code for 0.10.0 while 0.9.0 still runs, and check it:
    - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
-   - Add the new codes where your code lists every built-in code, every wake-up end code or every deployment code. See [The New Codes](#the-new-codes).
+   - Add the new codes where your code lists every built-in code, every wake-up end code, every deployment code, every call name or every check problem code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
    - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before the stop of 0.9.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 2. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
 3. Stop every 0.9.0 process: each worker, and each app that sends, starts, waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
@@ -67,14 +67,33 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).
 
+### A New Deployment Code of `serve` and of a Test Runtime
+
+`VALUE_OVER_REGISTERED_LIMIT` is a new member of the deployment codes of `serve` and of the creation of a test runtime: `ServeDeploy` and `TestCreateDeploy` of `perennial.sets` in Python, of `perennial-engine/sets` in TypeScript and of `perennial::sets` in Rust. A worker gives it when a value codec makes the stored input of a code schedule larger than the stored value limit (see the third rule of [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses)). A match over every member needs the new case.
+
+### The Feed Event of a Task That Runs Alone
+
+`TaskPlacementChangedEvent` is a new member of `FeedEvent` in the three clients (Rust: `FeedEvent::TaskPlacementChanged`). It says that the attempts of a task began to run alone, or share a process again. A match over every feed event needs the new case. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
+
+The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
+
+### Four New Findings of `perennial check --live`
+
+`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
+
 ## Definitions That the Check Now Refuses
 
-`perennial check` and `create` run the same rules. Two rules of 0.10.0 refuse definitions that 0.9.0 took:
+`perennial check` and `create` run the same rules. Three rules of 0.10.0 refuse definitions that 0.9.0 took:
 
 - **`END_HOOK_CYCLE` finds more cycles.** An edge from a workflow W to a workflow X is a hook edge when a run hook of W, or an end hook of a node of its graph, targets X. It is a child edge when a node of the graph of W starts X. A cycle with at least one hook edge is refused, and the detail names the workflows of the cycle in their order. 0.9.0 saw only cycles of run hooks. A target that a durable function may start makes no edge: the body decides whether it starts it.
 - **Python: a decorated durable body is read like a plain one.** Under a decorator with `functools.wraps`, the check of 0.9.0 looked up the names of the body in the module of the decorator. So a clock read through an alias (`import time as t`, `t.time()`) passed, and a step target could be refused as one that the check cannot name. 0.10.0 reads the names in the module of the body. A graph builder under such a decorator is read in the same way.
+- **`SCHEDULE_INPUT_TOO_LARGE` counts the stored form of the input of a code schedule.** The stored form has one header byte before the JSON text, so an input of exactly the stored value limit is refused. 0.9.0 took it, and then refused each fire of the schedule. With a value codec that makes the input longer, the check passes and the worker does not start: it gives `VALUE_OVER_REGISTERED_LIMIT`. Make the input smaller, or raise the limit.
 
 Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](#upgrade-order)).
+
+## The Live Check Reports a Server That Is Not Verified
+
+`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/broker-config/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
 
 ## Step Reads After Retention
 
@@ -150,6 +169,13 @@ The target of a log event begins with the name of its crate.
 | `perennial_core::refusal` | `perennial_core_worker::worker` |
 | `perennial_core::web` | `perennial_core::web`, no change |
 
+## A Task That Crashed Runs Alone
+
+After a crash of a shared child process with no known cause, 0.10.0 runs the next attempts of each task of that process alone. A task that crashes there runs alone until 100 of its attempts in a row end without a crash. 0.9.0 ran only the retry of the same run alone.
+
+- A worker without an isolated group runs one such attempt at a time, so the runs of such a task can wait longer. Add `IsolatedProcesses` to the worker when such runs wait. See [Execution Modes](/perennial/workers/execution-modes/).
+- To keep the rule of 0.9.0, set `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` (TypeScript: `suspectedTasks: "KEEP_SHARED"`, Rust: `.suspected_tasks(SuspectedTasks::KeepShared)`).
+
 ## The Check and the Gauge of the Feed Sequencer
 
 The health check `FEED_SEQUENCER_LAG` and the gauge `perennial.feed.sequencer.stalled_for` now count the time that an event group has waited. They also report a sequencer that moves groups more slowly than they are written, a fault that 0.9.0 hid.
@@ -164,10 +190,20 @@ A `SET LOCAL synchronous_commit = off` in the body of a database step no longer 
 
 A session-level `SET` of the body no longer holds after the step for the settings that Perennial relies on. [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection) names them.
 
+## A Stop of the Whole Unit Drains
+
+A supervisor that sends `SIGTERM` to every process of a worker, as systemd does with its default `KillMode=control-group`, no longer ends the child processes of the TypeScript and Rust clients at once. They go on, and the worker drains them, as with Python. So such a stop can now take up to the drain time. Check the stop time of the supervisor by rule A or rule B of [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+
 ## Connections
 
 - **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
 - **Perennial sets `statement_timeout` on its sessions.** A pool that keeps its session sets `statement_timeout` to the bound of an idle transaction, 40 s with the default settings, when the server has no limit or a longer one. Behind PgBouncer in transaction mode the session is not its own, and the pool sets nothing: `perennial check --live` reports `STATEMENT_TIMEOUT_OFF` when `statement_timeout` is 0 there.
+
+## The Web UI and Its API
+
+- **A page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a page looks at 10,000 runs at most. It can hold fewer entries than `size`, or none, and still have a next page. A script of your own must read on with `after=<next_cursor>` until `has_more` is `false`. A script that stops at the first short page misses runs.
+- **A base path that is no path of the site is refused with status 400.** This concerns a site that gives the web UI a base path from a request header. The rule is on [Web UI Mount](/perennial/monitoring/web-ui-mount/#paths).
+- **A published value can have the kind `removed`.** Its value was the result of a task run whose record is gone. Before, `kind` was `shown`, `too_large_to_show`, `erased` or `unreadable`. A script that handles every `kind` needs the new case.
 
 ## Next Steps
 

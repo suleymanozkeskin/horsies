@@ -1,5 +1,5 @@
 //! Sub-workflow definitions (parent -> child -> grandchild graphs and durable
-//! child workflows) for Layer 7 (v0.9.0).
+//! child workflows) for Layer 7.
 
 use std::time::Duration;
 

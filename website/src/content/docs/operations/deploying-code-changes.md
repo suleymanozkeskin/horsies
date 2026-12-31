@@ -56,6 +56,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
 | `HELD_CALLS_REFUSED` | FINDING | `<n> held calls were refused at their apply in the last <m> minutes, and their runs were not made: <code> <count>, ...`. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
+| `TASK_RUNS_ALONE` | FINDING | `it crashed its child process in run <id>, so each of its runs runs alone since <time>`, or the operator and the reason. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `APP_DATABASE_RELAY_WITHOUT_LISTEN` | FINDING | A relay of an app database on a live worker polls, because it has no `LISTEN` now: it was never set up, or its connection was lost. The finding says since when. The worker tries it again. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
@@ -63,6 +64,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `VALUE_COMPRESSION_WITHOUT_LZ4` | FINDING | Long stored values are compressed with pglz and not with lz4. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `STATEMENT_TIMEOUT_OFF` | FINDING | The client goes through a transaction pooler, and `statement_timeout` is 0. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `POOLED_SESSION_LACKS_PLANNER_SETTINGS` | FINDING | The client goes through a transaction pooler, and its sessions lack a planner setting of Perennial. See [PgBouncer Troubleshooting](/perennial/troubleshooting/pgbouncer/#the-entry-of-perennial). |
+| `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` | FINDING | A URL of the app names a server that is not local, and its `sslmode` is below `verify-full` without `channel_binding=require`: a machine in the network path can take the place of the server. See [TLS](/perennial/configuration/broker-config/#tls). |
 | `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 

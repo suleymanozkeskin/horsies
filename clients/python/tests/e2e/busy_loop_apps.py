@@ -55,6 +55,30 @@ async def hold_the_loop(
     return perennial.Ok(None)
 
 
+def _hold_the_interpreter(seconds: float) -> None:
+    """One call in C code: no other thread of the process runs Python code until it ends."""
+    probe = 5_000_000
+    before = time.perf_counter()
+    _ = sum(range(probe))
+    _ = sum(range(int(probe * seconds / (time.perf_counter() - before))))
+
+
+@perennial.task(
+    'hold_the_interpreter',
+    execution=perennial.Execution.SHARED,
+    timeout=timedelta(seconds=60),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
+)
+async def hold_the_interpreter(
+    attempt: perennial.AsyncAttempt, marker: str
+) -> perennial.TaskResult[None]:
+    """Writes the file `marker`, and then holds the interpreter and with it the loop."""
+    pathlib.Path(marker).write_text('held', encoding='utf-8')
+    _hold_the_interpreter(HOLD_SECONDS)
+    return perennial.Ok(None)
+
+
 SHORT_TIMEOUT: Final[timedelta] = timedelta(seconds=1)
 SHORT_GRACE: Final[timedelta] = timedelta(milliseconds=500)
 
@@ -74,7 +98,7 @@ async def short(
 
 
 DEFINITIONS: Final[perennial.Definitions] = perennial.Definitions(
-    tasks=(spin, hold_the_loop, short)
+    tasks=(spin, hold_the_loop, hold_the_interpreter, short)
 )
 
 

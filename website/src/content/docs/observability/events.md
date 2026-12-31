@@ -140,6 +140,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 |-------|------|--------|
 | `ChildProcessIncidentEvent` | A shared child process died with no known culprit | `incident_id` (`ChildProcessIncidentId`), `worker`, `execution`, `exit_kind`, `exit_value`, `suspect_count`, `suspects` (groups of runs, or `DroppedByRetention`) |
 | `ScheduleFireRefusedEvent` | The scheduler refused a fire time | `schedule`, `fire` |
+| `TaskPlacementChangedEvent` | The attempts of a task began to run alone, or share a process again. A test alone gives no event | `task`, `placement` (`RUNS_ALONE`, `SHARES_PROCESS`), `cause` (`CrashedAlone`, `BlockedEventLoop`, `Stuck`, `SetByOperator`, `RanWithoutCrash`) |
 
 ### Held calls
 

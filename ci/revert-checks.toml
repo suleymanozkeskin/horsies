@@ -1804,7 +1804,7 @@ timeout_minutes = 45
 [[check]]
 id = "the-start-in-one-statement-writes-nothing-for-an-id-too-old"
 file = "core/store/src/workflow_engine/start_statement/one_statement.rs"
-find = '''             AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \'''
+find = '''             AND held.at - $19::timestamptz <= $20::bigint::float8 * interval '1 microsecond' \'''
 replace = '''             AND true \'''
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
 expect = "fail"
@@ -3019,7 +3019,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-lost-statement-name-puts-its-pool-in-doubt"
 file = "core/db/src/db/pool.rs"
-find = "                self.pooled().names.doubt();"
+find = "        self.pooled().names.doubt();"
 replace = ""
 command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_lost_statement_closes_the_connections_of_the_pool_and_a_check_lets_it_go_on --exact'
 expect = "fail"
@@ -3323,5 +3323,42 @@ file = "core/durable/src/durable/value_batches.rs"
 find = "    parts_of_bytes(items, STATEMENT_VALUES_BYTES_MAXIMUM, bytes)"
 replace = "    parts_of_bytes(items, usize::MAX, bytes)"
 command = 'cargo test -p perennial-core-durable --lib -- of_bounded_bytes'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-check-counts-the-header-of-a-schedule-input"
+file = "core/src/check/rules/values.rs"
+find = "        let size = VALUE_CODEC_HEADER_LENGTH + schedule.input.len();"
+replace = """        let size = schedule.input.len();
+        let _header = VALUE_CODEC_HEADER_LENGTH;"""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- check::static_tests::a_schedule_input_is_judged_by_its_stored_form_at_the_limit_and_one_byte_over --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-refuses-a-schedule-input-over-the-limit"
+file = "core/store/src/broker/registries/code_schedules.rs"
+find = "    match actual_bytes > limit_bytes {"
+replace = "    match actual_bytes > limit_bytes.max(usize::MAX) {"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::a_code_schedule_registers_with_a_stored_input_of_the_limit_and_not_one_byte_over --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-remote-server-below-verify-full-is-not-verified"
+file = "core/db/src/db/server_identity.rs"
+find = "                AttemptOrder::TlsThenPlain => UnverifiedSslMode::Prefer,"
+replace = "                AttemptOrder::TlsThenPlain => return Self::Verified,"
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- live_check::findings::tests::a_remote_server_that_no_connection_verifies_has_a_finding_for_its_url --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-worker-logs-an-unverified-server-at-its-start"
+file = "core/worker/src/worker/server_settings_at_start.rs"
+find = "    let warnings: Vec<String> = unverified_servers(database, app_databases)\n        .iter()\n"
+replace = "    let warnings: Vec<String> = unverified_servers(database, app_databases)\n        .iter()\n        .take(0)\n"
+command = 'cargo test -p perennial-core-worker --lib -- worker::server_settings_at_start::tests::a_start_warns_of_a_remote_server_that_no_connection_verifies --exact'
 expect = "fail"
 timeout_minutes = 45

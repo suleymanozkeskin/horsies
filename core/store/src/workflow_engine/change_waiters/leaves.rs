@@ -59,7 +59,7 @@ pub fn groups_by_leaf(
 
 static HOLD_LEAVES: TypedStatement = TypedStatement::new(
     "change_waiters_hold_leaves",
-    "SELECT l.leaf FROM unnest($1::text[]) AS l(leaf) \
+    "SELECT l.leaf FROM pg_catalog.unnest($1::text[]) AS l(leaf) \
      WHERE perennial.perennial_hold_leaf(l.leaf)",
     &[ParameterType::TextArray],
 );

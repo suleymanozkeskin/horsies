@@ -31,7 +31,7 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
     "SELECT c.command_id, c.kind, c.subject_id, c.applied_at, c.answer, \
             CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
                  THEN m.deleted_below ELSE NULL END AS deleted_below, \
-            coalesce(perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') \
+            coalesce(perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') \
                      < m.deleted_below, false) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \

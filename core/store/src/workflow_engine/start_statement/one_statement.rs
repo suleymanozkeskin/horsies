@@ -99,7 +99,7 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
          FROM (SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
              SELECT greatest( \
-                 coalesce($5::timestamptz, greatest(c.called_at, c.db_now) + $6::bigint * interval '1 microsecond'), \
+                 coalesce($5::timestamptz, greatest(c.called_at, c.db_now) + $6::bigint::float8 * interval '1 microsecond'), \
                  c.called_at, c.db_now) AS due_at \
          ) t \
          CROSS JOIN held \
@@ -114,15 +114,15 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
              SELECT CASE $7::smallint \
                  WHEN 1 THEN CASE WHEN wv.run_deadline_kind = 1 THEN t.due_at + wv.run_deadline_length END \
                  WHEN 2 THEN $8::timestamptz \
-                 WHEN 3 THEN t.due_at + $9::bigint * interval '1 microsecond' \
+                 WHEN 3 THEN t.due_at + $9::bigint::float8 * interval '1 microsecond' \
              END AS deadline \
          ) e \
          WHERE ", within_value_limit!("$24::bigint", "s"), " \
              AND wv.retention_class_id = coalesce($26::smallint, wv.retention_class_id) \
              AND (e.deadline IS NULL OR e.deadline > t.due_at) \
              AND held.at IS NOT NULL \
-             AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \
-             AND $19::timestamptz - c.called_at <= $20::bigint * interval '1 microsecond' \
+             AND held.at - $19::timestamptz <= $20::bigint::float8 * interval '1 microsecond' \
+             AND $19::timestamptz - c.called_at <= $20::bigint::float8 * interval '1 microsecond' \
              AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
                  WHEN pg_advisory_xact_lock($21::integer, perennial.perennial_workflow_run_lock_key($1::uuid)) IS NOT NULL \
                  THEN CASE WHEN $16::boolean THEN perennial.perennial_id_range_admit_one(( \
@@ -136,7 +136,7 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
      ), new_key AS ( \
          INSERT INTO perennial.perennial_idempotency_keys ( \
              key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
-         SELECT $3::uuid, $1::uuid, $2::uuid, NULL, $15::bigint * interval '1 microsecond', 2::smallint, 1::smallint, NULL \
+         SELECT $3::uuid, $1::uuid, $2::uuid, NULL, $15::bigint::float8 * interval '1 microsecond', 2::smallint, 1::smallint, NULL \
          FROM go WHERE $3::uuid IS NOT NULL AND (SELECT count(*) FROM route_priority) >= 0 \
          ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
      ), run AS ( \
@@ -183,7 +183,7 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
          RETURNING id, form, workflow_version_id, started_at, due_at, deadline \
      ), feed AS ( \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+         SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), 1::smallint, \
              perennial.perennial_feed_event(4::smallint, run.id, NULL::uuid, 1::smallint, run.form, \
                  run.workflow_version_id::bigint, run.started_at, NULL::bytea, NULL::text) \
          FROM run \

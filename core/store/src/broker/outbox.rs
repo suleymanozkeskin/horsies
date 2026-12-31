@@ -172,7 +172,7 @@ pub const APP_OUTBOX_TABLE: &str = "perennial_app_outbox";
 /// Maximum encoded byte length of a caller command or app-outbox payload
 /// (`STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN`).
 pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
-    (STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN) as usize;
+    STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN;
 
 pub const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;
@@ -255,7 +255,7 @@ pub static HELD_CALLER_COMMAND_INSERT: TypedStatement = TypedStatement::new(
          ) \
          SELECT $1, perennial.perennial_now(), NULL, $2, 1::smallint, NULL, $3, NULL \
          FROM admitted a \
-         WHERE cardinality(a.not_open) = 0 \
+         WHERE pg_catalog.cardinality(a.not_open) = 0 \
          RETURNING command_id \
      ), \
      noticed AS MATERIALIZED ( \
@@ -264,7 +264,7 @@ pub static HELD_CALLER_COMMAND_INSERT: TypedStatement = TypedStatement::new(
      ) \
      SELECT \
          (SELECT command_id FROM inserted) AS command_id, \
-         (SELECT array_to_string(not_open, ',') FROM admitted) AS not_open_ranges, \
+         (SELECT pg_catalog.array_to_string(not_open, ',') FROM admitted) AS not_open_ranges, \
          (SELECT count(*) FROM noticed) AS notices_owed, \
          pg_current_xact_id()::text::bigint AS caller_transaction",
     &[
@@ -322,7 +322,7 @@ static PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::n
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_sweep_mark \
      FROM (SELECT 1) AS _probe \
@@ -345,7 +345,7 @@ static PROBE_PERENNIAL_HELD_CALL: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_sweep_mark, \
          u.item_index, \
@@ -1748,7 +1748,7 @@ pub struct AppDatabaseInstallationCheck {
 /// violation of its catalog when the first one commits.
 static LOCK_OUTBOX_INSTALL: TypedStatement = TypedStatement::new(
     "lock_app_outbox_install",
-    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))",
     &[ParameterType::Text],
 );
 
@@ -1865,17 +1865,17 @@ const OUTBOX_OWNER_COLUMNS: &str = "only_row,installation_id";
 fn outbox_schema_statement() -> TypedStatement {
     TypedStatement::with_text(
         "check_live_outbox_schema",
-        "SELECT (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a \
-                 WHERE a.attrelid = to_regclass($1::text) AND a.attnum > 0 \
+        "SELECT (SELECT pg_catalog.string_agg(a.attname::text, ',' ORDER BY a.attnum) FROM pg_attribute a \
+                 WHERE a.attrelid = to_regclass($1::text)::oid AND a.attnum > 0 \
                    AND NOT a.attisdropped) AS columns, \
                 (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
-                 WHERE c.conrelid = to_regclass($1::text) \
+                 WHERE c.conrelid = to_regclass($1::text)::oid \
                    AND c.conname = 'perennial_app_outbox_kind_known') AS kind_check, \
                 (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
-                 WHERE c.conrelid = to_regclass($1::text) \
+                 WHERE c.conrelid = to_regclass($1::text)::oid \
                    AND c.conname = 'perennial_app_outbox_payload_length') AS payload_check, \
-                (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a \
-                 WHERE a.attrelid = to_regclass($2::text) AND a.attnum > 0 \
+                (SELECT pg_catalog.string_agg(a.attname::text, ',' ORDER BY a.attnum) FROM pg_attribute a \
+                 WHERE a.attrelid = to_regclass($2::text)::oid AND a.attnum > 0 \
                    AND NOT a.attisdropped) AS owner_columns"
             .to_owned(),
         &[ParameterType::Text, ParameterType::Text],
@@ -3520,7 +3520,7 @@ async fn caller_transaction_status(
 
 static FIRST_MISSING_RUN_LEAF: TypedStatement = TypedStatement::new(
     "outbox_first_missing_run_leaf",
-    "SELECT u.leaf FROM unnest($1::text[]) AS u(leaf) \
+    "SELECT u.leaf FROM pg_catalog.unnest($1::text[]) AS u(leaf) \
      WHERE to_regclass('perennial.' || u.leaf) IS NULL \
      ORDER BY u.leaf LIMIT 1",
     &[ParameterType::TextArray],

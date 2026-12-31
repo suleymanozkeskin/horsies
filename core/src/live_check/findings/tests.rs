@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::registry::task_reference_of;
+use super::AloneBecause;
 use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
@@ -56,6 +57,7 @@ use perennial_core_store::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
+use perennial_core_store::broker::task_placements::FoundBy;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
@@ -186,6 +188,7 @@ fn declared_cluster_settings() -> ClusterSettingsDeclaration {
         batches_at_once: 4,
         lock_entries_for_other_apps:
             perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
     }
 }
 
@@ -1369,6 +1372,31 @@ fn a_pooled_session_without_a_planner_setting_of_the_core_has_a_finding() {
     assert!(none.is_empty(), "{none:?}");
 }
 
+/// The URLs alone decide this finding: a local server and a verified one have none.
+#[test]
+fn a_remote_server_that_no_connection_verifies_has_a_finding_for_its_url() {
+    use crate::check::CheckProblemCode;
+
+    let codes = |url: &str| -> Vec<(CheckProblemCode, String)> {
+        super::servers::server_identity_findings(&config_of(url))
+            .map(|finding| super::live_problems_of(&finding, &super::LiveSites::empty()))
+            .map(|problem| (problem.code, problem.subject.as_str().to_owned()))
+            .collect()
+    };
+    assert_eq!(codes("postgresql://u@127.0.0.1/d"), []);
+    assert_eq!(
+        codes("postgresql://u@db.example.com/d?sslmode=verify-full"),
+        []
+    );
+    assert_eq!(
+        codes("postgresql://u@db.example.com/d?sslmode=prefer"),
+        [(
+            CheckProblemCode::DatabaseServerIdentityNotVerified,
+            "database URL".to_owned()
+        )]
+    );
+}
+
 #[test]
 fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_finding() {
     let none = ServerSettings {
@@ -2270,6 +2298,79 @@ async fn send_run_of(fx: &TaskSendFixture, task_name: &str) -> uuid::Uuid {
         panic!("expected Sent")
     };
     task_run_id
+}
+
+/// A shared task that the engine found, and one that an operator set, are findings with their
+/// cause. A task on test and a task that shares a process are none.
+#[tokio::test]
+async fn a_shared_task_that_runs_alone_is_a_finding_with_its_cause() {
+    let fx = TaskSendFixture::new().await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    let request = declared(&[], &[]);
+    let config = config_of(fx.pool.url());
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let alone_in = |findings: Vec<LiveFinding>| -> Vec<(String, AloneBecause)> {
+        findings
+            .into_iter()
+            .filter_map(|finding| {
+                let LiveFinding::TaskRunsAlone { task, because, .. } = finding else {
+                    return None;
+                };
+                Some((task, because))
+            })
+            .collect()
+    };
+    client
+        .batch_execute(
+            "UPDATE perennial.perennial_task_names \
+             SET execution_mode = 2, placement = 2, tests_owed = 1, incident_streak = 1, \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = 'plain_task'",
+        )
+        .await
+        .expect("a task on test");
+    assert_eq!(alone_in(findings_of(&fx, &inputs).await), []);
+
+    let run = uuid::Uuid::from_u128(7);
+    client
+        .batch_execute(&format!(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 3, tests_owed = 0, found_by = 1, found_in_task_run_id = '{run}' \
+             WHERE name = 'plain_task'; \
+             UPDATE perennial.perennial_task_names \
+             SET execution_mode = 2, placement = 4, placed_reason = 'by hand', \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = 'retrying_task'"
+        ))
+        .await
+        .expect("two tasks that run alone");
+    assert_eq!(
+        alone_in(findings_of(&fx, &inputs).await),
+        [
+            (
+                "plain_task".to_owned(),
+                AloneBecause::Found {
+                    by: FoundBy::CrashedAlone,
+                    run
+                }
+            ),
+            (
+                "retrying_task".to_owned(),
+                AloneBecause::SetByOperator {
+                    reason: "by hand".to_owned()
+                }
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -3193,6 +3294,7 @@ async fn the_registration_findings_need_one_connection_of_the_pool() {
         batches_at_once: 4,
         lock_entries_for_other_apps:
             perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
     };
 
     let findings =

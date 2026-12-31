@@ -1,4 +1,4 @@
-//! Live PostgreSQL 18.2 test harness driving the 0.9.0 graph wake-up engine
+//! Live PostgreSQL 18.2 test harness driving the graph wake-up engine
 //! strictly through production broker, claim, terminalization, and read APIs.
 //!
 //! The harness gives its calls as boxed futures. A debug build keeps a slot for

@@ -340,9 +340,9 @@ members = [
   "WORKERS_DISAGREE_ON_SCHEDULES",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF", "STATEMENT_TIMEOUT_OFF",
-  "POOLED_SESSION_LACKS_PLANNER_SETTINGS",
+  "POOLED_SESSION_LACKS_PLANNER_SETTINGS", "DATABASE_SERVER_IDENTITY_NOT_VERIFIED",
   "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "VALUE_COMPRESSION_WITHOUT_LZ4", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
-  "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
+  "TASK_RUNS_WITHOUT_LIVE_WORKER", "TASK_RUNS_ALONE", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
   "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
@@ -630,6 +630,11 @@ catalog = "DeployCode"
 source = "core/operations/src/operations/commands/queues.rs, core/worker/src/worker/start_refusals.rs"
 codes = ["QUEUE_NOT_REGISTERED"]
 
+[family.d_task_name]
+catalog = "DeployCode"
+source = "core/operations/src/operations/commands/tasks.rs"
+codes = ["TASK_NOT_REGISTERED"]
+
 [family.d_run_limit]
 catalog = "DeployCode"
 source = "core/operations/src/operations/commands/limits.rs"
@@ -651,6 +656,7 @@ source = "core/worker/src/worker/start_refusals.rs: the registration of the defi
 codes = [
   "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "REGISTRY_ID_RANGE_EXHAUSTED", "END_HOOK_TARGET_MAXIMUM_REACHED",
+  "VALUE_OVER_REGISTERED_LIMIT",
 ]
 
 [family.d_worker_start]
@@ -1348,6 +1354,16 @@ TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_queue", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
+[profile.task_state_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_task_name"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.task_command]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_task_name", "d_clock"]
+InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
 [profile.limit_read]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_run_limit"]
@@ -1633,12 +1649,14 @@ CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed
 SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
 STATEMENT_TIMEOUT_OFF = "Set `statement_timeout` for the role that Perennial connects with: through a transaction pooler Perennial sets no limit of its own."
 POOLED_SESSION_LACKS_PLANNER_SETTINGS = "Give the entry of Perennial in `pgbouncer.ini` the `connect_query` that the detail names, or set the four planner settings for a role that only Perennial uses."
+DATABASE_SERVER_IDENTITY_NOT_VERIFIED = "Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority. Or set `channel_binding=require` when the server offers it."
 SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
 VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it."
 IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
 SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "Raise `max_locks_per_transaction` of the server, or lower `batches_at_once` of the cluster settings."
 VALUE_CODEC_CANNOT_DECODE = "Make the value codec of this build read the stored values: keep the old format readable."
 TASK_RUNS_WITHOUT_LIVE_WORKER = "Start a worker that registers the task."
+TASK_RUNS_ALONE = "Repair the task and call `app.tasks.share_again`, or declare it `Execution.ISOLATED`. If its runs wait, add `IsolatedProcesses` to the worker."
 SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "Change the stored input of the schedule (`schedules.change`) to the target's input type, or keep the old input type."
 GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "Keep the graph builder in this build until its unbuilt runs are built, or cancel those runs."
 APP_DATABASE_IS_ENGINE_DATABASE = "Point the app database at another database than the Perennial database, or remove it from the configuration."

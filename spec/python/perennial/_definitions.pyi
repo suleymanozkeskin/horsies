@@ -495,17 +495,29 @@ class ScheduleSet:
     (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`)."""
     def __init__(self, name: str, schedules: tuple[Schedule, ...]) -> None: ...
 
+class SuspectedTasks(Enum):
+    """What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+    the known cause."""
+
+    TEST_ALONE = 'TEST_ALONE'
+    """The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts in
+    sequence end without a crash, or until `app.tasks.share_again`."""
+    KEEP_SHARED = 'KEEP_SHARED'
+    """Only the retry of a suspected run runs alone. A new run of the same task shares a process."""
+
+
 @final
 class Cluster:
     """Settings of the whole database, given once in `Definitions` (all optional with defaults).
     Defaults: `stored_value_limit` `StoredValueLimit.at_most_bytes(8_388_608)` (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
     `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `repeat_records`, `worker_snapshots`
+    `suspected_tasks` `SuspectedTasks.TEST_ALONE`; `cluster_cap` `Cap.UNLIMITED`. Bounds: `repeat_records`, `worker_snapshots`
     and `incident_records` are whole days, 1 to 1,825 (`perennial check` refuses a part of a day); `batches_at_once` 0 to 10,000."""
     def __init__(
         self, *, stored_value_limit: StoredValueLimit = ..., repeat_records: timedelta = ...,
         worker_snapshots: timedelta = ..., incident_records: timedelta = ..., batches_at_once: int = 4,
-        lock_entries_for_other_apps: int = 1_000, cluster_cap: Cap = ...,
+        lock_entries_for_other_apps: int = 1_000, suspected_tasks: SuspectedTasks = SuspectedTasks.TEST_ALONE,
+        cluster_cap: Cap = ...,
     ) -> None: ...
 
 @final

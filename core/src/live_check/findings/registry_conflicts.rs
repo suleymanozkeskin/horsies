@@ -39,7 +39,7 @@ static RUN_LIMIT_ROWS: TypedStatement = TypedStatement::new(
     "check_live_run_limit_rows",
     "SELECT name, run_limit_id, \
             CASE WHEN place_reuse_after IS NULL THEN NULL \
-                 ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint END \
+                 ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000::numeric)::bigint END \
                 AS place_reuse_after_us, \
             place_reuse_from, when_full, key_field, scope \
      FROM perennial.perennial_run_limits WHERE name = ANY ($1::text[]) \
@@ -73,7 +73,7 @@ static VERSION_ROWS: TypedStatement = TypedStatement::new(
     "SELECT f.name AS workflow, f.form, v.workflow_version_id, v.version, v.wake_up_queue_id, \
             v.wake_up_priority, v.execution_mode, v.run_limit_id, v.run_limit_scope, \
             v.run_deadline_kind, \
-            (EXTRACT(EPOCH FROM v.run_deadline_length) * 1000000)::int8 AS deadline_us, \
+            (EXTRACT(EPOCH FROM v.run_deadline_length) * 1000000::numeric)::int8 AS deadline_us, \
             v.signal_name_ids, v.hook_target_ids \
      FROM perennial.perennial_workflow_versions v \
      JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
@@ -118,7 +118,7 @@ static TASK_HOOK_TARGETS_BATCH: TypedStatement = TypedStatement::new(
      JOIN perennial.perennial_hook_targets t \
        ON t.kind = 1 AND t.task_name_id = tn.task_name_id AND t.workflow_version_id IS NULL \
       AND t.deadline_kind = u.deadline_kind \
-      AND t.deadline_length IS NOT DISTINCT FROM u.deadline_us * interval '1 microsecond'",
+      AND t.deadline_length IS NOT DISTINCT FROM u.deadline_us::float8 * interval '1 microsecond'",
     &[
         ParameterType::Int4Array,
         ParameterType::TextArray,
@@ -194,6 +194,14 @@ pub(super) enum NotAConflict {
 }
 
 impl RegistryConflict {
+    /// The conflict of the run limit of the task `task`. Pure.
+    fn of_task_run_limit(task: String) -> Self {
+        Self::TaskRunLimit {
+            detail: "the run limit or its scope differs from the stored name row".to_owned(),
+            task,
+        }
+    }
+
     /// The conflict of a refusal of the compare functions.
     ///
     /// Errors: [`NotAConflict`] for a refusal that is none of the seven.
@@ -210,10 +218,9 @@ impl RegistryConflict {
                 stored,
                 declared,
             }),
-            RegistrationError::TaskRunLimitConflict { task_name, .. } => Ok(Self::TaskRunLimit {
-                detail: "the run limit or its scope differs from the stored name row".to_owned(),
-                task: task_name,
-            }),
+            RegistrationError::TaskRunLimitConflict { task_name, .. } => {
+                Ok(Self::of_task_run_limit(task_name))
+            }
             RegistrationError::ScheduleNameOwnedByData { name } => {
                 Ok(Self::ScheduleNameOwnedByData { schedule: name })
             }
@@ -253,6 +260,7 @@ impl RegistryConflict {
             | RegistrationError::ReservedSignalName { .. }
             | RegistrationError::SignalOnGraphWorkflow { .. }
             | RegistrationError::RunLimitWaitCycle { .. }
+            | RegistrationError::ScheduleInputOverLimit { .. }
             | RegistrationError::ClusterCapWithPrefetch
             | RegistrationError::InvalidDeclaration(_)
             | RegistrationError::RefusedByCheckRule { .. }

@@ -1,4 +1,4 @@
-//! Layer 3: live v0.9 scheduler firing interval & args schedules, schedule
+//! Layer 3: live scheduler firing interval & args schedules, schedule
 //! state/list/pause/resume/fire_now/fires operations.
 
 use std::time::Duration;

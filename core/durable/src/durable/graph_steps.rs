@@ -1,4 +1,4 @@
-//! 0.9.0 graph wake-up execution engine, first-wake-up build (`build_stage 2 -> 1`),
+//! Graph wake-up execution engine, first-wake-up build (`build_stage 2 -> 1`),
 //! join evaluation, skip propagation, task/sleep/signal-wait/child dispatch,
 //! ending drain, graph operator commands, and due-timer wake-up pass.
 //!
@@ -233,7 +233,7 @@ static INSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_insert_ready_steps",
     "INSERT INTO perennial.perennial_workflow_run_ready_steps (workflow_run_id, step_seq) \
      SELECT $1, u.seq \
-     FROM unnest($2::int4[]) AS u(seq) \
+     FROM pg_catalog.unnest($2::int4[]) AS u(seq) \
      ORDER BY u.seq",
     &[ParameterType::Uuid, ParameterType::Int4Array],
 );
@@ -244,7 +244,7 @@ static UPSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_upsert_ready_steps",
     "INSERT INTO perennial.perennial_workflow_run_ready_steps (workflow_run_id, step_seq) \
      SELECT $1, u.seq \
-     FROM unnest($2::int4[]) AS u(seq) \
+     FROM pg_catalog.unnest($2::int4[]) AS u(seq) \
      ORDER BY u.seq \
      ON CONFLICT (workflow_run_id, step_seq) DO NOTHING",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -314,7 +314,7 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          rl.key_field AS run_limit_key_field, \
          r.route_id, \
          wv.run_deadline_kind, \
-         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
+         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000::numeric)::int8 AS run_deadline_micros \
      FROM perennial.perennial_workflows wf \
      JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
      JOIN perennial.perennial_claim_routes r \
@@ -381,12 +381,7 @@ static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "graph_steps_park_waiting_step_tasks",
-    "UPDATE perennial.perennial_attempt_queue \
-     SET state = 4::smallint, \
-         parked_at = $2 \
-     WHERE workflow_run_id = $1 \
-       AND origin = 4 \
-       AND state = 1",
+    "SELECT perennial.perennial_park_waiting_step_tasks($1, $2)",
     &[ParameterType::Uuid, ParameterType::Timestamptz],
 );
 

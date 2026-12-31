@@ -1,4 +1,4 @@
-//! Notice handlers on a live v0.9 worker: `Instance::Handlers` registers
+//! Notice handlers on a live worker: `Instance::Handlers` registers
 //! `client.ops().on_notice(...)` before `client.serve()`, and receives
 //! `FeedEvent::TaskRun(TaskRunEvent::Ended { .. })` when a task completes and `FeedEvent::HeldCallRefused { .. }`
 //! when the apply of a held call refuses it.

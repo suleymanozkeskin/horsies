@@ -162,6 +162,7 @@ async fn a_state_change_reads_back_the_state_after_it_and_its_cause() {
             | FeedEventNotice::TaskRun { .. }
             | FeedEventNotice::ChildProcessIncident { .. }
             | FeedEventNotice::ScheduleFireRefused { .. }
+            | FeedEventNotice::TaskPlacementChanged { .. }
             | FeedEventNotice::HeldCallRefused { .. } => None,
         })
         .collect();
@@ -333,6 +334,7 @@ async fn a_run_that_ends_by_its_end_request_in_one_step_has_an_ended_event_with_
             | FeedEventNotice::TaskRun { .. }
             | FeedEventNotice::ChildProcessIncident { .. }
             | FeedEventNotice::ScheduleFireRefused { .. }
+            | FeedEventNotice::TaskPlacementChanged { .. }
             | FeedEventNotice::HeldCallRefused { .. } => None,
         })
         .collect();
@@ -418,6 +420,7 @@ fn end_request_of(
             | FeedEventNotice::TaskRun { .. }
             | FeedEventNotice::ChildProcessIncident { .. }
             | FeedEventNotice::ScheduleFireRefused { .. }
+            | FeedEventNotice::TaskPlacementChanged { .. }
             | FeedEventNotice::HeldCallRefused { .. } => None,
         })
         .collect();

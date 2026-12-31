@@ -26,14 +26,16 @@ use super::{
     next_int_id, DeclarationWriter, RegisteredIds, RegistrationError,
 };
 use crate::broker::schedules::{
-    prepare_schedule_definition, PreparedScheduleDef, ScheduleDeadline, ScheduleTarget,
+    prepare_schedule_definition, PreparedScheduleDef, ScheduleDeadline, ScheduleError,
+    ScheduleTarget,
 };
 use perennial_core_model::check_words::problem_code::CheckProblemCode;
 use perennial_core_model::core::declarations::{
-    CodeScheduleDeclaration, CodeSchedules, ScheduleTargetSpec, TaskKind,
+    CodeScheduleDeclaration, CodeSchedules, ScheduleTargetSpec, StoredValueLimitDeclaration,
+    TaskKind,
 };
 use perennial_core_model::core::schedule_times::initial_next_fire_at;
-use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
 
 /// Locks the state rows of the code schedules whose definitions a declaration
 /// of `code_schedules` writes or deletes: the ones of its set and the ones that
@@ -105,6 +107,8 @@ struct SetWrite<'a> {
     set_name: &'a str,
     writer: DeclarationWriter,
     codec: Option<&'a dyn ValueCodec>,
+    /// The limit of the definitions that hold the set, for the stored form of each input.
+    stored_value_limit: StoredValueLimitDeclaration,
     /// The database time after the lock waits of the transaction: no first fire
     /// time is from before their end.
     now: DateTime<Utc>,
@@ -113,14 +117,15 @@ struct SetWrite<'a> {
 /// Step 15 of a registration: writes the schedules of the set of
 /// `code_schedules`, deletes the definitions of the set that it lists no more,
 /// and makes the worker of `ids` the registrant of the set. Writes nothing
-/// without a set. The rows of the targets are written. Does not commit.
+/// without a set. The rows of the targets are written. Does not commit. An input gets its
+/// stored form from the codec, under the stored value limit of the same definitions.
 ///
 /// Errors: [`RegistrationError`]; the caller rolls back.
 pub(super) async fn write_code_schedules_in_tx(
     tx: &Transaction<'_>,
     code_schedules: &CodeSchedules,
     writer: DeclarationWriter,
-    codec: Option<&dyn ValueCodec>,
+    (codec, stored_value_limit): (Option<&dyn ValueCodec>, StoredValueLimitDeclaration),
     ids: &mut RegisteredIds,
 ) -> Result<(), RegistrationError> {
     let CodeSchedules::Set(set) = code_schedules else {
@@ -132,6 +137,7 @@ pub(super) async fn write_code_schedules_in_tx(
             set_name: &set.name,
             writer,
             codec,
+            stored_value_limit,
             now: tx
                 .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
                 .await?
@@ -191,9 +197,8 @@ async fn write_code_schedule_in_tx(
         schedule.catch_up,
         write.codec,
     )
-    .map_err(|err| {
-        RegistrationError::InvalidDeclaration(format!("schedule `{}`: {err}", schedule.name))
-    })?;
+    .map_err(|refusal| refused_definition(&schedule.name, &refusal))?;
+    refuse_input_over_limit(&prepared, write.stored_value_limit)?;
     let next_fire_at = first_fire_time(schedule, &prepared, write.now)?;
     write_schedule_definition_in_tx(tx, schedule_name_id, &target.columns, &prepared, write)
         .await?;
@@ -209,6 +214,43 @@ async fn write_code_schedule_in_tx(
         .schedule_names
         .insert(schedule.name.clone(), schedule_name_id);
     Ok(schedule_name_id)
+}
+
+/// The refusal of the definition of the code schedule `name`. An input above the largest
+/// storable value is over every limit. Pure.
+fn refused_definition(name: &str, refusal: &ScheduleError) -> RegistrationError {
+    if let ScheduleError::Codec(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) = refusal
+    {
+        return RegistrationError::ScheduleInputOverLimit {
+            name: name.to_owned(),
+            actual_bytes: *actual,
+            limit_bytes: *limit,
+        };
+    }
+    RegistrationError::InvalidDeclaration(format!("schedule `{name}`: {refusal}"))
+}
+
+/// Refuses a schedule whose stored input is above `limit`: each of its fires would be
+/// refused. Pure.
+///
+/// Errors: [`RegistrationError::ScheduleInputOverLimit`].
+fn refuse_input_over_limit(
+    prepared: &PreparedScheduleDef,
+    limit: StoredValueLimitDeclaration,
+) -> Result<(), RegistrationError> {
+    let actual_bytes = prepared.encoded_input.len();
+    // The registration checked the bound of the limit before it wrote a row.
+    let limit_bytes = usize::try_from(limit.bytes()).map_err(|_| {
+        RegistrationError::InvalidDeclaration(format!("the stored value limit is {limit}"))
+    })?;
+    match actual_bytes > limit_bytes {
+        true => Err(RegistrationError::ScheduleInputOverLimit {
+            name: prepared.name.clone(),
+            actual_bytes,
+            limit_bytes,
+        }),
+        false => Ok(()),
+    }
 }
 
 async fn ensure_schedule_name(tx: &Transaction<'_>, name: &str) -> Result<i32, RegistrationError> {
@@ -374,7 +416,7 @@ async fn write_schedule_definition_in_tx(
          ) VALUES ( \
              $1, NULL, $2, perennial.perennial_now(), \
              CASE WHEN $3::bigint IS NULL THEN NULL \
-                  ELSE ($3::bigint || ' microseconds')::interval \
+                  ELSE ($3::bigint::text || ' microseconds')::interval \
              END, \
              $4, $5, $6, $7, $8, $9, \
              1, $10, $11, $12, $13, $14 \
@@ -494,7 +536,8 @@ pub async fn declare_code_schedules(
     lock_code_schedules_in_tx(&tx, &code_schedules).await?;
     let mut ids = RegisteredIds::of_worker(worker_id);
     let writer = DeclarationWriter::StartingWorker;
-    write_code_schedules_in_tx(&tx, &code_schedules, writer, None, &mut ids).await?;
+    let limit = StoredValueLimitDeclaration::LargestStorable;
+    write_code_schedules_in_tx(&tx, &code_schedules, writer, (None, limit), &mut ids).await?;
     tx.commit().await?;
     Ok(ids.schedule_names)
 }

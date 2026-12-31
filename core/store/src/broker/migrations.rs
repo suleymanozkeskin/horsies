@@ -1,4 +1,4 @@
-//! The 0.9.0 schema install: the embedded migration chain, its bookkeeping
+//! The schema install: the embedded migration chain, its bookkeeping
 //! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
 //! record, on the statement layer ([`perennial_core_db::db`]).
 //!
@@ -473,11 +473,11 @@ pub(crate) static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
     "SELECT
          to_regnamespace($1) IS NOT NULL AS schema_present,
          NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
-                     WHERE c.relnamespace = to_regnamespace($1))
+                     WHERE c.relnamespace = to_regnamespace($1)::oid)
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-                         WHERE p.pronamespace = to_regnamespace($1))
+                         WHERE p.pronamespace = to_regnamespace($1)::oid)
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type t
-                         WHERE t.typnamespace = to_regnamespace($1)) AS schema_empty,
+                         WHERE t.typnamespace = to_regnamespace($1)::oid) AS schema_empty,
          to_regclass('perennial.perennial_migrations') IS NOT NULL AS migrations_table,
          to_regclass('perennial.perennial_client_family') IS NOT NULL AS family_table",
     &[ParameterType::Text],
@@ -1012,7 +1012,7 @@ impl From<StatementFailure> for RunFailure {
     }
 }
 
-/// Installs the 0.9.0 default baseline schema on `pool` for client family `own`.
+/// Installs the default baseline schema on `pool` for client family `own`.
 pub async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
@@ -1022,7 +1022,7 @@ pub async fn install_schema_on(
     install_schema_with_form_on(pool, own, BaselineForm::RowRules, lock, log).await
 }
 
-/// Installs the 0.9.0 baseline schema in `form` ([`BaselineForm::RowRules`] or
+/// Installs the baseline schema in `form` ([`BaselineForm::RowRules`] or
 /// [`BaselineForm::Readable`]) on `pool` for client family `own`.
 pub(crate) async fn install_schema_with_form_on(
     pool: &CorePool,

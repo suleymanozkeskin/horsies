@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use perennial_core_db::db::{CheckoutClass, CheckoutFailure, CorePool};
+use perennial_core_db::db::{CheckoutClass, CheckoutFailure, CorePool, StatementFailure};
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::registries::refresh::{
@@ -117,7 +117,26 @@ async fn write_again(refresh: &RegistryRefresh) -> Result<RefreshDone, RefreshFa
         // The cut may leave a transaction open on the connection.
         connection.discard();
     }
+    if let Some(failure) = failed_statement_of(&done) {
+        connection.note_failure_of_driver_work(failure);
+    }
     done.map_err(RefreshFailed::Write)
+}
+
+/// The statement failure that ended one of the transactions of a refresh. Pure.
+fn failed_statement_of(done: &Result<RefreshDone, RefreshFailure>) -> Option<&StatementFailure> {
+    match done {
+        Err(RefreshFailure::Registration(RegistrationError::Statement(failure)))
+        | Ok(RefreshDone::Done {
+            schedule_set:
+                ScheduleSetWrite::NotWritten {
+                    cause: RefreshFailure::Registration(RegistrationError::Statement(failure)),
+                    ..
+                },
+            ..
+        }) => Some(failure),
+        Err(_) | Ok(_) => None,
+    }
 }
 
 /// Whether one of the transactions of a refresh was cut at its bound. Pure.

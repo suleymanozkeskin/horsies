@@ -152,6 +152,7 @@ MARKER_READY_TIMEOUT_S: Final = 45.0
 METRICS_SCRAPE_TIMEOUT_S: Final = 1.0
 HOLD_TIMEOUT_MIN_S: Final = 90.0
 HOLD_TIMEOUT_MARGIN_S: Final = 45.0
+DIRECT_OBS_POOL_SIZE: Final = 2
 DIRECT_OBS_POOL_TIMEOUT_S: Final = 5
 ZERO_SECONDS_S: Final = 0.0
 
@@ -293,6 +294,7 @@ async def _count_task_ended_feed_events(
 async def _build_warm_app(
     db_url: str,
     *,
+    pool_size: int,
     pool_timeout_seconds: int,
 ) -> perennial.AsyncPerennial:
     """Create a dedicated ``AsyncPerennial`` handle (``give_up_after=0``) while standby is up."""
@@ -300,7 +302,7 @@ async def _build_warm_app(
         tier1_instance.definitions,
         database=perennial.Database(
             url=db_url,
-            pool_size=2,
+            pool_size=pool_size,
             acquire_timeout=timedelta(seconds=pool_timeout_seconds),
         ),
         give_up_after=timedelta(0),
@@ -471,6 +473,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
             # 2. Warm direct read-only monitoring handle against pg-primary while standby is healthy.
             primary_obs_app = await _build_warm_app(
                 tier2_env.primary_direct_db_url,
+                pool_size=DIRECT_OBS_POOL_SIZE,
                 pool_timeout_seconds=DIRECT_OBS_POOL_TIMEOUT_S,
             )
 
@@ -1160,10 +1163,12 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             # 2. Warm direct monitoring handle on pg-primary + short-deadline producer handle over producer-pg.
             primary_obs_app = await _build_warm_app(
                 tier2_env.primary_direct_db_url,
+                pool_size=DIRECT_OBS_POOL_SIZE,
                 pool_timeout_seconds=DIRECT_OBS_POOL_TIMEOUT_S,
             )
             probe_producer_app = await _build_warm_app(
                 tier2_env.producer_proxy_db_url,
+                pool_size=L27_PRODUCER_SEND_COUNT,
                 pool_timeout_seconds=L27_PRODUCER_POOL_TIMEOUT_S,
             )
             primary_probe_ids_before = set(
@@ -1263,37 +1268,37 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                             t_first_end_syncrep_mono = time.monotonic()
                         await asyncio.sleep(bounds.waiter_poll_s)
 
-                async def _run_producer_sends() -> None:
+                async def _run_producer_send(idx: int) -> None:
                     nonlocal producer_sends_attempted, producer_sends_succeeded
                     nonlocal producer_sends_retryable_errors, producer_sends_non_retryable_errors
                     nonlocal producer_sends_other_errors
-                    for idx in range(L27_PRODUCER_SEND_COUNT):
-                        producer_sends_attempted += 1
-                        res = await probe_producer_app.send(
-                            fault_echo,
-                            {'label': f'{run_id}_p{idx}'},
-                            delay=timedelta(seconds=L27_PROBE_ENQUEUE_DELAY_S),
-                        )
-                        classified = classify_producer_send_result(res)
-                        match classified.kind:
-                            case ProducerSendOutcomeKind.SUCCEEDED:
-                                producer_sends_succeeded += 1
-                            case ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED:
-                                producer_sends_retryable_errors += 1
-                                if classified.cause_class is not None:
-                                    producer_error_causes.append(classified.cause_class)
-                            case ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED:
-                                producer_sends_non_retryable_errors += 1
-                                if classified.cause_class is not None:
-                                    producer_error_causes.append(classified.cause_class)
-                            case ProducerSendOutcomeKind.OTHER_SEND_ERROR:
-                                producer_sends_other_errors += 1
-                                if classified.error_type is not None:
-                                    producer_error_causes.append(classified.error_type)
+                    producer_sends_attempted += 1
+                    res = await probe_producer_app.send(
+                        fault_echo,
+                        {'label': f'{run_id}_p{idx}'},
+                        delay=timedelta(seconds=L27_PROBE_ENQUEUE_DELAY_S),
+                    )
+                    classified = classify_producer_send_result(res)
+                    match classified.kind:
+                        case ProducerSendOutcomeKind.SUCCEEDED:
+                            producer_sends_succeeded += 1
+                        case ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED:
+                            producer_sends_retryable_errors += 1
+                            if classified.cause_class is not None:
+                                producer_error_causes.append(classified.cause_class)
+                        case ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED:
+                            producer_sends_non_retryable_errors += 1
+                            if classified.cause_class is not None:
+                                producer_error_causes.append(classified.cause_class)
+                        case ProducerSendOutcomeKind.OTHER_SEND_ERROR:
+                            producer_sends_other_errors += 1
+                            if classified.error_type is not None:
+                                producer_error_causes.append(classified.error_type)
 
                 sampler_task = asyncio.create_task(_sampler_loop())
                 try:
-                    await _run_producer_sends()
+                    # At once: a send whose commit waits for the standby keeps its connection after its deadline.
+                    await asyncio.gather(*(_run_producer_send(idx) for idx in range(L27_PRODUCER_SEND_COUNT)))
 
                     # Wait for the worker end write to enter SyncRepWaitForLSN.
                     syncrep_deadline = time.monotonic() + bounds.syncrep_wait_timeout_s

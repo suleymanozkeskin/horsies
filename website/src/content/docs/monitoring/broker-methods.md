@@ -29,6 +29,16 @@ Queue(name, *, priority, cap=Cap.UNLIMITED)
 
 A paused queue still accepts sends. The runs wait.
 
+## Tasks That Run Alone
+
+| Call | Does | Outcomes |
+|------|------|----------|
+| `app.tasks.state(name)` | Reads where the attempts of a queued task run: `SharesProcess`, `OnTest(runs_left, since)` or `RunsAlone(cause, since, runs_without_crash)`. | `Found`, `NotRead` |
+| `app.tasks.share_again(name, reason=...)` | The task shares a child process again. Use it after a repair. | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied` |
+| `app.tasks.run_alone(name, reason=...)` | Each new attempt of the task runs alone, until you call `share_again`. | The same. |
+
+See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
+
 ## Run Limits
 
 <!-- check: skip elided -- the signature of a declaration, not a program -->

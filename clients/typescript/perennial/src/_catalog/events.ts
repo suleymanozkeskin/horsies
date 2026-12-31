@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 29;
+export const EVENT_CONTRACT_VERSION = 30;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"
@@ -643,6 +643,43 @@ export type HeldCallRefusalNotice =
   | HeldCallRefusalNoticeDeploy
   | HeldCallRefusalNoticeInvalidCall;
 
+export interface TaskPlacementChangeNoticeCrashedAlone {
+  readonly tag: "CrashedAlone";
+  readonly run: string;
+}
+
+export interface TaskPlacementChangeNoticeBlockedEventLoop {
+  readonly tag: "BlockedEventLoop";
+  readonly run: string;
+}
+
+export interface TaskPlacementChangeNoticeStuck {
+  readonly tag: "Stuck";
+  readonly run: string;
+}
+
+export interface TaskPlacementChangeNoticeSetAloneByOperator {
+  readonly tag: "SetAloneByOperator";
+  readonly reason: string;
+}
+
+export interface TaskPlacementChangeNoticeRanWithoutCrash {
+  readonly tag: "RanWithoutCrash";
+}
+
+export interface TaskPlacementChangeNoticeSharedAgainByOperator {
+  readonly tag: "SharedAgainByOperator";
+  readonly reason: string;
+}
+
+export type TaskPlacementChangeNotice =
+  | TaskPlacementChangeNoticeCrashedAlone
+  | TaskPlacementChangeNoticeBlockedEventLoop
+  | TaskPlacementChangeNoticeStuck
+  | TaskPlacementChangeNoticeSetAloneByOperator
+  | TaskPlacementChangeNoticeRanWithoutCrash
+  | TaskPlacementChangeNoticeSharedAgainByOperator;
+
 export interface FeedEventNoticeTaskRun {
   readonly tag: "TaskRun";
   readonly event: TaskRunNotice;
@@ -685,12 +722,20 @@ export interface FeedEventNoticeHeldCallRefused {
   readonly refusedAt: bigint;
 }
 
+export interface FeedEventNoticeTaskPlacementChanged {
+  readonly tag: "TaskPlacementChanged";
+  readonly task: string;
+  readonly change: TaskPlacementChangeNotice;
+  readonly changedAt: bigint;
+}
+
 export type FeedEventNotice =
   | FeedEventNoticeTaskRun
   | FeedEventNoticeWorkflowRun
   | FeedEventNoticeChildProcessIncident
   | FeedEventNoticeScheduleFireRefused
-  | FeedEventNoticeHeldCallRefused;
+  | FeedEventNoticeHeldCallRefused
+  | FeedEventNoticeTaskPlacementChanged;
 
 export interface FeedNotice {
   readonly tag: "FeedNotice";
@@ -3711,6 +3756,136 @@ function readHeldCallRefusalNotice(value: EventWireValue | undefined): FieldResu
   }
 }
 
+function readTaskPlacementChangeNoticeCrashedAlone(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeCrashedAlone> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedRun = readUuid(fields[0]);
+
+  if (!decodedRun.ok) {
+    return refuseInside("run", decodedRun);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "CrashedAlone",
+      run: decodedRun.value,
+    }),
+  );
+}
+
+function readTaskPlacementChangeNoticeBlockedEventLoop(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeBlockedEventLoop> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedRun = readUuid(fields[0]);
+
+  if (!decodedRun.ok) {
+    return refuseInside("run", decodedRun);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "BlockedEventLoop",
+      run: decodedRun.value,
+    }),
+  );
+}
+
+function readTaskPlacementChangeNoticeStuck(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeStuck> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedRun = readUuid(fields[0]);
+
+  if (!decodedRun.ok) {
+    return refuseInside("run", decodedRun);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "Stuck",
+      run: decodedRun.value,
+    }),
+  );
+}
+
+function readTaskPlacementChangeNoticeSetAloneByOperator(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSetAloneByOperator> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedReason = readText(fields[0], 1024);
+
+  if (!decodedReason.ok) {
+    return refuseInside("reason", decodedReason);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "SetAloneByOperator",
+      reason: decodedReason.value,
+    }),
+  );
+}
+
+function readTaskPlacementChangeNoticeRanWithoutCrash(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeRanWithoutCrash> {
+  if (fields.length !== 0) {
+    return refuse(`expected 0 items, found ${fields.length}`);
+  }
+
+  return accept(Object.freeze({ tag: "RanWithoutCrash" }));
+}
+
+function readTaskPlacementChangeNoticeSharedAgainByOperator(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSharedAgainByOperator> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedReason = readText(fields[0], 1024);
+
+  if (!decodedReason.ok) {
+    return refuseInside("reason", decodedReason);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "SharedAgainByOperator",
+      reason: decodedReason.value,
+    }),
+  );
+}
+
+function readTaskPlacementChangeNotice(value: EventWireValue | undefined): FieldResult<TaskPlacementChangeNotice> {
+  const variant = readVariant(value, "TaskPlacementChangeNotice");
+
+  if (!variant.ok) {
+    return variant;
+  }
+
+  const { tag, fields } = variant.value;
+
+  switch (tag) {
+    case "CrashedAlone":
+      return within("CrashedAlone", readTaskPlacementChangeNoticeCrashedAlone(fields));
+    case "BlockedEventLoop":
+      return within("BlockedEventLoop", readTaskPlacementChangeNoticeBlockedEventLoop(fields));
+    case "Stuck":
+      return within("Stuck", readTaskPlacementChangeNoticeStuck(fields));
+    case "SetAloneByOperator":
+      return within("SetAloneByOperator", readTaskPlacementChangeNoticeSetAloneByOperator(fields));
+    case "RanWithoutCrash":
+      return within("RanWithoutCrash", readTaskPlacementChangeNoticeRanWithoutCrash(fields));
+    case "SharedAgainByOperator":
+      return within("SharedAgainByOperator", readTaskPlacementChangeNoticeSharedAgainByOperator(fields));
+    default:
+      return refuse(`TaskPlacementChangeNotice has no value ${JSON.stringify(cutName(tag))}`);
+  }
+}
+
 function readFeedEventNoticeTaskRun(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeTaskRun> {
   if (fields.length !== 1) {
     return refuse(`expected 1 items, found ${fields.length}`);
@@ -3925,6 +4100,39 @@ function readFeedEventNoticeHeldCallRefused(fields: ReadonlyArray<EventWireValue
   );
 }
 
+function readFeedEventNoticeTaskPlacementChanged(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeTaskPlacementChanged> {
+  if (fields.length !== 3) {
+    return refuse(`expected 3 items, found ${fields.length}`);
+  }
+
+  const decodedTask = readText(fields[0], 255);
+
+  if (!decodedTask.ok) {
+    return refuseInside("task", decodedTask);
+  }
+
+  const decodedChange = readTaskPlacementChangeNotice(fields[1]);
+
+  if (!decodedChange.ok) {
+    return refuseInside("change", decodedChange);
+  }
+
+  const decodedChangedAt = readTime(fields[2]);
+
+  if (!decodedChangedAt.ok) {
+    return refuseInside("changed_at", decodedChangedAt);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "TaskPlacementChanged",
+      task: decodedTask.value,
+      change: decodedChange.value,
+      changedAt: decodedChangedAt.value,
+    }),
+  );
+}
+
 function readFeedEventNotice(value: EventWireValue | undefined): FieldResult<FeedEventNotice> {
   const variant = readVariant(value, "FeedEventNotice");
 
@@ -3945,6 +4153,8 @@ function readFeedEventNotice(value: EventWireValue | undefined): FieldResult<Fee
       return within("ScheduleFireRefused", readFeedEventNoticeScheduleFireRefused(fields));
     case "HeldCallRefused":
       return within("HeldCallRefused", readFeedEventNoticeHeldCallRefused(fields));
+    case "TaskPlacementChanged":
+      return within("TaskPlacementChanged", readFeedEventNoticeTaskPlacementChanged(fields));
     default:
       return refuse(`FeedEventNotice has no value ${JSON.stringify(cutName(tag))}`);
   }

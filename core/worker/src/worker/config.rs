@@ -107,7 +107,7 @@ impl ServedQueue {
 pub struct ServedQueues(Vec<ServedQueue>);
 
 /// Why the queues of a manifest cannot be served. Each cause is a value that
-/// the manifest parser admits and the registration of a 0.9.0 worker
+/// the manifest parser admits and the registration of a worker
 /// refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ServedQueuesRefused {

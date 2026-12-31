@@ -64,6 +64,7 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
   The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
   Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice. After a database step Perennial resets this setting, but not every one. Use `SET LOCAL`.
+- For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
 - `perennial.Perennial.create(...)` is the blocking twin with the same arguments (`with app:`, `app.serve()`).
@@ -108,7 +109,7 @@ FULL_WORKER = Worker(
   It needs `workflows=WorkflowPolicy(...)` when `Definitions.workflows` is not empty (`WORKFLOW_POLICY_MISSING`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer=None`.
   `prefetch_buffer` is not compatible with `Cluster(cluster_cap=...)`.
-- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts.
+- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts. On a platform with a shorter stop time, set `shutdown_wait_limit` so that it and the steps after the drain (the kill of the children, the writes of the ends and of the stop, the close of the pools) fit inside that time: the worker then ends a body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill.
 - `child_preload` (Linux): `ChildPreload.LIBRARY` (default) forks each child from a process that imported Perennial once; each child imports the app itself.
   `APP` shares the imported app too: module code runs once, so make clients, connections and threads in `child_process_start` and not at import. An import that fails or leaves a thread or a socket is refused (`APP_PRELOAD_REFUSED`), and so is a worker that your own program starts.
   `NO_PRELOAD` starts each child as a new process.
@@ -116,7 +117,7 @@ FULL_WORKER = Worker(
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit.at_most_bytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap`. A live worker with other settings is a finding of the live check.
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `suspected_tasks` `SuspectedTasks.TEST_ALONE`, `cluster_cap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
   Start it from the CLI: `perennial worker module:attr`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.

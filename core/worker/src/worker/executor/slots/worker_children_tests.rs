@@ -4,7 +4,7 @@
 //! route of each claimed attempt to the pool of its kind (Python
 //! `clients/python/tests/unit/test_claim_plan.py::TestClaimPassWithClasses::test_the_pass_sends_the_budgets_and_the_routes`).
 
-use super::on_demand::WaitingWork;
+use super::on_demand::{RouteLook, WaitingWork};
 use super::scripted::{
     act_on_runs, boot_any_kind, ended, idle_child_of_any_kind, process_ended, read_frame, reported,
     result_frame, run_ref, send, serving, shared_result, shell, task, until, Shown, ANSWER_WAIT,
@@ -26,6 +26,7 @@ use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::config::worker_profile::WorkerProfile;
 use perennial_core_model::core::reported_work::{RssMb, RssReading};
 use perennial_core_model::core::task::retry::read_stored_options;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The drain timeout of a stop whose children run no task, or whose tasks
@@ -354,6 +355,74 @@ async fn one_isolated_child_starts_on_demand_in_the_place_of_a_shared_seat_and_e
         dir.lines("pids").len(),
         2,
         "one child on demand, and no replacement"
+    );
+    assert_eq!(
+        stop(children.clone(), spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
+/// The attempt after a crash can need the isolated child too. So the end of that child makes
+/// the next look at the isolated routes due at once: the waiting attempt starts then, and not
+/// after the rest of the poll interval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_isolated_child_on_demand_makes_the_next_look_due_at_once() {
+    let spawner = Spawner::start().unwrap();
+    let profile = profile(serde_json::json!({
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
+    }));
+    let crashing = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "{}{}",
+        boot_any_kind(),
+        act_on_runs(&[(&crashing, "exit 7".to_owned())], 1),
+    );
+    let children = start(&profile, shell(&script), &spawner);
+    let free = |isolated, shared_async| FreeCapacity {
+        isolated,
+        shared_async,
+        shared_thread: 0,
+    };
+    let shown = [Shown::Board(children.board())];
+    until("the shared child serves", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(0, 2)
+    })
+    .await;
+    let on_demand = children
+        .on_demand()
+        .expect("a worker with no isolated child");
+    let looked = tokio::time::Instant::now();
+    assert_eq!(
+        on_demand.seat().look_at(looked, CLAIM_POLL_INTERVAL),
+        RouteLook::Due
+    );
+    assert_eq!(on_demand.work_waits(), WaitingWork::New);
+    children.start_on_demand_child_in_a_free_seat();
+    until(
+        "the isolated child waits for work",
+        STATE_WAIT,
+        &shown,
+        || children.free_capacity() == free(1, 1),
+    )
+    .await;
+    on_demand.seat().offered();
+    assert_eq!(
+        on_demand.seat().look_at(looked, CLAIM_POLL_INTERVAL),
+        RouteLook::NotBefore(looked + CLAIM_POLL_INTERVAL),
+        "the look of this interval is done"
+    );
+
+    let _lost = tokio::time::timeout(ANSWER_WAIT, attempt_end(submit(&children, &crashing)))
+        .await
+        .expect("the end of the task comes within the bound");
+    until("the slot has no child", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(0, 2)
+    })
+    .await;
+
+    assert_eq!(
+        on_demand.seat().look_at(looked, CLAIM_POLL_INTERVAL),
+        RouteLook::Due
     );
     assert_eq!(
         stop(children.clone(), spawner, SHORT_DRAIN).await.report,

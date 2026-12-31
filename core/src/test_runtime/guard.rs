@@ -48,7 +48,7 @@ impl LockStatement for RuntimeLockStatement {
     type Answer = LockAnswer;
 
     fn sql(&self) -> &'static str {
-        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0)) AS taken"
+        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0::bigint)) AS taken"
     }
 
     fn parameters(&self) -> Vec<&(dyn ToSql + Sync)> {
@@ -132,7 +132,7 @@ pub(crate) async fn read_schema_state(
         .query_one(
             "SELECT \
                EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS schema_exists, \
-               coalesce((SELECT obj_description(n.oid, 'pg_namespace') = $2 \
+               coalesce((SELECT pg_catalog.obj_description(n.oid, 'pg_namespace') = $2 \
                          FROM pg_namespace n WHERE n.nspname = $1), false) AS marked, \
                EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                        WHERE n.nspname = $1) AS has_relations",

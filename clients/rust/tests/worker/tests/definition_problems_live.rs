@@ -1,5 +1,5 @@
 //! A live worker whose definitions the core refuses: each problem is listed once, with the core's code, subject and
-//! text, and the worker writes nothing (v0.9.0).
+//! text, and the worker writes nothing.
 
 use std::path::Path;
 

@@ -1,4 +1,4 @@
-//! 0.9.0 stored-form golden vectors for all opaque text forms
+//! Stored-form golden vectors for all opaque text forms
 //! (`tr_`, `wr_`, `qr_`, `wk_`, `fp_`, `ct_`, `pc_`, `dc_`, `ou_`, `ci_`),
 //! pre-decode UTF-8 byte caps, `TaskListCursor`, `DeferredCallRecord`, and
 //! `TaskRerunCommandPayload`.

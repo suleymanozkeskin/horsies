@@ -170,6 +170,10 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed, .. })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash.
+  `app.tasks().state("name")` gives `Ok(TaskState)`: `SharesProcess`, `OnTest { runs_left, since }` or `RunsAlone { cause, since, runs_without_crash }`.
+  After a repair call `app.tasks().share_again("name", "reason")`. `app.tasks().run_alone("name", "reason")` lets each new attempt run alone until then.
+  The live check names such a task as `TaskRunsAlone`. A worker without isolated processes runs one such attempt at a time.
 - `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000).
   It gives `LimitSetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
   `app.limits().list_runs("name", LimitKey::All, Some(LimitRole::WaitsForPlace), PageRequest::first(n))` lists runs that hold or wait for a place.

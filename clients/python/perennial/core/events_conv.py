@@ -27,8 +27,10 @@ from perennial._reasons import (
 from perennial._runs import (
     AttemptSupersededEvent,
     ChildProcessIncidentEvent,
+    BlockedEventLoop,
     ChildStepKeptRunningEvent,
     CommandAppliedEvent,
+    CrashedAlone,
     DeclaredErrorCode,
     DroppedByRetention,
     DuplicateInboxItemDroppedEvent,
@@ -52,11 +54,14 @@ from perennial._runs import (
     HeldCallWorkflowOfAnyVersion,
     Origin,
     QuarantineId,
+    RanWithoutCrash,
     RerunOf,
+    RunsAloneCause,
     ScheduledFire,
     ScheduleFireRefusedEvent,
     SentByCaller,
     SentByRun,
+    SetByOperator,
     SignalAcceptedEvent,
     SignalConsumedEvent,
     SignalDelivery,
@@ -66,7 +71,10 @@ from perennial._runs import (
     StepRecordedEvent,
     StepStateCode,
     StoppedAtStopRequest,
+    Stuck,
     SuspectGroup,
+    TaskPlacementChangedEvent,
+    TaskPlacementCode,
     TaskRunEndedEvent,
     TaskRunId,
     TaskRunSentEvent,
@@ -243,8 +251,31 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
                 code=_held_call_refusal_code(notice.refusal),
                 refused_at=notice.refused_at,
             )
+        case ev.FeedEventNoticeTaskPlacementChanged():
+            placement, cause = _placement_change(notice.change)
+            return TaskPlacementChangedEvent(task=notice.task, placement=placement, cause=cause)
         case _:
             assert_never(notice)
+
+
+def _placement_change(
+    change: ev.TaskPlacementChangeNotice,
+) -> tuple[TaskPlacementCode, RunsAloneCause | RanWithoutCrash]:
+    match change:
+        case ev.TaskPlacementChangeNoticeCrashedAlone():
+            return TaskPlacementCode.RUNS_ALONE, CrashedAlone(TaskRunId._from_uuid(change.run))
+        case ev.TaskPlacementChangeNoticeBlockedEventLoop():
+            return TaskPlacementCode.RUNS_ALONE, BlockedEventLoop(TaskRunId._from_uuid(change.run))
+        case ev.TaskPlacementChangeNoticeStuck():
+            return TaskPlacementCode.RUNS_ALONE, Stuck(TaskRunId._from_uuid(change.run))
+        case ev.TaskPlacementChangeNoticeSetAloneByOperator():
+            return TaskPlacementCode.RUNS_ALONE, SetByOperator(change.reason)
+        case ev.TaskPlacementChangeNoticeRanWithoutCrash():
+            return TaskPlacementCode.SHARES_PROCESS, RanWithoutCrash()
+        case ev.TaskPlacementChangeNoticeSharedAgainByOperator():
+            return TaskPlacementCode.SHARES_PROCESS, SetByOperator(change.reason)
+        case _:
+            assert_never(change)
 
 
 def _held_call_run(run: ev.HeldCallRunNotice) -> HeldCallRun:

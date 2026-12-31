@@ -30,7 +30,7 @@ use crate::db::notice::ConnectionNotices;
 /// The read of [`ServerSeen`]: one row with the column `server_start`, `NULL` on a server
 /// in recovery.
 pub(super) const READ_SERVER_START_SQL: &str = "SELECT CASE WHEN NOT pg_is_in_recovery() \
-     THEN (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint END AS server_start";
+     THEN (extract(epoch FROM pg_postmaster_start_time()) * 1000000::numeric)::bigint END AS server_start";
 
 /// The start of a PostgreSQL server, in microseconds of the Unix epoch. Two servers have
 /// two starts, and a server that started again is another one: no session of before lives.

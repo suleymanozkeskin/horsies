@@ -102,7 +102,7 @@ macro_rules! stripes_of_the_taken {
             "::int4[])[limited.place] + ",
             $entry,
             ".q_rn - 1] \
-              FROM (SELECT array_position($",
+              FROM (SELECT pg_catalog.array_position($",
             $queues,
             "::int2[], ",
             $entry,
@@ -370,9 +370,9 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_attempt_queue q \
          SET state = 2, \
              worker_id = $6, \
-             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
              claimed_at = perennial.perennial_now(), \
-             lease_until = perennial.perennial_now() + ($7::bigint * interval '1 microsecond'), \
+             lease_until = perennial.perennial_now() + ($7::bigint::float8 * interval '1 microsecond'), \
              claims = least(q.claims + 1, 32767)::smallint, \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
@@ -398,6 +398,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              q.claims, \
              q.origin, \
              q.suspect_count, \
+             q.sent_alone, \
              q.retention_class_id, \
              q.queue_stripe, \
              q.cluster_stripe \
@@ -469,6 +470,10 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          u.claims, \
          u.origin, \
          u.suspect_count, \
+         u.sent_alone, \
+         (CASE tn.placement WHEN 1 THEN 1 WHEN 3 THEN 4 WHEN 4 THEN 5 ELSE \
+             CASE WHEN tn.tests_owed > 0 AND tn.tests_open < greatest(tn.incident_streak, 1) \
+                  THEN 3 ELSE 2 END END)::smallint AS task_placement, \
          u.retention_class_id, \
          u.queue_stripe, \
          u.cluster_stripe \
@@ -670,9 +675,9 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_attempt_queue q \
          SET state = 2, \
              worker_id = $7, \
-             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
              claimed_at = perennial.perennial_now(), \
-             lease_until = perennial.perennial_now() + ($8::bigint * interval '1 microsecond'), \
+             lease_until = perennial.perennial_now() + ($8::bigint::float8 * interval '1 microsecond'), \
              claims = least(q.claims + 1, 32767)::smallint, \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
@@ -698,6 +703,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              q.claims, \
              q.origin, \
              q.suspect_count, \
+             q.sent_alone, \
              q.retention_class_id, \
              q.queue_stripe, \
              q.cluster_stripe \
@@ -762,6 +768,10 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          u.claims, \
          u.origin, \
          u.suspect_count, \
+         u.sent_alone, \
+         (CASE tn.placement WHEN 1 THEN 1 WHEN 3 THEN 4 WHEN 4 THEN 5 ELSE \
+             CASE WHEN tn.tests_owed > 0 AND tn.tests_open < greatest(tn.incident_streak, 1) \
+                  THEN 3 ELSE 2 END END)::smallint AS task_placement, \
          u.retention_class_id, \
          u.queue_stripe, \
          u.cluster_stripe \
@@ -978,7 +988,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_wake_up_queue q \
          SET state = 2, \
              worker_id = $5, \
-             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
              claimed_at = perennial.perennial_now(), \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
@@ -1249,7 +1259,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_wake_up_queue q \
          SET state = 2, \
              worker_id = $6, \
-             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
              claimed_at = perennial.perennial_now(), \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \

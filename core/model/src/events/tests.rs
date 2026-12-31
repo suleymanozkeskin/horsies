@@ -649,6 +649,24 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
             }),
         ),
         (
+            "task_placement_changed",
+            notice(FeedEventNotice::TaskPlacementChanged {
+                task: text("images.resize"),
+                change: TaskPlacementChangeNotice::CrashedAlone { run: vector_run() },
+                changed_at: time(VECTOR_AT),
+            }),
+        ),
+        (
+            "task_placement_changed_by_operator",
+            notice(FeedEventNotice::TaskPlacementChanged {
+                task: text("images.resize"),
+                change: TaskPlacementChangeNotice::SharedAgainByOperator {
+                    reason: text("fixed in build 214"),
+                },
+                changed_at: time(VECTOR_AT),
+            }),
+        ),
+        (
             "held_batch_refused",
             notice(FeedEventNotice::HeldCallRefused {
                 call: vector_run(),
@@ -1130,8 +1148,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_eight() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 29);
+fn the_contract_version_of_the_feed_notice_is_thirty() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 30);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {

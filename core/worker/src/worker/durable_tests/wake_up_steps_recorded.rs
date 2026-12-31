@@ -148,6 +148,7 @@ async fn the_reaper_records_the_steps_of_a_wake_up_whose_worker_is_lost_and_so_d
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
             | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::TaskPlacementChanged(_)
             | FeedEvent::HeldCallRefused(_) => None,
         })
         .collect();

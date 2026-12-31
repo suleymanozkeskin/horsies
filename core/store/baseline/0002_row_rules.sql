@@ -4,7 +4,8 @@
 --
 -- PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and
 -- keeps the planned expressions of a PL/pgSQL function for the session. For each table with a CHECK, the rules of
--- its CHECKs are in the function <table>_row_rules, with the readable rule texts of 0001_schema.sql, and the table
+-- its CHECKs are in the function <table>_row_rules, with the readable rule texts of 0001_schema.sql and the schema
+-- pg_catalog before each function that a rule calls (the functions run with the search path of the writer). The table
 -- has one CHECK that calls it with the columns that a rule reads. The function tests all rules in one expression (a
 -- rule holds when it is not false, as a CHECK does). A row that fails the test goes to <table>_refuse_row, which
 -- tests the rules one by one, in the byte order of their constraint names (the order of PostgreSQL). The first
@@ -12,7 +13,7 @@
 -- only when a row breaks a rule, so it does not hold the texts of the refusals. Apply after 0001_schema.sql and
 -- before any leaf partition is made.
 
--- perennial_task_names: 4 rules
+-- perennial_task_names: 6 rules
 CREATE FUNCTION perennial_task_names_refuse_row(
     "run_limit_id" integer,
     "queue_id" smallint,
@@ -20,7 +21,16 @@ CREATE FUNCTION perennial_task_names_refuse_row(
     "execution_mode" smallint,
     "run_limit_scope" smallint,
     "name" text,
-    "retention_class_id" smallint
+    "retention_class_id" smallint,
+    "placement" smallint,
+    "tests_owed" smallint,
+    "tests_open" integer,
+    "incident_streak" smallint,
+    "runs_without_crash" smallint,
+    "found_by" smallint,
+    "found_in_task_run_id" uuid,
+    "placed_at" timestamptz,
+    "placed_reason" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -30,10 +40,20 @@ BEGIN
             CONSTRAINT = 'perennial_task_names_mode_known',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_mode_known"';
     END IF;
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
             CONSTRAINT = 'perennial_task_names_name_length',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_name_length"';
+    END IF;
+    IF NOT (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_placement_counts',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_counts"';
+    END IF;
+    IF NOT (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_placement_facts',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_facts"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
@@ -56,29 +76,42 @@ CREATE FUNCTION perennial_task_names_row_rules(
     "execution_mode" smallint,
     "run_limit_scope" smallint,
     "name" text,
-    "retention_class_id" smallint
+    "retention_class_id" smallint,
+    "placement" smallint,
+    "tests_owed" smallint,
+    "tests_open" integer,
+    "incident_streak" smallint,
+    "runs_without_crash" smallint,
+    "found_by" smallint,
+    "found_in_task_run_id" uuid,
+    "placed_at" timestamptz,
+    "placed_reason" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
     IF (execution_mode IN (1, 2, 3)) IS NOT FALSE
-       AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) IS NOT FALSE
+       AND (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024)) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) IS NOT FALSE
        AND (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_task_names_refuse_row("run_limit_id", "queue_id", "kind", "execution_mode", "run_limit_scope", "name", "retention_class_id");
+    RETURN perennial.perennial_task_names_refuse_row("run_limit_id", "queue_id", "kind", "execution_mode", "run_limit_scope", "name", "retention_class_id", "placement", "tests_owed", "tests_open", "incident_streak", "runs_without_crash", "found_by", "found_in_task_run_id", "placed_at", "placed_reason");
 END
 $rules$;
 ALTER TABLE perennial_task_names
     DROP CONSTRAINT perennial_task_names_mode_known,
     DROP CONSTRAINT perennial_task_names_name_length,
+    DROP CONSTRAINT perennial_task_names_placement_counts,
+    DROP CONSTRAINT perennial_task_names_placement_facts,
     DROP CONSTRAINT perennial_task_names_run_limit_shape,
     DROP CONSTRAINT perennial_task_names_shape_by_kind,
-    ADD CONSTRAINT perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id));
+    ADD CONSTRAINT perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id, placement, tests_owed, tests_open, incident_streak, runs_without_crash, found_by, found_in_task_run_id, placed_at, placed_reason));
 COMMENT ON CONSTRAINT perennial_task_names_row_rules ON perennial_task_names IS
-    'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 6 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_queues: 3 rules
 CREATE FUNCTION perennial_queues_refuse_row(
@@ -89,7 +122,7 @@ CREATE FUNCTION perennial_queues_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queues',
             CONSTRAINT = 'perennial_queues_name_length',
             MESSAGE = 'new row for relation "perennial_queues" violates check constraint "perennial_queues_name_length"';
@@ -116,7 +149,7 @@ CREATE FUNCTION perennial_queues_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+    IF (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
        AND (permit_cap_kind IN (1, 2)) IS NOT FALSE
        AND (priority BETWEEN 1 AND 100) IS NOT FALSE
     THEN
@@ -146,7 +179,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflows_form_known',
             MESSAGE = 'new row for relation "perennial_workflows" violates check constraint "perennial_workflows_form_known"';
     END IF;
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflows',
             CONSTRAINT = 'perennial_workflows_name_length',
             MESSAGE = 'new row for relation "perennial_workflows" violates check constraint "perennial_workflows_name_length"';
@@ -163,7 +196,7 @@ CREATE FUNCTION perennial_workflows_row_rules(
     AS $rules$
 BEGIN
     IF (form IN (1, 2)) IS NOT FALSE
-       AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -192,7 +225,7 @@ CREATE FUNCTION perennial_workflow_versions_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (hook_target_ids IS NULL OR (array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) THEN
+    IF NOT (hook_target_ids IS NULL OR (pg_catalog.array_ndims(hook_target_ids) = 1 AND pg_catalog.array_lower(hook_target_ids, 1) = 1 AND pg_catalog.cardinality(hook_target_ids) BETWEEN 1 AND 8 AND pg_catalog.array_position(hook_target_ids, NULL) IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
             CONSTRAINT = 'perennial_workflow_versions_hooks_shape',
             MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_hooks_shape"';
@@ -212,7 +245,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_versions_run_limit_shape',
             MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_run_limit_shape"';
     END IF;
-    IF NOT (signal_name_ids IS NULL OR (array_ndims(signal_name_ids) = 1 AND array_lower(signal_name_ids, 1) = 1 AND cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND array_position(signal_name_ids, NULL) IS NULL)) THEN
+    IF NOT (signal_name_ids IS NULL OR (pg_catalog.array_ndims(signal_name_ids) = 1 AND pg_catalog.array_lower(signal_name_ids, 1) = 1 AND pg_catalog.cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND pg_catalog.array_position(signal_name_ids, NULL) IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
             CONSTRAINT = 'perennial_workflow_versions_signals_shape',
             MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_signals_shape"';
@@ -245,11 +278,11 @@ CREATE FUNCTION perennial_workflow_versions_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (hook_target_ids IS NULL OR (array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) IS NOT FALSE
+    IF (hook_target_ids IS NULL OR (pg_catalog.array_ndims(hook_target_ids) = 1 AND pg_catalog.array_lower(hook_target_ids, 1) = 1 AND pg_catalog.cardinality(hook_target_ids) BETWEEN 1 AND 8 AND pg_catalog.array_position(hook_target_ids, NULL) IS NULL)) IS NOT FALSE
        AND (execution_mode IN (1, 2, 3)) IS NOT FALSE
        AND (run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval '0')) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))) IS NOT FALSE
-       AND (signal_name_ids IS NULL OR (array_ndims(signal_name_ids) = 1 AND array_lower(signal_name_ids, 1) = 1 AND cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND array_position(signal_name_ids, NULL) IS NULL)) IS NOT FALSE
+       AND (signal_name_ids IS NULL OR (pg_catalog.array_ndims(signal_name_ids) = 1 AND pg_catalog.array_lower(signal_name_ids, 1) = 1 AND pg_catalog.cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND pg_catalog.array_position(signal_name_ids, NULL) IS NULL)) IS NOT FALSE
        AND (version >= 1) IS NOT FALSE
        AND (wake_up_priority BETWEEN 1 AND 100) IS NOT FALSE
     THEN
@@ -289,7 +322,7 @@ BEGIN
             CONSTRAINT = 'perennial_run_limits_initial_max_open_range',
             MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_initial_max_open_range"';
     END IF;
-    IF NOT (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255) THEN
+    IF NOT (key_field IS NULL OR pg_catalog.octet_length(key_field) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
             CONSTRAINT = 'perennial_run_limits_key_field_length',
             MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_key_field_length"';
@@ -299,7 +332,7 @@ BEGIN
             CONSTRAINT = 'perennial_run_limits_max_open_range',
             MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_max_open_range"';
     END IF;
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
             CONSTRAINT = 'perennial_run_limits_name_length',
             MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_name_length"';
@@ -342,9 +375,9 @@ CREATE FUNCTION perennial_run_limits_row_rules(
     AS $rules$
 BEGIN
     IF (initial_max_open BETWEEN 1 AND 10000) IS NOT FALSE
-       AND (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (key_field IS NULL OR pg_catalog.octet_length(key_field) BETWEEN 1 AND 255) IS NOT FALSE
        AND (max_open BETWEEN 1 AND 10000) IS NOT FALSE
-       AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
        AND ((place_reuse_after IS NULL) = (place_reuse_from IS NULL) AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))) IS NOT FALSE
        AND (place_reuse_after IS NULL OR place_reuse_after > interval '0') IS NOT FALSE
        AND (scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))) IS NOT FALSE
@@ -560,7 +593,7 @@ BEGIN
             CONSTRAINT = 'perennial_retention_classes_family_known',
             MESSAGE = 'new row for relation "perennial_retention_classes" violates check constraint "perennial_retention_classes_family_known"';
     END IF;
-    IF NOT ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)) THEN
+    IF NOT ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, pg_catalog.ceil(period_days::numeric / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_retention_classes',
             CONSTRAINT = 'perennial_retention_classes_shape_by_kind',
             MESSAGE = 'new row for relation "perennial_retention_classes" violates check constraint "perennial_retention_classes_shape_by_kind"';
@@ -579,7 +612,7 @@ CREATE FUNCTION perennial_retention_classes_row_rules(
     AS $rules$
 BEGIN
     IF (family IN (1, 2)) IS NOT FALSE
-       AND ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)) IS NOT FALSE
+       AND ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, pg_catalog.ceil(period_days::numeric / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -647,7 +680,7 @@ BEGIN
             CONSTRAINT = 'perennial_signal_names_match_key_rule_known',
             MESSAGE = 'new row for relation "perennial_signal_names" violates check constraint "perennial_signal_names_match_key_rule_known"';
     END IF;
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_signal_names',
             CONSTRAINT = 'perennial_signal_names_name_length',
             MESSAGE = 'new row for relation "perennial_signal_names" violates check constraint "perennial_signal_names_name_length"';
@@ -666,7 +699,7 @@ CREATE FUNCTION perennial_signal_names_row_rules(
 BEGIN
     IF (buffer_limit BETWEEN 1 AND 10000) IS NOT FALSE
        AND (match_key_rule IN (1, 2)) IS NOT FALSE
-       AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -691,7 +724,7 @@ CREATE FUNCTION perennial_value_names_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_value_names',
             CONSTRAINT = 'perennial_value_names_name_length',
             MESSAGE = 'new row for relation "perennial_value_names" violates check constraint "perennial_value_names_name_length"';
@@ -714,7 +747,7 @@ CREATE FUNCTION perennial_value_names_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+    IF (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
        AND (owner_kind IN (1, 2) AND (owner_kind = 1) = (task_name_id IS NOT NULL) AND (owner_kind = 2) = (workflow_id IS NOT NULL)) IS NOT FALSE
     THEN
         RETURN true;
@@ -736,7 +769,7 @@ CREATE FUNCTION perennial_schedule_names_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_names',
             CONSTRAINT = 'perennial_schedule_names_name_length',
             MESSAGE = 'new row for relation "perennial_schedule_names" violates check constraint "perennial_schedule_names_name_length"';
@@ -751,7 +784,7 @@ CREATE FUNCTION perennial_schedule_names_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+    IF (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -783,7 +816,7 @@ CREATE FUNCTION perennial_schedule_definitions_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 267386880) THEN
+    IF NOT (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR pg_catalog.octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND pg_catalog.octet_length(pattern) BETWEEN 1 AND 8192 AND pg_catalog.octet_length(time_zone) BETWEEN 1 AND 64 AND pg_catalog.octet_length(input) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_definitions',
             CONSTRAINT = 'perennial_schedule_definitions_shape',
             MESSAGE = 'new row for relation "perennial_schedule_definitions" violates check constraint "perennial_schedule_definitions_shape"';
@@ -810,7 +843,7 @@ CREATE FUNCTION perennial_schedule_definitions_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 267386880) IS NOT FALSE
+    IF (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR pg_catalog.octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND pg_catalog.octet_length(pattern) BETWEEN 1 AND 8192 AND pg_catalog.octet_length(time_zone) BETWEEN 1 AND 64 AND pg_catalog.octet_length(input) <= 267386880) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -830,7 +863,7 @@ CREATE FUNCTION perennial_schedule_sets_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_sets',
             CONSTRAINT = 'perennial_schedule_sets_name_length',
             MESSAGE = 'new row for relation "perennial_schedule_sets" violates check constraint "perennial_schedule_sets_name_length"';
@@ -845,7 +878,7 @@ CREATE FUNCTION perennial_schedule_sets_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+    IF (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -947,7 +980,7 @@ BEGIN
             CONSTRAINT = 'perennial_workers_configuration_positive',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_configuration_positive"';
     END IF;
-    IF NOT (num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5)) THEN
+    IF NOT (pg_catalog.num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
             CONSTRAINT = 'perennial_workers_configuration_whole',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_configuration_whole"';
@@ -972,7 +1005,7 @@ BEGIN
             CONSTRAINT = 'perennial_workers_isolated_positive',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_isolated_positive"';
     END IF;
-    IF NOT (num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL)) THEN
+    IF NOT (pg_catalog.num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR pg_catalog.num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
             CONSTRAINT = 'perennial_workers_isolated_whole',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_isolated_whole"';
@@ -997,7 +1030,7 @@ BEGIN
             CONSTRAINT = 'perennial_workers_shared_async_positive',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_async_positive"';
     END IF;
-    IF NOT (num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL)) THEN
+    IF NOT (pg_catalog.num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR pg_catalog.num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
             CONSTRAINT = 'perennial_workers_shared_async_whole',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_async_whole"';
@@ -1007,7 +1040,7 @@ BEGIN
             CONSTRAINT = 'perennial_workers_shared_thread_positive',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_thread_positive"';
     END IF;
-    IF NOT (num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL)) THEN
+    IF NOT (pg_catalog.num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR pg_catalog.num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
             CONSTRAINT = 'perennial_workers_shared_thread_whole',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_thread_whole"';
@@ -1022,7 +1055,7 @@ BEGIN
             CONSTRAINT = 'perennial_workers_turns_positive',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_turns_positive"';
     END IF;
-    IF NOT (num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL)) THEN
+    IF NOT (pg_catalog.num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
             CONSTRAINT = 'perennial_workers_turns_whole',
             MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_turns_whole"';
@@ -1072,22 +1105,22 @@ BEGIN
     IF (beat_count >= 0) IS NOT FALSE
        AND (claim_lease > interval '0') IS NOT FALSE
        AND (least(beat_interval, self_stop_after, drain_timeout) > interval '0' AND claims_past_seats >= 0 AND connections >= 1) IS NOT FALSE
-       AND (num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5)) IS NOT FALSE
+       AND (pg_catalog.num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5)) IS NOT FALSE
        AND (dead_at IS NULL OR dead_at >= alive_at) IS NOT FALSE
        AND (death_span > interval '0') IS NOT FALSE
        AND ((drain_requested_at IS NULL) = (drain_command_id IS NULL)) IS NOT FALSE
        AND (least(isolated_children, isolated_connections, isolated_replaced_after_tasks) >= 1 AND isolated_replaced_above_bytes >= 1) IS NOT FALSE
-       AND (num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
+       AND (pg_catalog.num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR pg_catalog.num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
        AND (stopped_at IS NULL OR dead_at IS NULL) IS NOT FALSE
        AND (reaped_at IS NULL OR (dead_at IS NOT NULL AND reaped_at >= dead_at)) IS NOT FALSE
        AND (settle_span > interval '0') IS NOT FALSE
        AND (least(shared_async_children, shared_async_connections, shared_async_seats, shared_async_replaced_after_tasks) >= 1 AND shared_async_replaced_above_bytes >= 1) IS NOT FALSE
-       AND (num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
+       AND (pg_catalog.num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR pg_catalog.num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
        AND (least(shared_thread_children, shared_thread_connections, shared_thread_seats, shared_thread_replaced_after_tasks) >= 1 AND shared_thread_replaced_above_bytes >= 1) IS NOT FALSE
-       AND (num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
+       AND (pg_catalog.num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR pg_catalog.num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
        AND (stopped_at IS NULL OR stopped_at >= alive_at) IS NOT FALSE
        AND (turn_linger >= interval '0' AND least(turn_time_slice, turn_time_limit) > interval '0' AND turn_crash_limit >= 1) IS NOT FALSE
-       AND (num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
+       AND (pg_catalog.num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -1180,7 +1213,7 @@ ALTER TABLE perennial_queue_permit_pools
 COMMENT ON CONSTRAINT perennial_queue_permit_pools_row_rules ON perennial_queue_permit_pools IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_cluster_settings: 6 rules
+-- perennial_cluster_settings: 7 rules
 CREATE FUNCTION perennial_cluster_settings_refuse_row(
     "stored_value_limit_kind" smallint,
     "stored_value_limit" bigint,
@@ -1188,7 +1221,8 @@ CREATE FUNCTION perennial_cluster_settings_refuse_row(
     "worker_snapshot_days" smallint,
     "incident_record_days" smallint,
     "request_record_days" smallint,
-    "batches_at_once" integer
+    "batches_at_once" integer,
+    "suspected_tasks" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1218,6 +1252,11 @@ BEGIN
             CONSTRAINT = 'perennial_cluster_settings_stored_value_limit_with_its_kind',
             MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_stored_value_limit_with_its_kind"';
     END IF;
+    IF NOT (suspected_tasks IN (1, 2)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_suspected_tasks_known',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_suspected_tasks_known"';
+    END IF;
     IF NOT (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
             CONSTRAINT = 'perennial_cluster_settings_windows_range',
@@ -1234,7 +1273,8 @@ CREATE FUNCTION perennial_cluster_settings_row_rules(
     "worker_snapshot_days" smallint,
     "incident_record_days" smallint,
     "request_record_days" smallint,
-    "batches_at_once" integer
+    "batches_at_once" integer,
+    "suspected_tasks" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1244,11 +1284,12 @@ BEGIN
        AND (stored_value_limit_kind IN (1, 2)) IS NOT FALSE
        AND (stored_value_limit BETWEEN 1024 AND 267386880) IS NOT FALSE
        AND ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL)) IS NOT FALSE
+       AND (suspected_tasks IN (1, 2)) IS NOT FALSE
        AND (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_cluster_settings_refuse_row("stored_value_limit_kind", "stored_value_limit", "cluster_cap", "worker_snapshot_days", "incident_record_days", "request_record_days", "batches_at_once");
+    RETURN perennial.perennial_cluster_settings_refuse_row("stored_value_limit_kind", "stored_value_limit", "cluster_cap", "worker_snapshot_days", "incident_record_days", "request_record_days", "batches_at_once", "suspected_tasks");
 END
 $rules$;
 ALTER TABLE perennial_cluster_settings
@@ -1257,10 +1298,11 @@ ALTER TABLE perennial_cluster_settings
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known,
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_range,
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_with_its_kind,
+    DROP CONSTRAINT perennial_cluster_settings_suspected_tasks_known,
     DROP CONSTRAINT perennial_cluster_settings_windows_range,
-    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once));
+    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, suspected_tasks));
 COMMENT ON CONSTRAINT perennial_cluster_settings_row_rules ON perennial_cluster_settings IS
-    'the 6 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_sweep_marks: 2 rules
 CREATE FUNCTION perennial_sweep_marks_refuse_row(
@@ -1306,7 +1348,7 @@ ALTER TABLE perennial_sweep_marks
 COMMENT ON CONSTRAINT perennial_sweep_marks_row_rules ON perennial_sweep_marks IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_attempt_queue: 16 rules
+-- perennial_attempt_queue: 17 rules
 CREATE FUNCTION perennial_attempt_queue_refuse_row(
     "workflow_run_id" uuid,
     "limit_key_digest" uuid,
@@ -1331,7 +1373,8 @@ CREATE FUNCTION perennial_attempt_queue_refuse_row(
     "failed_begins" smallint,
     "stop_cause" smallint,
     "queue_stripe" smallint,
-    "cluster_stripe" smallint
+    "cluster_stripe" smallint,
+    "sent_alone" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1396,6 +1439,11 @@ BEGIN
             CONSTRAINT = 'perennial_attempt_queue_priority_range',
             MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_priority_range"';
     END IF;
+    IF NOT (sent_alone IN (1, 2)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_sent_alone_known',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_sent_alone_known"';
+    END IF;
     IF NOT (state IN (1, 2, 3, 4, 5, 6, 7)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
             CONSTRAINT = 'perennial_attempt_queue_state_known',
@@ -1444,7 +1492,8 @@ CREATE FUNCTION perennial_attempt_queue_row_rules(
     "failed_begins" smallint,
     "stop_cause" smallint,
     "queue_stripe" smallint,
-    "cluster_stripe" smallint
+    "cluster_stripe" smallint,
+    "sent_alone" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1461,6 +1510,7 @@ BEGIN
        AND ((state IN (4, 6, 7)) = (parked_at IS NOT NULL)) IS NOT FALSE
        AND (state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) IS NOT FALSE
        AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+       AND (sent_alone IN (1, 2)) IS NOT FALSE
        AND (state IN (1, 2, 3, 4, 5, 6, 7)) IS NOT FALSE
        AND ((origin = 4) = (step_seq IS NOT NULL)) IS NOT FALSE
        AND ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)) IS NOT FALSE
@@ -1468,7 +1518,7 @@ BEGIN
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_attempt_queue_refuse_row("workflow_run_id", "limit_key_digest", "due_at", "arrives_at", "lease_until", "claimed_at", "parked_at", "claim_generation", "limit_wait_seq", "begun_at", "stop_requested_at", "worker_id", "run_limit_id", "step_seq", "priority", "state", "attempt", "claims", "origin", "suspect_count", "failed_begins", "stop_cause", "queue_stripe", "cluster_stripe");
+    RETURN perennial.perennial_attempt_queue_refuse_row("workflow_run_id", "limit_key_digest", "due_at", "arrives_at", "lease_until", "claimed_at", "parked_at", "claim_generation", "limit_wait_seq", "begun_at", "stop_requested_at", "worker_id", "run_limit_id", "step_seq", "priority", "state", "attempt", "claims", "origin", "suspect_count", "failed_begins", "stop_cause", "queue_stripe", "cluster_stripe", "sent_alone");
 END
 $rules$;
 ALTER TABLE perennial_attempt_queue
@@ -1484,13 +1534,14 @@ ALTER TABLE perennial_attempt_queue
     DROP CONSTRAINT perennial_attempt_queue_parked_by_state,
     DROP CONSTRAINT perennial_attempt_queue_permits_only_when_claimed_or_begun,
     DROP CONSTRAINT perennial_attempt_queue_priority_range,
+    DROP CONSTRAINT perennial_attempt_queue_sent_alone_known,
     DROP CONSTRAINT perennial_attempt_queue_state_known,
     DROP CONSTRAINT perennial_attempt_queue_step_by_origin,
     DROP CONSTRAINT perennial_attempt_queue_stop_by_state,
     DROP CONSTRAINT perennial_attempt_queue_worker_by_state,
-    ADD CONSTRAINT perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe));
+    ADD CONSTRAINT perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe, sent_alone));
 COMMENT ON CONSTRAINT perennial_attempt_queue_row_rules ON perennial_attempt_queue IS
-    'the 16 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 17 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_wake_up_queue: 11 rules
 CREATE FUNCTION perennial_wake_up_queue_refuse_row(
@@ -2194,7 +2245,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_runs_hook_index_by_origin',
             MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_hook_index_by_origin"';
     END IF;
-    IF NOT (octet_length(input) <= 267386880) THEN
+    IF NOT (pg_catalog.octet_length(input) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
             CONSTRAINT = 'perennial_task_runs_input_length',
             MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_input_length"';
@@ -2214,7 +2265,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_runs_key_by_origin',
             MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_key_by_origin"';
     END IF;
-    IF NOT ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)) THEN
+    IF NOT ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
             CONSTRAINT = 'perennial_task_runs_key_text_pair',
             MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_key_text_pair"';
@@ -2274,7 +2325,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_runs_step_by_origin',
             MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_step_by_origin"';
     END IF;
-    IF NOT (octet_length(trace_carrier) <= 4096) THEN
+    IF NOT (pg_catalog.octet_length(trace_carrier) <= 4096) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
             CONSTRAINT = 'perennial_task_runs_trace_carrier_length',
             MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_trace_carrier_length"';
@@ -2329,11 +2380,11 @@ BEGIN
        AND ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))) IS NOT FALSE
        AND ((origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)) IS NOT FALSE
        AND ((hook_index IS NOT NULL) = (origin IN (5, 6)) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)) IS NOT FALSE
-       AND (octet_length(input) <= 267386880) IS NOT FALSE
+       AND (pg_catalog.octet_length(input) <= 267386880) IS NOT FALSE
        AND (invocation = 1 OR origin = 4) IS NOT FALSE
        AND (invocation IN (1, 2, 3)) IS NOT FALSE
        AND (key_digest IS NULL OR origin IN (1, 3, 7, 8)) IS NOT FALSE
-       AND ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
+       AND ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (limit_key_digest IS NULL)) IS NOT FALSE
        AND (max_attempts BETWEEN 1 AND 32767) IS NOT FALSE
        AND (origin BETWEEN 1 AND 8) IS NOT FALSE
@@ -2345,7 +2396,7 @@ BEGIN
        AND ((schedule_name_id IS NOT NULL) = (origin = 2)) IS NOT FALSE
        AND ((origin = 7 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NOT NULL) OR (origin = 8 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NULL) OR (origin = 3 AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)) OR (origin IN (1, 2, 4, 5, 6) AND sent_by_workflow_run_id IS NULL AND sent_by_step_seq IS NULL)) IS NOT FALSE
        AND ((step_seq IS NOT NULL) = (origin IN (4, 5))) IS NOT FALSE
-       AND (octet_length(trace_carrier) <= 4096) IS NOT FALSE
+       AND (pg_catalog.octet_length(trace_carrier) <= 4096) IS NOT FALSE
        AND ((trace_carrier IS NULL) = (trace_id IS NULL)) IS NOT FALSE
     THEN
         RETURN true;
@@ -2439,7 +2490,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_ends_error_data_by_outcome',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_error_data_by_outcome"';
     END IF;
-    IF NOT (octet_length(error_data) <= 268435456) THEN
+    IF NOT (pg_catalog.octet_length(error_data) <= 268435456) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
             CONSTRAINT = 'perennial_task_run_ends_error_data_length',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_error_data_length"';
@@ -2459,7 +2510,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_ends_message_by_outcome',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_message_by_outcome"';
     END IF;
-    IF NOT (octet_length(error_message) <= 65536) THEN
+    IF NOT (pg_catalog.octet_length(error_message) <= 65536) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
             CONSTRAINT = 'perennial_task_run_ends_message_length',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_message_length"';
@@ -2484,7 +2535,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_ends_result_by_outcome',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_result_by_outcome"';
     END IF;
-    IF NOT (octet_length(result) <= 267386880) THEN
+    IF NOT (pg_catalog.octet_length(result) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
             CONSTRAINT = 'perennial_task_run_ends_result_length',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_result_length"';
@@ -2537,16 +2588,16 @@ BEGIN
        AND (ended_by BETWEEN 1 AND 10) IS NOT FALSE
        AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31)) IS NOT FALSE
        AND (error_data IS NULL OR outcome = 2) IS NOT FALSE
-       AND (octet_length(error_data) <= 268435456) IS NOT FALSE
+       AND (pg_catalog.octet_length(error_data) <= 268435456) IS NOT FALSE
        AND ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
        AND ((ended_by = 5) = (outcome = 4) AND (outcome <> 4 OR final_attempt IS NULL)) IS NOT FALSE
        AND (error_message IS NULL OR outcome <> 1) IS NOT FALSE
-       AND (octet_length(error_message) <= 65536) IS NOT FALSE
+       AND (pg_catalog.octet_length(error_message) <= 65536) IS NOT FALSE
        AND (origin BETWEEN 1 AND 8) IS NOT FALSE
        AND (outcome IN (1, 2, 3, 4)) IS NOT FALSE
        AND (ended_by <> 8 OR final_attempt IS NULL) IS NOT FALSE
        AND (result IS NULL OR outcome = 1) IS NOT FALSE
-       AND (octet_length(result) <= 267386880) IS NOT FALSE
+       AND (pg_catalog.octet_length(result) <= 267386880) IS NOT FALSE
        AND ((ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3) AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))) IS NOT FALSE
        AND (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)) IS NOT FALSE
        AND (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL) IS NOT FALSE
@@ -2592,7 +2643,7 @@ CREATE FUNCTION perennial_task_run_output_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0) THEN
+    IF NOT (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR pg_catalog.octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_output',
             CONSTRAINT = 'perennial_task_run_output_shape',
             MESSAGE = 'new row for relation "perennial_task_run_output" violates check constraint "perennial_task_run_output_shape"';
@@ -2611,7 +2662,7 @@ CREATE FUNCTION perennial_task_run_output_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0) IS NOT FALSE
+    IF (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR pg_catalog.octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -2634,7 +2685,7 @@ CREATE FUNCTION perennial_task_run_published_values_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND octet_length(value) <= 267386880) THEN
+    IF NOT (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND pg_catalog.octet_length(value) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_published_values',
             CONSTRAINT = 'perennial_task_run_published_values_shape',
             MESSAGE = 'new row for relation "perennial_task_run_published_values" violates check constraint "perennial_task_run_published_values_shape"';
@@ -2652,7 +2703,7 @@ CREATE FUNCTION perennial_task_run_published_values_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND octet_length(value) <= 267386880) IS NOT FALSE
+    IF (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND pg_catalog.octet_length(value) <= 267386880) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -2698,7 +2749,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_superseded_attempts_ended_how_known',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_ended_how_known"';
     END IF;
-    IF NOT (octet_length(error_data) <= 268435456) THEN
+    IF NOT (pg_catalog.octet_length(error_data) <= 268435456) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
             CONSTRAINT = 'perennial_task_run_superseded_attempts_error_data_length',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_error_data_length"';
@@ -2708,7 +2759,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_superseded_attempts_exit_by_seat_end',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_exit_by_seat_end"';
     END IF;
-    IF NOT (octet_length(error_message) <= 65536) THEN
+    IF NOT (pg_catalog.octet_length(error_message) <= 65536) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
             CONSTRAINT = 'perennial_task_run_superseded_attempts_message_length',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_message_length"';
@@ -2742,9 +2793,9 @@ BEGIN
     IF (attempt BETWEEN 1 AND 32766 AND claims >= 1) IS NOT FALSE
        AND (ended_by IN (1, 2)) IS NOT FALSE
        AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)) IS NOT FALSE
-       AND (octet_length(error_data) <= 268435456) IS NOT FALSE
+       AND (pg_catalog.octet_length(error_data) <= 268435456) IS NOT FALSE
        AND ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
-       AND (octet_length(error_message) <= 65536) IS NOT FALSE
+       AND (pg_catalog.octet_length(error_message) <= 65536) IS NOT FALSE
        AND (claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at) IS NOT FALSE
     THEN
         RETURN true;
@@ -2949,7 +3000,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_runs_graph_facts_by_form',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_graph_facts_by_form"';
     END IF;
-    IF NOT (octet_length(input) <= 267386880) THEN
+    IF NOT (pg_catalog.octet_length(input) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
             CONSTRAINT = 'perennial_workflow_runs_input_length',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_input_length"';
@@ -2959,7 +3010,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_runs_intended_end_by_state',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_intended_end_by_state"';
     END IF;
-    IF NOT ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)) THEN
+    IF NOT ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
             CONSTRAINT = 'perennial_workflow_runs_key_text_pair',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_key_text_pair"';
@@ -3009,12 +3060,12 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_runs_quarantine_by_state',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_quarantine_by_state"';
     END IF;
-    IF NOT (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536) THEN
+    IF NOT (quarantine_detail IS NULL OR pg_catalog.octet_length(quarantine_detail) BETWEEN 1 AND 65536) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
             CONSTRAINT = 'perennial_workflow_runs_quarantine_detail_length',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_quarantine_detail_length"';
     END IF;
-    IF NOT (octet_length(result_or_error) <= 268435456) THEN
+    IF NOT (pg_catalog.octet_length(result_or_error) <= 268435456) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
             CONSTRAINT = 'perennial_workflow_runs_result_or_error_length',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_result_or_error_length"';
@@ -3054,7 +3105,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_runs_state_known',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_state_known"';
     END IF;
-    IF NOT (octet_length(trace_carrier) <= 4096) THEN
+    IF NOT (pg_catalog.octet_length(trace_carrier) <= 4096) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
             CONSTRAINT = 'perennial_workflow_runs_trace_carrier_length',
             MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_trace_carrier_length"';
@@ -3164,9 +3215,9 @@ BEGIN
        AND ((origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)) IS NOT FALSE
        AND (form IN (1, 2)) IS NOT FALSE
        AND ((form = 1 AND build_stage IS NOT NULL AND build_stage IN (1, 2) AND (build_stage = 1) = (shape_id IS NOT NULL) AND segment IS NULL AND segment_first_seq IS NULL) OR (form = 2 AND build_stage IS NULL AND shape_id IS NULL AND segment IS NOT NULL AND segment_first_seq IS NOT NULL AND segment >= 1 AND segment_first_seq >= 0)) IS NOT FALSE
-       AND (octet_length(input) <= 267386880) IS NOT FALSE
+       AND (pg_catalog.octet_length(input) <= 267386880) IS NOT FALSE
        AND ((state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10) OR (state NOT IN (4, 5) AND intended_end IS NULL)) IS NOT FALSE
-       AND ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
+       AND ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (limit_key_digest IS NULL)) IS NOT FALSE
        AND (limit_place_taken_at IS NULL OR (run_limit_id IS NOT NULL AND ended_at IS NOT NULL AND limit_place_taken_at <= ended_at)) IS NOT FALSE
        AND (origin IN (1, 2, 3, 4, 5, 6, 7) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND ((origin = 5 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NOT NULL) OR (origin = 4 AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)) OR (origin = 7 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NULL) OR (origin NOT IN (4, 5, 7) AND started_by_workflow_run_id IS NULL AND started_by_step_seq IS NULL)) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)) IS NOT FALSE
@@ -3176,8 +3227,8 @@ BEGIN
        AND (pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))) IS NOT FALSE
        AND (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) IS NOT FALSE
        AND (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 25) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) IS NOT FALSE
-       AND (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536) IS NOT FALSE
-       AND (octet_length(result_or_error) <= 268435456) IS NOT FALSE
+       AND (quarantine_detail IS NULL OR pg_catalog.octet_length(quarantine_detail) BETWEEN 1 AND 65536) IS NOT FALSE
+       AND (pg_catalog.octet_length(result_or_error) <= 268435456) IS NOT FALSE
        AND (run_span_id <> 0) IS NOT FALSE
        AND (run_trace_id <> '00000000-0000-0000-0000-000000000000'::uuid) IS NOT FALSE
        AND ((schedule_name_id IS NOT NULL) = (origin = 2)) IS NOT FALSE
@@ -3185,7 +3236,7 @@ BEGIN
        AND (start_priority IS NULL OR start_priority BETWEEN 1 AND 100) IS NOT FALSE
        AND (state_change_seq >= 1) IS NOT FALSE
        AND (state BETWEEN 1 AND 10) IS NOT FALSE
-       AND (octet_length(trace_carrier) <= 4096) IS NOT FALSE
+       AND (pg_catalog.octet_length(trace_carrier) <= 4096) IS NOT FALSE
        AND ((trace_carrier IS NULL) = (trace_id IS NULL)) IS NOT FALSE
        AND (wake_up_state IN (1, 2) AND (wake_up_state = 2) = (wake_up_began_at IS NOT NULL) AND (wake_up_state = 2) = (wake_up_worker_id IS NOT NULL) AND (wake_up_state = 1 OR wake_up_generation IS NOT NULL)) IS NOT FALSE
        AND ((wake_up_state = 2) = (wake_up_span_id IS NOT NULL) AND (wake_up_span_id IS NULL OR wake_up_span_id <> 0)) IS NOT FALSE
@@ -3276,7 +3327,7 @@ CREATE FUNCTION perennial_workflow_run_steps_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND array_ndims(change_target_ids) = 1 AND array_lower(change_target_ids, 1) = 1 AND cardinality(change_target_ids) BETWEEN 1 AND 10000 AND array_position(change_target_ids, NULL) IS NULL AND array_ndims(change_fact_kinds) = 1 AND array_lower(change_fact_kinds, 1) = 1 AND cardinality(change_fact_kinds) = cardinality(change_target_ids) AND change_fact_kinds <@ ARRAY[1, 2, 3]::smallint[] AND array_position(change_fact_kinds, NULL) IS NULL AND array_ndims(change_value_name_ids) = 1 AND array_lower(change_value_name_ids, 1) = 1 AND cardinality(change_value_name_ids) = cardinality(change_target_ids) AND array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) THEN
+    IF NOT ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND pg_catalog.array_ndims(change_target_ids) = 1 AND pg_catalog.array_lower(change_target_ids, 1) = 1 AND pg_catalog.cardinality(change_target_ids) BETWEEN 1 AND 10000 AND pg_catalog.array_position(change_target_ids, NULL) IS NULL AND pg_catalog.array_ndims(change_fact_kinds) = 1 AND pg_catalog.array_lower(change_fact_kinds, 1) = 1 AND pg_catalog.cardinality(change_fact_kinds) = pg_catalog.cardinality(change_target_ids) AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND pg_catalog.array_position(change_fact_kinds, NULL) IS NULL AND pg_catalog.array_ndims(change_value_name_ids) = 1 AND pg_catalog.array_lower(change_value_name_ids, 1) = 1 AND pg_catalog.cardinality(change_value_name_ids) = pg_catalog.cardinality(change_target_ids) AND pg_catalog.array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_change_members',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_change_members"';
@@ -3301,7 +3352,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_ended_by_state',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_ended_by_state"';
     END IF;
-    IF NOT (octet_length(envelope) <= 268435456) THEN
+    IF NOT (pg_catalog.octet_length(envelope) <= 268435456) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_envelope_length',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_envelope_length"';
@@ -3316,7 +3367,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_graph_counters',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_graph_counters"';
     END IF;
-    IF NOT (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) THEN
+    IF NOT (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND pg_catalog.array_ndims(hook_target_ids) = 1 AND pg_catalog.array_lower(hook_target_ids, 1) = 1 AND pg_catalog.cardinality(hook_target_ids) BETWEEN 1 AND 8 AND pg_catalog.array_position(hook_target_ids, NULL) IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_hooks_shape',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_hooks_shape"';
@@ -3346,7 +3397,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_limit_key_by_kind',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_limit_key_by_kind"';
     END IF;
-    IF NOT (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND array_ndims(signal_match_key_digests) = 1 AND array_lower(signal_match_key_digests, 1) = 1 AND cardinality(signal_match_key_digests) = cardinality(signal_name_ids))) THEN
+    IF NOT (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND pg_catalog.array_ndims(signal_match_key_digests) = 1 AND pg_catalog.array_lower(signal_match_key_digests, 1) = 1 AND pg_catalog.cardinality(signal_match_key_digests) = pg_catalog.cardinality(signal_name_ids))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_match_keys',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_match_keys"';
@@ -3396,7 +3447,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_state_known',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_state_known"';
     END IF;
-    IF NOT (octet_length(static_input) <= 267386880) THEN
+    IF NOT (pg_catalog.octet_length(static_input) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_static_input_length',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_static_input_length"';
@@ -3421,12 +3472,12 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_value_home',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_value_home"';
     END IF;
-    IF NOT (wait_member_step_seqs IS NULL OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1 AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND array_position(wait_member_step_seqs, NULL) IS NULL)) THEN
+    IF NOT (wait_member_step_seqs IS NULL OR (pg_catalog.array_ndims(wait_member_step_seqs) = 1 AND pg_catalog.array_lower(wait_member_step_seqs, 1) = 1 AND pg_catalog.cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND pg_catalog.array_position(wait_member_step_seqs, NULL) IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_wait_members_list',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_wait_members_list"';
     END IF;
-    IF NOT ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(cardinality(wait_member_step_seqs), 0) + coalesce(cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)) THEN
+    IF NOT ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(pg_catalog.cardinality(wait_member_step_seqs), 0) + coalesce(pg_catalog.cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= pg_catalog.cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_wait_shape',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_wait_shape"';
@@ -3478,21 +3529,21 @@ CREATE FUNCTION perennial_workflow_run_steps_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND array_ndims(change_target_ids) = 1 AND array_lower(change_target_ids, 1) = 1 AND cardinality(change_target_ids) BETWEEN 1 AND 10000 AND array_position(change_target_ids, NULL) IS NULL AND array_ndims(change_fact_kinds) = 1 AND array_lower(change_fact_kinds, 1) = 1 AND cardinality(change_fact_kinds) = cardinality(change_target_ids) AND change_fact_kinds <@ ARRAY[1, 2, 3]::smallint[] AND array_position(change_fact_kinds, NULL) IS NULL AND array_ndims(change_value_name_ids) = 1 AND array_lower(change_value_name_ids, 1) = 1 AND cardinality(change_value_name_ids) = cardinality(change_target_ids) AND array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) IS NOT FALSE
+    IF ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND pg_catalog.array_ndims(change_target_ids) = 1 AND pg_catalog.array_lower(change_target_ids, 1) = 1 AND pg_catalog.cardinality(change_target_ids) BETWEEN 1 AND 10000 AND pg_catalog.array_position(change_target_ids, NULL) IS NULL AND pg_catalog.array_ndims(change_fact_kinds) = 1 AND pg_catalog.array_lower(change_fact_kinds, 1) = 1 AND pg_catalog.cardinality(change_fact_kinds) = pg_catalog.cardinality(change_target_ids) AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND pg_catalog.array_position(change_fact_kinds, NULL) IS NULL AND pg_catalog.array_ndims(change_value_name_ids) = 1 AND pg_catalog.array_lower(change_value_name_ids, 1) = 1 AND pg_catalog.cardinality(change_value_name_ids) = pg_catalog.cardinality(change_target_ids) AND pg_catalog.array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) IS NOT FALSE
        AND (child_workflow_run_id IS NULL OR kind = 4) IS NOT FALSE
        AND (due_at IS NULL OR kind IN (5, 6, 13, 14)) IS NOT FALSE
        AND (kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL) IS NOT FALSE
        AND ((state >= 4) = (ended_at IS NOT NULL) AND (state >= 4) = (ended_rank IS NOT NULL)) IS NOT FALSE
-       AND (octet_length(envelope) <= 268435456) IS NOT FALSE
+       AND (pg_catalog.octet_length(envelope) <= 268435456) IS NOT FALSE
        AND (state <> 5 OR envelope IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL)) IS NOT FALSE
        AND ((remaining_dependencies IS NULL) = (succeeded_dependencies IS NULL) AND (remaining_dependencies IS NULL) = (failed_dependencies IS NULL) AND (remaining_dependencies IS NULL OR (remaining_dependencies >= 0 AND succeeded_dependencies >= 0 AND failed_dependencies >= 0))) IS NOT FALSE
-       AND (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) IS NOT FALSE
+       AND (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND pg_catalog.array_ndims(hook_target_ids) = 1 AND pg_catalog.array_lower(hook_target_ids, 1) = 1 AND pg_catalog.cardinality(hook_target_ids) BETWEEN 1 AND 8 AND pg_catalog.array_position(hook_target_ids, NULL) IS NULL)) IS NOT FALSE
        AND ((inline_attempt_claim_generation IS NULL) = (inline_attempt_claimed_at IS NULL) AND (inline_attempt_claim_generation IS NULL) = (inline_attempt_began_at IS NULL) AND (inline_attempt_claim_generation IS NULL OR (kind = 2 AND state = 3 AND inline_attempt_claimed_at <= inline_attempt_began_at))) IS NOT FALSE
        AND ((input_rank_bound IS NOT NULL) = (remaining_dependencies IS NOT NULL AND kind IN (1, 2, 3) AND started_at IS NOT NULL) AND (input_rank_bound IS NULL OR input_rank_bound >= 1)) IS NOT FALSE
        AND (kind <> 17 OR (segment IS NULL AND state IN (1, 4, 6, 7) AND remaining_dependencies IS NOT NULL AND static_input IS NULL)) IS NOT FALSE
        AND (kind BETWEEN 1 AND 19) IS NOT FALSE
        AND (limit_key_digest IS NULL OR (kind IN (1, 4) AND segment IS NULL)) IS NOT FALSE
-       AND (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND array_ndims(signal_match_key_digests) = 1 AND array_lower(signal_match_key_digests, 1) = 1 AND cardinality(signal_match_key_digests) = cardinality(signal_name_ids))) IS NOT FALSE
+       AND (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND pg_catalog.array_ndims(signal_match_key_digests) = 1 AND pg_catalog.array_lower(signal_match_key_digests, 1) = 1 AND pg_catalog.cardinality(signal_match_key_digests) = pg_catalog.cardinality(signal_name_ids))) IS NOT FALSE
        AND (kind NOT IN (13, 14) OR (signal_name_ids IS NULL AND change_target_ids IS NULL) OR due_at IS NOT NULL) IS NOT FALSE
        AND (kind NOT IN (7, 12, 16, 18, 19) OR (state IN (4, 5) AND (kind <> 18 OR (state = 4) = (task_run_id IS NOT NULL)) AND (kind NOT IN (12, 19) OR (state = 4) = (target_workflow_run_id IS NOT NULL)) AND (kind <> 16 OR target_workflow_run_id IS NOT NULL) AND (kind <> 7 OR (task_run_id IS NULL) <> (target_workflow_run_id IS NULL)))) IS NOT FALSE
        AND (kind NOT IN (7, 10, 11) OR state IN (4, 5)) IS NOT FALSE
@@ -3502,13 +3553,13 @@ BEGIN
        AND (span_id <> 0 AND wake_up_span_id <> 0) IS NOT FALSE
        AND ((state IN (1, 2) AND started_at IS NULL) OR (state = 3 AND started_at IS NOT NULL) OR state >= 4) IS NOT FALSE
        AND (state BETWEEN 1 AND 8) IS NOT FALSE
-       AND (octet_length(static_input) <= 267386880) IS NOT FALSE
+       AND (pg_catalog.octet_length(static_input) <= 267386880) IS NOT FALSE
        AND (step_seq >= 1) IS NOT FALSE
        AND (target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)) IS NOT FALSE
        AND (task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18)) IS NOT FALSE
        AND ((envelope IS NULL AND outcome_signal_seq IS NULL AND outcome_error_code_id IS NULL) OR (state IN (4, 5, 7) AND (kind NOT IN (1, 2, 3) OR task_run_id IS NULL) AND (envelope IS NULL) = (outcome_signal_seq IS NOT NULL) AND (outcome_signal_seq IS NULL OR state = 4) AND (outcome_error_code_id IS NOT NULL) = (state <> 4))) IS NOT FALSE
-       AND (wait_member_step_seqs IS NULL OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1 AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND array_position(wait_member_step_seqs, NULL) IS NULL)) IS NOT FALSE
-       AND ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(cardinality(wait_member_step_seqs), 0) + coalesce(cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)) IS NOT FALSE
+       AND (wait_member_step_seqs IS NULL OR (pg_catalog.array_ndims(wait_member_step_seqs) = 1 AND pg_catalog.array_lower(wait_member_step_seqs, 1) = 1 AND pg_catalog.cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND pg_catalog.array_position(wait_member_step_seqs, NULL) IS NULL)) IS NOT FALSE
+       AND ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(pg_catalog.cardinality(wait_member_step_seqs), 0) + coalesce(pg_catalog.cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= pg_catalog.cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)) IS NOT FALSE
        AND (state <> 3 OR kind NOT IN (1, 2, 3) OR task_run_id IS NOT NULL) IS NOT FALSE
     THEN
         RETURN true;
@@ -3576,12 +3627,12 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_signals_buffered_count_by_answer',
             MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_buffered_count_by_answer"';
     END IF;
-    IF NOT ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR octet_length(match_key_text) BETWEEN 1 AND 1024)) THEN
+    IF NOT ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR pg_catalog.octet_length(match_key_text) BETWEEN 1 AND 1024)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
             CONSTRAINT = 'perennial_workflow_run_signals_match_key_pair',
             MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_match_key_pair"';
     END IF;
-    IF NOT (octet_length(payload) <= 267386880) THEN
+    IF NOT (pg_catalog.octet_length(payload) <= 267386880) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
             CONSTRAINT = 'perennial_workflow_run_signals_payload_length',
             MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_payload_length"';
@@ -3609,8 +3660,8 @@ CREATE FUNCTION perennial_workflow_run_signals_row_rules(
 BEGIN
     IF (accept_answer IN (1, 2)) IS NOT FALSE
        AND ((accept_answer = 2) = (buffered_count IS NOT NULL) AND (buffered_count IS NULL OR buffered_count BETWEEN 1 AND 10000)) IS NOT FALSE
-       AND ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR octet_length(match_key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
-       AND (octet_length(payload) <= 267386880) IS NOT FALSE
+       AND ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR pg_catalog.octet_length(match_key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
+       AND (pg_catalog.octet_length(payload) <= 267386880) IS NOT FALSE
        AND ((sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)) IS NOT FALSE
     THEN
         RETURN true;
@@ -3747,7 +3798,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_events_code_by_kind',
             MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_code_by_kind"';
     END IF;
-    IF NOT (octet_length(data) <= 1018) THEN
+    IF NOT (pg_catalog.octet_length(data) <= 1018) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_events',
             CONSTRAINT = 'perennial_workflow_run_events_data_length',
             MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_data_length"';
@@ -3757,7 +3808,7 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_events_kind_known',
             MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_kind_known"';
     END IF;
-    IF NOT (octet_length(operator_reason) <= 1024) THEN
+    IF NOT (pg_catalog.octet_length(operator_reason) <= 1024) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_events',
             CONSTRAINT = 'perennial_workflow_run_events_reason_length',
             MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_reason_length"';
@@ -3777,9 +3828,9 @@ CREATE FUNCTION perennial_workflow_run_events_row_rules(
     AS $rules$
 BEGIN
     IF ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) IS NOT FALSE
-       AND (octet_length(data) <= 1018) IS NOT FALSE
+       AND (pg_catalog.octet_length(data) <= 1018) IS NOT FALSE
        AND (kind BETWEEN 1 AND 11) IS NOT FALSE
-       AND (octet_length(operator_reason) <= 1024) IS NOT FALSE
+       AND (pg_catalog.octet_length(operator_reason) <= 1024) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -3867,7 +3918,7 @@ BEGIN
             CONSTRAINT = 'perennial_feed_readers_max_lag_range',
             MESSAGE = 'new row for relation "perennial_feed_readers" violates check constraint "perennial_feed_readers_max_lag_range"';
     END IF;
-    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+    IF NOT (pg_catalog.octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_readers',
             CONSTRAINT = 'perennial_feed_readers_name_length',
             MESSAGE = 'new row for relation "perennial_feed_readers" violates check constraint "perennial_feed_readers_name_length"';
@@ -3884,7 +3935,7 @@ CREATE FUNCTION perennial_feed_readers_row_rules(
     AS $rules$
 BEGIN
     IF (max_lag >= interval '1 minute') IS NOT FALSE
-       AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -3906,7 +3957,7 @@ CREATE FUNCTION perennial_feed_pending_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (event_count BETWEEN 1 AND 1000 AND octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count) THEN
+    IF NOT (event_count BETWEEN 1 AND 1000 AND pg_catalog.octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_pending',
             CONSTRAINT = 'perennial_feed_pending_shape',
             MESSAGE = 'new row for relation "perennial_feed_pending" violates check constraint "perennial_feed_pending_shape"';
@@ -3922,7 +3973,7 @@ CREATE FUNCTION perennial_feed_pending_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (event_count BETWEEN 1 AND 1000 AND octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count) IS NOT FALSE
+    IF (event_count BETWEEN 1 AND 1000 AND pg_catalog.octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -4025,7 +4076,7 @@ CREATE FUNCTION perennial_caller_commands_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (octet_length(answer_detail) <= 32768) THEN
+    IF NOT (pg_catalog.octet_length(answer_detail) <= 32768) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_caller_commands',
             CONSTRAINT = 'perennial_caller_commands_detail_length',
             MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_detail_length"';
@@ -4035,7 +4086,7 @@ BEGIN
             CONSTRAINT = 'perennial_caller_commands_kind_known',
             MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_kind_known"';
     END IF;
-    IF NOT (octet_length(payload) <= 268435456) THEN
+    IF NOT (pg_catalog.octet_length(payload) <= 268435456) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_caller_commands',
             CONSTRAINT = 'perennial_caller_commands_payload_length',
             MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_payload_length"';
@@ -4060,9 +4111,9 @@ CREATE FUNCTION perennial_caller_commands_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (octet_length(answer_detail) <= 32768) IS NOT FALSE
+    IF (pg_catalog.octet_length(answer_detail) <= 32768) IS NOT FALSE
        AND (kind BETWEEN 1 AND 8) IS NOT FALSE
-       AND (octet_length(payload) <= 268435456) IS NOT FALSE
+       AND (pg_catalog.octet_length(payload) <= 268435456) IS NOT FALSE
        AND ((state = 1 AND payload IS NOT NULL AND applied_at IS NULL AND answer IS NULL AND answer_detail IS NULL) OR (state = 2 AND payload IS NULL AND applied_at IS NOT NULL AND answer IS NOT NULL)) IS NOT FALSE
     THEN
         RETURN true;
@@ -4093,12 +4144,12 @@ CREATE FUNCTION perennial_operator_commands_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) THEN
+    IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_answer_by_kind',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_answer_by_kind"';
     END IF;
-    IF NOT (octet_length(answer_detail) <= 1024) THEN
+    IF NOT (pg_catalog.octet_length(answer_detail) <= 1024) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_detail_length',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_detail_length"';
@@ -4108,12 +4159,12 @@ BEGIN
             CONSTRAINT = 'perennial_operator_commands_issuer',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_issuer"';
     END IF;
-    IF NOT (octet_length(operator_reason) BETWEEN 1 AND 1024) THEN
+    IF NOT (pg_catalog.octet_length(operator_reason) BETWEEN 1 AND 1024) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_reason_length',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_reason_length"';
     END IF;
-    IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) THEN
+    IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_subject_by_kind',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_subject_by_kind"';
@@ -4135,11 +4186,11 @@ CREATE FUNCTION perennial_operator_commands_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) IS NOT FALSE
-       AND (octet_length(answer_detail) <= 1024) IS NOT FALSE
+    IF ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)) IS NOT FALSE
+       AND (pg_catalog.octet_length(answer_detail) <= 1024) IS NOT FALSE
        AND ((issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL) AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))) IS NOT FALSE
-       AND (octet_length(operator_reason) BETWEEN 1 AND 1024) IS NOT FALSE
-       AND ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) IS NOT FALSE
+       AND (pg_catalog.octet_length(operator_reason) BETWEEN 1 AND 1024) IS NOT FALSE
+       AND ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -4182,7 +4233,7 @@ BEGIN
             CONSTRAINT = 'perennial_child_process_incidents_suspect_bounds',
             MESSAGE = 'new row for relation "perennial_child_process_incidents" violates check constraint "perennial_child_process_incidents_suspect_bounds"';
     END IF;
-    IF NOT (octet_length(suspects) BETWEEN 1 AND 65536) THEN
+    IF NOT (pg_catalog.octet_length(suspects) BETWEEN 1 AND 65536) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_child_process_incidents',
             CONSTRAINT = 'perennial_child_process_incidents_suspects_length',
             MESSAGE = 'new row for relation "perennial_child_process_incidents" violates check constraint "perennial_child_process_incidents_suspects_length"';
@@ -4204,7 +4255,7 @@ BEGIN
     IF (exit_kind IN (1, 2, 3, 4) AND (exit_kind = 4) = (exit_value IS NULL)) IS NOT FALSE
        AND (execution_mode IN (2, 3)) IS NOT FALSE
        AND (suspect_count BETWEEN 2 AND 1000) IS NOT FALSE
-       AND (octet_length(suspects) BETWEEN 1 AND 65536) IS NOT FALSE
+       AND (pg_catalog.octet_length(suspects) BETWEEN 1 AND 65536) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
@@ -4254,17 +4305,17 @@ CREATE FUNCTION perennial_worker_states_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) THEN
+    IF NOT (pg_catalog.array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(app_databases_without_listen) <= 64 AND pg_catalog.array_position(app_databases_without_listen, NULL) IS NULL AND pg_catalog.array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(app_databases_without_listen_since) = pg_catalog.cardinality(app_databases_without_listen) AND pg_catalog.array_position(app_databases_without_listen_since, NULL) IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
             CONSTRAINT = 'perennial_worker_states_app_databases_list',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_app_databases_list"';
     END IF;
-    IF NOT (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) THEN
+    IF NOT (pg_catalog.array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND pg_catalog.array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(child_drain_started_at) = pg_catalog.cardinality(pg_catalog.array_positions(child_states, 2::smallint)) AND pg_catalog.cardinality(child_drain_deadline) = pg_catalog.cardinality(child_drain_started_at) AND pg_catalog.array_position(child_drain_started_at, NULL) IS NULL AND pg_catalog.array_position(child_drain_deadline, NULL) IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
             CONSTRAINT = 'perennial_worker_states_child_drain_clocks',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_child_drain_clocks"';
     END IF;
-    IF NOT (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) THEN
+    IF NOT (pg_catalog.array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(child_pids) <= 64 AND pg_catalog.cardinality(child_pids) <= child_process_count AND pg_catalog.cardinality(child_modes) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_states) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_occupants) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_stuck) = pg_catalog.cardinality(child_pids) AND pg_catalog.array_position(child_pids, NULL) IS NULL AND pg_catalog.array_position(child_modes, NULL) IS NULL AND pg_catalog.array_position(child_states, NULL) IS NULL AND pg_catalog.array_position(child_occupants, NULL) IS NULL AND pg_catalog.array_position(child_stuck, NULL) IS NULL AND child_modes OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND child_states OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
             CONSTRAINT = 'perennial_worker_states_child_list',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_child_list"';
@@ -4279,17 +4330,17 @@ BEGIN
             CONSTRAINT = 'perennial_worker_states_handler_child_known',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_handler_child_known"';
     END IF;
-    IF NOT (octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR octet_length(profile_name) BETWEEN 1 AND 255)) THEN
+    IF NOT (pg_catalog.octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR pg_catalog.octet_length(profile_name) BETWEEN 1 AND 255)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
             CONSTRAINT = 'perennial_worker_states_names',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_names"';
     END IF;
-    IF NOT (array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND cardinality(queue_ids) <= 100 AND array_position(queue_ids, NULL) IS NULL) THEN
+    IF NOT (pg_catalog.array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(queue_ids) <= 100 AND pg_catalog.array_position(queue_ids, NULL) IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
             CONSTRAINT = 'perennial_worker_states_queues_list',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_queues_list"';
     END IF;
-    IF NOT (array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count AND array_position(tasks_without_body, NULL) IS NULL) THEN
+    IF NOT (pg_catalog.array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(tasks_without_body) <= 64 AND pg_catalog.cardinality(tasks_without_body) <= tasks_without_body_count AND pg_catalog.array_position(tasks_without_body, NULL) IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
             CONSTRAINT = 'perennial_worker_states_tasks_without_body_list',
             MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_tasks_without_body_list"';
@@ -4336,14 +4387,14 @@ CREATE FUNCTION perennial_worker_states_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) IS NOT FALSE
-       AND (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) IS NOT FALSE
-       AND (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) IS NOT FALSE
+    IF (pg_catalog.array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(app_databases_without_listen) <= 64 AND pg_catalog.array_position(app_databases_without_listen, NULL) IS NULL AND pg_catalog.array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(app_databases_without_listen_since) = pg_catalog.cardinality(app_databases_without_listen) AND pg_catalog.array_position(app_databases_without_listen_since, NULL) IS NULL) IS NOT FALSE
+       AND (pg_catalog.array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND pg_catalog.array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(child_drain_started_at) = pg_catalog.cardinality(pg_catalog.array_positions(child_states, 2::smallint)) AND pg_catalog.cardinality(child_drain_deadline) = pg_catalog.cardinality(child_drain_started_at) AND pg_catalog.array_position(child_drain_started_at, NULL) IS NULL AND pg_catalog.array_position(child_drain_deadline, NULL) IS NULL) IS NOT FALSE
+       AND (pg_catalog.array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(child_pids) <= 64 AND pg_catalog.cardinality(child_pids) <= child_process_count AND pg_catalog.cardinality(child_modes) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_states) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_occupants) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_stuck) = pg_catalog.cardinality(child_pids) AND pg_catalog.array_position(child_pids, NULL) IS NULL AND pg_catalog.array_position(child_modes, NULL) IS NULL AND pg_catalog.array_position(child_states, NULL) IS NULL AND pg_catalog.array_position(child_occupants, NULL) IS NULL AND pg_catalog.array_position(child_stuck, NULL) IS NULL AND child_modes OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND child_states OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) IS NOT FALSE
        AND (attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0 AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0 AND child_process_count >= 0 AND tasks_without_body_count >= 0 AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0) AND (cpu_millicores IS NULL OR cpu_millicores >= 0) AND (children_cpu_millicores IS NULL OR children_cpu_millicores >= 0)) IS NOT FALSE
        AND (handler_child_state BETWEEN 1 AND 4) IS NOT FALSE
-       AND (octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR octet_length(profile_name) BETWEEN 1 AND 255)) IS NOT FALSE
-       AND (array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND cardinality(queue_ids) <= 100 AND array_position(queue_ids, NULL) IS NULL) IS NOT FALSE
-       AND (array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count AND array_position(tasks_without_body, NULL) IS NULL) IS NOT FALSE
+       AND (pg_catalog.octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR pg_catalog.octet_length(profile_name) BETWEEN 1 AND 255)) IS NOT FALSE
+       AND (pg_catalog.array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(queue_ids) <= 100 AND pg_catalog.array_position(queue_ids, NULL) IS NULL) IS NOT FALSE
+       AND (pg_catalog.array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(tasks_without_body) <= 64 AND pg_catalog.cardinality(tasks_without_body) <= tasks_without_body_count AND pg_catalog.array_position(tasks_without_body, NULL) IS NULL) IS NOT FALSE
        AND (telemetry_state BETWEEN 1 AND 4) IS NOT FALSE
     THEN
         RETURN true;
@@ -4379,7 +4430,7 @@ CREATE FUNCTION perennial_schedule_state_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (octet_length(config_hash) = 32) THEN
+    IF NOT (pg_catalog.octet_length(config_hash) = 32) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_state',
             CONSTRAINT = 'perennial_schedule_state_config_hash_length',
             MESSAGE = 'new row for relation "perennial_schedule_state" violates check constraint "perennial_schedule_state_config_hash_length"';
@@ -4421,7 +4472,7 @@ CREATE FUNCTION perennial_schedule_state_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (octet_length(config_hash) = 32) IS NOT FALSE
+    IF (pg_catalog.octet_length(config_hash) = 32) IS NOT FALSE
        AND (fire_count >= 0) IS NOT FALSE
        AND ((last_fire_at IS NULL) = (last_fire_subject_id IS NULL) AND (last_fire_at IS NULL) = (fire_count = 0)) IS NOT FALSE
        AND (firing_state IN (1, 2) AND (firing_state = 2) = (paused_at IS NOT NULL) AND (firing_state = 2) = (pause_command_id IS NOT NULL)) IS NOT FALSE
