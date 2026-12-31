@@ -9,6 +9,7 @@ use perennial_core_model::core::task::ExecutionMode;
 use perennial_core_store::broker::registries::{
     register_worker, RegistrationError, RegistrationRequest,
 };
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::registries::{
     empty_request, queued_task, simple_version, simple_workflow, uncapped_queue,
 };
@@ -52,7 +53,7 @@ async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
 
     let pool = perennial_core_store::broker::pools::session_core_pool_for_test_url(db.url(), 1);
     let log = perennial_core_store::broker::core_rows::StatementLog::Off;
-    let stopped = write_own_stop(&pool, log, worker_id).await;
+    let stopped = write_own_stop(&pool, log, registration_of(&pool, worker_id).await).await;
 
     assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
     assert_eq!(served_versions(&client, worker_id).await, 1);
@@ -139,7 +140,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     // Worker 1 stops cleanly: wf.src_a v1 is no longer a source.
     let pool = perennial_core_store::broker::pools::session_core_pool_for_test_url(db.url(), 1);
     let log = perennial_core_store::broker::core_rows::StatementLog::Off;
-    let stopped = write_own_stop(&pool, log, ids1.worker_id).await;
+    let stopped = write_own_stop(&pool, log, registration_of(&pool, ids1.worker_id).await).await;
     assert!(
         matches!(stopped, OwnStopWrite::Written { .. }),
         "{stopped:?}"
@@ -302,7 +303,7 @@ async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
         .worker_id;
     let pool = perennial_core_store::broker::pools::session_core_pool_for_test_url(db.url(), 1);
     let log = perennial_core_store::broker::core_rows::StatementLog::Off;
-    let stopped = write_own_stop(&pool, log, worker_id).await;
+    let stopped = write_own_stop(&pool, log, registration_of(&pool, worker_id).await).await;
     assert!(
         matches!(stopped, OwnStopWrite::Written { .. }),
         "{stopped:?}"

@@ -27,10 +27,11 @@ use perennial_core_store::broker::migrations::{
     expected_schema_version, BASELINE_MIGRATION_VERSION, BASELINE_MIN_COMPATIBLE_VERSION,
 };
 use perennial_core_store::broker::registries::{
-    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, WorkerRegistration, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::test_support::registries::registration_on;
+use perennial_core_store::test_support::{LogCapture, TestDatabase};
 
 /// What a beat reads of the baseline schema chain.
 const BASELINE_SCHEMA_READ: SchemaRead = SchemaRead {
@@ -246,7 +247,8 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
     let beat_pool = test_beat_pool(db.url());
     let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
 
-    let first = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 1, deadline)
+    let own = registration_on(&client, ids.worker_id).await;
+    let first = write_worker_beat(&beat_pool, StatementLog::Off, own, 1, deadline)
         .await
         .expect("beat 1");
     assert_eq!(
@@ -257,7 +259,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
         }
     );
 
-    let second = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 2, deadline)
+    let second = write_worker_beat(&beat_pool, StatementLog::Off, own, 2, deadline)
         .await
         .expect("beat 2");
     assert_eq!(
@@ -290,7 +292,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
         .await
         .expect("set drain_requested_at");
 
-    let third = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 3, deadline)
+    let third = write_worker_beat(&beat_pool, StatementLog::Off, own, 3, deadline)
         .await
         .expect("beat 3 observes drain");
     assert!(matches!(
@@ -312,7 +314,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
         .await
         .expect("declare worker dead");
 
-    let fourth = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 4, deadline)
+    let fourth = write_worker_beat(&beat_pool, StatementLog::Off, own, 4, deadline)
         .await
         .expect("beat 4 sees 0 rows");
     assert_eq!(fourth, BeatOutcome::DeclaredDead);
@@ -347,7 +349,7 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -461,7 +463,7 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(20),
             statement_log: StatementLog::Off,
@@ -575,6 +577,106 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
     runtime.stop();
 }
 
+/// An idle worker sends this for each beat: one statement and no other.
+#[tokio::test]
+async fn a_beat_is_one_statement() {
+    let db = perennial_core_store::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("beat-count"))
+        .await
+        .expect("register worker");
+    let own = registration_on(&client, ids.worker_id).await;
+    let beat_pool = test_beat_pool(db.url());
+    let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        let beat = write_worker_beat(&beat_pool, StatementLog::Info, own, 1, deadline).await;
+        assert!(matches!(beat, Ok(BeatOutcome::Alive { .. })), "{beat:?}");
+    }
+    let events = capture.events();
+    let sent: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event.field("statement"))
+        .collect();
+    assert_eq!(sent, ["write_worker_beat"]);
+}
+
+/// A failover lost the registration of a worker, and the new primary gave its number to
+/// another process. The first beat of the worker changes nothing in the row of the other
+/// one, and stops its own worker as a declared death does.
+#[tokio::test]
+async fn the_beat_of_a_lost_registration_stops_its_worker_and_leaves_the_other_one_alive() {
+    let db = perennial_core_store::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("the-other-process"))
+        .await
+        .expect("register worker");
+    let other = registration_on(&client, ids.worker_id).await;
+    let lost = WorkerRegistration {
+        booted_at: other.booted_at - Duration::from_micros(1),
+        ..other
+    };
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+    let liveness = LivenessState::new(CancellationToken::new());
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_micros(DEFAULT_BEAT_INTERVAL_MICROS),
+        Duration::from_micros(DEFAULT_SELF_STOP_AFTER_MICROS),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let runtime = WorkerBeatRuntime::start(
+        Arc::new(test_beat_pool(db.url())),
+        liveness,
+        WorkerBeatRuntimeConfig {
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _first = stop_tx.try_send(trigger);
+            })),
+            ..WorkerBeatRuntimeConfig::production(
+                lost,
+                timing,
+                StatementLog::Off,
+                perennial_core_model::process_exit::ProcessExit::Standard,
+            )
+        },
+    )
+    .expect("start beat runtime");
+    runtime.trigger_beat_now();
+
+    let wait = move || stop_rx.recv_timeout(Duration::from_secs(5));
+    let trigger = tokio::task::spawn_blocking(wait)
+        .await
+        .expect("the wait ends")
+        .expect("the worker stops itself");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    let worker_id = other.worker_id;
+    assert_eq!(trigger.reason, SelfStopReason::DeclaredDead { worker_id });
+    assert!(!runtime.gate().is_claim_allowed());
+    let untouched: bool = client
+        .query_one(
+            "SELECT beat_count = 0 AND dead_at IS NULL AND stopped_at IS NULL \
+             FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("the row of the other process")
+        .get(0);
+    assert!(untouched);
+    let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
+    let beat = write_worker_beat(
+        &test_beat_pool(db.url()),
+        StatementLog::Off,
+        other,
+        1,
+        deadline,
+    )
+    .await;
+    assert!(matches!(beat, Ok(BeatOutcome::Alive { .. })), "{beat:?}");
+    runtime.stop();
+}
+
 #[tokio::test]
 async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
     let db = perennial_core_store::test_support::installed_database().await;
@@ -602,7 +704,7 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -693,7 +795,10 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: 1,
+            registration: WorkerRegistration {
+                worker_id: 1,
+                booted_at: chrono::DateTime::UNIX_EPOCH,
+            },
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -800,7 +905,7 @@ async fn watchdog_self_stops_on_host_suspend_jump() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -886,7 +991,8 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
         .expect("record two later versions");
     let beat_pool = test_beat_pool(db.url());
     let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
-    let beat = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 1, deadline)
+    let own = registration_on(&client, ids.worker_id).await;
+    let beat = write_worker_beat(&beat_pool, StatementLog::Off, own, 1, deadline)
         .await
         .expect("beat 1");
     assert_eq!(
@@ -948,7 +1054,7 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1045,7 +1151,7 @@ async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
                 let _first = stop_tx.try_send(trigger);
             })),
             ..WorkerBeatRuntimeConfig::production(
-                ids.worker_id,
+                registration_on(&client, ids.worker_id).await,
                 timing,
                 StatementLog::Off,
                 perennial_core_model::process_exit::ProcessExit::Standard,
