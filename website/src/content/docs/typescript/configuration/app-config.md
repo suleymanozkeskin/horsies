@@ -167,18 +167,18 @@ Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD
 
 ### TLS
 
-The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, and no check of the server. `require` always uses TLS and does not check the server either. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`.
+The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, else plain text. `require` always uses TLS, does not check the host name, and checks the certificate only when a root certificate file exists. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`.
 
 ```typescript
 import { Definitions, Perennial } from "perennial-engine";
 
 const app = Perennial.create(Definitions({}), {
   // DATABASE_URL=postgresql://perennial:<password>@db.example.com/perennial?sslmode=verify-full&sslrootcert=system
-  database: { url: process.env.DATABASE_URL! },
+  database: { url: process.env["DATABASE_URL"]! },
 });
 ```
 
-`perennial check --live` and the start of a worker report a server that is not local and not verified as `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. For each `sslmode`, `sslrootcert` and `channel_binding`, see [TLS](/perennial/configuration/broker-config/#tls).
+`perennial check --live` and the start of a worker report a server that is not local and that neither `verify-full` nor `channel_binding=require` proves as `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. For each `sslmode`, `sslrootcert` and `channel_binding`, see [TLS](/perennial/configuration/broker-config/#tls).
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 

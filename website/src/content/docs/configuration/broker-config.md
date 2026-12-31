@@ -57,13 +57,13 @@ The parameter `sslmode` of the URL says what a connection checks. The meaning is
 | `sslmode` | Encryption | Check of the server |
 |-----------|------------|---------------------|
 | `disable` | None. | None. |
-| `allow` | TLS only when the server refuses plain text. | None without a root certificate file. |
-| `prefer` (default) | TLS when the server offers it. After a refused or failed TLS attempt the connection goes on in plain text. | None without a root certificate file. |
-| `require` | Always TLS. | None without a root certificate file. |
+| `allow` | TLS only when the server refuses plain text. | None in plain text. In TLS as `require`. |
+| `prefer` (default) | TLS when the server offers it. After a refused or failed TLS attempt the connection goes on in plain text. | None in plain text. In TLS as `require`. |
+| `require` | Always TLS. | None without a root certificate file. With one, as `verify-ca`. |
 | `verify-ca` | Always TLS. | A trusted authority signed the certificate. The host name is not checked. |
 | `verify-full` | Always TLS. | A trusted authority signed the certificate, and it is a certificate for the host name of the URL. |
 
-**Set `verify-full` for each server that is not on the same machine.** With every other mode a machine in the network path can take the place of the server. It then reads the password, and it reads and changes the inputs and the results of your runs. `require` encrypts the connection, and it does not show who is at the other end.
+**Set `verify-full` for each server that is not on the same machine.** With every other mode, and without `channel_binding=require`, a machine in the network path can take the place of the server. It then reads the password, and it reads and changes the inputs and the results of your runs. `require` encrypts the connection. It does not check the host name, and it checks the certificate only when a root certificate file exists.
 
 The parameter `sslrootcert` names the trusted authorities:
 
@@ -76,9 +76,11 @@ The parameter `sslrootcert` names the trusted authorities:
 database = Database(url=os.environ["DATABASE_URL"])
 ```
 
-`channel_binding=require` ties the login to the certificate of the server. The client then refuses a server that asks for the password in clear text or as MD5, and a machine in the network path cannot pass the login on. The server must use the login method `scram-sha-256` over TLS and offer channel binding. The default is `prefer`: it uses channel binding when the server offers it. Use `channel_binding=require` beside `verify-full`, not in its place.
+**`channel_binding=require`** is the other setting that proves the server, and many managed databases put it in the URL that they give you. It accepts only a login with `scram-sha-256` that is bound to the certificate of the TLS connection. In that login the server shows that it holds the stored keys of the user, and nothing else is sent before. So a machine in the network path cannot take the place of the server, and it cannot pass the login on. The server must offer channel binding; a login of another kind is refused. The default is `prefer`: channel binding when the server offers it, and a login without it when it does not. `verify-full` stays the stronger choice: it refuses a false server before the login begins.
 
-**The warning.** When a URL names a server that is not local and its `sslmode` is below `verify-full`, `perennial check --live` gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs the same line when it starts. Both look at `url`, at `pooler_session_url` and at the URL of each separate app database. A Unix socket, `localhost` and a loopback address are local. Nothing is refused. `channel_binding=require` does not end the warning.
+**The warning.** When a URL names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`, `perennial check --live` gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs the same line before it connects. Both look at `url`, at `pooler_session_url` and at the URL of each separate app database. A Unix socket, `localhost` and a loopback address are local. A database in another container is not local. Nothing is refused, but a finding makes `check --live` exit with 7 in place of 0.
+
+**A pooler or a tunnel on the same machine** counts as a local server. Perennial sees only its own connection to the pooler. The way from the pooler to the database has its own TLS settings, for example `server_tls_sslmode` of PgBouncer: set them there.
 
 ## Behind a Transaction Pooler
 

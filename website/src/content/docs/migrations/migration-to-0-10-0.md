@@ -87,6 +87,10 @@ The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TAS
 
 Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](#upgrade-order)).
 
+## The Live Check Reports a Server That Is Not Verified
+
+`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. A finding alone makes the check exit with 7, where 0.9.0 gave 0. So a deploy job that accepts only 0 stops. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/broker-config/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. A match over every check problem code needs the new case.
+
 ## Step Reads After Retention
 
 Retention removes a large workflow run in parts, so the end of a task step can go before the run. 0.9.0 then answered `CANCELLED_BY_WORKFLOW_ENDING` for such a step in `app.step` and `app.steps`, a cause that the step never had. 0.10.0 gives `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when another thing removed the end, and the detail names the task run. A program that matched `CANCELLED_BY_WORKFLOW_ENDING` on such a step gets this answer now. A page of steps is refused only for a step that it holds. The text of the reason is now "Retention removed the run, or a part of its record that this read needs." A cancelled child workflow step gives the cause that it stored when the child ended.

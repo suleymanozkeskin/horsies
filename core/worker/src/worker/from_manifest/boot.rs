@@ -807,6 +807,8 @@ pub(super) async fn boot_worker(
     let _isolated_retries =
         log_isolated_retries_at_boot(&plan.selected, &plan.served, &start.definitions.tasks);
     log_stop_grace(&plan.timing, plan.selected.profile.drain_timeout.get());
+    // Before the first login: the operator reads it also when the connection fails.
+    let _servers = log_unverified_servers_at_start(&plan.process_config, &plan.app_databases);
     log_boot_step(BootStep::DatabaseStart);
     let loops = LoopWork::WorkerParent {
         beat_interval: plan.timing.beat_interval,
@@ -890,7 +892,6 @@ async fn boot_connected(
     let wake_up_time_limit = WakeUpTimeLimit::OfWorker(Duration::from_micros(
         start.manifest.recovery.wake_up_time_limit_micros.0.get(),
     ));
-    let _servers = log_unverified_servers_at_start(&plan.process_config, &plan.app_databases);
     let _settings = log_server_settings_at_start(pools.main(), log, wake_up_time_limit).await;
     log_boot_step(BootStep::Registration);
     let codec = match &start.codec {

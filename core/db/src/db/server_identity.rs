@@ -1,14 +1,16 @@
 //! Whether the connections of a URL prove that the server is the one that the URL names.
 //!
-//! Only `sslmode=verify-full` checks the certificate and the host name. With every other
-//! `sslmode` a machine in the network path can take the place of the server, and read the
-//! password and the data. A local server has no such path: a Unix socket, `localhost`, or a
-//! loopback address.
+//! Two settings prove it. `sslmode=verify-full` checks the certificate and the host name.
+//! `channel_binding=require` accepts only a SCRAM login that is bound to the certificate of
+//! the connection, and the driver checks the signature of the server in it. Without both, a
+//! machine in the network path can take the place of the server, and read the password and
+//! the data. A local server has no such path: a Unix socket, `localhost`, or a loopback
+//! address.
 
 use std::net::IpAddr;
 
 use super::tls::{AttemptOrder, TlsMode};
-use super::url::{ConnectionSettings, HostAddress};
+use super::url::{ChannelBindingPolicy, ConnectionSettings, HostAddress};
 
 /// What the connections of a URL prove about their server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +19,10 @@ pub enum ServerIdentity {
     LocalServer,
     /// `verify-full`: the certificate and the host name are checked.
     Verified,
-    /// A host is not local, and the `sslmode` does not check the server.
+    /// `channel_binding=require`: a server that does not hold the stored keys of the user
+    /// cannot end the login, and nothing is sent before its end.
+    ProvedByTheLogin,
+    /// A host is not local, and no setting proves the server.
     NotVerified(UnverifiedSslMode),
 }
 
@@ -55,7 +60,17 @@ impl ServerIdentity {
         if every_host_is_local {
             return Self::LocalServer;
         }
-        match settings.tls().mode() {
+        match (settings.tls().mode(), settings.channel_binding()) {
+            (TlsMode::VerifyChainAndHostName { .. }, _) => Self::Verified,
+            (_, ChannelBindingPolicy::Require) => Self::ProvedByTheLogin,
+            (mode, ChannelBindingPolicy::Disable | ChannelBindingPolicy::Prefer) => {
+                Self::of_weaker(mode)
+            }
+        }
+    }
+
+    fn of_weaker(mode: &TlsMode) -> Self {
+        match mode {
             TlsMode::VerifyChainAndHostName { .. } => Self::Verified,
             TlsMode::VerifyChain { .. } => Self::NotVerified(UnverifiedSslMode::VerifyCa),
             TlsMode::Weak { order, .. } => Self::NotVerified(match order {
@@ -131,6 +146,23 @@ mod tests {
             "localhost,db.example.com",
         ] {
             let url = format!("postgresql://u@{host}/d");
+            assert_eq!(
+                identity(&url),
+                ServerIdentity::NotVerified(UnverifiedSslMode::Prefer),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_login_that_is_bound_to_the_certificate_proves_a_remote_server() {
+        for parameter in ["", "&sslmode=require", "&sslmode=verify-ca"] {
+            let url =
+                format!("postgresql://u@db.example.com/d?channel_binding=require{parameter}");
+            assert_eq!(identity(&url), ServerIdentity::ProvedByTheLogin, "{url}");
+        }
+        for policy in ["prefer", "disable"] {
+            let url = format!("postgresql://u@db.example.com/d?channel_binding={policy}");
             assert_eq!(
                 identity(&url),
                 ServerIdentity::NotVerified(UnverifiedSslMode::Prefer),

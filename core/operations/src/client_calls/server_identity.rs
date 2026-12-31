@@ -61,7 +61,9 @@ pub fn unverified_servers(
             let settings = parse_connection_url(text, &ConnectionEnvironment::isolated()).ok()?;
             match ServerIdentity::of(&settings) {
                 ServerIdentity::NotVerified(sslmode) => Some(UnverifiedServer { url, sslmode }),
-                ServerIdentity::LocalServer | ServerIdentity::Verified => None,
+                ServerIdentity::LocalServer
+                | ServerIdentity::Verified
+                | ServerIdentity::ProvedByTheLogin => None,
             }
         })
         .collect()
@@ -81,9 +83,12 @@ pub fn server_identity_problem(
     let effect = match server.sslmode {
         UnverifiedSslMode::Disable => "sends the password and the data without TLS",
         UnverifiedSslMode::Allow | UnverifiedSslMode::Prefer => {
-            "can go on without TLS, and does not check which server answers"
+            "can go on without TLS, and then nothing shows which server answers"
         }
-        UnverifiedSslMode::Require => "uses TLS, and does not check which server answers",
+        UnverifiedSslMode::Require => {
+            "does not check the host name of the server, and checks its certificate only when a \
+             root certificate file exists"
+        }
         UnverifiedSslMode::VerifyCa => {
             "checks who signed the certificate of the server, and not its host name"
         }
@@ -125,6 +130,8 @@ mod tests {
                 sslmode: UnverifiedSslMode::Require
             }]
         );
+        let proved = config("postgresql://u@db.example.com/d?channel_binding=require");
+        assert_eq!(unverified_servers(&proved, &AppDatabases::none()), []);
         let verified = config("postgresql://u@db.example.com/d?sslmode=verify-full");
         assert_eq!(unverified_servers(&verified, &AppDatabases::none()), []);
     }
