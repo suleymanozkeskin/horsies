@@ -1640,7 +1640,7 @@ mod tests {
             json.push('a');
         }
         json.push('"');
-        let input = AnswerBytes::of(json.as_bytes());
+        let input = JsBytes::of(json.as_bytes());
         let (parsed, counts) =
             crate::efficiency_alloc::measure_allocs(|| declared_error_data(Some(input)));
         assert!(parsed.is_some());
