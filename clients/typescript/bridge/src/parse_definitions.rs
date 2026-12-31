@@ -1253,7 +1253,7 @@ mod tests {
         "stored_value_limit": {"kind": "AT_MOST_BYTES", "bytes": 1048576}, "cluster_cap": {"kind": "UNLIMITED"},
         "worker_snapshot_days": 7, "incident_record_days": 30,
         "request_record_days": 30, "batches_at_once": 100,
-        "lock_entries_for_other_apps": 0
+        "suspected_tasks": "TEST_ALONE", "lock_entries_for_other_apps": 0
     }"#;
 
     fn bundle_with(queues: &str, tasks: &str, host_problems: &str) -> String {
