@@ -86,7 +86,7 @@ static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) VALUES ( \
-         $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+         $1, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), NULL, NULL, NULL, \
          4::smallint, NULL, $2, NULL, $3 \
      )",
     &[
@@ -140,7 +140,7 @@ static ENTRY_LEAVES_ITS_LIMIT: TypedStatement = TypedStatement::new(
 
 static OWE_ROUTE_NOTICE: TypedStatement = TypedStatement::new(
     "workflow_command_owe_route_notice",
-    "SELECT perennial.perennial_owe_notice('perennial_route_' || $1::int4, $2::text)",
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || $1::int4::text, $2::text)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -685,7 +685,7 @@ fn set_list(
     match transition {
         Transition::Pause => (
             "state = $4, pause_reason = $5, \
-             pause_event_seq = nextval('perennial.perennial_workflow_run_event_seq')"
+             pause_event_seq = pg_catalog.nextval('perennial.perennial_workflow_run_event_seq'::regclass)"
                 .to_owned(),
             vec![
                 to,
@@ -901,7 +901,7 @@ fn swap_statement(
         | Transition::EnterEnding { .. }
         | Transition::WidenEndingPolicy
         | Transition::CancelQuarantineWhileEnding { .. } => {
-            "nextval('perennial.perennial_workflow_run_event_seq')"
+            "pg_catalog.nextval('perennial.perennial_workflow_run_event_seq'::regclass)"
         }
     };
     let sql = format!(
@@ -992,7 +992,7 @@ pub async fn insert_command_event_in(
              RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
          ) \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+         SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), 1::smallint, \
                 perennial.perennial_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
                                    ev.seq, ev.at, \
                                    perennial.perennial_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint), \

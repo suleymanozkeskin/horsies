@@ -118,7 +118,7 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
 static FIRST_QUARANTINED_OF: TypedStatement = TypedStatement::new(
     "quarantined_runs_first_of",
     "SELECT given.id \
-     FROM unnest($1::uuid[]) WITH ORDINALITY AS given(id, place) \
+     FROM pg_catalog.unnest($1::uuid[]) WITH ORDINALITY AS given(id, place) \
      JOIN perennial.perennial_workflow_run_quarantines q ON q.workflow_run_id = given.id \
      ORDER BY given.place LIMIT 1",
     &[ParameterType::UuidArray],

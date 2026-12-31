@@ -93,7 +93,7 @@ impl CountersNow {
 pub fn counters_now_join(run: &str, steps: &str) -> String {
     format!(
         "CROSS JOIN LATERAL ( \
-             SELECT {run}.open_steps + count(last.live_generation)::integer AS open_steps, \
+             SELECT {run}.open_steps + pg_catalog.count(last.live_generation)::integer AS open_steps, \
                     greatest({run}.next_ended_rank, max(last.ended_rank) + 1) AS next_ended_rank \
              FROM ( \
                  SELECT s.ended_rank, s.inline_attempt_claim_generation AS live_generation \

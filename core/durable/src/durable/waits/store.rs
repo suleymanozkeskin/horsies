@@ -93,7 +93,7 @@ static INSERT_ITEM_OF_EACH_MEMBER: TypedStatement = TypedStatement::new(
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) \
-     SELECT $1, nextval('perennial.perennial_workflow_run_inbox_seq'), m.other_run_id, NULL, NULL, \
+     SELECT $1, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), m.other_run_id, NULL, NULL, \
             5::smallint, NULL, NULL, m.fact_kind, NULL \
      FROM ( \
          SELECT t.other_run_id, t.fact_kind \

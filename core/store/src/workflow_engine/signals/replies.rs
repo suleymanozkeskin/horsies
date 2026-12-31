@@ -253,7 +253,7 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
          SELECT r.state, r.root_workflow_run_id, sg.signal_seq, sg.consumed_by_step_seq, \
                 rep.step_seq AS reply_step, o.reply_bytes AS reply_value \
          FROM perennial.{runs} r \
-         CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS u(dedup_digest, place) \
+         CROSS JOIN pg_catalog.unnest($2::uuid[]) WITH ORDINALITY AS u(dedup_digest, place) \
          LEFT JOIN LATERAL ( \
              SELECT s.signal_seq, s.consumed_by_step_seq FROM perennial.{signals} s \
              WHERE s.workflow_run_id = $1 AND s.dedup_digest = u.dedup_digest \

@@ -79,7 +79,7 @@ pub enum StoredExitCause {
 static READ_CHILD_EXITS: TypedStatement = TypedStatement::new(
     "ops_read_child_exits",
     "SELECT i.worker_id, i.exit_kind, count(*) AS incidents, max(i.at) AS latest_at, \
-            (array_agg(i.exit_value ORDER BY i.at DESC, i.incident_id DESC))[1] AS latest_value \
+            (pg_catalog.array_agg(i.exit_value ORDER BY i.at DESC, i.incident_id DESC))[1] AS latest_value \
      FROM perennial.perennial_child_process_incidents i \
      JOIN perennial.perennial_workers w ON w.worker_id = i.worker_id AND w.reaped_at IS NULL \
      GROUP BY i.worker_id, i.exit_kind \

@@ -62,7 +62,7 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
              exit_kind, suspect_count, suspects \
          ) \
          VALUES ( \
-             nextval('perennial.perennial_child_process_incident_id'), \
+             pg_catalog.nextval('perennial.perennial_child_process_incident_id'::regclass), \
              perennial.perennial_now(), \
              $1, \
              $2, \
@@ -77,7 +77,7 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
          SELECT \
              pg_current_xact_id()::text::bigint, \
-             nextval('perennial.perennial_feed_pending_seq'), \
+             pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
              1::smallint, \
              perennial.perennial_feed_event( \
                  9::smallint, \

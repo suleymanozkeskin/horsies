@@ -186,7 +186,7 @@ fn read_linger_sql(run_leaf: &str, steps_leaf: &str) -> String {
              WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = $3), \
          awaited AS ( \
              SELECT member AS step_seq \
-             FROM waiter CROSS JOIN LATERAL unnest(waiter.wait_member_step_seqs) AS member \
+             FROM waiter CROSS JOIN LATERAL pg_catalog.unnest(waiter.wait_member_step_seqs) AS member \
              WHERE waiter.kind = ANY ($4) \
              UNION ALL \
              SELECT step_seq FROM waiter WHERE NOT (waiter.kind = ANY ($4))), \
@@ -217,7 +217,7 @@ fn read_linger_sql(run_leaf: &str, steps_leaf: &str) -> String {
                     AS has_inbox_items, \
                 (SELECT count(*) FROM open_awaited) AS open_awaited, \
                 (SELECT count(*) FROM open_awaited WHERE in_flight) AS in_flight, \
-                coalesce((SELECT cardinality(signal_name_ids) > 0 FROM waiter), false) \
+                coalesce((SELECT pg_catalog.cardinality(signal_name_ids) > 0 FROM waiter), false) \
                     AS awaits_a_signal, \
                 perennial.perennial_now() AS db_now, \
                 least($9, (SELECT least(deadline, end_window_ends_at) FROM perennial.{run_leaf} \
