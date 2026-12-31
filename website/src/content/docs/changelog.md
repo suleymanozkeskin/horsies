@@ -322,6 +322,13 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **The Python encoder reads no freed value when a time zone changes the object that it
+  encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
+  replaces or removes a later attribute of the same dataclass. The process could crash or
+  store wrong bytes. The encode now writes the values that it read before the first field.
+- **The native module of the Python client declares that it needs the GIL.** A build from
+  source for a free-threaded interpreter said the opposite. Such an interpreter now turns
+  the GIL on when it imports the module, and it gives a `RuntimeWarning`.
 - **A worker whose registration a failover lost stops itself at its next beat.** The
   new primary can give the number of that worker to another process. Both then wrote
   their beats into one row and went on under one number, and each could release or stop
