@@ -52,18 +52,13 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        'DurableContextEngine._require_open_wake_up',
+        'DurableContextEngine.require_open_wake_up',
         'raises the kept `_UnreadableRecord` or `PerennialDefect` again: a body that took it ends at its next call.',
     ),
     Boundary(
         'core/durable.py',
         'DurableContextEngine.reading',
         'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
-    ),
-    Boundary(
-        'core/durable.py',
-        '_keeps_refusal.kept',
-        'a bare `raise` forwards the `PerennialDefect` that the engine kept.',
     ),
     Boundary(
         'core/codec.py',

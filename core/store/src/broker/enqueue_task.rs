@@ -544,7 +544,8 @@ pub enum SendMode {
 /// connection, for at most the bound of its call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallLock {
-    /// The transaction is that of the send alone; the id is the first one of the call.
+    /// The transaction is that of the send alone; the id is the first one of the call, or the
+    /// command id of a direct task rerun.
     Asked(Uuid),
     /// The transaction belongs to a caller, a relay, an attempt or a schedule: no client
     /// repeats the send by itself.
@@ -1652,19 +1653,19 @@ pub async fn apply_rerun_item_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     item: &PreparedTaskSend,
-    lineage: RerunLineage,
-    origin: crate::broker::outbox::HeldCallOrigin,
+    lineage: SendTaskLineage,
     mode: SendMode,
+    call_lock: CallLock,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    let lineages = [Some(origin.rerun_send_lineage(lineage))];
+    let lineages = [Some(lineage)];
     apply_send_items_with_lineage_on_tx(
         tx,
         log,
         std::slice::from_ref(item),
         Some(&lineages),
         mode,
-        CallLock::NotAsked,
+        call_lock,
         deadline,
     )
     .await
