@@ -139,7 +139,7 @@ INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit_kind, 
 VALUES (now(), 1, 267386880, 1, NULL, 30, 30, 30, 0);
 INSERT INTO perennial_sweep_marks (deleted_below, record_kind) VALUES ('-infinity', 1), ('-infinity', 2);
 -- the feed counter and two leaves ahead of it (one leaf per call, as the partition manager makes them)
-INSERT INTO perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') ON CONFLICT ((true)) DO NOTHING;
+INSERT INTO perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids, whole_look_at) VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}', '-infinity') ON CONFLICT ((true)) DO NOTHING;
 SELECT perennial_feed_make_leaf(67108864, 2);
 SELECT perennial_feed_make_leaf(67108864, 2);
 SELECT perennial_feed_make_leaf(67108864, 2);

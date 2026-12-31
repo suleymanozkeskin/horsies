@@ -63,16 +63,11 @@ The same comparison for durable functions: one worker with 8 shared async childr
 
 ## The Event Feed
 
-The sequencer moves the event groups from `perennial_feed_pending` to the feed. One transaction of it (a pass) takes at most 100,000 writing transactions. It skips the pages of the moved groups that a vacuum has seen, and reads the pages that were written since. So a pass takes longer until the next vacuum, and is short again after it.
+The sequencer moves the event groups from `perennial_feed_pending` to the feed. One transaction of it (a pass) takes at most 100,000 writing transactions. It skips the pages of the groups that it has moved. For this it summarises the new pages itself, at most once a second, so a pass stays short also when no vacuum runs.
 
-| Load, PostgreSQL 18, default settings, one worker | Time of a pass |
-|---|---|
-| 40,000 groups per second | from 0.05 s to 0.5 s in 80 s, and 0.04 s after the vacuum |
-| 20,000 groups per second, with a snapshot that stays open for 150 s | from 0.03 s to 0.13 s in 75 s, and 0.02 s after the vacuum |
+With 20,000 groups per second for 10 minutes and autovacuum off for the table, a pass took 14 ms (median), also at the end, beside 12 million moved rows (PostgreSQL 18, one worker).
 
-The feed kept up in both. An old snapshot, for example of a long `pg_dump`, makes the table larger, because vacuum removes no row that the snapshot can see. It does not stop the feed. The table does not shrink by itself afterwards, but its space is used again.
-
-Most systems need no other setting. With more than about 40,000 groups per second for minutes, set `autovacuum_naptime` to a shorter time: vacuum then runs more often, and the passes stay short.
+The table still needs autovacuum: only a vacuum gives the space of the moved rows back to the table. An old snapshot, for example of a long `pg_dump`, makes the table larger, because vacuum removes no row that the snapshot can see. It does not stop the feed. The table does not shrink by itself afterwards, but its space is used again.
 
 ## Verify That Vacuum Keeps Up
 
