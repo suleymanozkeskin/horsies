@@ -37,6 +37,7 @@ use std::fmt::Display;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::over_days::WaitingDays;
 use super::{
     apply_schedule_fire_item_on_tx, build_prepared_fire_send, first_row,
     load_family_retention_classes_in_tx, load_task_fire_metadata_in_tx,
@@ -60,6 +61,7 @@ use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::{ParameterType, TypedStatement};
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::declarations::{RetentionFamily, RunLimitScope};
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
@@ -128,9 +130,22 @@ pub(super) enum SlotFired {
     AlreadyFired { run: FiredRun },
     /// The fire time is refused: the caller writes its refused-fire row.
     Refused(ScheduleRefusalCause),
-    /// The id range of the fire time is not open yet: no row is written and
-    /// the caller leaves the schedule due at this fire time.
-    Deferred,
+    /// The fire time waits: no row is written and the caller leaves the schedule
+    /// due at this fire time.
+    Deferred(FireDeferralCause),
+}
+
+impl SlotFired {
+    /// This answer for the run `run_id`, with the days that wait for their storage: a
+    /// refusal because no range holds the run is a deferral. Pure.
+    pub(super) fn with_waiting_days(self, waiting: &WaitingDays, run_id: Uuid) -> Self {
+        match (self, waiting.deferral_of(run_id)) {
+            (Self::Refused(ScheduleRefusalCause::IdRangeClosed), Some(cause)) => {
+                Self::Deferred(cause)
+            }
+            (answer, _) => answer,
+        }
+    }
 }
 
 /// What a ‹fire_slot› fire of one fire time did.
@@ -181,7 +196,7 @@ impl FireRefusal {
     /// cause, or the wait for a range that is not open yet. Pure.
     const fn of_scheduler(&self) -> SlotFired {
         match self {
-            Self::IdRangeNotOpen => SlotFired::Deferred,
+            Self::IdRangeNotOpen => SlotFired::Deferred(FireDeferralCause::IdRangeNotOpen),
             Self::IdRangeClosed => SlotFired::Refused(ScheduleRefusalCause::IdRangeClosed),
             Self::RunLimitFull { .. } => SlotFired::Refused(ScheduleRefusalCause::RunLimitFull),
             Self::QueueNotServed => {
@@ -1333,7 +1348,7 @@ mod pure_tests {
         ];
         let decided = refusals.map(|refusal| match refusal.of_scheduler() {
             SlotFired::Refused(cause) => Some(cause),
-            SlotFired::Deferred => None,
+            SlotFired::Deferred(_) => None,
             SlotFired::Fired { .. } | SlotFired::AlreadyFired { .. } => {
                 panic!("a refusal made a run")
             }
