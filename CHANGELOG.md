@@ -181,13 +181,15 @@ marked **Breaking** below.
   function gets the failure, unless the policy names the new code. A turn of a
   workflow run in this state ends with `NOT_HELD_BY_WORKER`, before
   `WORKER_LOST`.
-- **A send of one item does less work in the server.** A send with no key has a
-  statement with no step for a key. The two statements for one item read the priority
-  of the route and do not insert it again. The rules of `perennial_attempt_queue` and
-  `perennial_task_runs` begin with one short test for the row that a send writes. A
-  row that fails it goes on to every rule, so the rules refuse the same rows with the
-  same errors. The first send with a priority that its route never had goes through
-  the transaction, 12 round trips more, once in the life of the database.
+- **A send of one item takes less CPU of the server.** On PostgreSQL 18.7, one send
+  with no key takes 0.28 ms in place of 0.34 ms: the medians of 5 rounds in turn, on a
+  host with other work. A send with no key has a statement with no step for a key.
+  The two statements for one item read the priority of the route and do not insert it
+  again. The rules of `perennial_attempt_queue` and `perennial_task_runs` begin with
+  one short test for the row that a send writes. A row that fails it goes on to every
+  rule, so the rules refuse the same rows with the same errors. The first send with a
+  priority that its route never had goes through the transaction, 12 round trips
+  more, once in the life of the database.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
