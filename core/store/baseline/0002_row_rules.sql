@@ -50,7 +50,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_names_placement_counts',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_counts"';
     END IF;
-    IF NOT (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024)) THEN
+    IF NOT (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3, 4)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
             CONSTRAINT = 'perennial_task_names_placement_facts',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_facts"';
@@ -93,7 +93,7 @@ BEGIN
     IF (execution_mode IN (1, 2, 3)) IS NOT FALSE
        AND (pg_catalog.octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
        AND (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) IS NOT FALSE
-       AND (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024)) IS NOT FALSE
+       AND (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3, 4)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024)) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) IS NOT FALSE
        AND (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL)) IS NOT FALSE
     THEN
@@ -2480,7 +2480,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_ends_ended_by_known',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_ended_by_known"';
     END IF;
-    IF NOT (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31)) THEN
+    IF NOT (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31, 32)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
             CONSTRAINT = 'perennial_task_run_ends_ended_how_known',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_ended_how_known"';
@@ -2495,7 +2495,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_ends_error_data_length',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_error_data_length"';
     END IF;
-    IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) THEN
+    IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
             CONSTRAINT = 'perennial_task_run_ends_exit_by_seat_end',
             MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_exit_by_seat_end"';
@@ -2586,10 +2586,10 @@ BEGIN
        AND (began_at <= ended_at AND claimed_at <= began_at) IS NOT FALSE
        AND ((outcome = 1) = (error_code_id IS NULL)) IS NOT FALSE
        AND (ended_by BETWEEN 1 AND 10) IS NOT FALSE
-       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31)) IS NOT FALSE
+       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31, 32)) IS NOT FALSE
        AND (error_data IS NULL OR outcome = 2) IS NOT FALSE
        AND (pg_catalog.octet_length(error_data) <= 268435456) IS NOT FALSE
-       AND ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
+       AND ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))) IS NOT FALSE
        AND ((ended_by = 5) = (outcome = 4) AND (outcome <> 4 OR final_attempt IS NULL)) IS NOT FALSE
        AND (error_message IS NULL OR outcome <> 1) IS NOT FALSE
        AND (pg_catalog.octet_length(error_message) <= 65536) IS NOT FALSE
@@ -2744,7 +2744,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_superseded_attempts_ended_by_known',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_ended_by_known"';
     END IF;
-    IF NOT (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)) THEN
+    IF NOT (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31, 32)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
             CONSTRAINT = 'perennial_task_run_superseded_attempts_ended_how_known',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_ended_how_known"';
@@ -2754,7 +2754,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_run_superseded_attempts_error_data_length',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_error_data_length"';
     END IF;
-    IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) THEN
+    IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
             CONSTRAINT = 'perennial_task_run_superseded_attempts_exit_by_seat_end',
             MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_exit_by_seat_end"';
@@ -2792,9 +2792,9 @@ CREATE FUNCTION perennial_task_run_superseded_attempts_row_rules(
 BEGIN
     IF (attempt BETWEEN 1 AND 32766 AND claims >= 1) IS NOT FALSE
        AND (ended_by IN (1, 2)) IS NOT FALSE
-       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)) IS NOT FALSE
+       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31, 32)) IS NOT FALSE
        AND (pg_catalog.octet_length(error_data) <= 268435456) IS NOT FALSE
-       AND ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
+       AND ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))) IS NOT FALSE
        AND (pg_catalog.octet_length(error_message) <= 65536) IS NOT FALSE
        AND (claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at) IS NOT FALSE
     THEN
@@ -3741,12 +3741,12 @@ CREATE FUNCTION perennial_workflow_run_wake_ups_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) THEN
+    IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wake_ups',
             CONSTRAINT = 'perennial_workflow_run_wake_ups_exit_by_seat_end',
             MESSAGE = 'new row for relation "perennial_workflow_run_wake_ups" violates check constraint "perennial_workflow_run_wake_ups_exit_by_seat_end"';
     END IF;
-    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31)) THEN
+    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31, 32)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wake_ups',
             CONSTRAINT = 'perennial_workflow_run_wake_ups_how_known',
             MESSAGE = 'new row for relation "perennial_workflow_run_wake_ups" violates check constraint "perennial_workflow_run_wake_ups_how_known"';
@@ -3777,8 +3777,8 @@ CREATE FUNCTION perennial_workflow_run_wake_ups_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
-       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31)) IS NOT FALSE
+    IF ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))) IS NOT FALSE
+       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31, 32)) IS NOT FALSE
        AND (span_id <> 0) IS NOT FALSE
        AND (began_at <= ended_at AND steps_recorded >= 0) IS NOT FALSE
     THEN

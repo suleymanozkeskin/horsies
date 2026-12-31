@@ -2483,6 +2483,21 @@
       ]
     },
     {
+      "name": "form_TaskPlacementChangeNotice_PassedMemoryLimitAlone",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "PassedMemoryLimitAlone",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "form_TaskPlacementChangeNotice_RanWithoutCrash",
       "wire": [
         "FeedNotice",
@@ -2726,6 +2741,24 @@
             [
               "BuiltIn",
               "ATTEMPT_LOST_WITH_WORKER"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT"
             ]
           ]
         ]
@@ -8088,6 +8121,25 @@
       ]
     },
     {
+      "name": "code_SeatEndCode_MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_SeatEndCode_NEW_SEGMENT",
       "wire": [
         "FeedNotice",
@@ -8644,6 +8696,31 @@
             1,
             1,
             "LOST_WITH_SHARED_CHILD_PROCESS",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
             [
               "Absent"
             ],

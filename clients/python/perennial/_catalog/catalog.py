@@ -1645,6 +1645,8 @@ class BuiltInCode(Enum):
 
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
 
+    ATTEMPT_PASSED_CHILD_MEMORY_LIMIT = 'ATTEMPT_PASSED_CHILD_MEMORY_LIMIT'
+
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'
 
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
@@ -2257,6 +2259,8 @@ class SeatEndCode(Enum):
 
     NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
 
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = 'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS'
+
 
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended."""
@@ -2338,6 +2342,9 @@ class WakeUpEndCode(Enum):
 
     NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
     """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
+
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = 'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS'
+    """The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The wake-up is blamed."""
 
 
 class StateChangeCause(Enum):

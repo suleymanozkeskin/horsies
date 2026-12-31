@@ -658,6 +658,11 @@ export interface TaskPlacementChangeNoticeStuck {
   readonly run: string;
 }
 
+export interface TaskPlacementChangeNoticePassedMemoryLimitAlone {
+  readonly tag: "PassedMemoryLimitAlone";
+  readonly run: string;
+}
+
 export interface TaskPlacementChangeNoticeSetAloneByOperator {
   readonly tag: "SetAloneByOperator";
   readonly reason: string;
@@ -676,6 +681,7 @@ export type TaskPlacementChangeNotice =
   | TaskPlacementChangeNoticeCrashedAlone
   | TaskPlacementChangeNoticeBlockedEventLoop
   | TaskPlacementChangeNoticeStuck
+  | TaskPlacementChangeNoticePassedMemoryLimitAlone
   | TaskPlacementChangeNoticeSetAloneByOperator
   | TaskPlacementChangeNoticeRanWithoutCrash
   | TaskPlacementChangeNoticeSharedAgainByOperator;
@@ -1069,6 +1075,7 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "STEP_TRANSACTION_ABORTED",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_WITH_WORKER",
@@ -1184,6 +1191,7 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "NOT_HELD_BY_WORKER",
+  "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1217,6 +1225,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "NOT_HELD_BY_WORKER",
+  "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
@@ -3813,6 +3822,25 @@ function readTaskPlacementChangeNoticeStuck(fields: ReadonlyArray<EventWireValue
   );
 }
 
+function readTaskPlacementChangeNoticePassedMemoryLimitAlone(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticePassedMemoryLimitAlone> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedRun = readUuid(fields[0]);
+
+  if (!decodedRun.ok) {
+    return refuseInside("run", decodedRun);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "PassedMemoryLimitAlone",
+      run: decodedRun.value,
+    }),
+  );
+}
+
 function readTaskPlacementChangeNoticeSetAloneByOperator(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSetAloneByOperator> {
   if (fields.length !== 1) {
     return refuse(`expected 1 items, found ${fields.length}`);
@@ -3875,6 +3903,8 @@ function readTaskPlacementChangeNotice(value: EventWireValue | undefined): Field
       return within("BlockedEventLoop", readTaskPlacementChangeNoticeBlockedEventLoop(fields));
     case "Stuck":
       return within("Stuck", readTaskPlacementChangeNoticeStuck(fields));
+    case "PassedMemoryLimitAlone":
+      return within("PassedMemoryLimitAlone", readTaskPlacementChangeNoticePassedMemoryLimitAlone(fields));
     case "SetAloneByOperator":
       return within("SetAloneByOperator", readTaskPlacementChangeNoticeSetAloneByOperator(fields));
     case "RanWithoutCrash":

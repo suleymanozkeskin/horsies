@@ -138,6 +138,7 @@ variants TaskPlacementChangeNotice
   CrashedAlone(run: Uuid)
   BlockedEventLoop(run: Uuid)
   Stuck(run: Uuid)
+  PassedMemoryLimitAlone(run: Uuid)
   SetAloneByOperator(reason: Text(1024))
   RanWithoutCrash
   SharedAgainByOperator(reason: Text(1024))
