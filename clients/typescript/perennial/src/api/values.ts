@@ -1,5 +1,5 @@
-// The runtime values of the public surface. First stage: a value that the engine already has is cast to its v10 type;
-// each cast is replaced by a v10 implementation as its family is built (see the report).
+// The runtime values of the public surface, paired with their type aliases from `./types.ts`. Most entries bind
+// `../engine/*` implementations; `DatabaseStatementFailed` and helpers from `./outcomes.ts` fill out the rest.
 
 import type * as T from "./types.ts";
 
