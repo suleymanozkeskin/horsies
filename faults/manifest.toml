@@ -269,7 +269,7 @@ runner = "harness-row"
 id = "L49-past-span"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "An outage longer than self_stop_after under load: the primary is killed, its synchronous standby is promoted, and 4 workers of 16 seats stay cut from it past self_stop_after (150 s default). 8 bodies of each worker end in the outage, so the workers hold their ends. In 0.9.0 the end-write span equals self_stop_after, so there is no time between the end of the span and the self-stop. Every worker stops with exit code 5 between its earliest and its latest self-stop time, no held end is acknowledged in the outage, all 4 workers are marked dead, and recovery ends each of the 32 cut attempts once with ATTEMPT_LOST_WITH_WORKER. The reaper stays up with 0 restarts."
+note = "An outage longer than self_stop_after under load: the primary is killed, its synchronous standby is promoted, and 4 workers of 16 seats stay cut from it past self_stop_after (120 s default). 8 bodies of each worker end in the outage, so the workers hold their ends. In 0.9.0 the end-write span equals self_stop_after, so there is no time between the end of the span and the self-stop. Every worker stops with exit code 5 between its earliest and its latest self-stop time, no held end is acknowledged in the outage, all 4 workers are marked dead, and recovery ends each of the 32 cut attempts once with ATTEMPT_LOST_WITH_WORKER. The reaper stays up with 0 restarts."
 
 [[entry]]
 cell = "L2/kill-in-finalize"
@@ -888,7 +888,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (120 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
 
 [[entry]]
 cell = "L17/beats-blocked"
@@ -1189,7 +1189,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy"]
 kind = "ROW (CALIBRATION)"
-note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (120 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
 
 [[entry]]
 cell = "L5/lock"
@@ -1219,7 +1219,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the frozen server (docker pause postgres); the idle reaper stays up. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the frozen server (docker pause postgres); the idle reaper stays up. The worker kills its child and stops itself with exit code 5 within self_stop_after (120 s on default-bounds, 25 s on fast) and a margin, and the second attempt starts with no overlap"
 
 [[entry]]
 cell = "L5/conn-exhaust"
@@ -3721,7 +3721,7 @@ id = "B21"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["outage_window_not_in_bounds", "waiter_sample_not_proven"]
-note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 95 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
+note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 90 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
 
 [[entry]]
 cell = "P13/standby-lost"
