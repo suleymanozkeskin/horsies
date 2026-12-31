@@ -3,8 +3,10 @@
 //! published value names (`(owner, name) -> value_name_id`) once from
 //! PostgreSQL and serves subsequent calls from memory.
 //!
-//! Registry rows are append-only and never deleted or updated, so cached hits
-//! never go stale. Misses are never cached so a newly deployed registration
+//! No path updates or deletes a registry row. A failover can lose one: the id of a
+//! lost retention class goes to no other class
+//! (`RetentionClassDeclaration::id_of_a_new_class`), but the id of a lost value name can
+//! go to another name, so a process that held it must start again. Misses are never cached so a newly deployed registration
 //! becomes visible immediately.
 
 #![deny(

@@ -57,13 +57,15 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
 
 - `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`), each with its place in the code.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-  `perennial worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
+  `perennial worker module:attr` takes a function that returns the result of `create`, or the app object (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
 - `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, close_idle_after=IdleClose.after(10 min), tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
   The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
-  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice. After a database step Perennial resets this setting, but not every one. Use `SET LOCAL`.
+  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. Use `SET LOCAL`. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice.
+  After a database step Perennial resets the user and the role, `synchronous_commit`, `client_min_messages`, `default_transaction_isolation`, `default_transaction_read_only`, `statement_timeout`, `lock_timeout` and `session_replication_role`. Another session setting of the body stays on the shared session.
+  The commit of a database step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body. For an asynchronous commit, write in a transaction of your own, outside the step.
 - For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
@@ -83,7 +85,7 @@ Each group also takes `recycle_after_count=` and `recycle_above_memory_bytes=`: 
 The child reads its resident memory when a run ends (no timer). A run in progress is not stopped: an isolated child retires after that run, and a shared child takes no new run and retires when its runs end. A size that the child cannot read never recycles it.
 `max_drain_time`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
 
-`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
+`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, when a workflow of the mode runs a database step: a shared async child has 1 connection for each 10 seats, at least 2 and at most 40, and never more than `pool_size`; a shared thread child has as many as its pool for wake-ups. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 
 ```python
 from perennial import ChildPreload, ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses
@@ -117,7 +119,7 @@ FULL_WORKER = Worker(
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit.at_most_bytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `suspected_tasks` `SuspectedTasks.TEST_ALONE`, `cluster_cap`. A live worker with other settings is a finding of the live check.
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `suspected_tasks` `SuspectedTasks.TEST_ALONE` (after a shared child process dies with no known cause, the next attempts of each task in it run alone; `SuspectedTasks.KEEP_SHARED` lets only the retry of such a run run alone, as in 0.9.0), `cluster_cap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
   Start it from the CLI: `perennial worker module:attr`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
@@ -183,16 +185,16 @@ async def run_fire_times_example(url: str) -> None:
 ## The CLI
 
 ```bash
-perennial worker  myapp.setup:app            # serve the worker profile of the app; blocks until a stop signal
+perennial worker  myapp.setup:build_app      # serve the worker profile of the app; blocks until a stop signal
 perennial check   myapp.setup:DEFINITIONS    # static checks, no database
-perennial check   myapp.setup:app --live     # static checks plus the live checks against the database
-perennial installation reset myapp.setup:app --current <uuid>   # a new installation id for a copy: a restored dump, or CREATE DATABASE ... TEMPLATE
+perennial check   myapp.setup:build_app --live   # static checks plus the live checks against the database
+perennial installation reset myapp.setup:build_app --current <uuid>   # a new installation id for a copy: a restored dump, or CREATE DATABASE ... TEMPLATE
 perennial skills install --target DIR        # copy these skill files to <DIR>/perennial/ (--force replaces a changed copy)
 perennial get-docs                           # download the docs of the installed version (--output DIR sets the folder, --ref main takes the main branch)
 ```
 
-`module:attr` is a Python locator. `attr` is a `Definitions`, an `AsyncPerennial` or a `Perennial` (`--live` and `worker` need an app).
-Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem, 64 usage invalid, 70 an exception stopped the check.
+`module:attr` is a Python locator. `attr` is a function that returns the result of `create`, an `AsyncPerennial`, a `Perennial` or a `Definitions` (`--live` and `worker` need the function or an app).
+Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem or an app that `create` refused, 64 usage invalid, 70 an exception stopped the check.
 Each problem and finding is three lines on stderr. The third line is the suggested fix:
 
 ```text
@@ -202,8 +204,8 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 ```
 
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
-Exit codes of `worker`: 0 stopped, 1 config invalid or the locator is not an app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
-5 the worker stopped itself by liveness, 6 the import of the locator raised, 64 usage invalid, 70 a defect ended the worker (start it again).
+Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
+5 the worker stopped itself by liveness, 6 the import of the locator raised or the module has no such attribute, 64 usage invalid, 70 a defect ended the worker (start it again; when it ends the same way again, a restart does not repair it: read the log).
 
 ## Checks
 
@@ -231,7 +233,9 @@ async def run_check_example(url: str) -> None:
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
   `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 7 and `create` does not refuse.
 - `await app.ops.check_live()` (or `perennial check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
+  the settings of a transaction pooler (`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`), the identity of a remote server (`DATABASE_SERVER_IDENTITY_NOT_VERIFIED`), tasks that run alone (`TASK_RUNS_ALONE`),
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckReport`.
+  Each of these four codes is a finding: a check that gave the exit code 0 on 0.9.0 can give 7 now, for example with the database in another container.
   An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `perennial check --live` exits 8.
 - `await app.ops.replay_test(max_runs=1_000)` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 
@@ -240,7 +244,7 @@ async def run_check_example(url: str) -> None:
 `TestRuntime` runs the engine in the process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
 A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `create` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
-and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async with runtime:` drops the schema.
+and a database that another live runtime holds (`TEST_DATABASE_IN_USE`: wait until that runtime ends, or use another database). `async with runtime:` drops the schema.
 
 | Call | Meaning |
 |---|---|
@@ -276,6 +280,7 @@ from perennial import CrashPoint
     retry=Retry.fixed(
         max_attempts=2,
         delay=timedelta(seconds=1),
+        # A crash can come after an effect of the body: name these codes only for a body that can run twice.
         on=(BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, *perennial.PROCESS_LOSS_CODES),
     ),
 )
