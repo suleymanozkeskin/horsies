@@ -219,7 +219,7 @@ python producer.py
 
 ## What the Graph Does When a Node Fails
 
-A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`.
+A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must have that node in its own `waits_for`. To read a failed outcome, wait for `node.ended()`: a wait for the node itself skips the reader when the node fails.
 
 The other nodes run while `completes_when` can still hold. When a failure makes it impossible, Perennial skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [The End of the Run](/perennial/concepts/workflows/graphs/#the-end-of-the-run).
 
