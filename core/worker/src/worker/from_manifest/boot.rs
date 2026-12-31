@@ -42,7 +42,7 @@ use super::{
     log_boot_step, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
     WorkerStartRefused,
 };
-use crate::worker::backoff::{start_database, DatabaseStart, JitterFraction, StartRetrySchedule};
+use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
 use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
 };
@@ -74,6 +74,7 @@ use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{
     log_connection_fit_at_boot, log_isolated_retries_at_boot, log_memory_fit_at_boot,
 };
+use crate::worker::reconnect_flush::JitterFraction;
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
