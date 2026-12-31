@@ -197,6 +197,7 @@ impl ApiCode {
             | Self::DatabaseOfOtherClientFamily => DetailText::Fixed(SCHEMA_DOES_NOT_FIT),
             Self::NotAuthorized
             | Self::IntentHeaderMissing
+            | Self::HostNotServed
             | Self::InvalidInput
             | Self::QueryValueNotAccepted
             | Self::RouteNotFound
