@@ -7,8 +7,9 @@
 //!   (`perennial_core::process_runtime`, shaped here: two workers, the log
 //!   dispatch on each thread) and the log forwarder thread, and stamps them
 //!   with the process id. The core's pools and listener drive their
-//!   connections on that runtime. The callback thread starts later, at the
-//!   first Python callback (`bridge::callback_thread`).
+//!   connections on that runtime. There is no callback thread: core threads
+//!   attach with `Python::try_attach`, and no Rust lock is held across an
+//!   attach, across Python code, or across the drop of a `Py`.
 //! - A call in a process whose id differs from the stamp is refused with
 //!   `ForkedAfterCoreStart`: the process was forked without `exec` after the
 //!   core started, and tokio does not support a runtime in such a child. The
