@@ -312,6 +312,15 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
+  A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
+  nothing. Before, it committed at once, and a rollback of your transaction could not take
+  it back. A connection of another driver and an ORM session are still not checked.
+- **Python: `app.serve()` gives the handlers of SIGINT and SIGTERM back when it ends.** The
+  async form deleted them. A handler that your program registered with
+  `loop.add_signal_handler` now also runs while `serve` runs.
+- **Python: a cancel or a fail with a text in place of `CancelScope` or `RunningSteps` raises
+  `PerennialDefect`.** Before, `scope="ONLY_IF_NOT_RUNNING"` stopped a task that ran.
 - **The Python encoder reads no freed value when a time zone changes the object that it
   encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
   replaces or removes a later attribute of the same dataclass. The process could crash or
