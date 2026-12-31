@@ -162,6 +162,8 @@ fn form_of(op: &str) -> Lost {
         | "fire_schedule"
         | "pause_queue"
         | "resume_queue"
+        | "run_task_alone"
+        | "share_task_again"
         | "set_max_open"
         | "drain_worker" => Lost::ReadsTheState,
         _ => Lost::Read,
@@ -636,6 +638,12 @@ async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
             let _paused = answered(fx.call("pause_queue", named("default"), &[]).await);
             with(named("default"))
         }
+        "read_task_placement" => with(json!({"name": ECHO})),
+        "run_task_alone" => with(named(ECHO)),
+        "share_task_again" => {
+            let _alone = answered(fx.call("run_task_alone", named(ECHO), &[]).await);
+            with(named(ECHO))
+        }
         "set_max_open" => with(json!({"name": LIMIT, "max_open": 3, "reason": REASON})),
         "read_limit_state" => with(json!({"name": LIMIT})),
         "list_limit_runs" => with(json!({"name": LIMIT, "key": {"kind": "every_key"},
@@ -786,6 +794,9 @@ fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
             let _new = covered.insert(op);
             if op == "pause_queue" {
                 let _resumed = answered(fx.call("resume_queue", named("default"), &[]).await);
+            }
+            if op == "run_task_alone" {
+                let _shared = answered(fx.call("share_task_again", named(ECHO), &[]).await);
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -3465,7 +3465,7 @@ SELECT ddl_case('L', 'L13 operator command: kind 7, a schedule change, by its sc
 SELECT ddl_case('L', 'L13 operator command: kind 8, a schedule remove, by its schedule name id', 'ACCEPT', k_command('NULL', 'NULL', '9001', 'NULL', 8, 1));
 SELECT ddl_case('L', 'L13 operator command: kind 7 by a run (a command from a run names a run)', 'REFUSE perennial_operator_commands_issuer', k_command('NULL', 'uuidv7()', '9001', 'NULL', 7, 1));
 SELECT ddl_case('L', 'L13 operator command: kind 8 with a uuid subject', 'REFUSE perennial_operator_commands_subject_by_kind', k_command('uuidv7()', 'NULL', 'NULL', 'NULL', 8, 1));
-SELECT ddl_case('L', 'L13 operator command: kind 21 (no such kind in )', 'REFUSE perennial_operator_commands_answer_by_kind', k_command('NULL', 'NULL', '9001', 'NULL', 21, 1));
+SELECT ddl_case('L', 'L13 operator command: kind 23 (no such kind in )', 'REFUSE perennial_operator_commands_answer_by_kind', k_command('NULL', 'NULL', '9001', 'NULL', 23, 1));
 SELECT ddl_case('L', 'L13 event: kind 8, a version move refused', 'ACCEPT', ddl_event53_sql(8, 'NULL'));
 SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started at the depth limit', 'ACCEPT', ddl_event53_sql(10, '1'));
 SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started: its REFUSE limit was full (code 2, RUN_LIMIT_FULL)', 'ACCEPT', ddl_event53_sql(10, '2'));

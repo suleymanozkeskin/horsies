@@ -89,7 +89,7 @@ def test_a_url_of_another_database_is_refused_naming_its_scheme_and_never_the_pa
     ('url', 'scheme'),
     [
         ('u:secretpw@h/db', '<no scheme>'),
-        ('://u:secretpw@h/db', ''),
+        ('://u:secretpw@h/db', '<no scheme>'),
         ('', '<no scheme>'),
     ],
     ids=['no_separator', 'empty_scheme', 'empty_text'],

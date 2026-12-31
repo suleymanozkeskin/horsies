@@ -63,7 +63,7 @@ const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
 /// The CHECKs of `0001_schema.sql`, and its tables that have a CHECK. Each of
 /// these tables holds its CHECKs as the rules of one row rule function
 /// (`0002_row_rules.sql`).
-const EXPECTED_TOTAL_CHECKS: usize = 295;
+const EXPECTED_TOTAL_CHECKS: usize = 299;
 const EXPECTED_ROW_RULE_TABLES: usize = 57;
 /// Objects of the schema `perennial` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,

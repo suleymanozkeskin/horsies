@@ -89,7 +89,10 @@ fn every_call(run: &str) -> Vec<(&'static str, Value)> {
         ),
         ("read_queue_state", name.clone()),
         ("pause_queue", named.clone()),
-        ("resume_queue", named),
+        ("resume_queue", named.clone()),
+        ("read_task_placement", name.clone()),
+        ("run_task_alone", named.clone()),
+        ("share_task_again", named),
         (
             "set_max_open",
             json!({"name": "default", "max_open": 1, "reason": REASON}),
@@ -156,6 +159,7 @@ fn expected_target(op: &str, run: &str) -> Value {
         | "read_schedule_state"
         | "list_schedule_fires" => named("SCHEDULE", "default"),
         "read_queue_state" | "pause_queue" | "resume_queue" => named("QUEUE", "default"),
+        "read_task_placement" | "run_task_alone" | "share_task_again" => named("TASK", "default"),
         "set_max_open" | "read_limit_state" | "list_limit_runs" => named("RUN_LIMIT", "default"),
         other => panic!("the test names no target for {other}"),
     }

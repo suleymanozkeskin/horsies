@@ -33,6 +33,7 @@ import {
   h,
   implement,
   ok,
+  type SuspectedTasks,
 } from "../../perennial/src/index.ts";
 import {
   BIN_PATH,
@@ -220,8 +221,9 @@ const METADATA_FAULT_SOURCE = [
 ].join("\n");
 
 /** The worker script: its own worker and its own child. `prologue` runs first in every process and in every seat
- * worker (it is the place of a top-level read of `process.argv`). */
-function workerScript(prologue: string, perProcess: string): string {
+ * worker (it is the place of a top-level read of `process.argv`). `suspectedTasks` is the setting of the cluster for a
+ * task whose attempts crash their child process. */
+function workerScript(prologue: string, perProcess: string, suspectedTasks: SuspectedTasks = "TEST_ALONE"): string {
   return [
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
     `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
@@ -229,7 +231,7 @@ function workerScript(prologue: string, perProcess: string): string {
     `import { getAddon } from ${JSON.stringify(BRIDGE_URL)};`,
     prologue,
     TASKS_SOURCE,
-    `const definitions = Definitions({ tasks: implementations });`,
+    `const definitions = Definitions({ tasks: implementations, cluster: { suspectedTasks: ${JSON.stringify(suspectedTasks)} } });`,
     `if (checkChildMode().mode === "CHILD") {`,
     METADATA_FAULT_SOURCE,
     `}`,
@@ -411,7 +413,8 @@ for (const runtime of RUNTIMES) {
     });
 
     test("a seat that ends while two neighbour seats run blocking bodies ends the child with the code SEAT_LOST, each time", { timeout: TIMEOUT_MS }, async () => {
-      await withWorker("seat_loss_busy", runtime, PLAIN_LAUNCH, workerScript("", "3"), async ({ client, directory, stderr }) => {
+      // Each round needs its three runs in one child process, also after the same tasks crashed one.
+      await withWorker("seat_loss_busy", runtime, PLAIN_LAUNCH, workerScript("", "3", "KEEP_SHARED"), async ({ client, directory, stderr }) => {
         const facts: string[] = [];
         const slowest: number[] = [];
 

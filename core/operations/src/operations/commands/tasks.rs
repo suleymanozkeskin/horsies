@@ -139,13 +139,13 @@ impl From<TaskPlacement> for TaskState {
 
 /// Reads where the attempts of a task run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadTaskState {
+pub struct ReadTaskPlacement {
     pub task: RegisteredName,
 }
 
-impl perennial_core_model::core::operation_form::sealed::Sealed for ReadTaskState {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadTaskPlacement {}
 
-impl CoreOperation for ReadTaskState {
+impl CoreOperation for ReadTaskPlacement {
     const CALL: CallName = CallName::TaskState;
     const REFUSALS: &'static [RefusalCode] = command_refusals!(INFRASTRUCTURE_CODES;);
     type Answer = TaskState;
