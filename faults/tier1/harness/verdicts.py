@@ -2035,10 +2035,10 @@ def l39b_main_pool_wait_s(timing: ProfileTiming) -> float:
     )
 
 
-L39B_OUTAGE_PAST_BEAT_INTERVAL_S: Final = 3.0
+L39B_OUTAGE_PAST_BEAT_INTERVAL_S: Final = 2.0
 L39B_OUTAGE_MIN_PAST_BEAT_INTERVAL_S: Final = 1.0
-L39B_PROBE_POLL_INTERVALS: Final = 4
-L39B_PROBE_MARGIN_S: Final = 2.0
+L39B_PROBE_POLL_INTERVALS: Final = 2
+L39B_PROBE_MARGIN_S: Final = 1.5
 L39B_MIN_PROBE_POLL_INTERVALS: Final = 2
 L39B_MIN_PROBE_MARGIN_S: Final = 1.0
 
@@ -2059,7 +2059,7 @@ def derive_l39b_window(timing: ProfileTiming) -> L39BWindow:
 
     The outage is longer than one beat interval, so a beat fails and closes the claim gate. No beat commits before
     the session path is back, so the outage, the wait and the probe together must end below ``survivable_outage_s``.
-    fast: 4 + 7 + 6 = 17 s of 24 s; default-bounds: 33 + 45 + 22 = 100 s of 120 s.
+    fast: 3 + 7 + 3.5 = 13.5 s of 24 s; default-bounds: 32 + 45 + 11.5 = 88.5 s of 90 s.
 
     Raises ``ValueError`` when they do not: a defect of the constants of this row, not a verdict.
     """
