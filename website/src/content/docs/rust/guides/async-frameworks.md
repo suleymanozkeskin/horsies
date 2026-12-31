@@ -62,16 +62,16 @@ pub async fn wait_for_order(app: &Client, run: &perennial::TaskRunRef<String, ()
 
 ## State Over the Service
 
-- Build the client once in `main` with `Client::create(definitions, config)` and share it in the router state as an `Arc<Client>`. A running worker in the same process uses `app.serve().await` in its own task or binary.
+- Build the client once in `main` with `Client::create(definitions, config)` and share it in the router state as an `Arc<Client>`. Run the worker in a binary of its own, which calls `app.serve().await`. Each child process of a worker runs `main` again, so in one binary with the HTTP service each child also runs the code that starts the service.
 - `app.serve().await` requires a config with a `Worker`; a sender-only client has no worker and calls only `send`, `start`, reads and commands.
-- Close the client when the service stops with `app.close().await`. There is no close on drop.
+- Close the client when the service stops: take it out of its `Arc` (`Arc::try_unwrap` after the router has stopped), then call `app.close().await`. `close` takes the client by value. There is no close on drop.
 - A handler may wait for a run with `app.wait(&run, max_wait)`; `Duration::ZERO` reads the current answer once. Do not wait for another run inside a task body: `attempt.app()` has no waits; compose tasks with a workflow instead.
 
 ## Do Not Use Blocking Calls on a Runtime Thread
 
-The blocking forms of `perennial::blocking` block the calling thread until their answer is ready. On a thread where a
-tokio runtime is current the call is a defect: it panics with `PerennialDefect` (subject `blocking <call>`) and runs
-nothing, instead of stalling the runtime. Use the async `Client` in a tokio or axum service. See [Blocking API](/perennial/rust/tasks/blocking-api/).
+The blocking forms of `perennial::blocking` block the calling thread until their answer is ready. On a thread that a
+tokio runtime drives (an async task, or code inside `block_on`) the call is a defect: it panics with `PerennialDefect` (subject `blocking <call>`) and runs
+nothing, instead of stalling the runtime. A thread of `spawn_blocking` can make the call. Use the async `Client` in a tokio or axum service. See [Blocking API](/perennial/rust/tasks/blocking-api/).
 
 The send outcomes and their reasons are on [Sending Tasks](/perennial/rust/tasks/sending-tasks/) and the shared
 [Errors Reference](/perennial/tasks/errors/). The client settings are on [App Config](/perennial/rust/configuration/app-config/).
