@@ -215,6 +215,12 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Rust and TypeScript: a stop signal to every process of a worker no longer ends
+  its running tasks.** systemd sends `SIGTERM` to every process of a unit by
+  default (`KillMode=control-group`), and Heroku does it too. The child processes
+  ended at once, and a task in a fresh child failed with
+  `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, which `PROCESS_LOSS_CODES` does not hold.
+  The children now go on, and the worker drains them, as with Python.
 - An error answer of the web API could show the host, the user and the name of the
   database, and the error text of the server. The `detail` of such an answer is a
   fixed text for its code now. The log of the web host has the cause, with the

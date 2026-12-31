@@ -230,6 +230,20 @@ impl TestProcess {
         let _sent = unsafe { libc::kill(self.pid_t(), signal) };
     }
 
+    /// Send `SIGTERM` to each direct child of the process and then to the
+    /// process, as a supervisor does that stops a whole unit. Panics when
+    /// there is no child, or a child is gone before the signal.
+    pub fn terminate_with_children(&self) {
+        let children = self.child_pids();
+        assert!(!children.is_empty(), "{} has no child process", self.label);
+        for child in children {
+            let pid = libc::pid_t::try_from(child).expect("a process id fits pid_t");
+            let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+            assert_eq!(sent, 0, "child {child} of {} is gone", self.label);
+        }
+        self.signal(libc::SIGTERM);
+    }
+
     /// Stop the process: `SIGTERM`, then the exit within [`STOP_WAIT`], else
     /// `SIGKILL` to the group. The test runtime keeps running while it
     /// waits.

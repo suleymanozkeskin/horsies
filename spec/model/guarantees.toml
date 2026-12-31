@@ -105,7 +105,7 @@ rust.not_covered = "A parent that is paused instead of killed. That the child ex
 id = "drain-on-stop"
 area = "Task Execution"
 promises = ["L12", "R13"]
-guarantee = "After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` or `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale."
+guarantee = "After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale."
 precondition = "None."
 python.tests = [
   "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_sigterm_to_every_process_of_the_worker_still_lets_the_running_task_finish",
@@ -114,13 +114,15 @@ python.tests = [
 ]
 python.not_covered = ""
 typescript.tests = [
+  "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a running task finishes after SIGTERM to every process of its worker",
   "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a task still running at the drain deadline fails as a crash that the worker records at once",
 ]
-typescript.not_covered = "A `SIGTERM` to every process of the worker while a task runs. A body that blocks past its claim lease."
+typescript.not_covered = "A body that blocks past its claim lease."
 rust.tests = [
+  "perennial-test-worker --exact a_running_task_finishes_after_sigterm_to_every_process_of_its_worker",
   "perennial-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker",
 ]
-rust.not_covered = "A `SIGTERM` to every process of the worker while a task runs. The time in which the end is recorded. A body that blocks past its claim lease."
+rust.not_covered = "The time in which the end is recorded. A body that blocks past its claim lease."
 
 [[claim]]
 id = "cancel-running"
