@@ -44,7 +44,8 @@ const OWN_INVALID_CALL_CODES: [(InvalidCallCode, ApiCode); 2] = [
     ),
 ];
 
-/// The answer for the refusal `refusal` of a call. Pure.
+/// The answer for the refusal `refusal` of a call. It logs a cause that the answer does not show
+/// ([`ApiError::new`]).
 ///
 /// The web names no definition with a run, so a version move refuses a run as
 /// a run of another definition for one cause: the run is a graph run. That
@@ -59,7 +60,8 @@ pub(crate) fn api_error_of_refusal(refusal: &Refusal) -> ApiError {
     }
 }
 
-/// The answer for a refusal of class `kind` with the text `detail`. Pure.
+/// The answer for a refusal of class `kind` with the text `detail`. It logs a cause that the
+/// answer does not show ([`ApiError::new`]).
 ///
 /// Every class has its arm. A class that no web operation can produce
 /// answers 500 `UNEXPECTED_REFUSAL`.
