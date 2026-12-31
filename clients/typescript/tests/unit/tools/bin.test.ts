@@ -68,7 +68,8 @@ describe("the bin of the package", () => {
       const help = spawnSync(runtime, [BIN_SOURCE, "--help"], { encoding: "utf8", timeout: 30_000 });
 
       assert.equal(help.status, 0, help.stderr);
-      assert.match(help.stderr, /perennial get-docs/u);
+      assert.match(help.stdout, /perennial get-docs/u);
+      assert.equal(help.stderr, "");
 
       const version = spawnSync(runtime, [BIN_SOURCE, "--version"], { encoding: "utf8", timeout: 30_000 });
       // SAFETY: the committed package.json is a JSON object with a version.

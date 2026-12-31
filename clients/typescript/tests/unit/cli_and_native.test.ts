@@ -177,7 +177,14 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
         });
 
         assert.equal(res.status, expected, `${args.join(" ")}: ${res.stderr}`);
-        assert.match(res.stderr, /Usage:/);
+
+        if (expected === 0) {
+          assert.match(res.stdout, /usage: perennial/);
+          assert.equal(res.stderr, "");
+        } else {
+          assert.match(res.stderr, /Usage:/);
+        }
+
         assert.doesNotMatch(res.stderr, /native addon load forbidden/);
       }
     } finally {
