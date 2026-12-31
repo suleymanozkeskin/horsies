@@ -14,6 +14,8 @@
 //!   one owed notice per distinct route. The statements do not grow with the
 //!   roots; a feed group holds at most [`FEED_GROUP_EVENTS_MAXIMUM`] events,
 //!   so more roots in one write run the group statements once per that many.
+//!   The inputs of one statement hold a bounded number of bytes
+//!   ([`batches_of_statements`]): larger inputs run it again for the rest.
 //!
 //! A run limit place is taken by `perennial_run_limit_arrive_locked`, which
 //! reads no task run or workflow run row, so the rows of a root can follow the
@@ -45,6 +47,7 @@ use crate::durable::step_deadline::{
     child_timing, resolve_child_deadline, resolve_step_deadline, step_timing, NoTimeToBegin,
     ResolvedStepDeadline,
 };
+use crate::durable::value_batches::batches_of_statements;
 use crate::durable::InvalidDurableCall;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
@@ -2325,8 +2328,8 @@ async fn write_child_entries_in(
 
 /// Writes every pending root of the slice and empties `starts`.
 ///
-/// Writes, in this order and in a number of statements that does not grow with
-/// the roots: the distinct route priority pairs; the task runs with one feed
+/// Writes, in this order and in a number of statements that grows only with the bytes of
+/// the inputs ([`batches_of_statements`]) and with full feed groups: the distinct route priority pairs; the task runs with one feed
 /// group and their attempt queue entries; the child runs with one feed group
 /// and their wake-up entries; one owed notice per distinct route of a root
 /// whose entry is ready; the entries of the roots that got a limit place since
@@ -2357,10 +2360,14 @@ pub(super) async fn write_root_starts_in(
     )
     .await?;
     for chunk in starts.tasks.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
-        write_task_roots_in(tx, ctx, chunk).await?;
+        for batch in batches_of_statements(chunk, |root| root.input.len()) {
+            write_task_roots_in(tx, ctx, batch).await?;
+        }
     }
     for chunk in starts.children.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
-        write_child_roots_in(tx, ctx, root_workflow_run_id, child_depth, chunk).await?;
+        for batch in batches_of_statements(chunk, |root| root.input.len()) {
+            write_child_roots_in(tx, ctx, root_workflow_run_id, child_depth, batch).await?;
+        }
     }
     owe_route_notices_in(tx, ctx, &starts.ready_routes()).await?;
     for arrived in starts.arrived_waiting() {

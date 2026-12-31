@@ -513,7 +513,7 @@ async fn write_schedule_set_in_tx(
         tx,
         &request.code_schedules,
         writer,
-        codec,
+        (codec, request.cluster_settings.stored_value_limit),
         &mut ids,
     ))
     .await?;

@@ -299,6 +299,14 @@ fn each_registry_refusal_of_the_declarations_has_its_own_deploy_code() {
             DeployCode::RegistryIdRangeExhausted,
         ),
         (
+            RegistrationError::ScheduleInputOverLimit {
+                name: "s".to_owned(),
+                actual_bytes: 1_025,
+                limit_bytes: 1_024,
+            },
+            DeployCode::ValueOverRegisteredLimit,
+        ),
+        (
             RegistrationError::QueueNotRegistered {
                 queue_name: "q".to_owned(),
             },

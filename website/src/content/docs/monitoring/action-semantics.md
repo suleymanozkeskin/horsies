@@ -83,6 +83,8 @@ A refusal has one status and one closed code. A refusal of the call has the code
 
 A refusal changes nothing, except `LOST_REPLY`, where completion is not known.
 
+When the cause comes from the database, the `detail` is a fixed text for the code. It shows no connection URL and no text of the server. The log of the web host has the cause, at the level `WARN`.
+
 ## Repeat a Command
 
 - A `command_id` is a UUIDv7 that the caller may choose. Without one, the route mints one and returns it.

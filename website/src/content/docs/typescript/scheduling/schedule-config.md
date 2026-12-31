@@ -417,9 +417,10 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | `Perennial.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
 | `Perennial.create` | `VALUE_OUT_OF_BOUND` | The pattern breaks another rule. The `detail` names the cause and the subject names the schedule. |
 | `perennial check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input of a data schedule does not fit the input type of its target in this build. |
-| `perennial check` | `SCHEDULE_INPUT_TOO_LARGE` | The input of the schedule is larger than the stored value limit. |
+| `perennial check` | `SCHEDULE_INPUT_TOO_LARGE` | The stored form of the input (one header byte and the JSON text) is larger than the stored value limit. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
+| `app.serve()` | `VALUE_OVER_REGISTERED_LIMIT` | The value codec made the stored input of a code schedule larger than the stored value limit. Make the input smaller, or raise the limit. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |

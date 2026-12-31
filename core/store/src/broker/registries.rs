@@ -409,6 +409,19 @@ pub enum RegistrationError {
         owner_set: String,
     },
 
+    /// The stored form of a schedule input is above the stored value limit that the
+    /// definitions declare. The check of the client refuses it first when the app has no
+    /// value codec: only the registration knows the bytes that a codec gives.
+    #[error(
+        "the stored input of code schedule `{name}` is {actual_bytes} bytes, above the stored \
+         value limit of {limit_bytes} bytes"
+    )]
+    ScheduleInputOverLimit {
+        name: String,
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+
     #[error("worker prefetch buffer cannot be enabled while a cluster cap is configured")]
     ClusterCapWithPrefetch,
 
@@ -2507,7 +2520,9 @@ async fn write_workflows_and_schedules_in_tx(
     match schedules {
         SchedulesOfDeclaration::WithTheRest { codec } => {
             let writer = DeclarationWriter::StartingWorker;
-            write_code_schedules_in_tx(tx, &req.code_schedules, writer, codec, ids).await?;
+            let limit = req.cluster_settings.stored_value_limit;
+            write_code_schedules_in_tx(tx, &req.code_schedules, writer, (codec, limit), ids)
+                .await?;
         }
         SchedulesOfDeclaration::LeftOut => {}
     }

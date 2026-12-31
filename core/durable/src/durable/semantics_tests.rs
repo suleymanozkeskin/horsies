@@ -615,10 +615,7 @@ async fn a_record_over_the_recorded_value_maximum_ends_its_step_value_too_large_
         &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
-                let too_large =
-                    usize::try_from(perennial_core_model::core::defaults::RECORDED_VALUE_MAXIMUM)
-                        .expect("a size")
-                        + 1;
+                let too_large = perennial_core_model::core::defaults::RECORDED_VALUE_MAXIMUM + 1;
                 let result = ctx.record(|| vec![b'x'; too_large]).await?;
                 *seen.lock().expect("outcome") = Some(result);
                 Ok(DurableBodyResult::Completed(b"1".to_vec()))

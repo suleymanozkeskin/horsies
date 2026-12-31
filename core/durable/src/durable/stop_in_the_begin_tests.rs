@@ -641,9 +641,7 @@ impl TooLargeValue {
     fn computed(self) -> RecordComputed {
         match self {
             Self::AboveTheRecordBound => {
-                let bound =
-                    usize::try_from(perennial_core_model::core::defaults::RECORDED_VALUE_MAXIMUM)
-                        .expect("a size");
+                let bound = perennial_core_model::core::defaults::RECORDED_VALUE_MAXIMUM;
                 RecordComputed::Value(vec![b'1'; bound + 1])
             }
             Self::AboveStoredMaximum => RecordComputed::AboveStoredMaximum,
