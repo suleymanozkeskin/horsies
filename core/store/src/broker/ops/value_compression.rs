@@ -26,12 +26,12 @@ static READ_VALUE_COMPRESSION: TypedStatement = TypedStatement::new(
             (SELECT count(*) \
              FROM pg_class c \
              JOIN pg_attribute a ON a.attrelid = c.oid \
-             WHERE c.relnamespace = 'perennial'::regnamespace \
+             WHERE c.relnamespace = 'perennial'::regnamespace::oid \
                AND c.relkind IN ('r', 'p') \
                AND NOT c.relispartition \
                AND a.attnum > 0 \
                AND NOT a.attisdropped \
-               AND a.atttypid = 'bytea'::regtype \
+               AND a.atttypid = 'bytea'::regtype::oid \
                AND coalesce(nullif(a.attcompression::text, ''), left(s.setting, 1)) <> 'l' \
             ) AS columns_without_lz4 \
      FROM pg_settings s \

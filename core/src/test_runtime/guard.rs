@@ -132,7 +132,7 @@ pub(crate) async fn read_schema_state(
         .query_one(
             "SELECT \
                EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS schema_exists, \
-               coalesce((SELECT obj_description(n.oid, 'pg_namespace') = $2 \
+               coalesce((SELECT pg_catalog.obj_description(n.oid, 'pg_namespace') = $2 \
                          FROM pg_namespace n WHERE n.nspname = $1), false) AS marked, \
                EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                        WHERE n.nspname = $1) AS has_relations",

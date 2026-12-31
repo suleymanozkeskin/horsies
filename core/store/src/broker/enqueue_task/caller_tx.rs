@@ -227,7 +227,7 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
 /// `i`, and counts them.
 static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
     "enqueue_caller_owe_notices",
-    "SELECT count(perennial.perennial_owe_notice(n.channel, n.payload))::bigint AS owed, \
+    "SELECT pg_catalog.count(perennial.perennial_owe_notice(n.channel, n.payload))::bigint AS owed, \
             pg_current_xact_id()::text::bigint AS caller_transaction \
      FROM unnest($1::text[], $2::text[]) AS n(channel, payload)",
     &[ParameterType::TextArray, ParameterType::TextArray],

@@ -1161,7 +1161,7 @@ impl DurableContext {
                  VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING step_seq \
              ) \
              SELECT (SELECT step_seq FROM ins) AS inserted_step, \
-                    (SELECT count(perennial.perennial_owe_notice($7, $1::text)) FROM ins) AS owed, \
+                    (SELECT pg_catalog.count(perennial.perennial_owe_notice($7, $1::text)) FROM ins) AS owed, \
                     (SELECT replied_at FROM perennial.{replies} \
                      WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $6) AS earlier_at",
             replies = self.leaves.replies_leaf

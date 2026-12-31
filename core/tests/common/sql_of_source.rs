@@ -39,12 +39,12 @@ const SAMPLES: &[(&str, &str, &[&str])] = &[
     ("db/idle_transaction.rs", "limit", &["30000ms"]),
     ("db/idle_transaction.rs", "limit_ms", &["30000"]),
     ("db/session_settings.rs", "names . join (\",\")", &["TimeZone"]),
-    ("durable/database_step.rs", "stop_accepted_expression (run_leaf)", &["false"]),
+    ("durable/database_step.rs", "stop_accepted_expression (run_leaf)", &["$1::uuid IS NULL"]),
     ("durable/frontier.rs", "lock", &["", " FOR UPDATE"]),
-    ("durable/frontier.rs", "stop_accepted_expression (run_leaf)", &["false"]),
+    ("durable/frontier.rs", "stop_accepted_expression (run_leaf)", &["$1::uuid IS NULL"]),
     ("durable/frontier.rs", "value_column", &["input"]),
-    ("durable/inline_step.rs", "stop_accepted", &["false"]),
-    ("durable/inline_step.rs", "stop_accepted_expression (to_begin . run_leaf)", &["false"]),
+    ("durable/inline_step.rs", "stop_accepted", &["$1::uuid IS NULL"]),
+    ("durable/inline_step.rs", "stop_accepted_expression (to_begin . run_leaf)", &["$1::uuid IS NULL"]),
     ("history/purge/leaf_sql.rs", "id_column", &["id", "task_run_id", "workflow_run_id"]),
     ("history/purge/seal.rs", "wake_ups", &["false"]),
     ("history/purge/seal.rs", "open_runs", &["false"]),
@@ -563,9 +563,11 @@ impl FileReader<'_> {
         let mut at = 0;
         while let Some(token) = tokens.get(at) {
             let next = tokens.get(at + 1);
-            // An attribute, a doc comment too.
-            if is_punct(Some(token), '#') && group_at(next).is_some_and(|group| group.delimiter() == Delimiter::Bracket) {
-                at += 2;
+            // An attribute, a doc comment too: `#[..]` or `#![..]`.
+            let inner = usize::from(is_punct(next, '!'));
+            let attribute = group_at(tokens.get(at + 1 + inner));
+            if is_punct(Some(token), '#') && attribute.is_some_and(|group| group.delimiter() == Delimiter::Bracket) {
+                at += 2 + inner;
                 continue;
             }
             // The body of a macro is no text by itself: the place that names the macro has the text.
