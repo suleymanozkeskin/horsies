@@ -96,10 +96,11 @@ const LAYER_CRATES: [&str; 7] = [
 /// its logger in another crate. An entry matches its module and the modules below it. The first
 /// match wins, so a module comes before the one above it. A module with no entry has the logger
 /// `perennial.core`.
-const MODULE_ROUTES: [(&str, &str); 23] = [
+const MODULE_ROUTES: [(&str, &str); 24] = [
     ("broker::process_listener", "perennial.listener"),
     ("broker::listener", "perennial.listener"),
     ("broker::caller_transaction", "perennial.core"),
+    ("broker::connected::schema_watch", "perennial.core"),
     ("broker", "perennial.broker"),
     ("live_check::findings", "perennial.broker"),
     ("core::lifecycle", "perennial.lifecycle"),
