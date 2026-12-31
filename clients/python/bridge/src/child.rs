@@ -15,10 +15,8 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
-use std::os::fd::{FromRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 use perennial_core::host::{
@@ -216,19 +214,26 @@ fn start_child_log(output: RecordOutput) {
     }
 }
 
+/// The lowest number of the duplicate of the socket: above the standard
+/// streams, as `std` duplicates a descriptor.
+const FIRST_DUPLICATE_DESCRIPTOR: RawFd = libc::STDERR_FILENO + 1;
+
 /// A close-on-exec duplicate of the socket `socket_fd` to the worker. The
 /// socket stays open until the duplicate is dropped too.
 ///
-/// Failure exits: the `io::Error` of a number that is no open descriptor, and
-/// of a duplicate that the OS refuses. `socket_fd` stays as it was.
-fn hold_socket(socket_fd: RawFd) -> io::Result<UnixStream> {
-    if socket_fd < 0 {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+/// Failure exits: the `io::Error` of a number that is no open descriptor
+/// (`EBADF`, also for a negative number), and of a duplicate that the OS
+/// refuses (for example `EMFILE`). `socket_fd` stays as it was.
+fn hold_socket(socket_fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl with integer arguments; a number with no open descriptor
+    // gives EBADF, so the number from Python needs no other check.
+    let duplicate =
+        unsafe { libc::fcntl(socket_fd, libc::F_DUPFD_CLOEXEC, FIRST_DUPLICATE_DESCRIPTOR) };
+    if duplicate == -1 {
+        return Err(io::Error::last_os_error());
     }
-    // SAFETY: the worker gave this process the descriptor of its socket. The
-    // stream only borrows it: `ManuallyDrop` never closes it.
-    let socket = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(socket_fd) });
-    socket.try_clone()
+    // SAFETY: fcntl gave a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
 
 /// Serve as a worker child host on the calling thread (blocking until stop or exit).
@@ -297,6 +302,7 @@ pub fn serve_child_blocking(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     use perennial_core::text_forms::TaskRunIdText;
@@ -376,6 +382,10 @@ mod tests {
 
         let (child, mut worker) = UnixStream::pair().expect("a socket pair");
         let held = hold_socket(child.as_raw_fd()).expect("the socket is open");
+        assert!(held.as_raw_fd() > libc::STDERR_FILENO);
+        // SAFETY: fcntl with integer arguments on a descriptor that `held` owns.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{flags}");
         drop(child);
         worker
             .set_read_timeout(Some(Duration::from_millis(50)))
@@ -390,10 +400,14 @@ mod tests {
         assert_eq!(worker.read(&mut byte).expect("the end of the socket"), 0);
     }
 
+    /// A number from Python that names no open descriptor is refused by the
+    /// OS: the bridge makes no file object of it.
     #[test]
     fn a_number_that_is_no_open_descriptor_gives_no_held_socket() {
-        assert!(hold_socket(-1).is_err());
-        assert!(hold_socket(RawFd::MAX).is_err());
+        for number in [-1, RawFd::MAX] {
+            let refused = hold_socket(number).expect_err("no descriptor has this number");
+            assert_eq!(refused.raw_os_error(), Some(libc::EBADF), "{number}: {refused}");
+        }
     }
 
     /// The environment variable that marks the TEXT child log test in its
