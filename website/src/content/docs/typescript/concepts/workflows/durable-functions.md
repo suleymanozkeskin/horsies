@@ -392,7 +392,7 @@ const sent = await ctx.runStep(sendInvoice, invoice);
 | `ctx.runDatabaseStep` | In the seat of the wake-up, in the transaction that records the step. | Writes to your own tables in the Perennial database. See [Database Steps](#database-steps). |
 
 - Each kind keeps its result in the record of the run. A replay does not run the body again.
-- A worker that dies during a `runStep` or a `runInlineStep` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry` policy of the task lists the code. A database step runs again without a policy: nothing of it was recorded.
+- A worker that dies during a `runStep` or a `runInlineStep` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry` policy of the task lists the code (see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost)). A database step runs again without a policy: nothing of it was recorded.
 - An inline step has no live output. Perennial records a call of `attempt.output.write` as a failure, and the body goes on.
 - `perennial check` refuses an inline step of an `"ISOLATED"` task, and of a `"SHARED_THREAD"` task in a `"SHARED_ASYNC"` function (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose `timeout` is not below the time limit of the wake-up (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`).
 

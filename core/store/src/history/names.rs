@@ -166,7 +166,7 @@ mod tests {
             LeafStorageProfile::WorkflowRunSteps
         );
         assert_eq!(
-            WORKFLOW_FACT_TABLES[3].storage,
+            WORKFLOW_FACT_TABLES[2].storage,
             LeafStorageProfile::WorkflowRunSignals
         );
         assert_eq!(WORKFLOW_FACT_TABLES[1].storage.fillfactor(), 63);

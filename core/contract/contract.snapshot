@@ -75,6 +75,7 @@ column perennial_feed_counter.dropped_below bigint NOT NULL NO DEFAULT
 column perennial_feed_counter.next_position bigint NOT NULL NO DEFAULT
 column perennial_feed_counter.open_xact_ids bigint[] NOT NULL NO DEFAULT
 column perennial_feed_counter.pending_from bigint NOT NULL NO DEFAULT
+column perennial_feed_counter.whole_look_at timestamp with time zone NOT NULL NO DEFAULT
 column perennial_feed_events.event_count smallint NOT NULL NO DEFAULT
 column perennial_feed_events.events bytea NOT NULL NO DEFAULT
 column perennial_feed_events.position bigint NOT NULL NO DEFAULT
@@ -1165,6 +1166,7 @@ function perennial_enter_workflow_ending(p_workflow_run_id uuid, p_retention_cla
 function perennial_error_codes_refuse_row(code text) -> boolean
 function perennial_error_codes_row_rules(code text) -> boolean
 function perennial_failed_wake_ups_in_a_row(p_workflow_run_id uuid, p_retention_class_id smallint, p_claim_generation bigint, p_at_most integer) -> integer
+function perennial_feed_claim_whole_look(p_whole_look_seconds integer) -> boolean
 function perennial_feed_counter_refuse_row(next_position bigint, dropped_below bigint) -> boolean
 function perennial_feed_counter_row_rules(next_position bigint, dropped_below bigint) -> boolean
 function perennial_feed_drop_decision(p_keep interval) -> bigint
@@ -1176,8 +1178,9 @@ function perennial_feed_pending_refuse_row(event_count smallint, events bytea) -
 function perennial_feed_pending_row_rules(event_count smallint, events bytea) -> boolean
 function perennial_feed_readers_refuse_row(max_lag interval, name text) -> boolean
 function perennial_feed_readers_row_rules(max_lag interval, name text) -> boolean
-function perennial_feed_sequence(p_batch integer, p_bytes bigint, p_whole_table boolean, OUT moved integer, OUT rows_left boolean) -> record
-function perennial_feed_waiting(p_count_cap integer, OUT groups bigint, OUT oldest_xact_id bigint, OUT next_xact_id bigint, OUT open_xact_ids bigint[]) -> record
+function perennial_feed_sequence(p_batch integer, p_bytes bigint, p_whole_table boolean, OUT moved integer, OUT groups_left smallint) -> record
+function perennial_feed_summarise_pages() -> boolean
+function perennial_feed_waiting(p_count_cap integer, p_whole_look_seconds integer, OUT groups bigint, OUT oldest_xact_id bigint, OUT next_xact_id bigint, OUT open_xact_ids bigint[], OUT whole_look_due boolean) -> record
 function perennial_feed_workflow_event_data(p_data bytea, p_step_seq integer, p_state_after smallint) -> bytea
 function perennial_give_back_unbegun_wake_up(p_workflow_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_due_after interval) -> text
 function perennial_graph_shapes_refuse_row(node_count smallint) -> boolean

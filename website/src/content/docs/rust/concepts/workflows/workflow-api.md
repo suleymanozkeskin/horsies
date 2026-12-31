@@ -261,7 +261,7 @@ quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. Every `ctx` call that makes 
 gives `Result<answer, reason>`: a recorded call has no `Maybe`. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
 
 A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The
-step is tried again only when the policy of `.retry(..)` lists the code. A database step runs again without a policy:
+step is tried again only when the policy of `.retry(..)` lists the code (see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost)). A database step runs again without a policy:
 nothing of it was recorded. An inline step has no live output: Perennial records a call of `attempt.output().write` as a
 failure, and the body goes on.
 
