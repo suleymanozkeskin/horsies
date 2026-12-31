@@ -204,6 +204,7 @@ async function runLiveCheck(
   }
 
   const { app } = served;
+  let exitStatus: number;
 
   try {
     const outcome = await app.ops.checkLive();
@@ -212,9 +213,10 @@ async function runLiveCheck(
 
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
-        return writeReport(renderLive("PASSED", outcome.installation, await oldestTransactionLine(), staticFindings, []));
+        exitStatus = writeReport(renderLive("PASSED", outcome.installation, await oldestTransactionLine(), staticFindings, []));
+        break;
       case "LIVE_CHECK_REPORT":
-        return writeReport(
+        exitStatus = writeReport(
           renderLive(
             "FOUND_PROBLEMS",
             outcome.installation,
@@ -223,8 +225,9 @@ async function runLiveCheck(
             [...outcome.problems, ...outcome.findings].map((found) => nativeProblemOf(found)),
           ),
         );
+        break;
       case "NOT_CHECKED":
-        return writeReport(
+        exitStatus = writeReport(
           renderLive(
             outcome.reason.kind === "TRANSIENT_ERROR" ? "TRANSIENT_FAULT" : "DEPLOY_REFUSAL",
             null,
@@ -235,12 +238,23 @@ async function runLiveCheck(
             outcome.reason.detail,
           ),
         );
+        break;
       default:
         return outcome satisfies never;
     }
-  } finally {
-    await app.close();
+  } catch (checkError: unknown) {
+    try {
+      await app.close();
+    } catch (closeError: unknown) {
+      process.stderr.write(`perennial check --live: close also failed: ${thrownText(closeError)}\n`);
+    }
+
+    throw checkError;
   }
+
+  await app.close();
+
+  return exitStatus;
 }
 
 /**

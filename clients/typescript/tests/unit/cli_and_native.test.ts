@@ -219,6 +219,35 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
     }
   });
 
+  it("exits 70 (CHECK_CRASHED) when check --live throws and close also throws, and writes both errors", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-live-check-error-"));
+
+    try {
+      const module = path.join(tmpDir, "app.ts");
+
+      writeFileSync(
+        module,
+        [
+          `import { Definitions, Perennial } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `const created = Perennial.create(Definitions({}), { database: { url: "postgresql://nobody@127.0.0.1:1/none" } });`,
+          `if (created.kind !== "OK") { throw new Error("create"); }`,
+          `export const app = created.value;`,
+          `Object.defineProperty(app.ops, "checkLive", { value: async () => { throw new Error("live check boom"); } });`,
+          `Object.defineProperty(app, "close", { value: async () => { throw new Error("close boom"); } });`,
+        ].join("\n"),
+        "utf8",
+      );
+
+      const ended = runCli(["check", "--live", module]);
+
+      assert.equal(ended.status, 70, ended.stderr);
+      assert.match(ended.stderr, /^perennial check --live: close also failed: Error: close boom$/mu);
+      assert.match(ended.stderr, /^CHECK_CRASHED: Error: live check boom$/mu);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("exits 64 on a second module path and on an unknown command, and imports no module", () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-words-"));
 
