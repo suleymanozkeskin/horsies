@@ -4,7 +4,7 @@ Two timing profiles are supported via ``FAULT_PROFILE``:
 
 - ``fast``: short worker times, so that the Tier 1 rows run in a few minutes on CI. It changes
   settings of the worker only, no product code.
-- ``default-bounds``: worker times of the length that a deployment uses.
+- ``default-bounds``: the default times of a worker (``core/model/src/client_settings/defaults.rs``).
 
 The times that follow from the settings are those of the worker of today: it beats, it stops itself
 after a silence, and a peer declares it dead after its death span
@@ -347,11 +347,11 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     name='default-bounds',
     runner_heartbeat_interval_ms=30_000,
     claimer_heartbeat_interval_ms=30_000,
-    running_stale_threshold_ms=300_000,
+    running_stale_threshold_ms=240_000,
     finalizing_stale_threshold_ms=300_000,
     claimed_stale_threshold_ms=120_000,
     check_interval_ms=30_000,
-    crashed_worker_recovery_grace_ms=10_000,
+    crashed_worker_recovery_grace_ms=30_000,
     worker_state_snapshot_interval_ms=30_000,
     claim_lease_ms=None,
     max_claim_renew_age_ms=180_000,
