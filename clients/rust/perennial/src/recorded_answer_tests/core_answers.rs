@@ -23,9 +23,6 @@ use perennial_core::operations::wire::scalars::Items;
 use perennial_core::refusal::RegisteredName;
 use serde_json::{Value, json};
 
-/// A retention class for a run that an answer names. The wire form has the retention itself, and no test reads the class.
-const ANY_RETENTION_CLASS: i16 = 1;
-
 /// The core value of a wire form.
 trait CoreForm {
     type Core;
@@ -65,7 +62,7 @@ fn sent_signal(sent: &KnownSentSignalWire) -> SentSignalRef {
     let sent = json!({
         "receiver": {
             "workflow_run_id": sent.receiver.workflow_run_id,
-            "retention_class_id": ANY_RETENTION_CLASS,
+            "retention_class_id": sent.receiver.retention_class_id.0,
         },
         "dedup_digest": sent.dedup_digest,
     });
