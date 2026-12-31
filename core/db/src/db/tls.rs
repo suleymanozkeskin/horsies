@@ -513,7 +513,9 @@ pub enum TlsLoadError {
         cause: rustls::Error,
     },
     #[error(
-        "the platform trust store gave no usable root certificate ({load_errors} load errors)"
+        "the platform trust store gave no usable root certificate ({load_errors} load errors): \
+         install the package ca-certificates in the image, or name a certificate file in \
+         SSL_CERT_FILE"
     )]
     NoSystemRootCertificates { load_errors: usize },
     #[error("the server certificate verifier could not be built: {cause}")]
@@ -1055,6 +1057,17 @@ impl ServerCertVerifier for ChainOnlyVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slim container image can hold no root certificate: the text says what to do.
+    #[test]
+    fn a_trust_store_with_no_root_certificate_names_the_package_and_the_variable() {
+        let text = TlsLoadError::NoSystemRootCertificates { load_errors: 0 }.to_string();
+        assert_eq!(
+            text,
+            "the platform trust store gave no usable root certificate (0 load errors): install \
+             the package ca-certificates in the image, or name a certificate file in SSL_CERT_FILE"
+        );
+    }
 
     fn settings(sslmode: SslModeSource, roots: RootCertificates) -> TlsSettings {
         TlsSettings::resolve(

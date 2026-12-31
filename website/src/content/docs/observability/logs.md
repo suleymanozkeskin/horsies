@@ -36,6 +36,13 @@ A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message
 
 The `logger` of a line is one of the names of [The Loggers](#the-loggers).
 
+The worker and its child processes share one stderr. Each process writes a line and its line break with one write call, so two lines do not come into one another:
+
+- **In a file that is opened for append**, this holds for a line of any length.
+- **In a pipe**, for example to a container runtime or a log shipper, the system guarantees it for a line of up to 4,096 bytes on Linux (`PIPE_BUF`). A longer line can be split by a line of another process.
+
+In a measurement, only lines of the statement log (`perennial.sql`), which is off by default, passed 4,096 bytes. With a Python worker, JSON lines and the statement log on, 60 of 3,938 statement lines were longer, all of one statement. The longest of 192 lines of `perennial.worker` had 533 bytes.
+
 In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `perennial.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
 
 In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is the place where you configure it: handlers, formats and levels. The next section describes that path. See [Log Setup](/perennial/observability/log-setup/) for a JSON format of your own for the records of your task bodies.

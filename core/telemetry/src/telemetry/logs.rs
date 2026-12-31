@@ -52,6 +52,8 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use uuid::Uuid;
 
 use perennial_core_model::core::id_texts::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+/// The write of one line, for the log outputs of the clients.
+pub use perennial_core_model::line_output::write_line;
 
 /// The logger names of the records: the names of the Python and TypeScript
 /// clients, `perennial.<component>`. Pure and total: a target that is one of
@@ -858,7 +860,7 @@ impl<W: Write + Send + 'static> Subscriber for LogSubscriber<W> {
     fn event(&self, event: &Event<'_>) {
         let line = render(self.format, &record_of_event(event));
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        if writeln!(writer, "{line}").is_err() {
+        if write_line(&mut *writer, line).is_err() {
             let _before = self.not_written.fetch_add(1, Ordering::Relaxed);
         }
     }

@@ -533,7 +533,7 @@ async def _start_l49_stack(
     *,
     start_reaper: bool,
     memory_limit_bytes: int,
-) -> tuple[Perennial, Any, Any, dict[str, ContainerState], dict[str, L49WorkerMetricsSnapshot]]:
+) -> tuple[perennial.AsyncPerennial, Any, Any, dict[str, ContainerState], dict[str, L49WorkerMetricsSnapshot]]:
     """Reset the sync cluster, start PgBouncer + wire tap + 4 L49 workers under a memory limit.
 
     The parent memory logs of earlier sub-cases are removed before the workers start.
