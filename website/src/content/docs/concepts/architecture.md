@@ -59,7 +59,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 ## Liveness and Recovery
 
 - The worker parent writes a heartbeat every `beat_interval` from a dedicated OS thread with its own connection. A stall of task code, of the async runtime or of the main connection pool does not stop it.
-- A second thread watches the clock that does not jump with a host suspend. A worker that has had no committed beat for `self_stop_after` stops itself, before its leases expire.
+- A second thread watches a monotonic clock. On Linux it also reads the boot clock, so the time of a host suspend counts toward `self_stop_after`. A worker that has had no committed beat for `self_stop_after` stops itself, before its leases expire.
 - A reaper declares a worker dead after the death span of that worker with no beat. The death span is `self_stop_after` plus `beat_interval` plus the child kill wait plus `liveness_margin`. Recovery takes over the running work after the settle span, `beat_interval` plus the child kill wait, so a worker that still runs has the time to stop. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/perennial/concepts/fencing-token/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 - All times that decide a lease or a deadline are database times.
 
@@ -68,7 +68,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 A graph and a durable function are workflow runs. One engine runs both.
 
 - A workflow run advances in **wake-ups**. A wake-up runs in a child process, records what it did, and ends. A wake-up of a durable function replays its recorded calls, then goes on past the last one.
-- A step of a workflow run is a task run or a child workflow run. A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused.
+- A step of a workflow run is a task run or a child workflow run. A task run that is a step and has not begun has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused or quarantined. A step that runs goes on.
 - A run whose wake-up crashes, meets a refused statement, meets a stored row that breaks its contract, or meets a value codec that fails on its end tries again, until its count of such wake-ups reaches `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Then the run goes to quarantine. A crash gives the reason `WAKE_UP_CRASH_LIMIT_REACHED`; the other three give `DATABASE_STATEMENT_REFUSED`, `RECORD_UNREADABLE` and `RESULT_REFUSED_BY_VALUE_CODEC`. A quarantined run waits for an operator command. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit).
 - A wake-up that finds a recorded call that its code no longer makes quarantines the run with `JOURNAL_MISMATCH`. See [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/).
 
@@ -86,7 +86,7 @@ A send, a start or a signal can join the transaction of the caller.
 
 A relay in a worker applies each held command to the Perennial database after the commit. For a separate outbox, one relay at a time applies the rows, oldest first.
 
-A relay pass ends after 64 answered commands. A relay wake (a notice, a safety pass or a poll interval) starts the next pass.
+A relay pass tries at most 64 commands, also the commands that stay queued. A relay wake (a notice, a safety pass or a poll interval) starts the next pass.
 
 ## Events and Telemetry
 
@@ -106,4 +106,4 @@ See [Queues](/perennial/concepts/queue-modes/) and [Queues, Run Limits and the E
 
 ## Connections
 
-A worker needs a PostgreSQL connection for its claim and end statements, one for its heartbeat thread, and one for its listener. A pooler in transaction mode serves the SQL. Session features (the listener, the schema install, the partition maintenance) need a session connection: `Database(pooler_session_url=...)` takes the session URL.
+A worker opens its pool for the claim and end statements (`pool_size`), one connection for its heartbeat thread, and one for its listener. When `pooler_session_url` is set, it also opens a session pool and a second heartbeat connection. A worker that runs workflows also opens, in each child that serves wake-ups, the pool of the child and its `database_step_connections`. See [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). A pooler in transaction mode serves the SQL. Session features (the listener, the schema install, the partition maintenance) need a session connection: `Database(pooler_session_url=...)` takes the session URL.

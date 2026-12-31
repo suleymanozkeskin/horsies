@@ -1705,7 +1705,7 @@ pub async fn serve_and_close(app: Client, link: &TraceLink) -> u16 {
         .ops()
         .web_ui(
             perennial::WebAccess::checked_by(|_| async {
-                perennial::WebAccessLevel::ViewAndCommand
+                Ok(perennial::WebAccessLevel::ViewAndCommand)
             }),
             false,
         )
