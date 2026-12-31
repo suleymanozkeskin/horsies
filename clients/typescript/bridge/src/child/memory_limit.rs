@@ -19,10 +19,9 @@
 //!   it and takes the path of a lost child, as the retry policy of its task
 //!   says.
 
-use std::io::Write;
-
 use napi_derive::napi;
 use perennial_core::host::ChildHostExit;
+use perennial_core::telemetry::logs::write_line;
 
 use crate::child::exit::child_process_exit;
 
@@ -45,7 +44,7 @@ fn memory_limit_line(bound_mb: u32, measured_mb: f64) -> String {
 pub fn end_at_memory_limit(bound_mb: u32, measured_mb: f64) {
     let line = memory_limit_line(bound_mb, measured_mb);
     // A closed stderr loses the line; the process ends with its code either way.
-    let _written = writeln!(std::io::stderr(), "{line}");
+    let _written = write_line(&mut std::io::stderr(), line);
     child_process_exit().end(ChildHostExit::MemoryLimit.exit_code())
 }
 

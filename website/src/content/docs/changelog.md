@@ -266,6 +266,11 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Two log lines of a worker and its children no longer stand in one line.** Each line
+  went to stderr in two writes, the text and then the line break, and a line of another
+  process could come between. A JSON line was then no JSON. Each line and its line break
+  is one write now. In a pipe the system guarantees this for lines of up to 4,096 bytes
+  (Linux).
 - **A function and a statement of Perennial name `pg_catalog` for each built-in
   that another schema can take over.** 126 functions run with the search path of
   the writer. The statements that Perennial sends behind a transaction pooler,
