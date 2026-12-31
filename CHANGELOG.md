@@ -21,6 +21,12 @@ Every change that can break code, a configuration or a definition of 0.9.0 is
 marked **Breaking** below.
 
 ### Added
+- **Seven alert rules in `deploy/prometheus/perennial-alerts.yaml`, for metrics that had
+  none:** `PerennialWorkerDeclaredDead`, `PerennialChildrenCrashLoop`,
+  `PerennialOldestWaitingWakeUpTooOld`, `PerennialClaimLatencyHigh`,
+  `PerennialPinnedRangesHigh`, `PerennialBeginsRefused` and `PerennialFleetSeriesAbsent`.
+  The last one is critical and fires when Prometheus gets no fleet metrics. Remove it
+  when you run no web process.
 - **A task that crashes shared child processes runs alone.** After a crash with no known cause, the next attempt of each task in the
   process runs alone in a new child process. A task that crashes there is the cause,
   and each of its attempts runs alone, until 100 in a row end without a crash. Before,
