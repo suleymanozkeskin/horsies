@@ -1,6 +1,10 @@
 //! The tests of `broker::pgbouncer_contract_tests` that use the layer durable.
 
-use perennial_core_db::db::LoopWork;
+use std::sync::Arc;
+
+use super::super::step_session_tests::{step_on, BodyEnds, WEAKENS_LATER_STATEMENTS};
+use super::super::tests::DurableFixture;
+use perennial_core_db::db::{CheckoutClass, CorePool, LoopWork, TypedStatement};
 use perennial_core_model::core::config::PostgresConfig;
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind,
@@ -11,8 +15,9 @@ use perennial_core_store::broker::enqueue_task::{
     NoticeDrain, SendItemOutcome, SendMode, SEND_DOORBELL_PAYLOAD,
 };
 use perennial_core_store::broker::pgbouncer_contract_tests::{
-    connect_worker, register_and_cover, send_probe, PgbouncerUrls,
+    connect_worker, register_and_cover, send_probe, transaction_url_of_database, PgbouncerUrls,
 };
+use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
 use perennial_core_store::broker::round_trip_ceilings::{
     RING_DOORBELL_STATEMENT, SEND_ONE_ITEM_STATEMENT,
 };
@@ -172,4 +177,67 @@ async fn a_send_of_one_item_through_the_transaction_pool_owes_its_notice() {
     direct.close().await;
     let _closed = connection.close().await;
     urls.drop().await;
+}
+
+/// The settings that a later statement of the engine relies on, and the server process.
+static READ_RELIED_ON: TypedStatement = TypedStatement::new(
+    "test_read_relied_on",
+    "SELECT concat_ws(' ', current_user, current_setting('synchronous_commit'), \
+                current_setting('client_min_messages'), \
+                current_setting('default_transaction_isolation'), \
+                current_setting('default_transaction_read_only'), \
+                current_setting('statement_timeout'), current_setting('lock_timeout'), \
+                current_setting('session_replication_role')) AS settings, \
+            pg_backend_pid() AS pid",
+    &[],
+);
+
+/// What one statement alone reads on a connection of `pool`: the settings, and the server process.
+async fn relied_on(pool: &CorePool) -> (String, i32) {
+    let deadline = pool.caller_work_deadline();
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a connection");
+    let rows = connection
+        .query(&READ_RELIED_ON.bind().finish(), deadline)
+        .await
+        .expect("read the settings");
+    let row = rows.first().expect("one row");
+    (row.get("settings"), row.get("pid"))
+}
+
+/// The body of a database step sets `synchronous_commit`, `statement_timeout` and five more for
+/// the session, through PgBouncer in transaction mode. The next statement on that server session
+/// comes from another client of the pooler, as from another worker. It has the values of the
+/// server, whether the body returned or raised.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn a_client_of_the_transaction_pool_meets_no_setting_of_a_step_body_of_another_client() {
+    for ends in [BodyEnds::Returns, BodyEnds::Raises] {
+        let fx = DurableFixture::new().await;
+        // The client of the test database sets nothing, so it has the settings of the server.
+        let of_the_server: String = fx
+            .db
+            .client()
+            .query_one(READ_RELIED_ON.sql(), &[])
+            .await
+            .expect("read the settings of the server")
+            .get("settings");
+        let pooled = transaction_url_of_database(fx.db.name());
+        let steps = Arc::new(transaction_mode_core_pool_for_test_url(&pooled, 1));
+        let run = step_on(&fx, Arc::clone(&steps), &WEAKENS_LATER_STATEMENTS, ends).await;
+        assert_eq!(run.sent.get("of_the_body"), Some(&7), "{ends:?}");
+
+        let another_client = transaction_mode_core_pool_for_test_url(&pooled, 1);
+        let (settings, pid) = relied_on(&another_client).await;
+        assert_eq!(
+            pid, run.after.pid,
+            "{ends:?}: the server session of the step"
+        );
+        assert_eq!(settings, of_the_server, "{ends:?}");
+    }
 }
