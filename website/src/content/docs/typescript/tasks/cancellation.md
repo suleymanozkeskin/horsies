@@ -306,7 +306,7 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 |---------|---------|
 | `APPLIED` | The cancel was recorded. |
 | `ALREADY_IN_TARGET_STATE` | A cancel of the run was already recorded and the body is stopping. Nothing was written. With `"ONLY_IF_NOT_RUNNING"` the answer is `NOT_APPLIED` with `CANCEL_REFUSED_TASK_RUNNING`, because the body still runs. |
-| `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), or a call fault. |
+| `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), the absence of the run, or a call fault. The absence has its reason, as for a read: `RUN_NOT_FOUND_MAY_STILL_COMMIT` (the id window is open and a caller transaction can still commit the run: cancel again later), `RUN_NOT_FOUND` (the window is closed), `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`. |
 | `MAYBE_APPLIED` | The reply was lost. A cancel sets a state, so the same call again is safe. A second cancel answers `NOT_APPLIED` with `RUN_ALREADY_ENDED` after the end of the run. `app.repeat` does not take this outcome. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again). |
 
 ## How a Running Body Stops

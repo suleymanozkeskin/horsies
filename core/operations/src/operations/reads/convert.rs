@@ -61,7 +61,7 @@ pub(super) fn plain_of_published(value: PublishedValueData) -> Result<PlainValue
 }
 
 /// The refusal of a run that is not there, for a task run.
-pub(super) fn task_absent_failure(reason: TaskAbsenceReason, run: &str) -> Failure {
+pub(crate) fn task_absent_failure(reason: TaskAbsenceReason, run: &str) -> Failure {
     let detail = format!("the task run {run} is absent: {reason}");
     match reason {
         TaskAbsenceReason::RunNotFound => Failure::refused(RefusalKind::RunNotFound, &detail),
