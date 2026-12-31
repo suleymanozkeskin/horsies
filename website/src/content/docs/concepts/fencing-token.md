@@ -303,7 +303,7 @@ Core tests of the rule (names in `core/model/src/core/task/fencing.rs`). They ex
 - `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64`
 - `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain`
 
-No Python test covers the token across a rerun. The Python test `test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_as_its_root_origin` (in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`) runs a rerun of a rerun. It does not read the token. The rules for reruns, for the key and for the range of the token rest on the core tests above. The statement "two reads in one attempt give the same token" has no test.
+The Python tests `test_the_fencing_token_of_a_stand_in_grows_across_a_rerun` (in `clients/python/tests/integration/test_inline_step_end_and_stand_in_token.py`) and the two `test_tok_01_...` tests (in `clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py`) cover the token across a rerun. The Python test `test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_as_its_root_origin` (in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`) runs a rerun of a rerun. It does not read the token. The rules for reruns, for the key and for the range of the token rest on the core tests above. The statement "two reads in one attempt give the same token" has no test.
 
 See [Guarantees](/perennial/concepts/guarantees/) for the status of each proof.
 
