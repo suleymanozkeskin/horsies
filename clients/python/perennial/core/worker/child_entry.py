@@ -23,6 +23,7 @@ from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCa
 from perennial.core.settings import app_locator_of_this_process
 from perennial.core.worker.import_path import words_before_the_module
 from perennial.core.worker.rerun_entry import (
+    EntryNotRerunnable,
     ModuleEntry,
     NotRerunnableEntry,
     ScriptEntry,
@@ -142,6 +143,26 @@ def enter_serve_blocking(app: Perennial, *, has_worker: bool) -> InvalidCall[Ser
     return _refusal_of_unrerunnable_entry(has_worker=has_worker)
 
 
+def text_of_unrerunnable_entry(reason: EntryNotRerunnable, entry: str) -> str:
+    """The cause and the repair for a command line that a child cannot run again."""
+    match reason:
+        case EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND:
+            return (
+                f'{reason.value}: the script {entry!r} is not there, seen from the present directory of the process, so no '
+                'child can run it. Keep the file, and do not change the directory before `serve`.'
+            )
+        case (
+            EntryNotRerunnable.INTERACTIVE_INTERPRETER
+            | EntryNotRerunnable.ENTRY_MISSING
+            | EntryNotRerunnable.COMMAND_TEXT
+            | EntryNotRerunnable.SCRIPT_FROM_STDIN
+        ):
+            return (
+                f'{reason.value}: the entry {entry!r} cannot be run again by a child. Start the worker from a '
+                'script file or with `python -m module`, or with `perennial worker <app>`.'
+            )
+
+
 def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     if not has_worker or app_locator_of_this_process() is not None:
         return None
@@ -152,10 +173,7 @@ def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInva
                 code=InvalidCallCode.WORKER_ENTRY_NOT_RERUNNABLE,
                 field='sys.orig_argv',
                 subject=ReasonSubject(call=CallName.SERVE, target=None),
-                detail=(
-                    f'{reason.value}: the entry {detail!r} cannot be run again by a child. Start the worker from a '
-                    'script file or with `python -m module`, or with `perennial worker <app>`.'
-                ),
+                detail=text_of_unrerunnable_entry(reason, detail),
             )
         case ScriptEntry() | ModuleEntry():
             return None

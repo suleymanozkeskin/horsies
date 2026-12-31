@@ -2676,6 +2676,31 @@ CREATE TABLE perennial_partition_ranges (
     )
 );
 
+-- The clock of retention, one row. Retention counts only time that a pass of a worker saw go by, so a step of the
+-- server clock ahead does not age a record. Each purge pass and each drop pass writes the row, with the gap that it
+-- found, in one statement. With no row, no cutoff exists and nothing is dropped or purged.
+CREATE TABLE perennial_retention_clock (
+    seen_at timestamptz NOT NULL,         -- the latest perennial_now that a pass saw; it never goes back
+    stepped_back_at timestamptz NULL,     -- set while the clock is behind seen_at by more than trusted_for: when the first
+                                          -- pass found it
+    trusted_for interval NOT NULL,        -- the longest time between two passes that counts as time
+    last_gap interval NOT NULL,           -- the time between the last two passes
+    CONSTRAINT perennial_retention_clock_trusted_for_above_zero CHECK (trusted_for > interval '0'),
+    CONSTRAINT perennial_retention_clock_last_gap_range CHECK (last_gap >= interval '0')
+) WITH (fillfactor = 50);
+-- At most one row: a unique index on a constant.
+CREATE UNIQUE INDEX perennial_retention_clock_one_row ON perennial_retention_clock ((true));
+
+-- One gap between two passes that was longer than trusted_for: the server clock stepped ahead, or no worker ran.
+-- Retention does not count it. A pass deletes the row when it lies before the cutoff of the longest period, so it
+-- changes no cutoff any more.
+CREATE TABLE perennial_retention_clock_gaps (
+    ended_at timestamptz NOT NULL,        -- perennial_now of the pass that found the gap
+    length interval NOT NULL,
+    CONSTRAINT perennial_retention_clock_gaps_pkey PRIMARY KEY (ended_at),
+    CONSTRAINT perennial_retention_clock_gaps_length_above_zero CHECK (length > interval '0')
+);
+
 -- One registered reader of the feed. a feed leaf is dropped only when every reader passed it, or when that reader's
 -- declared maximum lag passed since the leaf's newest group, and never before FEED_KEEP_DAYS: a reader that falls behind
 -- its own lag gets FEED_GAP at its next read, never a silent loss. Unregister deletes the row under the feed registry
@@ -3646,9 +3671,31 @@ BEGIN
     RETURN v_top;
 END $$;
 
+-- The latest end of a record whose period has passed in the time that retention counts: p_period before the clock, and
+-- before that by the length of each gap that lies after the cutoff. The clock is trusted only up to trusted_for after
+-- the last pass. NULL with no row in perennial_retention_clock: a comparison with it selects no record.
+CREATE FUNCTION perennial_retention_cutoff(p_period interval) RETURNS timestamptz
+    LANGUAGE sql STABLE PARALLEL SAFE
+    SET search_path = perennial, pg_temp
+    AS $$
+    WITH counted AS (
+        SELECT least(perennial_now(), c.seen_at + c.trusted_for) - p_period AS up_to FROM perennial_retention_clock c
+    ), gaps AS (
+        SELECT g.ended_at, g.length, sum(g.length) OVER (ORDER BY g.ended_at DESC) AS with_later_ones
+        FROM perennial_retention_clock_gaps g
+    ), marked AS (
+        SELECT g.with_later_ones,
+               bool_and(g.ended_at > c.up_to - (g.with_later_ones - g.length)) OVER (ORDER BY g.ended_at DESC) AS after_cutoff
+        FROM gaps g CROSS JOIN counted c
+    )
+    SELECT c.up_to - coalesce((SELECT max(m.with_later_ones) FROM marked m WHERE m.after_cutoff), interval '0')
+    FROM counted c
+$$;
+
 -- the drop decision of the oldest attached feed leaf, under the feed registry lock in exclusive mode. A leaf drops
 -- when it is full (its upper position is at or below the counter), its newest group was sequenced at least p_keep
--- (FEED_KEEP_DAYS) ago, and every registered reader passed it (its next position is at or above the upper position) or
+-- (FEED_KEEP_DAYS) ago in the time that retention counts (perennial_retention_cutoff), and every registered reader
+-- passed it (its next position is at or above the upper position) or
 -- that reader's max_lag has passed since the leaf's newest group. The decision raises dropped_below to the upper
 -- position and sets the leaf to detaching in the same transaction; the caller then runs DETACH PARTITION...
 -- CONCURRENTLY (with a session lock_timeout; a timeout is finished by DETACH... FINALIZE at the next pass) and DROP
@@ -3670,11 +3717,11 @@ BEGIN
         RETURN NULL;
     END IF;
     SELECT sequenced_at INTO v_newest FROM perennial_feed_events WHERE position = v_upper - 1;
-    IF v_newest IS NULL OR v_newest > perennial_now() - p_keep THEN
+    IF (v_newest <= perennial_retention_cutoff(p_keep)) IS NOT TRUE THEN
         RETURN NULL;
     END IF;
     IF EXISTS (SELECT 1 FROM perennial_feed_readers r
-               WHERE r.position < v_upper AND perennial_now() < v_newest + r.max_lag) THEN
+               WHERE r.position < v_upper AND (v_newest <= perennial_retention_cutoff(r.max_lag)) IS NOT TRUE) THEN
         RETURN NULL;
     END IF;
     UPDATE perennial_feed_counter SET dropped_below = greatest(dropped_below, v_upper);

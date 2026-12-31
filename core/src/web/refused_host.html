@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Host not served - Perennial</title>
+</head>
+<body>
+<h1>This web UI does not serve this host</h1>
+<p>The address of this page names a host that is not in the hosts of this web UI (<code>HOST_NOT_SERVED</code>).</p>
+<p>Open the web UI under a host that it serves. Or add the host of this address to <code>hosts</code>, where the app makes the web UI:</p>
+<ul>
+<li>Python: <code>WebAccess.open_to_every_caller(hosts=[...])</code></li>
+<li>TypeScript: <code>WebAccess.openToEveryCaller({ hosts: [...] })</code></li>
+<li>Rust: <code>WebAccess::open_to_every_caller([...])</code></li>
+</ul>
+<p>Behind a proxy, the web UI reads the <code>Host</code> header that the proxy sends.</p>
+</body>
+</html>
