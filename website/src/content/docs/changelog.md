@@ -724,6 +724,18 @@ marked **Breaking** below.
   (`view.slice()`); an answer ends its call as an answer of another type does. The
   check is one more Node-API call for each value: about 5 ns on Node 26, about 35 ns
   on Bun 1.4.
+- **Linux: a worker whose standard streams are closed gets the OOM report of each
+  child.** A child reports to the worker how it raised its OOM score. A worker that
+  started with fds 0, 1 and 2 closed could get the two ends of that report on fds 1
+  and 2, and the spawn put the standard error of the child on fd 2 before the child
+  wrote its report. The bytes of the report then went to the standard error of the
+  child, and the worker logged that the child gave no report. The write end is now
+  numbered above fd 2, as the socket of the child is.
+- **Linux: a child sets its parent-death signal with every argument that `prctl`
+  reads.** The C function is variadic, and musl reads four values after the option for
+  every option. The call passed one, which is undefined behaviour in C. Each call now
+  passes all four.
+
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
   `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`

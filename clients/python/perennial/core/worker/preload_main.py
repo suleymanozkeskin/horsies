@@ -18,6 +18,7 @@ import array
 import ctypes
 import gc
 import importlib
+import logging
 import os
 import select
 import signal
@@ -32,6 +33,7 @@ from typing import Final, NoReturn, assert_never, final
 
 import perennial._core as _core
 from perennial.core.exception_text import exception_end_text
+from perennial.core.logging import PERENNIAL_LOGGER_NAME
 from perennial.core.settings import forget_app_locator
 from perennial.core.worker import app_of, child_launch, child_main, load_app_object
 from perennial.core.worker.arguments import BadArguments
@@ -293,10 +295,22 @@ def _own_process_name() -> str:
         return comm.read().rstrip('\n')
 
 
+def _prctl(option: int, value: ctypes.c_ulong | ctypes.c_char_p) -> int:
+    """`prctl(option, value, 0, 0, 0)` on Linux: the result of the C function, -1 with `errno` set when it failed.
+
+    The C function is variadic, and the C library can read all four `unsigned long` arguments after the option for every
+    option (musl does). So each call passes all four, each one as wide as an `unsigned long`: ctypes passes a Python int
+    as a C `int`, whose upper bits a read of an `unsigned long` does not define.
+    """
+    unused = ctypes.c_ulong(0)
+    result: int = ctypes.CDLL(None, use_errno=True).prctl(ctypes.c_int(option), value, unused, unused, unused)
+    return result
+
+
 def _set_process_name(name: str) -> None:
     """Sets the name of this process on Linux. A name that the kernel refuses changes nothing else."""
     if sys.platform == 'linux':
-        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_NAME, ctypes.c_char_p(name.encode('utf-8')))
+        _named = _prctl(_PR_SET_NAME, ctypes.c_char_p(name.encode('utf-8')))
 
 
 def _bind_to_worker(worker_pid: int) -> None:
@@ -304,6 +318,8 @@ def _bind_to_worker(worker_pid: int) -> None:
 
     A fork clears the parent-death signal that `exec` children get from the spawner. The check after the `prctl` call
     closes the race with a worker that ended before it. Ends the process when the worker does not become the parent.
+    A death signal that the kernel refuses ends nothing: the child logs one WARN line, and then the check of its parent
+    and the end of its socket to the worker are its guards, as on a platform with no such signal.
 
     The pause is a `select` with no descriptor. `time.sleep` gives the kernel an end time on the monotonic clock, and a
     library that shifts the clock of the process (libfaketime) makes the kernel refuse it with EINVAL.
@@ -314,10 +330,21 @@ def _bind_to_worker(worker_pid: int) -> None:
         if time.monotonic() > deadline:
             os._exit(numbers.reparent_failed_exit_code)
         select.select([], [], [], _REPARENT_POLL_SECONDS)
-    if sys.platform == 'linux':
-        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+    if sys.platform == 'linux' and _prctl(_PR_SET_PDEATHSIG, ctypes.c_ulong(signal.SIGKILL)) == -1:
+        _warn_death_signal_refused(worker_pid, ctypes.get_errno())
     if os.getppid() != worker_pid:
         os._exit(numbers.parent_gone_exit_code)
+
+
+def _warn_death_signal_refused(worker_pid: int, errno: int) -> None:
+    """The one WARN line of a child whose parent-death signal the kernel refused with `errno`."""
+    logging.getLogger(PERENNIAL_LOGGER_NAME).warning(
+        'Child pid=%d: the kernel refused its parent-death signal (%s). It does not end at the end of worker pid=%d: '
+        'it ends at the end of its socket to the worker, and it checked its parent once',
+        os.getpid(),
+        os.strerror(errno),
+        worker_pid,
+    )
 
 
 def _run_entry(entry: ChildEntryWords, child_fd: int, worker_pid: int) -> None:

@@ -1150,6 +1150,7 @@ core/worker/src/worker/executor/handler_child/spans.rs	SPAN_QUEUE_CAPACITY	NonZe
 core/worker/src/worker/executor/placement.rs	MAX_CPU_ID	u32	65_535	no
 core/worker/src/worker/executor/placement.rs	MAX_SIBLING_LIST_BYTES	u64	4_096	no
 core/worker/src/worker/executor/placement.rs	MAX_WORKER_THREADS	usize	4_096	no
+core/worker/src/worker/executor/process_control.rs	UNUSED_ARGUMENT	libc::c_ulong	0	no
 core/worker/src/worker/executor/protocol/attempt_frames.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
 core/worker/src/worker/executor/protocol/attempt_frames.rs	FIRST	Self	Self(1)	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
