@@ -229,8 +229,8 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     default = derive_l27_standby_lost_bounds(def_t)
     assert default.end_write_deadline_ms == 30_000
     assert default.end_write_deadline_s == 30.0
-    assert default.held_span_s == def_t.held_span_s == 150.0
-    assert default.max_child_unbeat_span_s == 120.0
+    assert default.held_span_s == def_t.held_span_s == 120.0
+    assert default.max_child_unbeat_span_s == 90.0
     assert default.end_waiter_min_s == 29.6
     assert default.end_waiter_max_s == 40.0
     assert default.task_end_observe_s == round(2.0 * 30.0 + end_send_wait_s(1) + end_send_wait_s(2) + 4.0, 3)
