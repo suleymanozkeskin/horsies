@@ -15,19 +15,30 @@ run the worker. The task body, the sender and the worker all use the same `Defin
 - Rust 1.95 or later.
 - A PostgreSQL 16 to 18 database for the app. Older servers are refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`. A database belongs to one client: the core refuses a database that another client family installed (Python or TypeScript).
 
+Start a PostgreSQL 18 server with a database `perennial` in Docker:
+
+```bash
+docker run -d --name perennial-pg -p 5432:5432 \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=perennial postgres:18
+```
+
+On a PostgreSQL server that runs already, `createdb perennial` makes the database. An existing database works too: the role of the URL needs the right `CREATE` on it. See [Rights of the Database Role](/perennial/configuration/database-tls-and-rights/#rights-of-the-database-role).
+
 ## Add the Crate
 
 ```bash
-cargo add perennial-engine
+cargo new perennial-start
+cd perennial-start
+cargo add perennial-engine@0.10
 cargo add tokio --features rt-multi-thread,macros
 cargo add serde --features derive
 ```
 
-Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+The crate is `perennial-engine`, and your code imports it as `perennial`. The range `0.10` takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 A schedule takes a `chrono_tz::Tz` zone, which Perennial does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
 
-Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default. See [Overview](/perennial/rust/).
+Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions: a send that commits in a transaction of your own database code. This page needs neither. No feature is on by default. See [Overview](/perennial/rust/).
 
 ## Write the App
 
@@ -157,12 +168,14 @@ export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
 cargo run -- send
 ```
 
-The second program prints `hello world`.
+The worker writes INFO lines to stderr. When its child processes run, it writes a line of the logger `perennial.worker` with the message `worker child processes ready: 1/1`. Then send the task. Another line of the start names the stop time of the worker (`worker boot: a graceful stop takes at most ... s`): a process supervisor must give the worker at least that time. See [Deploy Checklist](/perennial/operations/deploy-checklist/).
+
+The second program prints `hello world`. Stop the worker with Ctrl+C: it drains and prints `worker stopped`.
 
 - `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`. It denies `unused_must_use` on the body `run`, so a dropped outcome fails to compile. An impl without it fails with E0046 and names the hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/perennial/rust/tasks/defining-tasks/).
 - `Client::create` does no I/O. It checks the settings and the definitions and returns `Ok(client)` or `Err(InvalidConfig)` with every problem at once. The client connects at its first operation. See [App Config](/perennial/rust/configuration/app-config/).
 - The worker has one shared async child process with 16 seats. A task of `Execution::Shared` with `impl Task` runs in an async seat of that process. See [Worker Setup](/perennial/rust/workers/worker-setup/).
-- A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `SendOutcome::Sent`. A program that waits first reads `app.ops().health()`: the worker is ready for sends when its entry is `WorkerEntry::Reported` and the check `FutureIdRanges` passes. See [Health Reads](/perennial/rust/monitoring/health-reads/).
+- A send before the start of a worker is refused and writes nothing. [Health Reads](/perennial/rust/monitoring/health-reads/) names the codes, and the read `app.ops().health()` that shows when a worker is ready for sends.
 - `app.send(Greet::call(input))` does not wait for the result; it answers `SendOutcome`. `app.wait(&run, max_wait)` waits for the end and answers `WaitAnswer` or `WaitError`. See [Sending Tasks](/perennial/rust/tasks/sending-tasks/) and [Retrieving Results](/perennial/rust/tasks/retrieving-results/).
 - A task body runs in a child process. The worker starts this binary again with child arguments, and `app.serve()` runs the child. Build the client in `main` before any work with side effects. `perennial::check(&definitions())` checks the app without a database.
 
@@ -170,6 +183,9 @@ The second program prints `hello world`.
 
 | Topic | Page |
 |-------|------|
+| The next page of this Quick Start: settings of the client and the worker | [Configuring Perennial](/perennial/rust/quick-start/01-configuring-perennial/) |
+| See your runs in a browser | [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/) |
+| The settings to check before production | [Deploy Checklist](/perennial/operations/deploy-checklist/) |
 | Task definitions, execution modes, timeout, cancel grace, retries | [Defining Tasks](/perennial/rust/tasks/defining-tasks/) |
 | Errors of a task and their codes | [Task Errors](/perennial/rust/tasks/errors/) |
 | Sending and waiting | [Sending Tasks](/perennial/rust/tasks/sending-tasks/) and [Retrieving Results](/perennial/rust/tasks/retrieving-results/) |
