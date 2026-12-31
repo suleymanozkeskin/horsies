@@ -130,7 +130,7 @@ An app that must not show a published value to every viewer refuses the viewer i
 
 ## Live Updates
 
-The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. The page needs no polling interval. The stream carries ids, codes and positions only. It carries no input, output or reason text.
+The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. You set no polling interval. Some facts have no event, so the page also reads them on fixed timers while it is visible: the workers and the health every 15 s, the detail of an open run every 2 s, and a list with an open run every 10 s. The stream carries ids, codes and positions only. It carries no input, output or reason text.
 
 ## Commands
 

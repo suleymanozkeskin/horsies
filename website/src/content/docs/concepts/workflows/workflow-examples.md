@@ -15,7 +15,7 @@ Each pattern is a durable function. The graph patterns (fan-out and fan-in, quor
 `patterns.py` has three durable functions and the tasks that they run.
 
 - `order_saga` reserves stock, charges a card and ships. A declined card releases the stock before the run ends with the declared error. This is a **saga**: every step that has an effect has a compensating step, and the body runs the compensation in code.
-- `expense_approval` notifies the manager and waits for a decision for two seconds, then notifies the director and waits again. The wait of a real approval is hours or days. The run holds no seat while it waits.
+- `expense_approval` notifies the manager and waits for a decision for two seconds, then notifies the director and waits again. The wait of a real approval is hours or days. The run holds no seat while it waits, after the linger of the worker (`WorkflowPolicy(linger=)`, 2 s by default).
 - `poll_job` checks a job, sleeps, and checks again. After two rounds it starts a **new segment**, so that the record of the run never grows without end.
 
 ```python title="patterns.py"
