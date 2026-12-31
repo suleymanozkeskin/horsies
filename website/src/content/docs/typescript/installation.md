@@ -22,14 +22,14 @@ The package `perennial-engine` is TypeScript and JavaScript over a native addon 
 ## Install the Package
 
 ```bash
-bun add perennial-engine
+bun add perennial-engine@~0.10.0
 ```
 
 ```bash
-npm install perennial-engine
+npm install perennial-engine@~0.10.0
 ```
 
-Then pin the minor line in `package.json`: `"perennial-engine": "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+The range `~0.10.0` takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 The package is ES modules only. Its entry points are `perennial-engine`, and `perennial-engine/sets` for the code sets of each call. The `exports` map allows no other import path. The package declares its `bin`: `perennial`, the command of [CLI Reference](/perennial/typescript/cli/).
 

@@ -29,14 +29,14 @@ On a PostgreSQL server that runs already, `createdb perennial` makes the databas
 Make a new folder with a `package.json` (`bun init -y`, or `npm init -y`), and install Perennial in it:
 
 ```bash
-bun add perennial-engine
+bun add perennial-engine@~0.10.0
 ```
 
 ```bash
-npm install perennial-engine
+npm install perennial-engine@~0.10.0
 ```
 
-Then pin the minor line in `package.json`: `"perennial-engine": "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+The range `~0.10.0` takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 The package is an ES module. Set `"type": "module"` in the `package.json` of the project. Importing `perennial-engine` starts no thread and opens no database connection.
 

@@ -29,12 +29,12 @@ On a PostgreSQL server that runs already, `createdb perennial` makes the databas
 ```bash
 cargo new perennial-start
 cd perennial-start
-cargo add perennial-engine
+cargo add perennial-engine@0.10
 cargo add tokio --features rt-multi-thread,macros
 cargo add serde --features derive
 ```
 
-The crate is `perennial-engine`, and your code imports it as `perennial`. Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+The crate is `perennial-engine`, and your code imports it as `perennial`. The range `0.10` takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 A schedule takes a `chrono_tz::Tz` zone, which Perennial does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
 
