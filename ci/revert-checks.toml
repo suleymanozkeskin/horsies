@@ -3396,8 +3396,10 @@ timeout_minutes = 45
 id = "a-short-test-leaves-out-only-rules-that-are-proven"
 file = "core/store/baseline/0002_row_rules.sql"
 find = """           AND claims = 0
+           AND workflow_run_id IS NOT NULL
 """
-replace = ""
+replace = """           AND workflow_run_id IS NOT NULL
+"""
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3838,5 +3840,19 @@ find = '''if earlier == EarlierCopy::MayHaveCommitted
 replace = '''if earlier == EarlierCopy::NoneRan
                     && end_of_start(&error)'''
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::signal_or_start::a_repeat_whose_workflow_is_unregistered_while_its_first_copy_commits_answers_that_copy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-short-test-keeps-a-rule-that-an-open-column-can-break"
+file = "core/store/baseline/0002_row_rules.sql"
+find = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, parked_at, limit_wait_seq, begun_at, stop_requested_at, run_limit_id, step_seq, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+           AND ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) IS NOT FALSE
+"""
+replace = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, parked_at, limit_wait_seq, begun_at, stop_requested_at, run_limit_id, step_seq, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+"""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
 expect = "fail"
 timeout_minutes = 45
