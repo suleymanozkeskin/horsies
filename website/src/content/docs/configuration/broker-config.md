@@ -67,7 +67,7 @@ The parameter `sslmode` of the URL says what a connection checks. The meaning is
 
 The parameter `sslrootcert` names the trusted authorities:
 
-- `sslrootcert=system`: the authorities that the operating system trusts. Use it when a public authority signed the certificate of the server. It makes `verify-full` the default, and each weaker `sslmode` is refused.
+- `sslrootcert=system`: the authorities that the operating system trusts. Use it when a public authority signed the certificate of the server. It makes `verify-full` the default, and each weaker `sslmode` is refused. A slim container image can lack these certificates, for example `node:*-slim` and `ubuntu`: the connection is then refused with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`. Install the package `ca-certificates` in the image, or name a certificate file in the environment variable `SSL_CERT_FILE`.
 - `sslrootcert=/path/to/ca.pem`: the file of your own authority, or the file that your database provider gives you.
 - Not set: `~/.postgresql/root.crt`. When `verify-ca` or `verify-full` finds no such file, the connection is refused.
 
