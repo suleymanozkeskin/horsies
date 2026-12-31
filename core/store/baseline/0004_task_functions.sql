@@ -10,6 +10,7 @@
 --   3. State-7 delayed/transactional run-limit arrival helper.
 --   4. Attempt lease helpers (release, renew, lease-expiry pass).
 --   5. The claim of a call that an attempt makes (`perennial_hold_claim_of_attempt`).
+--   6. The send of one task run in one call (`perennial_send_one_task_run`).
 --
 -- Rules enforced throughout:
 --   - Every clock read goes through `perennial_now()` or `perennial_clock_timestamp()`.
@@ -3889,5 +3890,179 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'attempt % of task run % no longer holds its claim', p_attempt, p_task_run_id
         USING ERRCODE = '22H03';
+END;
+$perennial$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- The send of one task run in one call
+------------------------------------------------------------------------------------------------------------------------
+
+-- Sends one task run that has no key and no run limit, or writes nothing. It does what the statement
+-- enqueue_send_one_item of the core does, for a call that cannot send that statement: a call in the transaction of an
+-- application, and a call of an attempt. The test send_equivalence holds both to the same rows. It does not commit.
+--
+-- It returns the run that it wrote, with the id of the transaction. No row means that nothing is written: the caller
+-- then sends with the statements of the send transaction, which name each refusal and write a missing route priority.
+-- That is the answer for:
+--   - a transaction that is not at READ COMMITTED, and another installation than p_installation_id;
+--   - a task, a queue or a route that is not registered, and a task with a run limit;
+--   - a registered fact that is not the one that the sender remembers;
+--   - a route that has no row for the priority;
+--   - a value over the limit of the cluster, and a deadline that is not after the due time;
+--   - an id that is too old or too far ahead, a closed id range, and a call lock that a repeat holds.
+--
+-- The notice of the route is owed in the outbox: only a drain after the commit may send it.
+--
+-- p_due_at or p_due_after_micros, p_deadline or p_deadline_after_micros: an instant, or a time after the call.
+-- p_has_id_ranges: whether the retention class of the run has id ranges, so that its range must be open. NULL: the
+--   sender does not know; then a class with no id ranges gives no row, because its partitions may not exist yet.
+-- p_options_id, p_queue_priority, p_task_retention_class_id: what the sender remembers of the registry; NULL: not
+--   compared.
+-- p_installation_id: the installation that the sender is connected to; NULL: not compared.
+-- p_call_lock: the class of the advisory lock on p_id, for a call that commits by itself: a repeat asks for that lock
+--   to know whether the call still runs. NULL in the transaction of an application, which has no such repeat and
+--   would keep one lock for each send.
+-- p_id_time, p_clock_skew_micros: the time in p_id, and how far the clock of a client may be off.
+-- p_origin: 1 an application, 7 a durable function, 8 an attempt. p_sent_by_run_id: the run that sends (7 and 8).
+--   p_sent_by_step_seq: its step (7).
+-- p_claim_worker_id, p_claim_generation, p_claim_attempt: the claim of the attempt of p_sent_by_run_id that makes the
+--   call (8). The function holds it up to the end of the transaction, as its last step. NULL: no claim.
+--
+-- Raises 22H03 and 22H04 as perennial_hold_claim_of_attempt does: the transaction must roll back.
+CREATE FUNCTION perennial_send_one_task_run(
+    p_id uuid,
+    p_request_digest uuid,
+    p_trace_id uuid,
+    p_sent_at timestamptz,
+    p_due_at timestamptz,
+    p_due_after_micros bigint,
+    p_deadline timestamptz,
+    p_deadline_after_micros bigint,
+    p_deadline_scope smallint,
+    p_priority smallint,
+    p_max_attempts smallint,
+    p_retention_class_id smallint,
+    p_has_id_ranges boolean,
+    p_input bytea,
+    p_trace_carrier text,
+    p_stored_bytes bigint,
+    p_task_name text,
+    p_queue_name text,
+    p_options_id integer,
+    p_queue_priority smallint,
+    p_task_retention_class_id smallint,
+    p_installation_id uuid,
+    p_call_lock integer,
+    p_id_time timestamptz,
+    p_clock_skew_micros bigint,
+    p_origin smallint,
+    p_sent_by_run_id uuid,
+    p_sent_by_step_seq integer,
+    p_claim_worker_id integer,
+    p_claim_generation bigint,
+    p_claim_attempt smallint,
+    p_doorbell_prefix text,
+    p_doorbell_payload text
+) RETURNS TABLE (
+    sent_run_id uuid,
+    sent_due_at timestamptz,
+    sent_deadline timestamptz,
+    sent_route_id integer,
+    sent_transaction_id bigint
+)
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+BEGIN
+    WITH held AS MATERIALIZED (
+        SELECT CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN NULL
+            WHEN p_call_lock IS NULL OR pg_try_advisory_xact_lock(p_call_lock, hashtext(p_id::text))
+            THEN perennial_clock_timestamp() END AS at
+    ), go AS MATERIALIZED (
+        SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline
+        FROM (SELECT perennial_now() AS db_now, perennial_clock_timestamp() AS called_at) c
+        CROSS JOIN LATERAL (
+            SELECT coalesce(p_due_at, greatest(c.called_at, c.db_now) + p_due_after_micros::float8 * interval '1 microsecond') AS due_at,
+                coalesce(p_deadline, greatest(c.called_at, c.db_now) + p_deadline_after_micros::float8 * interval '1 microsecond') AS deadline
+        ) d
+        CROSS JOIN held
+        CROSS JOIN perennial_cluster_settings s
+        JOIN perennial_task_names t ON t.name = p_task_name AND t.kind = 1 AND t.run_limit_id IS NULL
+        JOIN perennial_queues q ON q.queue_id = CASE WHEN p_queue_name IS NULL THEN t.queue_id
+            ELSE (SELECT n.queue_id FROM perennial_queues n WHERE n.name = p_queue_name) END
+        JOIN perennial_claim_routes r ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode
+        WHERE t.options_id = coalesce(p_options_id, t.options_id)
+            AND q.priority = coalesce(p_queue_priority, q.priority)
+            AND t.retention_class_id = coalesce(p_task_retention_class_id, t.retention_class_id)
+            AND (s.stored_value_limit_kind = 2 OR p_stored_bytes <= s.stored_value_limit)
+            AND (d.deadline IS NULL OR d.deadline > d.due_at)
+            AND held.at IS NOT NULL
+            AND (p_id_time IS NULL
+                OR (held.at - p_id_time <= p_clock_skew_micros::float8 * interval '1 microsecond'
+                    AND p_id_time - c.called_at <= p_clock_skew_micros::float8 * interval '1 microsecond'))
+            -- In this order: the admission of the id range takes a lock, so it comes when nothing else stops the send.
+            AND CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN false
+                WHEN p_installation_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM perennial_installation i WHERE i.installation_id = p_installation_id) THEN false
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM perennial_route_priorities pair
+                    WHERE pair.route_id = r.route_id AND pair.priority = p_priority) THEN false
+                WHEN p_has_id_ranges IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM perennial_retention_classes k
+                    WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
+                WHEN p_has_id_ranges IS NOT FALSE THEN perennial_id_range_admit_one((
+                    SELECT p.range_id
+                    FROM (SELECT g.* FROM perennial_partition_ranges g
+                          WHERE g.retention_class_id = p_retention_class_id AND g.lower_id <= p_id
+                          ORDER BY g.lower_id DESC LIMIT 1) p
+                    WHERE p.upper_id > p_id))
+                ELSE true END
+    ), run AS (
+        INSERT INTO perennial_task_runs (
+            id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, key_digest,
+            rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, sent_at, due_at, deadline,
+            task_name_id, route_id, options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id,
+            skipped_before, rerun_epoch, priority, max_attempts, retention_class_id, origin, hook_index, fired_by,
+            deadline_scope, answer_due_at, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at,
+            invocation, input, trace_carrier, key_text)
+        SELECT p_id, NULL, p_sent_by_run_id, NULL, p_request_digest, NULL,
+            NULL, NULL, NULL, p_trace_id, p_sent_at, go.due_at, go.deadline,
+            go.task_name_id, go.route_id, go.options_id, NULL, p_sent_by_step_seq, NULL, NULL,
+            NULL, NULL, p_priority, p_max_attempts, p_retention_class_id, p_origin, NULL, NULL,
+            p_deadline_scope, go.due_at, 1::smallint, NULL, NULL,
+            1::smallint, p_input, p_trace_carrier, NULL
+        FROM go
+        RETURNING perennial_task_runs.id, perennial_task_runs.due_at, perennial_task_runs.deadline,
+            perennial_task_runs.task_name_id, perennial_task_runs.route_id, perennial_task_runs.sent_at
+    ), feed AS (
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
+        SELECT pg_current_xact_id()::text::bigint, nextval('perennial_feed_pending_seq'::regclass), 1::smallint,
+            perennial_feed_event(1::smallint, run.id, p_sent_by_run_id, p_origin, 1::smallint, run.task_name_id::bigint,
+                run.sent_at, CASE p_origin WHEN 7 THEN int4send(p_sent_by_step_seq) END, NULL::text)
+        FROM run
+    ), entry AS (
+        INSERT INTO perennial_attempt_queue (
+            task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at,
+            claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id,
+            run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause,
+            retention_class_id, queue_stripe, cluster_stripe, sent_alone)
+        SELECT run.id, NULL, NULL, run.due_at, NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL, run.deadline, run.route_id, NULL, run.task_name_id,
+            NULL, NULL, p_priority, 1::smallint, 1::smallint, 0::smallint, p_origin, 0::smallint, 0::smallint, NULL,
+            p_retention_class_id, NULL, NULL, NULL
+        FROM run
+    )
+    SELECT run.id, run.due_at, run.deadline, run.route_id, pg_current_xact_id()::text::bigint
+    INTO sent_run_id, sent_due_at, sent_deadline, sent_route_id, sent_transaction_id
+    FROM run;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    PERFORM perennial_owe_notice(p_doorbell_prefix || sent_route_id::text, p_doorbell_payload);
+    IF p_claim_attempt IS NOT NULL THEN
+        PERFORM perennial_hold_claim_of_attempt(
+            p_sent_by_run_id, p_claim_worker_id, p_claim_generation, p_claim_attempt, false);
+    END IF;
+    RETURN NEXT;
 END;
 $perennial$;

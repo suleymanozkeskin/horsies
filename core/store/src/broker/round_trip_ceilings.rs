@@ -84,6 +84,24 @@ pub(crate) const TASK_DEFAULTS_READ: &str = "wire_task_send_defaults";
 pub const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] =
     [(SEND_ONE_ITEM_STATEMENT, 1), (RING_DOORBELL_STATEMENT, 1)];
 
+/// The statement that sends one item by the function of the schema, by its name
+/// (`send_in_one_statement::by_function`).
+pub const SEND_ONE_ITEM_BY_FUNCTION_STATEMENT: &str = "enqueue_send_one_item_by_function";
+
+/// The statements of a send of one item, with no key and no run limit, in a transaction of
+/// the caller, on the connection of the caller. A client whose pool remembers the options sends
+/// none on its own pool. The statements of the send transaction took 8 there, and 4 on the pool.
+pub const SEND_IN_A_CALLER_TRANSACTION: [&str; 1] = [SEND_ONE_ITEM_BY_FUNCTION_STATEMENT];
+
+/// The statements of a send of one item, with no key and no run limit, by a queued attempt,
+/// each with its count: the read of the options, because an attempt makes one try and cannot
+/// build its call again, and the function, whose commit holds the claim of the attempt. The
+/// transaction took 13 with that read.
+pub const SEND_OF_AN_ATTEMPT: [(&str, RoundTrips); 2] = [
+    (TASK_DEFAULTS_READ, 1),
+    (SEND_ONE_ITEM_BY_FUNCTION_STATEMENT, 1),
+];
+
 /// The statements of the first send of a client after a deploy changed an option that
 /// its pool remembers, each with its count. The two statements of the send go twice: the
 /// first send compares the remembered options and writes nothing, and the second one

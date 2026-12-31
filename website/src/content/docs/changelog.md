@@ -203,6 +203,17 @@ marked **Breaking** below.
   rule, so the rules refuse the same rows with the same errors. The first send with a
   priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **A send in your own transaction and a send from the body of a task take fewer
+  round trips.** A send of one item with no key and no run limit is one call of the
+  new schema function `perennial_send_one_task_run`. In your own transaction it takes
+  1 round trip on your connection in place of 8, and none on the pool of the client
+  in place of up to 4, when the client sent this task before. From the body of a
+  task it takes 2 in place of 13. The function writes what the send wrote before:
+  the task run, its feed event, its queue entry and the notice owed at the commit.
+  It holds the claim of the attempt up to the commit, as before. When it cannot
+  write the send it writes nothing, and the statements of 0.9.0 answer it, so each
+  refusal keeps its code. A batch, a keyed send and a send of a task with a run
+  limit take the statements of 0.9.0.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
