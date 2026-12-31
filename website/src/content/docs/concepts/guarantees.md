@@ -542,14 +542,14 @@ To make this rare, name more than one standby, for example `synchronous_standby_
 
 ### The Clock of the Database
 
-Perennial reads the time of a lease, a deadline, a schedule and the keep window of a key from the clock of the database server. A wrong clock on a worker, a scheduler or a producer does not move them; an absolute deadline moves by the clock error of the producer that computed it. No test of this page steps the clock of the database.
+Perennial reads the time of a lease, a deadline, a schedule and the keep window of a key from the clock of the database server. A wrong clock on a worker, a scheduler or a producer does not move them; an absolute deadline moves by the clock error of the producer that computed it. The tests of `retention-counts-seen-time` move the clock that Perennial reads. No test of this page steps the clock of a real server.
 
 A step of that clock has these effects. A failover to a host with another time is such a step.
 
 | The clock steps | What happens |
 | --------------- | ------------ |
-| Forward | The keep window of a key ends early, so the same keyed call can make a second run. A deadline ends its run early. A schedule fires early, and so does a timer of a workflow. The lease of a claimed run that has not begun expires, and the run goes back to the queue |
-| Back | A deadline and a schedule come later. `app.repeat` can answer that the first call did not commit while that call is still on its way and commits later. A new send after that answer makes a second run |
+| Forward | The keep window of a key ends early, so the same keyed call can make a second run. A deadline ends its run early. A schedule fires early, and so does a timer of a workflow. The lease of a claimed run that has not begun expires, and the run goes back to the queue. Retention deletes no record early when the step is longer than one hour: it does not count that time, and the records live longer by it. A shorter step counts as time |
+| Back | Retention deletes nothing early. A deadline and a schedule come later. `app.repeat` can answer that the first call did not commit while that call is still on its way and commits later. A new send after that answer makes a second run |
 
 Let the time service of the server change the clock slowly and not in steps, and keep the clocks of the primary and of its standbys equal. The recovery of a dead worker reads no clock of the database: the workers measure it on their own monotonic clocks.
 
