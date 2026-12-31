@@ -2,7 +2,8 @@
 // client's `perennial` command has them: the same flags and the same output lines. `bin.ts` routes these arguments here and
 // the others (`check`, `worker`, the child process mode) to its own code. No module of this tool loads the native addon.
 //
-// Exit codes: 0 when a command succeeds; 1 when a command fails; 2 for arguments that do not parse.
+// Exit codes: `TOOL_PASSED` when a command succeeds; `TOOL_FAILED` when a command fails; `TOOL_USAGE` for arguments
+// that do not parse.
 
 import type { CommandExitCode } from "./result.ts";
 import { processToolOutput, reportUsageError, TOOL_FAILED, TOOL_PASSED, TOOL_USAGE, type ToolOutput } from "./command-line.ts";
