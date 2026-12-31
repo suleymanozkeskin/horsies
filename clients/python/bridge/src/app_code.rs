@@ -609,7 +609,7 @@ impl AsyncTaskFn for PyAsyncTask {
                         )
                     },
                 ),
-                Err(failure) => task_end_of_coro_failure(failure),
+                Err(failure) => task_end_of_coro_failure(&failure),
             }
         })
     }
@@ -680,40 +680,12 @@ impl DatabaseStepBody for PyDatabaseStepBody {
             let (step_tx, mut stmt_rx) = CoreStepTx::pair();
             let host_fut: Pin<Box<dyn Future<Output = CoroAnswer> + Send>> =
                 if is_blocking {
-                    Box::pin(async move {
-                        // The thread is work of the wake-up until the body returned, as the thread of a
-                        // blocking durable body is.
-                        let held = hold_blocking_code(DATABASE_STEP_BODY).map_err(|refused| {
-                            CoroFailure::NotBegun(format!(
-                                "the body of the database step did not start: {refused}"
-                            ))
-                        })?;
-                        let joined = tokio::task::spawn_blocking(move || {
-                            // Ends with the body, also when its call panics.
-                            let _held = held;
-                            Python::try_attach(|py| {
-                                // The body has its thread and the interpreter: it begins.
-                                drop(host_wait);
-                                call_step_body(py, &callable, step_tx, &plain_input)
-                                    .map(Bound::unbind)
-                                    .map_err(|e| CoroFailure::Raised(format_py_err(py, &e)))
-                            })
-                            .unwrap_or_else(|| {
-                                Err(CoroFailure::NotBegun(
-                                    "Python interpreter shutting down".to_owned(),
-                                ))
-                            })
-                        })
-                        .await;
-                        // A blocking task is never cancelled once it runs: a cancel is a
-                        // runtime that ended before the body began, and a panic is a
-                        // defect of the call.
-                        match joined {
-                            Ok(res) => res,
-                            Err(e) if e.is_panic() => Err(CoroFailure::Defect(e.to_string())),
-                            Err(e) => Err(CoroFailure::NotBegun(e.to_string())),
-                        }
-                    })
+                    Box::pin(blocking_step_answer(
+                        callable,
+                        step_tx,
+                        plain_input,
+                        host_wait,
+                    ))
                 } else {
                     Box::pin(run_wake_up_code_on_loop(
                         &loop_slot,
@@ -747,6 +719,49 @@ impl DatabaseStepBody for PyDatabaseStepBody {
     }
 }
 
+/// Runs the blocking body `callable` of a database step on a thread of the
+/// runtime, with its transaction `step_tx` and its stored input, and gives what
+/// it returned or why it gave nothing. `host_wait` ends when the body has its
+/// thread and the interpreter.
+async fn blocking_step_answer(
+    callable: Py<PyAny>,
+    step_tx: CoreStepTx,
+    plain_input: Vec<u8>,
+    host_wait: HostWait,
+) -> CoroAnswer {
+    // The thread is work of the wake-up until the body returned, as the thread of a
+    // blocking durable body is.
+    let held = hold_blocking_code(DATABASE_STEP_BODY).map_err(|refused| {
+        CoroFailure::NotBegun(format!(
+            "the body of the database step did not start: {refused}"
+        ))
+    })?;
+    let joined = tokio::task::spawn_blocking(move || {
+        // Ends with the body, also when its call panics.
+        let _held = held;
+        Python::try_attach(|py| {
+            // The body has its thread and the interpreter: it begins.
+            drop(host_wait);
+            call_step_body(py, &callable, step_tx, &plain_input)
+                .map(Bound::unbind)
+                .map_err(|e| CoroFailure::Raised(format_py_err(py, &e)))
+        })
+        .unwrap_or_else(|| {
+            Err(CoroFailure::NotBegun(
+                "Python interpreter shutting down".to_owned(),
+            ))
+        })
+    })
+    .await;
+    // A blocking task is never cancelled once it runs: a cancel is a runtime that
+    // ended before the body began, and a panic is a defect of the call.
+    match joined {
+        Ok(res) => res,
+        Err(e) if e.is_panic() => Err(CoroFailure::Defect(e.to_string())),
+        Err(e) => Err(CoroFailure::NotBegun(e.to_string())),
+    }
+}
+
 /// Call the body of a database step with its transaction and its stored input.
 fn call_step_body<'py>(
     py: Python<'py>,
@@ -770,7 +785,7 @@ fn database_step_end(raw_outcome: CoroAnswer) -> Result<Vec<u8>, DatabaseStepBod
                 "Python interpreter shut down after the body returned",
             ))
         }),
-        Err(failure) => Err(step_end_of_coro_failure(failure)),
+        Err(failure) => Err(step_end_of_coro_failure(&failure)),
     }
 }
 
@@ -800,9 +815,9 @@ fn client_end_of(failure: &CoroFailure) -> Option<ClientEnd> {
 }
 
 /// The end of a task attempt whose coroutine gave no value for `failure`. Pure.
-fn task_end_of_coro_failure(failure: CoroFailure) -> RawTaskResult {
+fn task_end_of_coro_failure(failure: &CoroFailure) -> RawTaskResult {
     let text = failure.to_string();
-    match client_end_of(&failure) {
+    match client_end_of(failure) {
         Some(end) => task_client_end(end, &text),
         None => task_unhandled(&text),
     }
@@ -810,9 +825,9 @@ fn task_end_of_coro_failure(failure: CoroFailure) -> RawTaskResult {
 
 /// The end of a database step whose coroutine gave no value for `failure`.
 /// Pure.
-fn step_end_of_coro_failure(failure: CoroFailure) -> DatabaseStepBodyError {
+fn step_end_of_coro_failure(failure: &CoroFailure) -> DatabaseStepBodyError {
     let text = failure.to_string();
-    match client_end_of(&failure) {
+    match client_end_of(failure) {
         Some(end) => step_client_end(end, &text),
         None => DatabaseStepBodyError::Unhandled(text),
     }
@@ -2253,20 +2268,21 @@ mod tests {
             ),
         ] {
             let text = failure.to_string();
-            let end = task_end_of_coro_failure(failure.clone());
+            let end = task_end_of_coro_failure(&failure);
             assert_eq!(code_of(&end), Some(code), "{failure:?}");
-            let step_code = match step_end_of_coro_failure(failure) {
-                DatabaseStepBodyError::ClientEnd { end, message } => {
-                    assert_eq!(message, text);
-                    end.code()
-                }
+            let (step_code, message) = match step_end_of_coro_failure(&failure) {
+                DatabaseStepBodyError::ClientEnd { end, message } => (end.code(), message),
                 DatabaseStepBodyError::Unhandled(message) => {
-                    assert_eq!(message, text);
-                    BuiltInCode::UnhandledException
+                    (BuiltInCode::UnhandledException, message)
                 }
-                other => panic!("an end that no coroutine failure gives: {other:?}"),
+                other @ (DatabaseStepBodyError::Declared { .. }
+                | DatabaseStepBodyError::Sql(_)
+                | DatabaseStepBodyError::Outbox(_)
+                | DatabaseStepBodyError::CallerStatement(_)) => {
+                    panic!("an end that no coroutine failure gives: {other:?}")
+                }
             };
-            assert_eq!(step_code, code);
+            assert_eq!((step_code, message), (code, text));
         }
     }
 
