@@ -5,7 +5,9 @@
 use tokio::time::Instant;
 
 use super::*;
+use crate::broker::registries::WorkerRegistration;
 use crate::history::enqueue::TaskSendDue;
+use crate::test_support::registries::registration_of;
 
 /// The time that a test can need from a write to its last claim.
 const TEST_TIME: Duration = Duration::from_secs(20);
@@ -51,7 +53,7 @@ async fn a_claim_with_room_left_answers_the_first_later_due_time_of_its_routes()
         let request = claim_request(&fx, route, limit);
         let core = &fx.core;
         async move {
-            let outcome = claim_attempts(core, StatementLog::Off, &request)
+            let outcome = claim_attempts(core, StatementLog::Off, &request.await)
                 .await
                 .expect("the claim");
             (outcome.claimed.len(), outcome.left)
@@ -96,9 +98,13 @@ async fn a_claim_answers_no_later_due_time_of_a_paused_queue() {
         )
         .await
         .expect("pause the queue");
-    let outcome = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 5))
-        .await
-        .expect("the claim");
+    let outcome = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, route, 5).await,
+    )
+    .await
+    .expect("the claim");
     assert_eq!(outcome.left, LeftInRoutes::NoneDue(NextDue::NoneWaits));
 }
 
@@ -114,9 +120,10 @@ async fn a_claim_under_permits_says_that_more_can_be_due_as_long_as_it_claims() 
         queue_priority: 10,
         execution_mode: ExecutionMode::Isolated,
     };
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let claim = || {
         let request = ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration,
             routes: vec![route],
             limit: ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
@@ -161,6 +168,7 @@ async fn a_claim_under_permits_says_that_more_can_be_due_as_long_as_it_claims() 
 /// The queue `capped` (4 permits) comes before the queue `default` (no cap).
 struct TwoQueues {
     fx: TaskSendFixture,
+    registration: WorkerRegistration,
     routes: Vec<ClaimRouteInput>,
 }
 
@@ -178,12 +186,17 @@ impl TwoQueues {
                 execution_mode: ExecutionMode::Isolated,
             });
         }
-        Self { fx, routes }
+        let registration = registration_of(&fx.core, fx.ids.worker_id).await;
+        Self {
+            fx,
+            registration,
+            routes,
+        }
     }
 
     async fn claim(&self, limit: u32) -> (usize, LeftInRoutes) {
         let request = ClaimAttemptsRequest {
-            worker_id: self.fx.ids.worker_id,
+            registration: self.registration,
             routes: self.routes.clone(),
             limit: ClaimLimit::from_constant(limit),
             lease: Duration::from_secs(60),
@@ -321,9 +334,10 @@ async fn a_claim_that_leaves_out_a_queue_without_a_permit_says_so() {
             execution_mode: ExecutionMode::Isolated,
         });
     }
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let claim = || {
         let request = ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration,
             routes: routes.clone(),
             limit: ClaimLimit::from_constant(16),
             lease: Duration::from_secs(60),
@@ -434,7 +448,7 @@ async fn a_claim_tells_a_full_cluster_from_a_full_queue() {
     let fx = setup_cap_fixture(Some(1)).await;
     let queue_id = fx.ids.queues["capped_q"];
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id: route_id_for(&fx.client, queue_id, 1).await,
             queue_id,

@@ -117,12 +117,12 @@ The [Metric Reference](/perennial/observability/metric-reference/) lists every m
 | End path | `perennial.end_path.retries`, `perennial.end_path.held_bytes`, `perennial.end_path.held_ends`, `perennial.end_path.held_ends.refused`, `perennial.end_path.span_ended` |
 | Recovery | `perennial.recovery.rows`, `perennial.recovery.pass.failures`, `perennial.recovery.runs.waiting_for_partition`, `perennial.tasks.not_shared` |
 | Workflows | `perennial.workflow.wake_ups`, `perennial.workflow.wake_ups.unwritten`, `perennial.workflow.wake_up.begins.refused`, `perennial.workflow.wake_up.duration`, `perennial.workflow.steps.recorded`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started`, `perennial.workflow.signals` |
-| Schedules and relay | `perennial.schedule.fires.refused`, `perennial.relay.commands`, `perennial.held_calls.refused` |
+| Schedules and relay | `perennial.schedule.fires.refused`, `perennial.schedule.fires.deferred`, `perennial.relay.commands`, `perennial.held_calls.refused` |
 | Children and seats | `perennial.worker.children.started`, `perennial.worker.children.replaced`, `perennial.worker.child.boot.duration`, `perennial.worker.seats`, `perennial.worker.seats.in_use`, `perennial.worker.slots.down` |
 | Claim loop and database | `perennial.worker.claim.passes`, `perennial.worker.beats.failed`, `perennial.worker.listener.events`, `perennial.db.pool.oversized_evictions` |
 | Memory | `perennial.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |
 | Feed | `perennial.feed.events`, `perennial.feed.sequencer.groups`, `perennial.feed.sequencer.stalled_for`, `perennial.feed.pending.groups`, `perennial.runs.ended` |
-| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age` |
+| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age`, `perennial.retention.clock.not_counted` |
 | Telemetry | `perennial.telemetry.events.dropped`, `perennial.telemetry.series.dropped`, `perennial.telemetry.handler.errors`, `perennial.telemetry.handler.dropped` |
 | Identity | `perennial.worker.info`, always 1, with the labels `version` and `profile`. `profile` holds the name of the `Worker` |
 

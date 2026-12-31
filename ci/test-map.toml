@@ -1493,7 +1493,7 @@ lane = "cargo"
 targets = []
 
 [groups.typescript-tsc-client]
-command = "cd clients/typescript && tests/node_modules/.bin/tsc -p perennial-engine --noEmit"
+command = "cd clients/typescript && tests/node_modules/.bin/tsc -p perennial --noEmit"
 timeout_seconds = 60
 runner = "shell"
 lane = "static"

@@ -178,7 +178,7 @@ pub enum CheckProblemCode {
     RetryOnUnhandledMaybeOutcome,
     /// The check problem `VALUE_OUT_OF_BOUND`.
     #[code_catalog(
-        remedy = "Set the value inside the bound of its field; the detail states the field and the value."
+        remedy = "Correct the value that the detail names: inside the bound of its field, or in the form that the field takes."
     )]
     ValueOutOfBound,
     /// A duration is not a whole number of microseconds.
@@ -208,7 +208,9 @@ pub enum CheckProblemCode {
     )]
     DefinitionListAboveMaximum,
     /// The check problem `DATABASE_URL_MALFORMED`.
-    #[code_catalog(remedy = "Give the database a `postgresql://` URL.")]
+    #[code_catalog(
+        remedy = "Correct the URL: it starts with `postgresql://`, and the detail names the part that is wrong."
+    )]
     DatabaseUrlMalformed,
     /// The pooler session URL is the same URL as the database URL.
     #[code_catalog(
@@ -650,7 +652,7 @@ pub enum CheckProblemCode {
     SharedLockTableSmallForBatches,
     /// The check problem `VALUE_CODEC_CANNOT_DECODE`.
     #[code_catalog(
-        remedy = "Make the value codec of this build read the stored values: keep the old format readable."
+        remedy = "Make the value codec of this build read the stored values: give the app its codec, keep each old format and key readable, and check that the key service answers. The detail names what the codec did."
     )]
     ValueCodecCannotDecode,
     /// The check problem `TASK_RUNS_WITHOUT_LIVE_WORKER`.
@@ -677,7 +679,9 @@ pub enum CheckProblemCode {
     )]
     AppDatabaseIsEngineDatabase,
     /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
-    #[code_catalog(remedy = "Check the URL of the app database and grant its role read access.")]
+    #[code_catalog(
+        remedy = "Read the detail: it names what failed. Check that the server answers, that the URL and its settings are right, and that the role may read the outbox. After an outage, run the check again."
+    )]
     AppDatabaseUnreadable,
     /// Live check: the relay of an app database on a live worker should listen and has no LISTEN now, so it polls: every call is relayed, only later. A finding.
     #[code_catalog(
@@ -685,7 +689,9 @@ pub enum CheckProblemCode {
     )]
     AppDatabaseRelayWithoutListen,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
-    #[code_catalog(remedy = "Grant the role of Perennial the right to read `max_connections`.")]
+    #[code_catalog(
+        remedy = "Read the detail: it names what failed. Every role can read `max_connections`, so check that the server answers, and run the check again."
+    )]
     ServerConnectionLimitUnreadable,
     /// A finding: a task or a result type of a body drops the outcome of a Perennial call without the explicit discard (Python `ignore(...)`). `check` names the line. `create` does not refuse the app.
     #[code_catalog(

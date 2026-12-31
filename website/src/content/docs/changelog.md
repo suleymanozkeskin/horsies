@@ -128,6 +128,10 @@ marked **Breaking** below.
   or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
   also when the body catches the error. Before, the sleep or the step did not run, and the
   run could end completed. These calls raise `PerennialDefect`, with the name of the call.
+- **A wait for an ended task run reads the database twice, however many retention
+  periods the app has.** It looks first in the retention class that held the last ended
+  run of the same task. Before, it looked through the classes one after the other, with
+  one read for each.
 - **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
   call with an unknown option, with a length that has a part below one microsecond, or with
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
@@ -206,6 +210,13 @@ marked **Breaking** below.
   before 1,000 transactions, and does not read the groups that it has moved,
   also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
   of one event takes 0.4 to 0.6 s.
+- **Breaking: each armed lost reply of the test runtime stands for one call**, in the
+  Python, TypeScript and Rust clients. The same lost reply armed twice was one: a call
+  that lost no reply left its arm to the next call of that name, and the test passed.
+  Now the next two calls of that name lose a reply, and the end of the runtime reports
+  each arm that no call used. A test that arms the same lost reply twice and makes one
+  call fails: arm it once for each call. An armed lost reply also stays when another
+  call is armed after it. `crash_at` is as before: a second point replaces the first.
 - **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
   sequencer is too slow.** It fails when an event group has waited for 10
   seconds or longer. Before, it failed only when the same group stayed the oldest
@@ -337,6 +348,65 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **The page of the web UI says why it cannot show or do something.**
+  - Under a host that is not in the `hosts` of `open_to_every_caller`, the browser gets
+    a page that names the cause and the setting, with the status 421. The API routes
+    still answer with JSON.
+  - When the first read is refused, the title names the refusal: the host is not
+    served, the access could not be checked, or the web API refused the read. "Could not
+    reach the web API" now means that no answer came.
+  - A command that the viewer or the deployment may not send has a button that says
+    why. Before, it had no button.
+  - A repeated command whose record retention deleted (`OUTCOME_UNKNOWABLE`) reads "not
+    known whether", because the first command can have been done. Before, it read "not".
+- **The lists of the web UI stay current while the event feed does not answer.** Each
+  list and count that the feed drives is read every 10 seconds then, also the count of
+  the quarantined runs. Before, only a list with a live run was read again. After a
+  position that the feed no longer holds (409), the page reads them once, because the
+  events between the two positions do not come.
+- **A step of the server clock deletes no record early.** Retention compared
+  the end of a run with the clock of the database server, so a clock that
+  stepped ahead by days dropped and purged records before their retention
+  ended. Retention now counts only time that a worker saw go by. A gap of more
+  than one hour between two passes does not count, and records live longer by
+  it: also after a stop of all workers. The worker warns, and the gauge
+  `perennial.retention.clock.not_counted` shows the time.
+- **The Python encode of a record with plain fields no longer ends in a
+  `PanicException`.** The fast path for a dataclass checked its fields by one rule and
+  wrote them by another. A `str` subclass, a combination of an `IntFlag`, and an `Enum`
+  member whose JSON is an array or an object at the depth bound passed the check, the
+  write refused them, and the encode ended in an internal panic. One rule now decides
+  both, and such a field takes the full encode.
+- **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
+  A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
+  nothing. Before, it committed at once, and a rollback of your transaction could not take
+  it back. A connection of another driver and an ORM session are still not checked.
+- **Python: `app.serve()` gives the handlers of SIGINT and SIGTERM back when it ends.** The
+  async form deleted them. A handler that your program registered with
+  `loop.add_signal_handler` now also runs while `serve` runs.
+- **Python: a cancel or a fail with a text in place of `CancelScope` or `RunningSteps` raises
+  `PerennialDefect`.** Before, `scope="ONLY_IF_NOT_RUNNING"` stopped a task that ran.
+- **Breaking: a cancel of a task run that it does not find gives the reason of the
+  absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
+  id window of the run was still open. A transaction of a caller could then commit the
+  run after the caller stopped, and the run ran with no cancel. The cancel now reads the
+  reason, as every read does: `RUN_NOT_FOUND_MAY_STILL_COMMIT` for an open window,
+  `RUN_NOT_FOUND` for a closed one, and `RUN_DROPPED_BY_RETENTION` or
+  `RUN_DROPPED_OUTSIDE_RETENTION` for a run that is gone. A cancel of the task run of
+  an inline step or a database step whose body runs gives
+  `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
+  it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A type plan of the Python client refuses a dataclass whose class is not a class.**
+  The native plan read the type slots of the object that its descriptor named as the
+  class, before any check that it is one. For another object, such as an instance of the
+  dataclass, it read memory outside that object and could later call an address from
+  there. `perennial._core.TypePlan` now gives a `TypeError` for it.
+- **A child process of a Python worker makes no file object of a descriptor number
+  that is not open.** The child keeps its socket open for the drain of its log through
+  a duplicate. It made that duplicate from a `UnixStream` of the number that it got,
+  and the standard library allows that only for an open descriptor. The child now asks
+  the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
+  descriptor.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
@@ -363,6 +433,9 @@ marked **Breaking** below.
   the work of the other. The worker with the lost registration now ends with exit code
   5 at its next beat, and its supervisor starts it again under a new number. Until that
   beat its beats, its releases and its stop leave the other process alone.
+  It also claims no task and no workflow wake-up under that number, and it does not
+  write its own declaration of queues, tasks and schedules over that of the other
+  process.
   The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its
@@ -564,6 +637,20 @@ marked **Breaking** below.
   says first to use an image with glibc, for example `node:26-trixie-slim` or
   `oven/bun:debian`. This holds for Node, Bun and a program of
   `bun build --compile`.
+- **A schedule does not lose a fire time when the storage of a past day cannot be made.**
+  A missed fire time of a day that is over needs the storage of that day. When a statement
+  failed or the connection was lost while the worker made it, the fire time was refused with
+  `ID_RANGE_CLOSED` and never fired. Another worker that made the same day at that moment
+  could cause it too. The fire is deferred now: the schedule stays due at that fire time, and
+  a later tick fires it. `ID_RANGE_CLOSED` is only for a day that retention deletes or
+  deleted. `app.schedules.fire` answers with the code of the failure. **A failure that
+  stays holds the schedule at that fire time: no later fire time runs until you repair it.**
+  The new alert `PerennialScheduleFireDeferred` tells you after 10 minutes, and the new
+  metric `perennial_schedule_fires_deferred_total` counts by schedule and cause.
+- Some error texts gave a repair for one cause of a code only. The suggested fixes
+  of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
+  `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
+  Errors Reference, name each cause now. No code changed.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
@@ -1252,7 +1339,8 @@ lists each number.
   session (SQLSTATE 25006, for example on a standby after a failover) answers
   `DeployError` with `DATABASE_READ_ONLY`, not a transient error. A process
   that writes refuses a database URL with `target_session_attrs=read-only`.
-  Point the URL at the primary.
+  Point the URL at the primary. During a failover, start the worker again when the
+  new primary takes writes.
 - **Refusals of a start have their own codes.** `serve` names each cause, for
   example `DATABASE_SCHEMA_NEWER_THAN_CLIENT`,
   `DATABASE_SCHEMA_NOT_OWN_CHAIN` or

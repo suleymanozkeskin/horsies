@@ -13,6 +13,7 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::test_support::quarantine_detail::sample_detail;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_store::workflow_engine::quarantine::detail::{
     render_quarantine_detail, QuarantineDetail,
@@ -33,7 +34,7 @@ fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
 /// Claims and begins the one due wake-up, which must be of `run`.
 async fn begin_for(h: &GraphTestHarness, run: Uuid) -> BegunWakeUp {
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

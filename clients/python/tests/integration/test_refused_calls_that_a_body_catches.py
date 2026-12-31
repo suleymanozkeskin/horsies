@@ -36,11 +36,17 @@ WRONG_START_BY: Final = cast('perennial.StartBy', 5)
 WRONG_HOOKS: Final = cast('tuple[perennial.EndHook, ...]', 5)
 WRONG_VALUE_NAME: Final = cast('perennial.PublishedValue[int]', 5)
 WRONG_SIGNAL: Final = cast('perennial.SignalReceived[perennial.Signal[str]]', 5)
+WRONG_SCOPE: Final = cast('perennial.CancelScope', 'STOP')
+WRONG_RUNNING_STEPS: Final = cast('perennial.RunningSteps', 'STOP')
 ONE_MEMBER: Final = perennial.Named('only', perennial.EndRequest.arrival())
 
 
 def ok_task_ref() -> perennial.AnyTaskRunRef:
     return ok_task.ref(perennial.TaskRunId(uuid4()))
+
+
+def flow_ref() -> perennial.AnyWorkflowRunRef:
+    return hides_async.ref(perennial.WorkflowRunId(uuid4()))
 
 
 def call_async(method: object, *args: object, **kwargs: object) -> Awaitable[object]:
@@ -69,6 +75,9 @@ ASYNC_CALLS: Final[dict[str, Callable[[perennial.AsyncWorkflowContext], Awaitabl
     'publish, a value of another type': lambda ctx: ctx.publish(WRONG_VALUE_NAME, 1),
     'reply, no signal': lambda ctx: ctx.reply(WRONG_SIGNAL, 'text'),
     'cancel, no scope': lambda ctx: call_async(ctx.cancel, ok_task_ref(), reason='test'),
+    'cancel, a scope of another type': lambda ctx: ctx.cancel(ok_task_ref(), scope=WRONG_SCOPE, reason='test'),
+    'cancel, running_steps of another type': lambda ctx: ctx.cancel(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
+    'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
 }
 
 BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] = {
@@ -77,6 +86,7 @@ BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] 
     'wait_all, a number as a member': lambda ctx: ctx.wait_all(WRONG_MEMBER),
     'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY),
     'cancel, no scope': lambda ctx: call_blocking(ctx.cancel, ok_task_ref(), reason='test'),
+    'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
 }
 
 

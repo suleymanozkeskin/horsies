@@ -106,7 +106,7 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
      FROM perennial.perennial_retention_classes \
      WHERE family = $1 \
        AND ($2::smallint IS NULL OR retention_class_id = $2) \
-     ORDER BY retention_class_id ASC",
+     ORDER BY kind, retention_class_id",
     &[ParameterType::Int2, ParameterType::Int2],
 );
 
@@ -525,8 +525,8 @@ pub fn retention_family_of_task_run_id(task_run_id: Uuid) -> Option<RetentionFam
     }
 }
 
-/// The retention classes of `family`, in ascending id: all of them, or only
-/// `known_class_id`.
+/// The retention classes of `family`: all of them, first the periods in ascending id and
+/// then the forever class, or only `known_class_id`.
 ///
 /// Errors: the failed read, or a class row outside its contract.
 #[compiled_once]
@@ -1342,8 +1342,18 @@ async fn locate_task_run_class_in(
 /// transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskLocateOutcome {
-    Found(crate::workflow_engine::change_waiters::TaskRunLocation),
+    Found(LocatedTaskRunRow),
     Absent(TaskAbsenceReason),
+}
+
+/// A task run that a locate found: where its row is, and the workflow run
+/// that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocatedTaskRunRow {
+    pub location: crate::workflow_engine::change_waiters::TaskRunLocation,
+    /// The workflow run that owns the task run: a step run or a hook run
+    /// (origins 4, 5, 6). `None` for a task run that no workflow run owns.
+    pub owning_workflow_run_id: Option<Uuid>,
 }
 
 /// Finds the retention class of a task run by its id inside the open
@@ -1362,12 +1372,13 @@ pub async fn locate_task_run_in(
     let (located, missing_leaf_classes) =
         locate_task_run_class_in(tx, log, family, task_run_id, None, deadline).await?;
     if let Some(found) = located {
-        return Ok(TaskLocateOutcome::Found(
-            crate::workflow_engine::change_waiters::TaskRunLocation {
+        return Ok(TaskLocateOutcome::Found(LocatedTaskRunRow {
+            location: crate::workflow_engine::change_waiters::TaskRunLocation {
                 task_run_id,
                 retention_class_id: found.class_id,
             },
-        ));
+            owning_workflow_run_id: found.facts.workflow_run_id,
+        }));
     }
     let family_code = family.as_i16();
     let none_class: Option<i16> = None;

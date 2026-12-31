@@ -3177,7 +3177,7 @@ timeout_minutes = 45
 [[check]]
 id = "the-stop-is-written-again-after-the-lost-ends"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = '        _ => coordinator.write_own_stop(booted_at).await,'
+find = '        _ => coordinator.write_own_stop().await,'
 replace = '        _ => first,'
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::the_stop_ends_a_lost_end_and_then_writes_itself --exact'
 expect = "fail"
@@ -3222,8 +3222,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-turn-that-a-living-worker-does-not-hold-says-so"
 file = "core/worker/src/worker/worker.rs"
-find = "        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::NotHeldByWorker)"
-replace = "        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::WorkerDied)"
+find = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)"
+replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::WorkerDied)"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3523,5 +3523,118 @@ file = "core/worker/src/worker/from_manifest/boot.rs"
 find = "        if !refused.server_rolled_it_back() {"
 replace = "        if refused.server_rolled_it_back() {"
 command = 'cargo test -p perennial-core-worker --lib --features test-support -- worker::from_manifest::registry_refresh_tests::a_registration_that_the_server_rolled_back_registers_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-of-attempts-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $6 AND booted_at = $18 \'
+replace = '         WHERE worker_id = $6 AND booted_at >= $18 \'
+command = 'cargo test -p perennial-core-store --lib -- broker::claims::take::order_tests::a_lost_registration_takes_no_attempt_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-capped-claim-of-attempts-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $7 AND booted_at = $19 \'
+replace = '         WHERE worker_id = $7 AND booted_at >= $19 \'
+command = 'cargo test -p perennial-core-store --lib -- broker::claims::take::order_tests::a_lost_registration_takes_no_attempt_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-of-wake-ups-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $5 AND booted_at = $16 \'
+replace = '         WHERE worker_id = $5 AND booted_at >= $16 \'
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::claims_take_order::a_lost_registration_takes_no_wake_up_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-capped-claim-of-wake-ups-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $6 AND booted_at = $17 \'
+replace = '         WHERE worker_id = $6 AND booted_at >= $17 \'
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::claims_take_order::a_lost_registration_takes_no_wake_up_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-pass-without-permits-names-its-registration"
+file = "core/store/src/broker/claims/take.rs"
+find = '       AND booted_at = $2 \'
+replace = '       AND booted_at >= $2 \'
+command = 'cargo test -p perennial-core-store --lib -- broker::claims::take::order_tests::a_lost_registration_is_not_live_when_its_number_is_reissued --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-registration-has-no-registry-duty"
+file = "core/store/src/broker/registries/refresh.rs"
+find = '     WHERE me.worker_id = $1 AND me.booted_at = $4",'
+replace = '     WHERE me.worker_id = $1 AND me.booted_at >= $4",'
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::refresh::tests::a_lost_registration_has_no_duty_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancel-of-an-absent-task-run-gives-its-reason"
+file = "core/store/src/broker/task_run_cancel.rs"
+find = "        TaskLocateOutcome::Absent(reason) => Ok(CancelTaskRunOutcome::TaskAbsent { reason }),"
+replace = "        TaskLocateOutcome::Absent(_) => Ok(CancelTaskRunOutcome::TaskAbsent { reason: TaskAbsenceReason::RunNotFound }),"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_run_cancel::tests::a_cancel_of_an_absent_task_run_gives_the_reason_of_its_absence --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancel-of-a-running-inline-step-run-names-its-workflow-run"
+file = "core/store/src/broker/task_run_cancel.rs"
+find = '''            Some(workflow_run_id) => {
+                Ok(CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id })
+            }
+'''
+replace = '''            Some(_) => Ok(CancelTaskRunOutcome::TaskAbsent { reason: TaskAbsenceReason::RunNotFound }),
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_run_read_tests::a_cancel_of_the_task_run_of_a_running_inline_step_names_its_workflow_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-task-wait-looks-first-in-the-class-of-its-last-ended-run"
+file = "core/store/src/broker/history_reads/end_read.rs"
+find = "            .put_class_of_task_first(name, &mut classes);"
+replace = "            .remember_class_of_task(name, 0);"
+command = 'cargo test -p perennial-core-operations --lib -- operations::store_tests::round_trip_ceilings::a_typed_wait_on_an_ended_run_stays_within_its_ceiling_in_every_class --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "each-armed-lost-reply-is-one-call"
+file = "core/src/test_runtime/faults.rs"
+find = "        self.lock().armed.push(ArmedReply {"
+replace = """        self.lock().armed.retain(|arm| arm.call != call);
+        self.lock().armed.push(ArmedReply {"""
+command = 'cargo test -p perennial-core --lib -- test_runtime::faults::tests::two_arms_of_one_name_are_the_lost_replies_of_two_calls --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stop-waits-for-one-lock-once"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = "                true => ReleasesAtTheStop::WaitedForALock,"
+replace = "                true => ReleasesAtTheStop::MayTry,"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-pass-does-not-repeat-a-wait-for-a-lock"
+file = "core/worker/src/worker/worker.rs"
+find = "        if !error.waited_in_the_server() {\n            self.note_wake_up_claim_reconcile_needed();"
+replace = "        {\n            self.note_wake_up_claim_reconcile_needed();"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
 timeout_minutes = 45

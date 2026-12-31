@@ -55,6 +55,7 @@ from perennial.core.wire_sends import (
     decode_attempt_read_published_reply,
     decode_write_output_reply,
 )
+from perennial.core.stop_choices import cancel_scope_text, running_steps_text
 from perennial.core.text_refusal import text_refusal
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
@@ -309,8 +310,12 @@ def _encode_request_end(run: AnyDurableRunRef, window: timedelta, reason: str) -
     )
 
 
-def _running_steps_ctx(running_steps: RunningSteps) -> Literal['WAITING_OR_CLAIMED_ONLY', 'INCLUDE_RUNNING']:
-    return 'WAITING_OR_CLAIMED_ONLY' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'INCLUDE_RUNNING'
+def _running_steps_ctx(running_steps: RunningSteps, call: str) -> Literal['WAITING_OR_CLAIMED_ONLY', 'INCLUDE_RUNNING']:
+    match running_steps_text(running_steps, call):
+        case 'LET_RUNNING_STEPS_FINISH':
+            return 'WAITING_OR_CLAIMED_ONLY'
+        case 'STOP_RUNNING_STEPS':
+            return 'INCLUDE_RUNNING'
 
 
 # --- Names of the stub signatures: the type checker needs them, the code does not
@@ -1254,9 +1259,7 @@ class AsyncWorkflowContext:
         if isinstance(run, TaskRunRef):
             if scope is None:
                 raise self._eng.refused('ctx.cancel', 'a task run is cancelled with `scope=`')
-            wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-            )
+            wire_scope = self._eng.request('ctx.cancel', lambda: cancel_scope_text(scope, 'ctx.cancel'))
             meta, values = wc.encode_ctx_cancel_task_run(
                 wc.CtxCancelTaskRunReq(
                     target=wc.CtxCancelTaskRunReqTarget(
@@ -1281,9 +1284,8 @@ class AsyncWorkflowContext:
             )
         if running_steps is None:
             raise self._eng.refused('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
-        meta, values = _encode_cmd_wf(
-            run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
-        )
+        wire_steps = self._eng.request('ctx.cancel', lambda: _running_steps_ctx(running_steps, 'ctx.cancel'))
+        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=wire_steps), reason)
         return await self._eng._call_async(
             meta,
             values,
@@ -1344,7 +1346,7 @@ class AsyncWorkflowContext:
         refused = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
         if refused is not None:
             return track_if_failed(NotApplied(cast('Any', refused)), CallName.FAIL_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps)), reason)
+        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=self._eng.request('ctx.fail', lambda: _running_steps_ctx(running_steps, 'ctx.fail'))), reason)
         return await self._eng._call_async(
             meta,
             values,
@@ -2229,9 +2231,7 @@ class WorkflowContext:
         if isinstance(run, TaskRunRef):
             if scope is None:
                 raise self._eng.refused('ctx.cancel', 'a task run is cancelled with `scope=`')
-            wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-            )
+            wire_scope = self._eng.request('ctx.cancel', lambda: cancel_scope_text(scope, 'ctx.cancel'))
             meta, values = wc.encode_ctx_cancel_task_run(
                 wc.CtxCancelTaskRunReq(
                     target=wc.CtxCancelTaskRunReqTarget(
@@ -2256,9 +2256,8 @@ class WorkflowContext:
             )
         if running_steps is None:
             raise self._eng.refused('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
-        meta, values = _encode_cmd_wf(
-            run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
-        )
+        wire_steps = self._eng.request('ctx.cancel', lambda: _running_steps_ctx(running_steps, 'ctx.cancel'))
+        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=wire_steps), reason)
         return self._eng._call_blocking(
             meta,
             values,
@@ -2319,7 +2318,7 @@ class WorkflowContext:
         refused = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
         if refused is not None:
             return track_if_failed(NotApplied(cast('Any', refused)), CallName.FAIL_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps)), reason)
+        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=self._eng.request('ctx.fail', lambda: _running_steps_ctx(running_steps, 'ctx.fail'))), reason)
         return self._eng._call_blocking(
             meta,
             values,

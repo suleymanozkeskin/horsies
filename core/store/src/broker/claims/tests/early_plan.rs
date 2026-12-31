@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::broker::core_rows::{checkout_batch, query_on};
+use crate::test_support::registries::registration_of;
 use perennial_core_db::db::{CorePool, TypedStatement};
 use perennial_core_db::db_test_support::errors::test_deadline;
 
@@ -98,7 +99,7 @@ async fn a_plan_made_on_an_empty_queue_does_not_read_the_grown_queue_whole() {
         .await
         .expect("the routes of the claim");
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&session, fx.ids.worker_id).await,
         routes: std::iter::once(first_route)
             .chain(9001..=9000 + MORE_ROUTES)
             .map(|route_id| ClaimRouteInput {
