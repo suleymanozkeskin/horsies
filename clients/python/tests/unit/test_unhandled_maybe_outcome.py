@@ -195,6 +195,9 @@ class _InlineStepEngine:
         self.call: object = None
         self.named_as: str | None = None
 
+    def require_open_wake_up(self) -> None:
+        """The wake-up of the stand-in is always open."""
+
     def encode_run_inline_step(self, task: object, input: object, end_hooks: object, among: object) -> tuple[bytes, bytes]:  # SAFETY: the stand-in engine takes the call as the context passes it: the test records it
         _ = (task, input, end_hooks, among)
         return (b'meta', b'values')
