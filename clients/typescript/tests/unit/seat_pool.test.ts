@@ -225,11 +225,13 @@ describe("the seat runner", () => {
   test("answers that the seat did not start, and ends no child, when a worker fails before it is ready", async () => {
     const ended: string[] = [];
     const played = playedPool();
+
     const runner = createSeatRunner(() => TARGET, {
       endChild: (message) => ended.push(message),
       endChildAtDefect: (message) => ended.push(message),
       startWorker: played.start,
     });
+
     const answering = runner.run(countedRun("work").inv);
 
     played.workers[0]?.emit("error", new Error("the program threw"));
@@ -244,11 +246,13 @@ describe("the seat runner", () => {
   test("ends the child as a seat defect, and not as a lost seat, when a ready worker sends an unreadable message", async () => {
     const order: string[] = [];
     const played = playedPool();
+
     const runner = createSeatRunner(() => TARGET, {
       endChild: (message) => order.push(`lost: ${message}`),
       endChildAtDefect: (message) => order.push(`defect: ${message}`),
       startWorker: played.start,
     });
+
     const answering = runner.run(countedRun("work").inv).then((answer) => order.push(`answer: ${answer.kind}`));
     const worker = played.workers[0];
 
@@ -396,11 +400,13 @@ describe("the seat runner", () => {
     test(`ends the child as a seat defect, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
       const order: string[] = [];
       const played = playedPool();
+
       const runner = createSeatRunner(() => TARGET, {
         endChild: (message) => order.push(`lost: ${message}`),
         endChildAtDefect: (message) => order.push(`end: ${message}`),
         startWorker: played.start,
       });
+
       const run = countedRun("work", behaviour);
       const answering = runner.run(run.inv).then((answer) => order.push(`answer: ${answer.kind}`));
       const worker = played.workers[0];
@@ -424,11 +430,13 @@ describe("the seat runner", () => {
     test(`ends the child as a seat defect, and not the body, when the metadata of the attempt fails (${behaviour}), on a reused worker`, async () => {
       const order: string[] = [];
       const played = playedPool();
+
       const runner = createSeatRunner(() => TARGET, {
         endChild: (message) => order.push(`lost: ${message}`),
         endChildAtDefect: (message) => order.push(`end: ${message}`),
         startWorker: played.start,
       });
+
       const first = runner.run(countedRun("first").inv);
       const worker = played.workers[0];
 
