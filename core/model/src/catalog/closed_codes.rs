@@ -1451,7 +1451,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (52 variants)
+// 8. InvalidCallCode
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -3864,9 +3864,9 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 79);
-        assert_eq!(InvalidCallCode::ALL.len(), 52);
+        assert_eq!(TransientCode::ALL.len(), 31);
+        assert_eq!(DeployCode::ALL.len(), 78);
+        assert_eq!(InvalidCallCode::ALL.len(), 51);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
