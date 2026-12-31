@@ -43,6 +43,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::history_reads::{locate_task_run_in, TaskLocateOutcome};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::acquire_limit_key_locks;
@@ -51,6 +52,7 @@ use crate::broker::terminalization::{
     TerminalizationError,
 };
 use crate::history::identity::uuid7::is_client_uuid7;
+use crate::history::reads::TaskAbsenceReason;
 use crate::workflow_engine::lifecycle::{
     insert_command_record_in, probe_command_id_in, CommandIssuer, CommandProbe, CommandRecord,
     CommandRecordKey, OperatorCommandKind, OtherCommand, StoredAnswer,
@@ -228,8 +230,10 @@ pub enum CancelTaskRunOutcome {
         outcome: RunEndKind,
         ended_at: DateTime<Utc>,
     },
-    /// No entry and no end of this task run.
-    TaskAbsent,
+    /// No entry, no end and no row of this task run, and why: the id ranges
+    /// that cover its id say whether it can still commit, or whether
+    /// retention or another drop removed it.
+    TaskAbsent { reason: TaskAbsenceReason },
     /// The task run is a step of a workflow run (origin 4): its commands go
     /// through its workflow run. Nothing was locked or written.
     TaskRunIsStepOfWorkflowRun { workflow_run_id: Uuid },
@@ -786,7 +790,8 @@ async fn finish_cancelled_end_in(
             CancelWrites::Nothing,
         )),
         EndTaskRunItemOutcome::TaskAbsent => {
-            Ok((CancelTaskRunOutcome::TaskAbsent, CancelWrites::Nothing))
+            let absent = no_end_outcome(tx, log, cancel.task_run_id, deadline).await?;
+            Ok((absent, CancelWrites::Nothing))
         }
     }
 }
@@ -811,10 +816,11 @@ async fn record_cancel_in(
     Ok(())
 }
 
-/// The end of a task run with no entry: its end state, or its absence.
+/// The end of a task run with no entry: its end state, or, with no end, the
+/// answer of [`no_end_outcome`].
 ///
 /// Errors: a failed statement; an outcome code outside the CHECK of the end
-/// ([`BrokerError::ReadContract`]).
+/// ([`BrokerError::ReadContract`]); as [`no_end_outcome`].
 #[compiled_once]
 async fn probe_ended_outcome(
     tx: &mut Transaction<'_>,
@@ -844,7 +850,7 @@ async fn probe_ended_outcome(
         }
     };
     let Some(row) = rows.first() else {
-        return Ok(CancelTaskRunOutcome::TaskAbsent);
+        return no_end_outcome(tx, log, task_run_id, deadline).await;
     };
     let outcome_code: i16 = column(row, statement, "outcome")?;
     let outcome = RunEndKind::from_db_code(outcome_code).ok_or_else(|| {
@@ -855,6 +861,35 @@ async fn probe_ended_outcome(
         outcome,
         ended_at: column(row, statement, "ended_at")?,
     })
+}
+
+/// The answer of a cancel of a task run that has no entry and no end. A row of
+/// the task run is the run of an inline or a database step: it runs inside a
+/// wake-up of its workflow run, which owns its commands. With no row, the
+/// covering id ranges give the reason of the absence, read after the look in
+/// `tx` ([`locate_task_run_in`]).
+///
+/// Errors: a failed statement; a row with no entry and no owning workflow
+/// run ([`BrokerError::ReadContract`]: only a step run has no entry).
+async fn no_end_outcome(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<CancelTaskRunOutcome, CancelTaskRunError> {
+    match locate_task_run_in(tx, log, task_run_id, deadline).await? {
+        TaskLocateOutcome::Absent(reason) => Ok(CancelTaskRunOutcome::TaskAbsent { reason }),
+        TaskLocateOutcome::Found(located) => match located.owning_workflow_run_id {
+            Some(workflow_run_id) => {
+                Ok(CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id })
+            }
+            None => Err(ContractBreach::impossible(
+                format!("task run {task_run_id}"),
+                "it has a row, no queue entry and no end, and no workflow run owns it",
+            )
+            .into()),
+        },
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
