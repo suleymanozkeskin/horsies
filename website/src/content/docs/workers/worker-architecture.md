@@ -240,29 +240,34 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 
 ### Restart Settings
 
-The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A start while the database is still away exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts, and it must give each stop its whole time.
+The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A new start tries the database again by itself: 16 times, with waits from 0.5 s to 30 s, 331.5 s in all before a jitter of up to 25 %. A start that still fails then exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts. A worker that is in a start when the database is back connects within one wait: at most 30 s with its jitter, about 38 s.
 
-The longest stop is the sum of `shutdown_wait_limit` (300 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. A supervisor that kills the worker before loses its running work (`ATTEMPT_LOST_WITH_WORKER`), and another worker recovers it only after the death span and the settle span. By default such an attempt does not run again: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
+The longest stop is the sum of `shutdown_wait_limit` (300 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. One of two rules must hold for the stop time of the supervisor:
+
+- **Rule A:** the stop time is at least the stop time that the worker logs. A body that runs past `shutdown_wait_limit` is ended by the worker itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`.
+- **Rule B,** for a platform whose stop time is shorter: `shutdown_wait_limit` and the steps of the stop after the drain fit inside the stop time. Then the worker ends each body that still runs itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and writes its own stop before the supervisor kills it. After the drain, the worker kills the child processes that still run and waits for them (up to 10 s), writes the ends, stops the spawner (up to 10 s), writes its own stop, and closes its pools (up to 5 s and 5 s). The writes wait for the database, so leave a margin for them.
+
+When neither rule holds, the supervisor kills the worker in its stop. The running work is then lost (`ATTEMPT_LOST_WITH_WORKER`), and another worker recovers it only after the death span and the settle span. By default such an attempt does not run again: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
 
 **systemd**, in the unit of the worker ([systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html), [systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html), [systemd-system.conf](https://www.freedesktop.org/software/systemd/man/latest/systemd-system.conf.html)):
 
 | Setting | Value | Why |
 |---------|-------|-----|
 | `Restart=` | `on-failure` | systemd starts the worker again after an exit code other than 0, and after a signal other than a clean stop signal. A stop with the exit code 0 stays stopped. |
-| `StartLimitIntervalSec=`, in `[Unit]` | `0` | By default a unit that starts more than 5 times in 10 s is not started any more (`DefaultStartLimitBurst=5`, `DefaultStartLimitIntervalSec=10s`). A start with no database exits at once with the code 4, and `RestartSec=` is 100 ms by default. So an outage of a few seconds can leave the unit failed until an operator starts it. `0` turns the limit off. |
-| `RestartSec=` | the wait of your choice | The wait before each new start. The default is 100 ms. |
+| `StartLimitIntervalSec=`, `StartLimitBurst=` | the defaults | A unit that starts more than 5 times in 10 s is not started any more (`DefaultStartLimitBurst=5`, `DefaultStartLimitIntervalSec=10s`). An outage does not reach this limit, because each start with no database lasts about 331.5 s. The limit stops a start that fails at once again and again, for example after a wrong setting: the unit then stays failed until an operator starts it. |
+| `RestartSec=` | the default | The wait before each new start, 100 ms by default. A start with no database waits by itself. |
 | `KillMode=` | `mixed` | systemd sends `SIGTERM` to the worker only, and the worker drains its child processes. With the default `control-group`, each process of the unit gets `SIGTERM` at the stop: a child process of the TypeScript or Rust client, and a process that a body started, end at once, and their running attempts are lost. The child process of the Python client ignores `SIGTERM`. With both values, `SIGKILL` ends each process that is left when `TimeoutStopSec=` has passed. |
-| `TimeoutStopSec=` | at least the stop time that the worker logs | The default is 90 s. At its end systemd sends `SIGKILL`. |
+| `TimeoutStopSec=` | by rule A or rule B | The default is 90 s. At its end systemd sends `SIGKILL`. |
 
 **Kubernetes**, in the pod of the worker ([Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)):
 
 | Setting | Value | Why |
 |---------|-------|-----|
-| `terminationGracePeriodSeconds` | at least the stop time that the worker logs | The default is 30 s. The kubelet sends `SIGTERM` to process 1 of each container, and `SIGKILL` to each process that is left when the time has passed. |
+| `terminationGracePeriodSeconds` | by rule A or rule B | The default is 30 s. The kubelet sends `SIGTERM` to process 1 of each container, and `SIGKILL` to each process that is left when the time has passed. |
 
-The kubelet starts a container that exited again after a wait that doubles: 10 s, 20 s, 40 s and so on, at most 300 s (5 minutes). The wait goes back to 10 s after the container ran for 10 minutes. So after an outage of 10 minutes, the next start of the worker can come up to 5 minutes after the database is back.
+The kubelet starts a container that exited again after a wait that doubles: 10 s, 20 s, 40 s and so on, at most 300 s (5 minutes). The wait goes back to 10 s after the container ran for 10 minutes. A start with no database lasts about 331.5 s, so in a long outage the wait grows by one step for each failed start. The wait of 300 s comes after the stop for the outage and five failed starts, about 35 minutes into the outage. A worker that waits between two starts when the database is back first waits for the rest of that wait.
 
-**Docker and Docker Compose**: give the stop time with `docker stop --time` or `stop_grace_period`. The default is 10 s.
+**Docker and Docker Compose**: give the stop time with `docker stop --time` or `stop_grace_period`, by rule A or rule B. The default is 10 s.
 
 In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
