@@ -732,8 +732,18 @@ function openContainer(walk: TextWalk, container: Open, opening: "[" | "{"): und
   emit(walk, opening);
 }
 
+/** Shows an object of the value to the check of the walk (`WalkWork.onObject`) before the walk reads it. Effects: those
+ * of the check. */
+function showObject(walk: TextWalk, value: unknown): void {
+  if (walk.work.onObject !== undefined && value !== null && typeof value === "object") {
+    walk.work.onObject(value);
+  }
+}
+
 /** Writes `value` under `schema`, or opens its container. `name`: its member name in the container that holds it. */
 function beginValue(walk: TextWalk, schema: SchemaInternal<unknown>, value: unknown, name: string | undefined, holder: Holder): Stop {
+  showObject(walk, value);
+
   let kind = schema._kind;
 
   // `Recursion.complete` refuses a schema that reaches itself with no container between, so the loop ends.
@@ -1017,7 +1027,13 @@ function writeNextJsonItem(walk: TextWalk, container: OpenJsonArray): Stop {
   const item = container.items[container.at];
   const above = container.tallies ? countedPart(walk.work, item, undefined) : undefined;
 
-  return above ?? beginJson(walk, item, undefined, container);
+  if (above !== undefined) {
+    return above;
+  }
+
+  showObject(walk, item);
+
+  return beginJson(walk, item, undefined, container);
 }
 
 function writeNextJsonMember(walk: TextWalk, container: OpenJsonObject): Stop {
@@ -1045,6 +1061,7 @@ function writeNextJsonMember(walk: TextWalk, container: OpenJsonObject): Stop {
 
   emitScalar(walk, key);
   emit(walk, ":");
+  showObject(walk, member);
 
   return beginJson(walk, member, key, container);
 }
@@ -1656,13 +1673,21 @@ export function* decodeInPieces<T>(schema: Schema<T>, bytes: Uint8Array): Pieces
 
 /** Decode the bytes of an untyped stored value (`EncodedValue`), or name why the bytes are not UTF-8 text. */
 export function decodeEncodedValue(bytes: Uint8Array): SchemaResult<EncodedValue> {
-  const defect = encodedValueDefect(bytes);
+  try {
+    return schemaOk(
+      Object.freeze({
+        text: UTF8_DECODER.decode(bytes),
+        sizeBytes: bytes.byteLength,
+      }),
+    );
+  } catch {
+    const defect = encodedValueDefect(bytes);
 
-  if (defect !== undefined) {
-    return schemaFailed({ kind: "BYTES_NOT_JSON", message: defect.cause });
+    return schemaFailed({
+      kind: "BYTES_NOT_JSON",
+      message: defect !== undefined ? defect.cause : `the stored value is not UTF-8; the value has ${String(bytes.byteLength)} bytes`,
+    });
   }
-
-  return schemaOk(makeEncodedValue(bytes));
 }
 
 /** The error `code` of the app with its stored data as text, for a reader that knows no declaration of it, or why the bytes
@@ -1713,7 +1738,8 @@ export function unwrapStoredValueBytes(
     }
 
     const ctx: CodecContext = { role, root };
-    const decoded = codec.decode(stored.subarray(1), ctx);
+    // A copy: `stored` can be a view into the buffer of a whole reply, and the codec of the app holds no view of it.
+    const decoded = codec.decode(stored.slice(1), ctx);
 
     if (decoded === undefined) {
       return { ok: false, erased: true };

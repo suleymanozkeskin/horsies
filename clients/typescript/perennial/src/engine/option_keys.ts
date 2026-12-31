@@ -176,9 +176,23 @@ export const NODE_CHILD_KEYS: OptionKeys<Parameters<GraphBuilder["child"]>[3]> =
 export const NODE_SIGNAL_KEYS: OptionKeys<Parameters<GraphBuilder["signalWait"]>[2]> = { waitsFor: true, until: true, matchKey: true };
 export const NODE_SLEEP_KEYS: OptionKeys<Parameters<GraphBuilder["sleep"]>[2]> = { waitsFor: true };
 
+const ITEM_KEYS_CACHE = new WeakMap<Readonly<Record<string, true>>, Readonly<Record<string, true>>>([
+  [SEND_KEYS, Object.freeze({ ...SEND_KEYS, input: true })],
+  [KEYED_SEND_KEYS, Object.freeze({ ...KEYED_SEND_KEYS, input: true })],
+  [START_KEYS, Object.freeze({ ...START_KEYS, input: true })],
+  [KEYED_START_KEYS, Object.freeze({ ...KEYED_START_KEYS, input: true })],
+]);
+
 /** The keys of one batch item: those of the options of its call, and `input`. */
 export function itemKeys(options: Readonly<Record<string, true>>): Readonly<Record<string, true>> {
-  return { ...options, input: true };
+  let cached = ITEM_KEYS_CACHE.get(options);
+
+  if (cached === undefined) {
+    cached = Object.freeze({ ...options, input: true });
+    ITEM_KEYS_CACHE.set(options, cached);
+  }
+
+  return cached;
 }
 
 /** An option that a call does not take. */

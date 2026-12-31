@@ -380,18 +380,6 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[bound]]
-name = "SEAT_STOP_POLL_INTERVAL"
-value = 5
-unit = "milliseconds"
-kind = "ENGINE_TUNING"
-status = "reasoned"
-reason = "How often the main thread writes the stop request of an attempt into the shared stop cell of a busy thread-seat worker. A shorter interval delivers a stop to the body sooner and costs more writes; the cause and the requested time are the core's, so the value changes only the delay; chosen, no constraint, change freely."
-reason_source = "the poll of a busy seat in clients/typescript/perennial/src/engine/seat_pool.ts (the value changes only the delay of the stop)"
-uses = [
-  { language = "typescript", file = "clients/typescript/perennial/src/engine/seat_pool.ts", name = "STOP_POLL_INTERVAL_MS", expr = "5" },
-]
-
-[[bound]]
 name = "SEAT_WORKER_DEFECT_EXIT_CODE"
 value = 4
 unit = "exit code"

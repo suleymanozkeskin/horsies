@@ -678,7 +678,7 @@ pub(super) async fn isolated_body(
                 run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
                     run_blocking_body(
                         &task,
-                        &input,
+                        input,
                         &name,
                         metadata.module,
                         &span,
@@ -2776,7 +2776,7 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
     )));
     let result = run_blocking_body(
         &task,
-        &input,
+        input,
         &facts.task_name,
         module,
         &open.span(),

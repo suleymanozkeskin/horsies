@@ -162,12 +162,20 @@ pub fn instant_of_epoch_micros(
 /// refused: the package sends one form. Pure.
 pub fn uuid_of_text(subject: &str, text: &str) -> Result<Uuid, BoundaryRefusal> {
     match Uuid::try_parse(text) {
-        Ok(id) if text_of_uuid(id) == text => Ok(id),
-        Ok(_) | Err(_) => Err(BoundaryRefusal::new(subject, UUID_RULE)),
+        Ok(id) => {
+            let mut written = [0u8; uuid::fmt::Hyphenated::LENGTH];
+            if id.hyphenated().encode_lower(&mut written) == text {
+                Ok(id)
+            } else {
+                Err(BoundaryRefusal::new(subject, UUID_RULE))
+            }
+        }
+        Err(_) => Err(BoundaryRefusal::new(subject, UUID_RULE)),
     }
 }
 
 /// `id` as lower-case hyphenated text. Pure.
+#[cfg(test)]
 pub fn text_of_uuid(id: Uuid) -> String {
     id.hyphenated().to_string()
 }
@@ -300,5 +308,19 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn uuid_of_text_makes_no_heap_allocation() {
+        let text = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let (parsed, counts) =
+            crate::efficiency_alloc::measure_allocs(|| uuid_of_text("taskId", text));
+        assert!(parsed.is_ok());
+        assert_eq!(
+            counts.allocs, 0,
+            "expected 0 heap allocations in uuid_of_text, observed {} ({} bytes)",
+            counts.allocs, counts.bytes
+        );
     }
 }

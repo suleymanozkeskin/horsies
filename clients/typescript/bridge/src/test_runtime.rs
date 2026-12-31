@@ -10,7 +10,7 @@ use napi_derive::napi;
 use perennial_core::catalog::CodeEnum;
 use perennial_core::client::ClientCore;
 use perennial_core::client::ClientFamily;
-use perennial_core::host::WorkflowCodeKey;
+use perennial_core::host::WorkflowVersionNumber;
 use perennial_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport,
@@ -26,8 +26,8 @@ use serde::Deserialize;
 use tokio::sync::RwLock;
 
 use crate::app_code::{
-    build_app_code_parts, build_workflow_code, make_async_stand_in, make_db_step_stand_in,
-    workflow_code_key, DurableWorkflowEntryDto, GraphWorkflowEntryDto, NativeDbStepInvocation,
+    borrowed_workflow_code_key, build_app_code_parts, build_workflow_code, make_async_stand_in,
+    make_db_step_stand_in, DurableWorkflowEntryDto, GraphWorkflowEntryDto, NativeDbStepInvocation,
     NativeDurableAnswer, NativeDurableInvocation, NativeGraphAnswer, NativeGraphInvocation,
     NativeHostCallbacks, NativeTaskAnswer, NativeTaskInvocation, RegisteredHostCallbacks,
 };
@@ -110,7 +110,10 @@ struct DeployManifestDto {
 /// not a declaration for the check (as it is for the registration of
 /// `create`, `build_workflow_code`). Pure.
 fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
-    let mut keys: Vec<WorkflowCodeKey> = Vec::new();
+    let mut keys: std::collections::HashSet<(&str, WorkflowVersionNumber)> =
+        std::collections::HashSet::with_capacity(
+            dto.durable_workflows.len() + dto.graph_workflows.len(),
+        );
     let durable = dto
         .durable_workflows
         .iter()
@@ -120,18 +123,18 @@ fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
         .iter()
         .map(|entry| ("graph workflow", &entry.name, &entry.version));
     for (form, name, version) in durable.chain(graphs) {
-        let refused = format!("{form} {name:?} version {}", version.0);
-        let Some(key) = workflow_code_key(name, version) else {
+        let Some(key) = borrowed_workflow_code_key(name, version) else {
             return Some(format!(
-                "{refused}: the name or the version is outside the code key"
+                "{form} {name:?} version {}: the name or the version is outside the code key",
+                version.0
             ));
         };
-        if keys.contains(&key) {
+        if !keys.insert(key) {
             return Some(format!(
-                "{refused}: an earlier entry of the deploy names it"
+                "{form} {name:?} version {}: an earlier entry of the deploy names it",
+                version.0
             ));
         }
-        keys.push(key);
     }
     None
 }
@@ -629,5 +632,34 @@ fn convert_could_not_test_group(g: &ReplayCouldNotTestGroup) -> NativeReplayCoul
             .filter_map(|id| WorkflowRunIdText(*id).to_text().ok())
             .collect(),
         total: g.total,
+    }
+}
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_tests {
+    use crate::app_code::DurableWorkflowEntryDto;
+    use crate::declared_number::WideNumber;
+
+    use super::{deploy_entry_refused, DeployManifestDto};
+
+    #[test]
+    fn deploy_entry_refused_builds_no_error_text_for_a_valid_manifest() {
+        let dto = DeployManifestDto {
+            durable_workflows: (1..=50)
+                .map(|i| DurableWorkflowEntryDto {
+                    name: format!("wf_{i}"),
+                    version: WideNumber(perennial_core::check::DeclaredNumber::Whole(i)),
+                })
+                .collect(),
+            graph_workflows: Vec::new(),
+        };
+        let (refused, counts) =
+            crate::efficiency_alloc::measure_allocs(|| deploy_entry_refused(&dto));
+        assert!(refused.is_none());
+        assert!(
+            counts.allocs <= 10,
+            "Rust deploy_entry_refused: expected <= 10 allocations (lookup structure only, 0 error strings) for 50 valid entries, observed {} allocs ({} bytes)",
+            counts.allocs, counts.bytes
+        );
     }
 }

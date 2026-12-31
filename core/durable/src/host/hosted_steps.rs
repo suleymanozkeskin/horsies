@@ -302,11 +302,7 @@ async fn run_task_body(
 ) -> Result<Vec<u8>, InlineStepBodyError> {
     let raw = match task {
         RegisteredTask::Async { task, .. } => {
-            let run = with_async_attempt(attempt, async move {
-                let fut = task.execute(&input);
-                drop(input);
-                fut.await
-            });
+            let run = with_async_attempt(attempt, async move { task.execute(input).await });
             match perennial_core_model::caught_future::caught(run).await {
                 Ok(raw) => raw,
                 Err(panicked) => return Err(unhandled(panicked.0)),
@@ -323,7 +319,7 @@ async fn run_task_body(
                 let signal = scope_cancel.clone().unwrap_or_default();
                 let on = runtime.clone();
                 let tell = |report| signal.note_host_seat(report);
-                let run = || with_blocking_attempt(attempt, runtime, || task.execute(&input));
+                let run = || with_blocking_attempt(attempt, runtime, || task.execute(input));
                 run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
                     match (scope_attempt, scope_cancel) {
                         (Some(run_attempt), Some(cancel)) => {

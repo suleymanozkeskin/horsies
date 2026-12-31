@@ -406,7 +406,7 @@ impl ServeKind {
 struct SleepsAsync;
 
 impl AsyncTaskFn for SleepsAsync {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             tokio::time::sleep(BODY_SLEEP).await;
             returns_one()
@@ -418,7 +418,7 @@ impl AsyncTaskFn for SleepsAsync {
 struct SleepsBlocking;
 
 impl BlockingTaskFn for SleepsBlocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         std::thread::sleep(BODY_SLEEP);
         returns_one()
     }
@@ -1298,7 +1298,7 @@ fn a_plain_task_child_executes_begun_attempt_with_zero_database_connection() {
 struct ReturnsAsync;
 
 impl AsyncTaskFn for ReturnsAsync {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move { returns_one() })
     }
 }
@@ -1307,7 +1307,7 @@ impl AsyncTaskFn for ReturnsAsync {
 struct ReturnsBlocking;
 
 impl BlockingTaskFn for ReturnsBlocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         returns_one()
     }
 }

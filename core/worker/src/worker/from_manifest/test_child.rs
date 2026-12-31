@@ -580,9 +580,8 @@ fn record_notice(notice: FeedNotice) -> Result<(), HandlerError> {
 struct Echo;
 
 impl AsyncTaskFn for Echo {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
-        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(output)) })
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
     }
 }
 
@@ -629,14 +628,13 @@ async fn until_its_file_exists(input: &[u8]) {
 struct Pause;
 
 impl AsyncTaskFn for Pause {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             tokio::select! {
-                () = tokio::time::sleep(pause_of(&output)) => {}
-                () = until_its_file_exists(&output) => {}
+                () = tokio::time::sleep(pause_of(&args)) => {}
+                () = until_its_file_exists(&args) => {}
             }
-            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }
@@ -647,20 +645,19 @@ impl AsyncTaskFn for Pause {
 struct AbortOnce;
 
 impl AsyncTaskFn for AbortOnce {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
-            let flag = input_value(&output)
+            let flag = input_value(&args)
                 .get("abort_flag")
                 .and_then(Value::as_str)
                 .map(PathBuf::from);
             if let Some(flag) = flag {
                 if std::fs::remove_file(&flag).is_ok() {
-                    tokio::time::sleep(pause_of(&output)).await;
+                    tokio::time::sleep(pause_of(&args)).await;
                     std::process::abort();
                 }
             }
-            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }

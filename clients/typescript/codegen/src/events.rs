@@ -537,19 +537,19 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
             r#"function readChoice<T extends string>(
   value: EventWireValue | undefined,
   typeName: string,
-  values: ReadonlyArray<T>,
+  values: ReadonlySet<T>,
 ): FieldResult<T> {
   if (typeof value !== "string") {
     return refuse("expected a JSON string");
   }
 
-  const matched = values.find((candidate) => candidate === value);
-
-  if (matched === undefined) {
+  // SAFETY: `ReadonlySet<T>.has` confirms `value` is a member of `T`.
+  if (!values.has(value as T)) {
     return refuse(`${typeName} has no value ${JSON.stringify(cutName(value))}`);
   }
 
-  return accept(matched);
+  // SAFETY: membership verified on the line above.
+  return accept(value as T);
 }"#
             .to_owned(),
         );
@@ -559,7 +559,7 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
         sections.push(
             r#"interface VariantItems {
   readonly tag: string;
-  readonly fields: ReadonlyArray<EventWireValue>;
+  readonly wire: ReadonlyArray<EventWireValue>;
 }"#
             .to_owned(),
         );
@@ -569,13 +569,13 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
     return refuse("expected a JSON array");
   }
 
-  const [tag, ...fields] = value;
+  const tag = value[0];
 
   if (typeof tag !== "string") {
     return refuse(`${typeName} has no variant tag`);
   }
 
-  return accept({ tag, fields });
+  return accept({ tag, wire: value });
 }"#
             .to_owned(),
         );
@@ -592,26 +592,94 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
     }
 
     if usage.list {
-        sections.push("const UTF8_ENCODER: TextEncoder = new TextEncoder();".to_owned());
         sections.push(
-            r#"function compactWireJson(value: EventWireValue | undefined): string {
+            r#"function utf8JsonStringByteLength(text: string): number {
+  let bytes = 2;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+
+    if (unit === 0x22 || unit === 0x5c || unit === 0x08 || unit === 0x0c || unit === 0x0a || unit === 0x0d || unit === 0x09) {
+      bytes += 2;
+    } else if (unit < 0x20) {
+      bytes += 6;
+    } else if (unit <= 0x7f) {
+      bytes += 1;
+    } else if (unit <= 0x7ff) {
+      bytes += 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+
+  return bytes;
+}"#
+            .to_owned(),
+        );
+        sections.push(
+            r#"function wireJsonByteLength(value: EventWireValue | undefined): number {
+  if (value === null || value === undefined) {
+    return 4;
+  }
+
+  if (typeof value === "boolean") {
+    return value ? 4 : 5;
+  }
+
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value).length : 4;
+  }
+
   if (typeof value === "bigint") {
-    return value.toString();
+    return value.toString().length;
+  }
+
+  if (typeof value === "string") {
+    return utf8JsonStringByteLength(value);
   }
 
   if (Array.isArray(value)) {
-    return `[${value.map(compactWireJson).join(",")}]`;
+    let bytes = 2;
+
+    for (let i = 0; i < value.length; i += 1) {
+      if (i > 0) {
+        bytes += 1;
+      }
+
+      bytes += wireJsonByteLength(value[i]);
+    }
+
+    return bytes;
   }
 
-  if (typeof value === "object" && value !== null) {
-    const entries = Object.entries(value).map(
-      ([k, v]) => `${JSON.stringify(k)}:${compactWireJson(v)}`,
-    );
+  // SAFETY: primitive and `Array.isArray` checks above leave the object variant of `EventWireValue`.
+  const record = value as { readonly [key: string]: EventWireValue };
+  let bytes = 2;
+  let count = 0;
 
-    return `{${entries.join(",")}}`;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+
+    if (count > 0) {
+      bytes += 1;
+    }
+
+    bytes += utf8JsonStringByteLength(key) + 1 + wireJsonByteLength(record[key]);
+    count += 1;
   }
 
-  return JSON.stringify(value) ?? "null";
+  return bytes;
 }"#
             .to_owned(),
         );
@@ -630,7 +698,7 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
     return refuse(`the list has ${value.length} items; the bound is ${maxItems}`);
   }
 
-  const wireBytes = UTF8_ENCODER.encode(compactWireJson(value)).byteLength;
+  const wireBytes = wireJsonByteLength(value);
 
   if (wireBytes > maxWireBytes) {
     return refuse(`the list has ${wireBytes} wire bytes; the bound is ${maxWireBytes}`);
@@ -648,7 +716,7 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
     out.push(decoded.value);
   }
 
-  return accept(Object.freeze(out));
+  return accept(out);
 }"#
             .to_owned(),
         );
@@ -729,7 +797,8 @@ fn render_named_reader(named: &NamedType) -> Vec<String> {
 
 fn render_values_const(type_name: &str, values: &[&str]) -> String {
     let const_name = values_const_name(type_name);
-    let mut text = format!("const {const_name}: ReadonlyArray<{type_name}> = Object.freeze([\n");
+    let mut text =
+        format!("const {const_name}: ReadonlySet<{type_name}> = new Set<{type_name}>([\n");
     for value in values {
         text.push_str(&format!("  {},\n", string_literal(value)));
     }
@@ -755,7 +824,7 @@ fn render_variants_reader(type_name: &str, variants: &[VariantType]) -> String {
          \x20 if (!variant.ok) {{\n\
          \x20   return variant;\n\
          \x20 }}\n\n\
-         \x20 const {{ tag, fields }} = variant.value;\n\n\
+         \x20 const {{ tag, wire }} = variant.value;\n\n\
          \x20 switch (tag) {{\n",
         reader_fn_name(type_name),
         string_literal(type_name),
@@ -764,7 +833,7 @@ fn render_variants_reader(type_name: &str, variants: &[VariantType]) -> String {
         let tag_lit = string_literal(variant.tag);
         text.push_str(&format!(
             "    case {tag_lit}:\n\
-             \x20     return within({tag_lit}, {}(fields));\n",
+             \x20     return within({tag_lit}, {}(wire));\n",
             reader_fn_name(variant.type_name),
         ));
     }
@@ -779,15 +848,16 @@ fn render_variants_reader(type_name: &str, variants: &[VariantType]) -> String {
 fn render_record_reader(type_name: &str, tag: &str, fields: &[EventField]) -> String {
     let count = integer_literal(fields.len() as i128);
     let mut text = format!(
-        "function {}(fields: ReadonlyArray<EventWireValue>): FieldResult<{type_name}> {{\n\
-         \x20 if (fields.length !== {count}) {{\n\
-         \x20   return refuse(`expected {count} items, found ${{fields.length}}`);\n\
+        "function {}(wire: ReadonlyArray<EventWireValue>): FieldResult<{type_name}> {{\n\
+         \x20 const found = wire.length - 1;\n\n\
+         \x20 if (found !== {count}) {{\n\
+         \x20   return refuse(`expected {count} items, found ${{found}}`);\n\
          \x20 }}\n",
         reader_fn_name(type_name),
     );
     for (index, field) in fields.iter().enumerate() {
         let local = field_local_name(field);
-        let item_expr = format!("fields[{}]", integer_literal(index as i128));
+        let item_expr = format!("wire[{}]", integer_literal((index + 1) as i128));
         let call = render_reader_call(field.form, &item_expr);
         text.push_str(&format!(
             "\n  const {local} = {call};\n\n\
@@ -800,22 +870,21 @@ fn render_record_reader(type_name: &str, tag: &str, fields: &[EventField]) -> St
     let tag_lit = string_literal(tag);
     match public_fields(fields).as_slice() {
         [] => text.push_str(&format!(
-            "\n  return accept(Object.freeze({{ {TAG_MEMBER}: {tag_lit} }}));\n}}"
+            "\n  return accept({{ {TAG_MEMBER}: {tag_lit} }});\n}}"
         )),
         members => {
             text.push_str(&format!(
-                "\n  return accept(\n\
-                 \x20   Object.freeze({{\n\
-                 \x20     {TAG_MEMBER}: {tag_lit},\n"
+                "\n  return accept({{\n\
+                 \x20   {TAG_MEMBER}: {tag_lit},\n"
             ));
             for field in members {
                 text.push_str(&format!(
-                    "      {}: {}.value,\n",
+                    "    {}: {}.value,\n",
                     member_name(field),
                     field_local_name(field)
                 ));
             }
-            text.push_str("    }),\n  );\n}");
+            text.push_str("  });\n}");
         }
     }
     text
@@ -875,7 +944,7 @@ fn render_decode_event(events: &[EventType]) -> String {
          \x20 if (!Array.isArray(wire)) {\n\
          \x20   return NOT_AN_EVENT;\n\
          \x20 }\n\n\
-         \x20 const [tag, ...fields] = wire;\n\n\
+         \x20 const tag = wire[0];\n\n\
          \x20 if (typeof tag !== \"string\") {\n\
          \x20   return NOT_AN_EVENT;\n\
          \x20 }\n\n\
@@ -885,7 +954,7 @@ fn render_decode_event(events: &[EventType]) -> String {
         let tag_lit = string_literal(event.name);
         text.push_str(&format!(
             "    case {tag_lit}:\n\
-             \x20     return finishEvent({tag_lit}, {}(fields));\n",
+             \x20     return finishEvent({tag_lit}, {}(wire));\n",
             reader_fn_name(event.name),
         ));
     }

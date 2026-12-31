@@ -2,10 +2,10 @@
 
 import { PerennialDefect } from "../defect.ts";
 import { CallName, DomainRefusalCode, RetryCondition } from "./catalog.ts";
-import type { RefusalCode } from "./catalog.ts";
 
 const UTF8_ENCODER: TextEncoder = new TextEncoder();
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
+const EMPTY_BYTES: Uint8Array = new Uint8Array(0);
 const CANONICAL_UUID_PATTERN: RegExp = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/u;
 const DECIMAL_INTEGER_PATTERN: RegExp = /^-?(?:0|[1-9]\d*)$/u;
 
@@ -18,9 +18,9 @@ const REFUSAL_RESERVED_KEYS: ReadonlySet<string> = new Set([
   "field",
 ]);
 
-const CALL_NAMES: ReadonlyArray<CallName> = Object.values(CallName);
-const RETRY_CONDITIONS: ReadonlyArray<RetryCondition> = Object.values(RetryCondition);
-const DOMAIN_REFUSAL_CODES: ReadonlyArray<DomainRefusalCode> = Object.values(DomainRefusalCode);
+const CALL_NAMES: ReadonlySet<CallName> = new Set(Object.values(CallName));
+const RETRY_CONDITIONS: ReadonlySet<RetryCondition> = new Set(Object.values(RetryCondition));
+const DOMAIN_REFUSAL_CODES: ReadonlySet<DomainRefusalCode> = new Set(Object.values(DomainRefusalCode));
 
 /** One JSON value carried inside wire metadata. */
 export type WireJson =
@@ -68,16 +68,6 @@ export interface WireCall {
 export interface WireSlot {
   readonly offset: number;
   readonly length: number;
-}
-
-/** Metadata of one core wire operation. */
-export interface OperationMeta {
-  readonly name: string;
-  readonly rustType: string;
-  readonly callName: CallName;
-  readonly entry: "client" | "caller_transaction";
-  readonly reachedFrom: "app_only" | "app_and_attempt";
-  readonly refusals: ReadonlyArray<RefusalCode>;
 }
 
 /** The members that every refusal record has. */
@@ -201,6 +191,17 @@ export class WireEncoder {
     }
 
     const meta = UTF8_ENCODER.encode(json);
+
+    if (this.#chunks.length === 0) {
+      return { meta, values: EMPTY_BYTES };
+    }
+
+    const only = this.#chunks[0];
+
+    if (this.#chunks.length === 1 && only !== undefined) {
+      return { meta, values: only };
+    }
+
     const values = new Uint8Array(this.#totalBytes);
     let offset = 0;
 
@@ -281,17 +282,27 @@ export class WireDecoder {
 
   expectChoice<T extends string>(
     raw: WireJson | undefined,
-    allowed: ReadonlyArray<T>,
+    allowed: ReadonlySet<T> | ReadonlyArray<T>,
     path: string,
   ): T {
     const text = this.expectStr(raw, path);
-    const matched = allowed.find((candidate) => candidate === text);
 
-    if (matched === undefined) {
-      throw new WireDecodeError(`${path}: unexpected choice ${JSON.stringify(text)}`);
+    if ("has" in allowed) {
+      // SAFETY: `ReadonlySet<T>.has` verifies membership in the closed choice union `T`.
+      if (allowed.has(text as T)) {
+        // SAFETY: membership verified on the line above.
+        return text as T;
+      }
+    } else {
+      for (let i = 0; i < allowed.length; i += 1) {
+        if (allowed[i] === text) {
+          // SAFETY: exact equality with a member of `ReadonlyArray<T>`.
+          return text as T;
+        }
+      }
     }
 
-    return matched;
+    throw new WireDecodeError(`${path}: unexpected choice ${JSON.stringify(text)}`);
   }
 
   expectUuid(raw: WireJson | undefined, path: string): string {
@@ -324,7 +335,7 @@ export class WireDecoder {
       );
     }
 
-    return this.#values.slice(offset, end);
+    return this.#values.subarray(offset, end);
   }
 }
 
@@ -368,7 +379,7 @@ function decodeRefusalFacts(dec: WireDecoder, obj: WireJsonObject): RefusalFacts
 /** Parse a core refusal JSON record into a structured `RefusalRecord`. */
 export function decodeRefusalRecord(meta: Uint8Array): RefusalRecord {
   const parsed = parseWireJson(meta, "refusal metadata");
-  const dec = new WireDecoder(new Uint8Array(0));
+  const dec = new WireDecoder(EMPTY_BYTES);
   const obj = dec.expectObject(parsed, "refusal");
   const facts = decodeRefusalFacts(dec, obj);
   const refusalClass = dec.expectStr(obj["class"], "refusal.class");

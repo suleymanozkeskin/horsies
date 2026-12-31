@@ -251,7 +251,7 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
     impl AsyncTaskFn for ReturnsOne {
         fn execute(
             &self,
-            _args: &[u8],
+            _args: Vec<u8>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>>
         {
             Box::pin(async { returns_one() })
