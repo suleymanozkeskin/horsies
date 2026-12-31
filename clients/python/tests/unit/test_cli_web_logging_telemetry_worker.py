@@ -5,6 +5,7 @@ from __future__ import annotations
 import array
 import ctypes
 import dataclasses
+import errno as errno_module
 import logging
 import os
 import signal
@@ -589,14 +590,58 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
 
 class _RecordedPrctl:
-    """A C library whose `prctl` records its arguments and answers 0."""
+    """A C library whose `prctl` records its arguments and answers `answer`."""
 
-    def __init__(self) -> None:
+    def __init__(self, answer: int = 0) -> None:
         self.calls: list[tuple[object, ...]] = []
+        self.answer = answer
 
     def prctl(self, *arguments: object) -> int:
         self.calls.append(arguments)
-        return 0
+        return self.answer
+
+
+def _bind_with_prctl_answer(monkeypatch: pytest.MonkeyPatch, answer: int) -> _RecordedPrctl:
+    """Runs `_bind_to_worker` of a child whose parent is the worker, with a `prctl` that answers `answer` and an errno of
+    EPERM after it."""
+    libc = _RecordedPrctl(answer)
+
+    def recorded_library(name: object, use_errno: bool) -> _RecordedPrctl:
+        assert (name, use_errno) == (None, True)
+        return libc
+
+    monkeypatch.setattr(ctypes, 'CDLL', recorded_library)
+    monkeypatch.setattr(ctypes, 'get_errno', lambda: errno_module.EPERM)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setattr(os, 'getppid', lambda: 4242)
+    preload_main._bind_to_worker(4242)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private function; no public name reaches it
+    return libc
+
+
+def test_preload_main_a_refused_death_signal_is_one_warn_line_and_the_child_goes_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A kernel or a sandbox can refuse the parent-death signal: the child does not end, so no child of such a host
+    crash-loops, and it logs one WARN line with the errno and its other guards."""
+    with caplog.at_level(logging.WARNING, logger='perennial'):
+        libc = _bind_with_prctl_answer(monkeypatch, -1)
+
+    assert len(libc.calls) == 1, libc.calls
+    lines = [record for record in caplog.records if record.name == 'perennial']
+    assert len(lines) == 1, caplog.records
+    assert lines[0].levelno == logging.WARNING
+    message = lines[0].getMessage()
+    assert os.strerror(errno_module.EPERM) in message and 'worker pid=4242' in message, message
+    assert 'end of its socket' in message, message
+
+
+def test_preload_main_a_set_death_signal_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger='perennial'):
+        _bind_with_prctl_answer(monkeypatch, 0)
+
+    assert [record for record in caplog.records if record.name == 'perennial'] == []
 
 
 def test_preload_main_prctl_passes_the_four_values_that_the_c_library_reads(monkeypatch: pytest.MonkeyPatch) -> None:
