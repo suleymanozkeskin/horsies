@@ -1163,7 +1163,9 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
 
     case "CHILD_STEP_KEPT_RUNNING":
     case "TRANSACTION_ALREADY_ABORTED":
-      // The core refuses no call with these codes: the first is how a step ended, the second is a cause of
+    case "SQLSTATE_NOT_CLASSIFIED":
+    case "CALLER_DRIVER_FAILED":
+      // The core refuses no call with these codes: the first is how a step ended, the others are causes of
       // `CALLER_TRANSACTION_FAILED`.
       throw new PerennialDefect(REFUSAL_SUBJECT, `core fact unknown: a call was refused with ${record.code}, which is no refusal of a call`);
   }

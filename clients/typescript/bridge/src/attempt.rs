@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{BigInt, Object, Uint8Array};
+use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::client::{AttemptHandle, ClientFamily, HeldFence};
@@ -22,6 +22,7 @@ use crate::call::operation::spawn_operation;
 use crate::call::thrown::Envelope;
 use crate::child::loop_watch::LoopOccupant;
 use crate::values::boundary::bigint_of_i64;
+use crate::values::js_bytes::JsBytes;
 use crate::wire::{wire_call_of, NativeWireReply};
 
 #[napi(object)]
@@ -349,11 +350,11 @@ impl CoreAttempt {
     pub fn run_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
         let handle = self.handle.clone();
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_operation(
             env,
             "CoreAttempt.run_wire",

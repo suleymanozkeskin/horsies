@@ -2,7 +2,7 @@
 
 - ``L50-signals`` (``P13/signals``): each signal whose call answered ``Signaled`` before the kill of the
   synchronous primary is taken once by its run on the promoted standby. The replication is late by a proven time D: each
-  call takes that long, and the kill comes less than D after the last answer, so a commit that did not wait is lost.
+  call takes that long, and the kill comes less than D after the first answer, so a commit that did not wait is lost.
 - ``L50-signals-async`` (``P13/async-signals``): the control. Replication is asynchronous and cut before
   the signals; the same calls answer ``Signaled``, and after the promotion every run still waits.
 - ``L51-two-primaries`` (``P13/two-primaries``): the standby is promoted while the old primary lives,
@@ -120,17 +120,27 @@ async def _cut_replication(tier2_env: Tier2FaultEnv) -> bool:
     return not bool(proxy.get('enabled', True))
 
 
-async def _signal_each(runs: list[ReleaseRun]) -> tuple[int, float, float]:
-    """Signal all runs at once: the accepted signals, the shortest call in seconds, and the time of the last answer."""
+def _app_with_a_connection_for_each_signal(db_url: str) -> perennial.AsyncPerennial:
+    """With fewer connections, a call that waits for one begins its commit only after another call answered."""
+    created = perennial.AsyncPerennial.create(
+        tier2_instance.build_definitions(), database=perennial.Database(url=db_url, pool_size=WAITING_RUNS),
+    )
+    if not isinstance(created, perennial.Ok):
+        raise RuntimeError(f'the app that signals: {created.error}')
+    return created.value
+
+
+async def _signal_each(app_that_signals: perennial.AsyncPerennial, runs: list[ReleaseRun]) -> tuple[int, float, float]:
+    """Signal all runs at once: the accepted signals, the shortest call in seconds, and the time of the first answer."""
 
     async def one(number: int, run: ReleaseRun) -> tuple[bool, float, float]:
         begun = time.monotonic()
-        answer = await tier2_instance.app.signal(run, FaultRelease(text=f'go-{number}'))
+        answer = await app_that_signals.signal(run, FaultRelease(text=f'go-{number}'))
         answered = time.monotonic()
         return isinstance(answer, perennial.Signaled), answered - begun, answered
 
     calls = await asyncio.gather(*(one(number, run) for number, run in enumerate(runs)))
-    return sum(ok for ok, _, _ in calls), min(took for _, took, _ in calls), max(answered for _, _, answered in calls)
+    return sum(ok for ok, _, _ in calls), min(took for _, took, _ in calls), min(answered for _, _, answered in calls)
 
 
 async def _promote(tier2_env: Tier2FaultEnv, proxies: tuple[str, ...]) -> bool:
@@ -217,13 +227,14 @@ async def _signal_failover(tier2_env: Tier2FaultEnv, *, row: str, synchronous: b
                 replication_cut = await _cut_replication(tier2_env)
             elif not await _install_repl_latency_proven(tier2_env, latency_ms=latency.repl_latency_ms):
                 raise RuntimeError('the delay of the replication is not in place')
-            accepted, shortest_call_s, last_answer = await _signal_each(runs)
-            await asyncio.to_thread(tier2_env.docker.kill, 'pg-primary', signal_name='SIGKILL', allow_not_running=False)
-            if synchronous:
-                waits = SignalsWaitedForTheStandby(
-                    latency_s=latency.repl_latency_s, least_wait_s=latency.min_sync_ack_wait_s,
-                    shortest_call_s=round(shortest_call_s, 3), last_answer_to_kill_s=round(time.monotonic() - last_answer, 3),
-                )
+            async with _app_with_a_connection_for_each_signal(tier2_env.producer_proxy_db_url) as app_that_signals:
+                accepted, shortest_call_s, first_answer = await _signal_each(app_that_signals, runs)
+                await asyncio.to_thread(tier2_env.docker.kill, 'pg-primary', signal_name='SIGKILL', allow_not_running=False)
+                if synchronous:
+                    waits = SignalsWaitedForTheStandby(
+                        latency_s=latency.repl_latency_s, least_wait_s=latency.min_sync_ack_wait_s,
+                        shortest_call_s=round(shortest_call_s, 3), first_answer_to_kill_s=round(time.monotonic() - first_answer, 3),
+                    )
             exited = await asyncio.to_thread(tier2_env.docker.wait_exit, 'pg-primary', timeout_s=PRIMARY_KILL_WAIT_S)
             killed = exited is not None and not exited.running
             promoted = await _promote(tier2_env, CLIENT_PROXIES)

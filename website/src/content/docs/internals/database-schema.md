@@ -244,14 +244,13 @@ CHECK constraints: 2.
 
 The time that retention counts. One row. Each purge pass and each drop pass writes it, and each cutoff of retention follows from it.
 
-CHECK constraints: 2.
+CHECK constraints: 1.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `seen_at` | `timestamp with time zone` | no | The latest server time that a pass saw. It never goes back |
-| `stepped_back_at` | `timestamp with time zone` | yes | Set while the server clock is behind `seen_at` by more than `trusted_for` |
+| `seen_at` | `timestamp with time zone` | no | The server time of the last pass. It goes back with the clock |
 | `trusted_for` | `interval` | no | The longest time between two passes that counts as time |
-| `last_gap` | `interval` | no | The time between the last two passes |
+| `last_gap` | `interval` | no | The time between the last two passes. Below zero when the clock stepped back |
 
 #### `perennial_retention_clock_gaps`
 
@@ -1830,7 +1829,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 198 functions. A function that a client calls is part of the install, not an API. 114 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 84 are:
+The schema has 204 functions. A function that a client calls is part of the install, not an API. 118 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 86 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`
@@ -1887,6 +1886,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_release_wake_up`
 - `perennial_renew_attempt_leases`
 - `perennial_reset_installation`
+- `perennial_retention_cutoff`
 - `perennial_return_attempt_permits`
 - `perennial_return_owed_permits`
 - `perennial_return_permits`
@@ -1903,6 +1903,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_run_limit_remove_waiter_locked`
 - `perennial_run_limit_shrink_free`
 - `perennial_send_attempts_alone`
+- `perennial_send_one_task_run`
 - `perennial_send_owed_notices`
 - `perennial_settle_sent_alone`
 - `perennial_span_carrier`

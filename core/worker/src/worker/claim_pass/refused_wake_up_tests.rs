@@ -21,7 +21,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions};
-use perennial_core_durable::durable::wake_up::release_unheld_wake_ups;
+use perennial_core_durable::durable::wake_up::{
+    release_unheld_wake_ups, ReleasedUnheldWakeUps, ReleasesEnd,
+};
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -94,10 +96,17 @@ async fn one_round(
             )
             .await
             {
-                Ok(done) => format!(
+                Ok(ReleasedUnheldWakeUps {
+                    reconciled: done,
+                    end: ReleasesEnd::EveryClaimTried,
+                }) => format!(
                     "released {} kept {} skipped {}",
                     done.released_unhosted, done.kept_hosted, done.skipped
                 ),
+                Ok(ReleasedUnheldWakeUps {
+                    reconciled: _,
+                    end: ReleasesEnd::StoppedBy(error),
+                }) => format!("failed: {error}"),
                 Err(error) => format!("failed: {error}"),
             },
         ),

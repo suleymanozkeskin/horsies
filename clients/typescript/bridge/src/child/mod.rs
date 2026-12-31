@@ -198,7 +198,12 @@ pub fn serve_child<'env>(
             code: app_code,
             host: facts,
         };
-        run_child_host(app, child_args)
+        // SAFETY: the child entry of the TypeScript package calls `serveChild`
+        // once (`make_host_loop` refuses a second call), with the socket number
+        // and the worker pid of its own arguments, which the supervisor wrote.
+        // The package makes no JavaScript handle of that number; `socket_hold`
+        // is a duplicate with a number of its own.
+        unsafe { run_child_host(app, child_args) }
     };
 
     match spawn_host_thread(

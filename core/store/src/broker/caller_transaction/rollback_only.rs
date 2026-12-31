@@ -29,7 +29,7 @@ use crate::history::rerun::{
 use perennial_core_db::db::{TypedStatement, IN_FAILED_SQL_TRANSACTION};
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::refusal::{
-    AbortNotConfirmed, DefectCause, DefectSubject, PerennialDefect, RefusalSubject,
+    AbortNotConfirmed, BoundedText, DefectCause, DefectSubject, PerennialDefect, RefusalSubject,
 };
 
 /// The statement that fails on purpose. Its column has the name that
@@ -86,25 +86,31 @@ pub enum NotConfirmed {
     /// The statement gave a result: the transaction is still open.
     StatementSucceeded,
     /// The driver failed the statement and the server gave no answer that
-    /// proves the aborted state: the transaction may be open.
-    NoServerAnswer(SqlStateOf),
+    /// proves the aborted state: the transaction may be open. `driver` is the
+    /// text of the driver.
+    NoServerAnswer { driver: String },
 }
 
 impl NotConfirmed {
     /// The cause of the defect that this raises. Pure.
-    const fn defect_cause(&self) -> AbortNotConfirmed {
+    fn defect_cause(&self) -> AbortNotConfirmed {
         match self {
             Self::StatementNotBuilt(_) => AbortNotConfirmed::StatementNotBuilt,
             Self::StatementSucceeded => AbortNotConfirmed::StatementSucceeded,
-            Self::NoServerAnswer(_) => AbortNotConfirmed::NoServerAnswer,
+            Self::NoServerAnswer { driver } => AbortNotConfirmed::NoServerAnswer {
+                driver: BoundedText::new(driver),
+            },
         }
     }
 }
 
-/// What the driver error of the abort statement says about the transaction.
-/// Any server error confirms the abort; an error with no server answer does
-/// not. Pure.
-fn rollback_only_of(state: SqlStateOf) -> Result<RollbackOnly, NotConfirmed> {
+/// What the driver error `error` of the abort statement, with the state
+/// `state`, says about the transaction. Any server error confirms the abort;
+/// an error with no server answer does not. Pure.
+fn rollback_only_of(
+    state: SqlStateOf,
+    error: &impl std::fmt::Display,
+) -> Result<RollbackOnly, NotConfirmed> {
     match state {
         SqlStateOf::Database(code) => Ok(match code.as_str() {
             DIVISION_BY_ZERO => RollbackOnly::AbortedByStatement,
@@ -115,7 +121,9 @@ fn rollback_only_of(state: SqlStateOf) -> Result<RollbackOnly, NotConfirmed> {
         SqlStateOf::DatabaseCodeAbsent | SqlStateOf::DatabaseCodeMalformed => {
             Ok(RollbackOnly::AbortedByServerError(state))
         }
-        SqlStateOf::NotADatabaseError => Err(NotConfirmed::NoServerAnswer(state)),
+        SqlStateOf::NotADatabaseError => Err(NotConfirmed::NoServerAnswer {
+            driver: error.to_string(),
+        }),
     }
 }
 
@@ -133,7 +141,7 @@ pub async fn make_rollback_only<T: CallerTransaction>(
         .map_err(NotConfirmed::StatementNotBuilt)?;
     match caller.run(&statement).await {
         Ok(_result) => Err(NotConfirmed::StatementSucceeded),
-        Err(error) => rollback_only_of(T::sql_state(&error)),
+        Err(error) => rollback_only_of(T::sql_state(&error), &error),
     }
 }
 
