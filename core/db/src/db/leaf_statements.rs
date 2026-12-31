@@ -143,13 +143,14 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 /// whole key 20 kB, an update of the run row 36 kB, the look for an accepted
 /// stop 40 kB, the linger read 163 kB, the begin of a new inline step 263 kB,
 /// the end of a successful one 327 kB.
-/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are 2.6 MB together. A worker
-/// holds 26 of them for a leaf of a workflow class (2.3 MB), and one, the
-/// input read, for a leaf of a class of plain tasks (0.2 MB).
+/// 28 texts of one leaf are 2.6 MB together. A worker that held 26 of them for
+/// a leaf of a workflow class had 2.3 MB, and one, the input read, for a leaf
+/// of a class of plain tasks is 0.2 MB.
 /// Every pooled connection of every process can reach the bound, so the value
 /// counts once for each connection of a deployment. With 2 classes the bound
-/// is 10.4 MB for a connection. A connection holds only what it ran: one that
-/// works for two workflow classes is below the bound.
+/// is about 11 MB for a connection: scaled from the 28 texts, not measured. A
+/// connection holds only what it ran: one that works for two workflow classes
+/// is below the bound.
 ///
 /// A statement that names the partitioned parent table in place of a leaf
 /// keeps a plan with a part for each leaf of that table, of every retention
@@ -368,9 +369,9 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 28 texts, 2 leaves of a class, 2 classes. The docs page
+        // 29 texts, 2 leaves of a class, 2 classes. The docs page
         // `internals/performance.md` states the three numbers and the bound.
-        assert_eq!(TEXTS_OF_ONE_LEAF, 28);
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 112);
+        assert_eq!(TEXTS_OF_ONE_LEAF, 29);
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 116);
     }
 }

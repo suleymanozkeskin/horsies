@@ -1849,7 +1849,7 @@ function called(outcome: object, expected: H.CallName): void {
 
 test("surface_02_call_name_enum_and_live_subject_calls", async () => {
   assert.ok(EVERY_CALL_NAME_LISTED);
-  assert.equal(new Set(CALL_NAMES).size, 65);
+  assert.equal(new Set(CALL_NAMES).size, 68);
 
   await harness.withScenario("surface02_call_names", async ({ url, workers }) => {
     const prog = program();

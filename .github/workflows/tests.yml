@@ -1016,6 +1016,13 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
+      # `--tests` leaves it out (`test = false`): its cases wait for time limits, so it runs beside no other program.
+      - name: Test how a body of the Rust client ends
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: cargo test -p perennial-engine --features tokio-postgres,sqlx --test body_ends_live
+
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
@@ -1745,6 +1752,10 @@ jobs:
           uv sync --dev --no-install-project
           # `exclude-newer` of clients/python refuses each package of the last days. The date lets this one release through.
           uv pip install --python clients/python/.venv --no-deps --exclude-newer-package 'perennial-engine=2026-12-30T00:00:00Z' perennial-engine==0.9.0
+
+      # Only calls that do not fit their function: a fault row runs too seldom to find them. Needs no install and no build.
+      - name: Check the calls in the fault harness
+        run: uvx --python 3.13 pyright@1.1.414 -p faults
 
       - name: Run the unit tests of the fault harness
         run: |

@@ -33,8 +33,8 @@
 //! A chained panic hook keeps the cause of each panic, with its source
 //! location, on its thread, so the catch site can report it.
 
+use perennial_core::telemetry::logs::write_line;
 use std::cell::RefCell;
-use std::io::Write;
 use std::panic::PanicHookInfo;
 use std::sync::{Once, OnceLock};
 use std::time::Duration;
@@ -268,10 +268,12 @@ pub fn background_task_panicked(report: PanicReport) {
 
 /// The first step of an abort: one line on stderr.
 fn write_abort_line(what: &str) {
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: worker process {} aborts: {what}",
-        std::process::id()
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!(
+            "perennial: worker process {} aborts: {what}",
+            std::process::id()
+        ),
     );
 }
 
@@ -313,9 +315,9 @@ fn flush_log_before_abort(log: &LogBridge) {
             ABORT_LOG_DRAIN_BOUND.as_millis()
         ),
     };
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: {unsent} did not reach the log sink before the abort"
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!("perennial: {unsent} did not reach the log sink before the abort"),
     );
 }
 

@@ -18,7 +18,6 @@
 //! A field whose name the record already uses gets [`TAKEN_NAME_PREFIX`]
 //! (see [`set_field_attributes`]).
 
-use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
@@ -35,6 +34,7 @@ use super::{
     RecordLevel, RecordOutput, RecordSource,
 };
 use crate::process_core::{background_task_panicked, take_panic_cause, PanicReport};
+use perennial_core::telemetry::logs::write_line;
 
 /// How often the forwarder reads Python's effective levels again.
 pub const LEVEL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -231,10 +231,10 @@ fn write_json_lines(sink: &LogSink, batch: &[CoreLogRecord]) {
     let process = std::process::id();
     let mut stderr = std::io::stderr().lock();
     for record in batch {
-        let _write_failure_ignored = writeln!(stderr, "{}", json_line(record, process));
+        let _write_failure_ignored = write_line(&mut stderr, json_line(record, process));
     }
     if let Some(report) = drop_report(sink) {
-        let _write_failure_ignored = writeln!(stderr, "{}", json_line(&report, process));
+        let _write_failure_ignored = write_line(&mut stderr, json_line(&report, process));
     }
 }
 
@@ -392,11 +392,11 @@ fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usiz
     let mut stderr = std::io::stderr().lock();
     let mut written = 0;
     for record in batch {
-        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, record));
+        let _write_failure_ignored = write_line(&mut stderr, stderr_line(output, record));
         written += 1;
     }
     for record in std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY) {
-        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
+        let _write_failure_ignored = write_line(&mut stderr, stderr_line(output, &record));
         written += 1;
     }
     written

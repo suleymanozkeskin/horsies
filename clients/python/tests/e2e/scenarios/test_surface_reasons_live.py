@@ -1492,6 +1492,7 @@ CALL_NAMES: Final = (
     'REQUEST_WORKFLOW_END', 'MOVE_WORKFLOW_TO_VERSION', 'PUBLISH', 'READ_PUBLISHED', 'WRITE_OUTPUT',
     'REPLY', 'CREATE_SCHEDULE', 'CHANGE_SCHEDULE', 'REMOVE_SCHEDULE', 'PAUSE_SCHEDULE', 'RESUME_SCHEDULE',
     'FIRE_SCHEDULE', 'SCHEDULE_STATE', 'SCHEDULE_FIRES', 'QUEUE_STATE', 'PAUSE_QUEUE', 'RESUME_QUEUE',
+    'TASK_STATE', 'RUN_TASK_ALONE', 'SHARE_TASK_AGAIN',
     'SET_MAX_OPEN', 'LIMIT_STATE', 'LIMIT_RUNS', 'REGISTER_FEED_READER', 'UNREGISTER_FEED_READER', 'READ_FEED',
     'FEED_POSITION', 'LIST_RUNS', 'HEALTH', 'DRAIN_WORKER', 'REGISTERED_WORKFLOW', 'DATABASE_TIME', 'CHECK_LIVE',
     'REPLAY_TEST', 'INSTALL_OUTBOX', 'SERVE', 'CREATE', 'CHECK', 'PARSE', 'TEST_RUNTIME',
@@ -1514,7 +1515,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref
 
     assert tuple(member.value for member in perennial.CallName) == CALL_NAMES
-    assert len(list(perennial.CallName)) == 65
+    assert len(list(perennial.CallName)) == 68
     for member in perennial.CallName:
         assert member.name == member.value
         assert perennial.CallName[member.value] is member

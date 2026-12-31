@@ -136,15 +136,24 @@ def _release_lock_connection(
 
 
 def _count_tasks_lock_waiters(db_url: str) -> int:
-    """Count non-self PostgreSQL sessions currently waiting (``NOT granted``) on ``perennial.perennial_task_runs``."""
+    """Count the other sessions that wait (``NOT granted``) for ``perennial.perennial_task_runs`` or a partition of it.
+
+    ``LOCK TABLE`` locks the partitions too, and a read by run id names the partition of its day. The partitions come
+    from ``pg_inherits``: ``pg_partition_tree`` would wait for the lock itself.
+    """
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT count(*)
+                WITH RECURSIVE tree(relation) AS (
+                    SELECT 'perennial.perennial_task_runs'::regclass::oid
+                    UNION ALL
+                    SELECT i.inhrelid FROM pg_inherits i JOIN tree ON i.inhparent = tree.relation
+                )
+                SELECT count(DISTINCT a.pid)
                 FROM pg_locks l
                 JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE l.relation = 'perennial.perennial_task_runs'::regclass
+                WHERE l.relation IN (SELECT relation FROM tree)
                   AND NOT l.granted
                   AND a.pid <> pg_backend_pid()
                 """,
