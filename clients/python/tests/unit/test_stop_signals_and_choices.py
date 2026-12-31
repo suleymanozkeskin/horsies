@@ -136,7 +136,7 @@ async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskR
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
