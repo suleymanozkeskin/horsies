@@ -687,7 +687,7 @@ async fn a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queu
         }
     };
     let request = ClaimAttemptsRequest {
-        worker_id: ids.worker_id,
+        registration: registration_of(&fx.core, ids.worker_id).await,
         routes: TWO_QUEUES.map(route_of).to_vec(),
         limit: CLAIM_LIMIT,
         lease: Duration::from_secs(60),
