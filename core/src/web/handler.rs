@@ -29,6 +29,7 @@ use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
 use super::common::{ApiCode, ApiError};
 use super::feed_stream::StreamLimits;
+use super::page_policy::AnswerHeaders;
 use super::served_hosts::ServedHosts;
 use super::spa::{EmbeddedAssets, WebUiConfig};
 
@@ -203,6 +204,7 @@ pub struct WebHandler {
     router: Router,
     actions: Actions,
     hosts: ServedHosts,
+    answer_headers: AnswerHeaders,
 }
 
 /// The version that `/api/meta` reports for a handler of a client.
@@ -317,6 +319,7 @@ impl WebHandler {
     pub(crate) fn from_state(state: WebState, hosts: ServedHosts) -> Self {
         Self {
             hosts,
+            answer_headers: AnswerHeaders::new(state.ui_config.custom_css_url.as_deref()),
             actions: state.actions,
             router: build_router(state),
         }
@@ -352,10 +355,14 @@ impl WebHandler {
         request: RequestParts,
         grant: AccessGrant,
     ) -> EntryFuture<'_, ResponseParts> {
-        Box::pin(self.answer(request, grant))
+        Box::pin(async move {
+            let mut answer = self.answer(request, grant).await;
+            self.answer_headers.add_to(&mut answer.headers);
+            answer
+        })
     }
 
-    /// The body of [`Self::handle`].
+    /// The answer of [`Self::handle`] with no header that every answer has.
     async fn answer(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
         let access = self.route_access(&request.method, &request.path);
         assert!(

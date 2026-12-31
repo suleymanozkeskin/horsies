@@ -57,6 +57,13 @@ and there is no migration contract between pre-1.0 versions.
   its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: the web UI refuses a frame on another origin and scripts that are not
+  its own.** Each answer has a content security policy, `X-Frame-Options:
+  SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
+  same-origin`. Each answer of the API has `Cache-Control: no-store`. The page
+  loads scripts of its own origin only, and styles, fonts and pictures of its own
+  origin and of the origin of `style_sheet_url`. A frame on the same origin still
+  works. The config of the page is in a `<meta>` element and in no script.
 - **Breaking: a web UI mount names who reaches it.** `web_ui` and `webUi` need the
   argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
   an async rule of the app for each read and each command, and the rule gives

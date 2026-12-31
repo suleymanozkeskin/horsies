@@ -334,10 +334,7 @@ struct PositionView<'position> {
 
 fn stream_response(body: String) -> Response {
     (
-        [
-            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
+        [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
         body,
     )
         .into_response()

@@ -20,6 +20,7 @@ mod limit_keys;
 mod limit_load;
 mod name_list;
 mod ops_routes;
+mod page_policy;
 mod recent_tasks;
 mod refusal_answer;
 mod routes;

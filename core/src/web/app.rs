@@ -45,6 +45,7 @@ use super::limit_keys;
 use super::limit_load;
 use super::name_list;
 use super::ops_routes;
+use super::page_policy::BUILT_FILE_CACHE;
 use super::recent_tasks;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
@@ -440,7 +441,10 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
     if let Some(asset_path) = safe_asset_path(path) {
         if let Some(asset) = state.assets.get(&asset_path) {
             return (
-                [(header::CONTENT_TYPE, asset.content_type.as_ref())],
+                [
+                    (header::CONTENT_TYPE, asset.content_type.as_ref()),
+                    (header::CACHE_CONTROL, BUILT_FILE_CACHE),
+                ],
                 body_of_asset(asset.bytes),
             )
                 .into_response();

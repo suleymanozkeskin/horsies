@@ -1,5 +1,6 @@
-// Runtime deployment config. The server injects `window.__PERENNIAL_UI__` into the
-// served index so the same bundle works at any mount path.
+// Runtime deployment config. The server writes it as JSON into a `<meta>` element of the
+// served index, so the same bundle works at any mount path. It is no script: the content
+// policy of the page runs no script that is in the page text.
 
 export interface PerennialUiConfig {
   /** Mount path the SPA is served under, e.g. `/` or `/monitoring`. */
@@ -8,11 +9,8 @@ export interface PerennialUiConfig {
   apiBase: string;
 }
 
-declare global {
-  interface Window {
-    __PERENNIAL_UI__?: Partial<PerennialUiConfig>;
-  }
-}
+/** The name of the element that holds the config. `core/src/web/spa.rs` writes it. */
+const PAGE_CONFIG_NAME = '__PERENNIAL_UI__';
 
 /** Used by the Vite dev server, which serves the SPA without the FastAPI shell
  * and proxies `/api` to a locally running `perennial web`. */
@@ -23,10 +21,11 @@ const stripTrailingSlash = (value: string): string =>
   value.length > 1 && value.endsWith('/') ? value.slice(0, -1) : value;
 
 export function readUiConfig(): PerennialUiConfig {
-  const injected = typeof window === 'undefined' ? undefined : window.__PERENNIAL_UI__;
-  if (injected === undefined) {
+  const text = typeof document === 'undefined' ? null : document.querySelector(`meta[name="${PAGE_CONFIG_NAME}"]`)?.getAttribute('content');
+  if (text === null || text === undefined) {
     return DEV_FALLBACK;
   }
+  const injected = JSON.parse(text) as Partial<PerennialUiConfig>;
   const basePath = injected.basePath ?? DEV_FALLBACK.basePath;
   const apiBase = injected.apiBase ?? DEV_FALLBACK.apiBase;
   return {

@@ -177,9 +177,9 @@ async def test_a_client_route_gets_the_page_with_the_base_tag_and_the_config(db_
     assert status == 200 and headers['content-type'] == 'text/html; charset=utf-8'
     page = body.decode()
     assert '<base href="/">' in page
-    assert 'window.__PERENNIAL_UI__ = {"basePath": "/", "apiBase": "/api"}' in page
+    assert '<meta name="__PERENNIAL_UI__" content="{&quot;basePath&quot;: &quot;/&quot;, &quot;apiBase&quot;: &quot;/api&quot;}">' in page
     assert '<base href="/ops/">' in mounted.decode()
-    assert 'window.__PERENNIAL_UI__ = {"basePath": "/ops", "apiBase": "/ops/api"}' in mounted.decode()
+    assert '<meta name="__PERENNIAL_UI__" content="{&quot;basePath&quot;: &quot;/ops&quot;, &quot;apiBase&quot;: &quot;/ops/api&quot;}">' in mounted.decode()
 
 
 @pytest.mark.integration
@@ -190,7 +190,7 @@ async def test_the_config_is_inside_head_and_the_base_tag_comes_with_it(db_url: 
         async with app:
             _, _, body = await asgi_get(web._asgi, '/')
     page = body.decode()
-    assert page.index('window.__PERENNIAL_UI__') < page.index('</head>')
+    assert page.index('<meta name="__PERENNIAL_UI__"') < page.index('</head>')
     assert page.index('<base href=') < page.index('</head>')
 
 

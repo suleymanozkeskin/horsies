@@ -128,6 +128,13 @@ Choose the value of `access` by what stands in front of the mount today:
 
 See Web UI Mount for [Python](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/#who-reaches-the-web-ui) and [Rust](/perennial/rust/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 
+## The Page of the Web UI in a Frame
+
+The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of the Answers](/perennial/monitoring/web-ui-deployment/#headers-of-the-answers).
+
+- A page of your site shows the web UI in a frame: this works when both have the same origin. Serve them under one origin, or open the web UI in a page of its own.
+- Your style sheet names fonts or pictures of a third origin: serve them from your own origin, or from the origin of the style sheet.
+
 ## Rust: Statements of a Caller Transaction
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.

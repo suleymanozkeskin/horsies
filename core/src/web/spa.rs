@@ -13,6 +13,9 @@ use super::trace_link::TraceLink;
 
 static EMBEDDED_UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/webui-dist");
 
+/// The name of the element that holds the runtime config. `webui/src/lib/config.ts` reads it.
+const PAGE_CONFIG_NAME: &str = "__PERENNIAL_UI__";
+
 pub const ASSETS_MISSING_DETAIL: &str = "Perennial web UI assets are not built. \
      Run: cd webui && bun install && bun run build, then rebuild perennial-core";
 
@@ -141,7 +144,11 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
         "<base href=\"{}\">",
         escape_html_attribute(&base_href(&base_path)),
     );
-    let mut block = format!("<script>window.__PERENNIAL_UI__ = {runtime}</script>");
+    // An element and no script: the content policy of the page runs no script in the page text.
+    let mut block = format!(
+        "<meta name=\"{PAGE_CONFIG_NAME}\" content=\"{}\">",
+        escape_html_attribute(&runtime),
+    );
     if let Some(url) = custom_css_url {
         block.push_str(&format!(
             "<link rel=\"stylesheet\" href=\"{}\">",
@@ -165,7 +172,7 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
 
 /// The runtime config object of the page: `{"basePath": ..., "apiBase": ...}`
 /// with each text escaped to ASCII (a character above U+007E is written as
-/// `\uXXXX`), so the object is safe inside a `<script>` element. Pure.
+/// `\uXXXX`). Pure.
 pub(crate) fn runtime_config_json(base_path: &str, api_base: &str) -> String {
     format!(
         "{{\"basePath\": {}, \"apiBase\": {}}}",
@@ -312,7 +319,7 @@ mod tests {
     fn the_config_and_the_link_stay_last_in_the_head_after_the_assets() {
         let page = inject(BUILT_PAGE, "/", Some("/brand.css"));
         let last_asset_at = page.rfind("./assets/").expect("the page names its assets");
-        let config_at = page.find("window.__PERENNIAL_UI__").expect("the config");
+        let config_at = page.find("<meta name=\"__PERENNIAL_UI__\"").expect("the config");
         let link_at = page.find("/brand.css").expect("the link");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
         assert!(last_asset_at < config_at && config_at < link_at, "{page}");
@@ -336,7 +343,7 @@ mod tests {
     fn a_header_element_is_not_the_head_and_a_page_without_a_head_gets_everything_at_its_end() {
         let page = inject("<header>top</header>", "/", None);
         assert!(
-            page.starts_with("<header>top</header><base href=\"/\"><script>"),
+            page.starts_with("<header>top</header><base href=\"/\"><meta name="),
             "{page}"
         );
     }
@@ -378,7 +385,7 @@ mod tests {
     fn a_custom_stylesheet_link_follows_the_config_and_comes_before_the_closing_head_tag() {
         let page = inject(EMPTY_PAGE, "/", Some("/brand/override.css"));
         let config_at = page
-            .find("window.__PERENNIAL_UI__")
+            .find("<meta name=\"__PERENNIAL_UI__\"")
             .expect("the config is injected");
         let link_at = page.find("override.css").expect("the link is injected");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
@@ -393,7 +400,7 @@ mod tests {
         assert!(!page.contains("<link"), "{page}");
         assert!(!page.contains("stylesheet"), "{page}");
         assert!(page.contains("<base href=\"/\">"), "{page}");
-        assert!(page.contains("window.__PERENNIAL_UI__"), "{page}");
+        assert!(page.contains("<meta name=\"__PERENNIAL_UI__\""), "{page}");
         let with_css = inject(EMPTY_PAGE, "/", Some("/a.css"));
         assert!(with_css.contains("<link rel=\"stylesheet\" href=\"/a.css\">"));
     }
@@ -411,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_written_in_ascii_so_that_it_is_safe_inside_a_script_element() {
+    fn a_text_is_written_in_ascii() {
         assert_eq!(ascii_json_text("a\"b\\c"), r#""a\"b\\c""#);
         assert_eq!(ascii_json_text("\n\r\t\u{8}\u{c}"), r#""\n\r\t\b\f""#);
         assert_eq!(ascii_json_text("</script>"), r#""\u003c/script\u003e""#);
