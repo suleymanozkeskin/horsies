@@ -72,7 +72,8 @@ function tasks(...defs: ReturnType<typeof defineTask>[]): Program {
   return Definitions({ tasks: defs.map((def) => implement(def, async (_attempt, input) => ok(input))) });
 }
 
-function durableNamed(name: string, options: Record<string, unknown> = {}): ReturnType<typeof defineDurableFunction> {
+/** The options may be wrong on purpose; the deadline has its type, so that a form that a definition refuses does not pass. */
+function durableNamed(name: string, options: Record<string, unknown> & { readonly deadline?: RunDeadline } = {}): ReturnType<typeof defineDurableFunction> {
   return defineDurableFunction({
     name,
     version: 1,

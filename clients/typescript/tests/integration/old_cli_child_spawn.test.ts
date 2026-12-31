@@ -24,7 +24,8 @@ const MOST_PROCESSES = 3;
 const STOP_ROUNDS = 20;
 
 function pidsOf(modulePath: string): number[] {
-  const listing = execFileSync("ps", ["-eo", "pid,command"], { encoding: "utf8" });
+  // The host sets the length of the listing: with many long command lines it is above the 1 MiB that is the default.
+  const listing = execFileSync("ps", ["-eo", "pid,command"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY });
 
   return listing
     .split("\n")
