@@ -89,7 +89,7 @@ A run that stays open pins its leaf: the leaf does not close. When the retention
 
 | Setting | Default | Bound | Record |
 |---------|---------|-------|--------|
-| `repeat_records` | 1 day | days, 1 to 1,825 | The request records of unkeyed sends and starts. `app.repeat` needs them to repair a lost reply. |
+| `repeat_records` | 1 day | days, 1 to 1,825 | The records that answer a repeat after a lost reply: the held calls of a caller transaction, the operator commands (a cancel, a pause, a fail and the others) with their answers, and a key after its keep window. The same command within this time gives the stored answer of the first. Later, no call can tell what the first one did. |
 | `worker_snapshots` | 7 days | days, 1 to 1,825 | The snapshots of workers that `app.ops.health()` reads. |
 | `incident_records` | 30 days | days, 1 to 1,825 | The records of child process incidents. |
 
