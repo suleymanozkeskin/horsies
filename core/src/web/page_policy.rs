@@ -126,9 +126,15 @@ mod tests {
         let headers = AnswerHeaders::new(None);
         for (own_rule, expected) in [
             (None, "no-store"),
-            (Some(HeaderValue::from_static(BUILT_FILE_CACHE)), "private, max-age=31536000, immutable"),
+            (
+                Some(HeaderValue::from_static(BUILT_FILE_CACHE)),
+                "private, max-age=31536000, immutable",
+            ),
         ] {
-            let mut found: Vec<_> = own_rule.map(|rule| (CACHE_CONTROL, rule)).into_iter().collect();
+            let mut found: Vec<_> = own_rule
+                .map(|rule| (CACHE_CONTROL, rule))
+                .into_iter()
+                .collect();
             headers.add_to(&mut found);
             let rules = found.iter().filter(|(name, _value)| name == CACHE_CONTROL);
             let rules: Vec<_> = rules.map(|(_name, value)| value.as_bytes()).collect();

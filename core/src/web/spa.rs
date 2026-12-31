@@ -319,7 +319,9 @@ mod tests {
     fn the_config_and_the_link_stay_last_in_the_head_after_the_assets() {
         let page = inject(BUILT_PAGE, "/", Some("/brand.css"));
         let last_asset_at = page.rfind("./assets/").expect("the page names its assets");
-        let config_at = page.find("<meta name=\"__PERENNIAL_UI__\"").expect("the config");
+        let config_at = page
+            .find("<meta name=\"__PERENNIAL_UI__\"")
+            .expect("the config");
         let link_at = page.find("/brand.css").expect("the link");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
         assert!(last_asset_at < config_at && config_at < link_at, "{page}");
