@@ -72,7 +72,7 @@ pub(crate) const READ_TASK_HOOK_TARGET_SQL: &str = "SELECT tn.task_name_id, tn.k
      LEFT JOIN perennial.perennial_hook_targets t \
        ON t.kind = 1 AND t.task_name_id = tn.task_name_id AND t.workflow_version_id IS NULL \
       AND t.deadline_kind = $2::int2 \
-      AND t.deadline_length IS NOT DISTINCT FROM $3::int8 * interval '1 microsecond' \
+      AND t.deadline_length IS NOT DISTINCT FROM $3::int8::float8 * interval '1 microsecond' \
      WHERE tn.name = $1::text";
 
 /// The read of a workflow version target by identity: the version row with
@@ -92,8 +92,8 @@ pub(crate) const READ_WORKFLOW_HOOK_TARGET_SQL: &str = "SELECT wv.workflow_versi
 pub(crate) const INSERT_HOOK_TARGET_SQL: &str = "INSERT INTO perennial.perennial_hook_targets ( \
          hook_target_id, task_name_id, workflow_version_id, deadline_length, kind, deadline_kind \
      ) VALUES ( \
-         nextval('perennial.perennial_hook_target_id'), $1::int4, $2::int4, \
-         $3::int8 * interval '1 microsecond', $4::int2, $5::int2 \
+         pg_catalog.nextval('perennial.perennial_hook_target_id'::regclass), $1::int4, $2::int4, \
+         $3::int8::float8 * interval '1 microsecond', $4::int2, $5::int2 \
      ) \
      ON CONFLICT ON CONSTRAINT perennial_hook_targets_identity DO NOTHING";
 

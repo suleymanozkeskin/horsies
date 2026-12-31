@@ -54,7 +54,7 @@ static READ_LEAF_HORIZON: TypedStatement = TypedStatement::new(
     "purge_read_leaf_horizon",
     concat!(
         "SELECT c.retention_class_id, c.family, c.kind, \
-                count(p.range_id) FILTER (WHERE perennial.perennial_uuid_time(p.lower_id) > perennial.perennial_now()) \
+                pg_catalog.count(p.range_id) FILTER (WHERE perennial.perennial_uuid_time(p.lower_id) > perennial.perennial_now()) \
                     AS ranges_ahead, \
                 CASE WHEN c.kind = 2 AND c.family = 1 THEN ",
         sql_missing_class_partitions!("$1", "c.retention_class_id"),

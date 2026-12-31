@@ -76,7 +76,7 @@ const LIMIT_SUBJECT_WORKFLOW_RUN: i16 = 2;
 static PROBE_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
     "end_hooks_probe_task_runs",
     "SELECT found.id, found.workflow_run_id, found.origin, found.step_seq, found.hook_index \
-     FROM unnest($1::uuid[]) AS u(id) \
+     FROM pg_catalog.unnest($1::uuid[]) AS u(id) \
      CROSS JOIN LATERAL ( \
          SELECT t.id, t.workflow_run_id, t.origin, t.step_seq, t.hook_index \
          FROM perennial.perennial_task_runs t \
@@ -94,7 +94,7 @@ static PROBE_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
 static PROBE_HOOK_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "end_hooks_probe_workflow_runs",
     "SELECT found.id, found.workflow_run_id, found.origin, found.step_seq, found.hook_index \
-     FROM unnest($1::uuid[]) AS u(id) \
+     FROM pg_catalog.unnest($1::uuid[]) AS u(id) \
      CROSS JOIN LATERAL ( \
          SELECT r.id, r.hook_of_workflow_run_id AS workflow_run_id, r.origin, \
                 r.hook_of_step_seq AS step_seq, r.hook_index \
@@ -173,7 +173,7 @@ static INSERT_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
                    hook_index \
      ), feed AS ( \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
+         SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                 count(*)::smallint, \
                 string_agg( \
                     perennial.perennial_feed_event(1::smallint, ins.id, ins.workflow_run_id, \
@@ -290,7 +290,7 @@ static INSERT_HOOK_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
                    hook_of_step_seq, hook_index \
      ), feed AS ( \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
+         SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                 count(*)::smallint, \
                 string_agg( \
                     perennial.perennial_feed_event(4::smallint, ins.id, ins.hook_of_workflow_run_id, \

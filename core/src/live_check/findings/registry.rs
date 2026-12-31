@@ -50,11 +50,11 @@ static DROPPED_VERSIONS: TypedStatement = TypedStatement::new(
 static AWAITED_SIGNALS: TypedStatement = TypedStatement::new(
     "check_live_awaited_signals",
     "SELECT f.name AS workflow, sn.name AS signal, \
-            count(DISTINCT ow.workflow_run_id) AS awaiting_runs \
+            pg_catalog.count(DISTINCT ow.workflow_run_id) AS awaiting_runs \
      FROM perennial.perennial_workflow_run_open_waits ow \
      JOIN perennial.perennial_workflow_run_steps s \
        ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
-     CROSS JOIN LATERAL unnest(s.signal_name_ids) AS u(signal_name_id) \
+     CROSS JOIN LATERAL pg_catalog.unnest(s.signal_name_ids) AS u(signal_name_id) \
      JOIN perennial.perennial_signal_names sn ON sn.signal_name_id = u.signal_name_id \
      JOIN perennial.perennial_workflows f ON f.workflow_id = sn.workflow_id \
      WHERE sn.name <> $3 \

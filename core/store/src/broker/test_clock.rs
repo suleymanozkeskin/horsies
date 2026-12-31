@@ -17,9 +17,9 @@ CREATE TABLE perennial.perennial_test_clock ( \
 ); \
 INSERT INTO perennial.perennial_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
 CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
-    AS 'SELECT now() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
+    AS 'SELECT pg_catalog.now() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
 CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
-    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
+    AS 'SELECT pg_catalog.clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
 CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
-    UPDATE perennial.perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
+    UPDATE perennial.perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING pg_catalog.now() + offset_by \
 $$;";

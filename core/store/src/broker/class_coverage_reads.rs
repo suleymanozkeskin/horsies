@@ -66,13 +66,13 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              r.seats_shared_thread, \
              r.seats_down, \
              coalesce( \
-                 (SELECT array_agg(DISTINCT c.mode) \
+                 (SELECT pg_catalog.array_agg(DISTINCT c.mode) \
                   FROM unnest(r.child_modes, r.child_states) AS c(mode, state) \
                   WHERE c.state = 1), \
                  '{}'::smallint[] \
              ) AS serving_modes, \
              coalesce( \
-                 (SELECT array_agg(q.name ORDER BY q.name) \
+                 (SELECT pg_catalog.array_agg(q.name ORDER BY q.name) \
                   FROM perennial.perennial_queues q \
                   WHERE q.queue_id = ANY(r.queue_ids)), \
                  '{}'::text[] \
@@ -121,17 +121,17 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
      SELECT \
          perennial.perennial_now() AS checked_at, \
          (SELECT count(*) FROM recent) AS recent_rows, \
-         (SELECT coalesce(jsonb_agg(jsonb_build_object( \
+         (SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object( \
              'worker_id', l.worker_id, \
              'snapshot_at', l.snapshot_at, \
-             'queues', to_jsonb(l.queues), \
+             'queues', pg_catalog.to_jsonb(l.queues), \
              'seats_isolated', l.seats_isolated, \
              'seats_shared_async', l.seats_shared_async, \
              'seats_shared_thread', l.seats_shared_thread, \
              'seats_down', l.seats_down, \
-             'serving_modes', to_jsonb(l.serving_modes) \
+             'serving_modes', pg_catalog.to_jsonb(l.serving_modes) \
          )), '[]'::jsonb)::text FROM live l) AS live, \
-         (SELECT coalesce(jsonb_agg(jsonb_build_object( \
+         (SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object( \
              'queue_name', s.queue_name, \
              'execution_mode', s.execution_mode \
          )), '[]'::jsonb)::text FROM streams s) AS streams",

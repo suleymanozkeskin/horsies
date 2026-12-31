@@ -27,7 +27,7 @@ use perennial_core_db::db::{
 static READ_ATTACHED_PARTITIONS: TypedStatement = TypedStatement::new(
     "partition_read_attached_partitions",
     "SELECT c.relname::text AS partition_name, p.relname::text AS parent_name \
-     FROM unnest($1::text[]) AS q(name) \
+     FROM pg_catalog.unnest($1::text[]) AS q(name) \
      JOIN pg_namespace n ON n.nspname = $2 \
      JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = q.name \
      JOIN pg_inherits i ON i.inhrelid = c.oid \

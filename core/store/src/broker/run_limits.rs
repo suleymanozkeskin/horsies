@@ -60,7 +60,7 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
     "run_limit_acquire_key_locks",
     "WITH sorted AS MATERIALIZED ( \
          SELECT DISTINCT k \
-         FROM unnest($2::integer[]) AS u(k) \
+         FROM pg_catalog.unnest($2::integer[]) AS u(k) \
          ORDER BY k \
      ) \
      SELECT pg_advisory_xact_lock($1, k) FROM sorted",
@@ -157,7 +157,7 @@ static MOVE_PROMOTED_ATTEMPTS: TypedStatement = TypedStatement::new(
            AND p.holder_id = q.task_run_id \
          RETURNING q.route_id, q.task_run_id \
      ) \
-     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id, m.task_run_id::text) \
+     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id::text, m.task_run_id::text) \
      FROM moved m",
     &[ParameterType::UuidArray],
 );
@@ -177,7 +177,7 @@ static MOVE_PROMOTED_WAKE_UPS: TypedStatement = TypedStatement::new(
            AND p.holder_id = q.workflow_run_id \
          RETURNING q.route_id, q.workflow_run_id \
      ) \
-     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id, m.workflow_run_id::text) \
+     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id::text, m.workflow_run_id::text) \
      FROM moved m",
     &[ParameterType::UuidArray],
 );
@@ -204,7 +204,7 @@ static PROBE_SET_MAX_OPEN_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
@@ -347,7 +347,7 @@ static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
 static GROW_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_grow_keys",
     "SELECT perennial.perennial_run_limit_grow_key($1, k.key_digest) AS promoted \
-     FROM unnest($2::uuid[]) AS k(key_digest)",
+     FROM pg_catalog.unnest($2::uuid[]) AS k(key_digest)",
     &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
@@ -433,12 +433,12 @@ static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
          l.initial_max_open, \
          l.when_full, \
          CASE WHEN l.place_reuse_after IS NULL THEN NULL \
-              ELSE round(extract(epoch FROM l.place_reuse_after) * 1000000)::bigint \
+              ELSE round(extract(epoch FROM l.place_reuse_after) * 1000000::numeric)::bigint \
          END AS place_reuse_after_micros, \
          l.place_reuse_from, \
          coalesce(sum(k.holders), 0)::bigint AS total_holders, \
          coalesce(sum(k.waiters), 0)::bigint AS total_waiters, \
-         count(k.key_digest)::bigint AS active_keys \
+         pg_catalog.count(k.key_digest)::bigint AS active_keys \
      FROM perennial.perennial_run_limits l \
      LEFT JOIN perennial.perennial_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
      WHERE l.name = $1 \

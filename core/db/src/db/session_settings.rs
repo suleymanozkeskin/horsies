@@ -65,9 +65,9 @@ pub(super) static READ_SHARED_SERVER_SQL: LazyLock<String> = LazyLock::new(|| {
     let names: Vec<&str> = CORE_SETTINGS.iter().map(|setting| setting.name).collect();
     format!(
         "SELECT {SHARED_SERVER_COLUMNS_SQL}, s.setting_values, s.setting_sources \
-         FROM (SELECT array_agg(current_setting(n.name) ORDER BY n.place) AS setting_values, \
-                      array_agg(p.source ORDER BY n.place) AS setting_sources \
-               FROM unnest('{{{}}}'::text[]) WITH ORDINALITY AS n(name, place) \
+         FROM (SELECT pg_catalog.array_agg(current_setting(n.name) ORDER BY n.place) AS setting_values, \
+                      pg_catalog.array_agg(p.source ORDER BY n.place) AS setting_sources \
+               FROM pg_catalog.unnest('{{{}}}'::text[]) WITH ORDINALITY AS n(name, place) \
                JOIN pg_catalog.pg_settings p ON p.name = n.name) AS s",
         names.join(",")
     )

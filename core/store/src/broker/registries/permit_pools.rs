@@ -321,7 +321,7 @@ fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
              FOR UPDATE OF q \
          ), \
          placed AS ( \
-             SELECT {id}, ((row_number() OVER (ORDER BY {id}) - 1) % $1::int2 + 1)::int2 AS stripe \
+             SELECT {id}, ((row_number() OVER (ORDER BY {id}) - 1) % $1::int2::bigint + 1)::int2 AS stripe \
              FROM running \
          ), \
          counted AS ( \

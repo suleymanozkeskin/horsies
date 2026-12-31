@@ -474,7 +474,7 @@ static COVERING_RANGES_OF_IDS: TypedStatement = TypedStatement::new(
         "SELECT t.id, ",
         range_absence_columns!(),
         " \
-     FROM unnest($2::uuid[]) AS t(id) \
+     FROM pg_catalog.unnest($2::uuid[]) AS t(id) \
      CROSS JOIN perennial.perennial_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "t.id"),
         " \

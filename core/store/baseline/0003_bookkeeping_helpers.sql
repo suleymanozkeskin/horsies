@@ -32,9 +32,9 @@ BEGIN
         RAISE EXCEPTION 'perennial_owe_notice needs a channel name'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    IF octet_length(p_channel) >= c_channel_limit_bytes THEN
+    IF pg_catalog.octet_length(p_channel) >= c_channel_limit_bytes THEN
         RAISE EXCEPTION 'perennial_owe_notice: the channel name % is % bytes; pg_notify takes fewer than %',
-            p_channel, octet_length(p_channel), c_channel_limit_bytes
+            p_channel, pg_catalog.octet_length(p_channel), c_channel_limit_bytes
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
     IF p_payload IS NULL OR p_payload = '' THEN
@@ -42,13 +42,13 @@ BEGIN
             p_channel
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    IF octet_length(p_payload) >= c_payload_limit_bytes THEN
+    IF pg_catalog.octet_length(p_payload) >= c_payload_limit_bytes THEN
         RAISE EXCEPTION 'perennial_owe_notice: the payload on channel % is % bytes; pg_notify takes fewer than %',
-            p_channel, octet_length(p_payload), c_payload_limit_bytes
+            p_channel, pg_catalog.octet_length(p_payload), c_payload_limit_bytes
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
 
-    v_id := nextval('perennial.perennial_notice_outbox_id');
+    v_id := pg_catalog.nextval('perennial.perennial_notice_outbox_id'::regclass);
     IF v_id % c_stride = 0 OR EXISTS (SELECT 1 FROM perennial.perennial_notice_overflow) THEN
         SELECT o.id INTO v_oldest FROM perennial.perennial_notice_outbox AS o ORDER BY o.id LIMIT 1;
         IF v_id - v_oldest >= c_bound THEN

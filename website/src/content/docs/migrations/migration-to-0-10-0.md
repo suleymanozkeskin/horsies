@@ -24,7 +24,7 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
    - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
    - Give each mount of the web UI its `access`. See [The Access of the Web UI](#the-access-of-the-web-ui).
-   - Add the new codes where your code lists every built-in code, every wake-up end code or every deployment code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
+   - Add the new codes where your code lists every built-in code, every wake-up end code, every deployment code, every call name or every check problem code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
    - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before the stop of 0.9.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 2. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
 3. Stop every 0.9.0 process: each worker, and each app that sends, starts, waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
@@ -77,6 +77,10 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 `TaskPlacementChangedEvent` is a new member of `FeedEvent` in the three clients (Rust: `FeedEvent::TaskPlacementChanged`). It says that the attempts of a task began to run alone, or share a process again. A match over every feed event needs the new case. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
+
+### Three New Findings of `perennial check --live`
+
+`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS` and `TASK_RUNS_ALONE` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
 
 ## Definitions That the Check Now Refuses
 
@@ -179,6 +183,13 @@ The target of a log event begins with the name of its crate.
 | `perennial_core::refusal` | `perennial_core_worker::worker` |
 | `perennial_core::web` | `perennial_core::web`, no change |
 
+## A Task That Crashed Runs Alone
+
+After a crash of a shared child process with no known cause, 0.10.0 runs the next attempts of each task of that process alone. A task that crashes there runs alone until 100 of its attempts in a row end without a crash. 0.9.0 ran only the retry of the same run alone.
+
+- A worker without an isolated group runs one such attempt at a time, so the runs of such a task can wait longer. Add `IsolatedProcesses` to the worker when such runs wait. See [Execution Modes](/perennial/workers/execution-modes/).
+- To keep the rule of 0.9.0, set `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` (TypeScript: `suspectedTasks: "KEEP_SHARED"`, Rust: `.suspected_tasks(SuspectedTasks::KeepShared)`).
+
 ## The Check and the Gauge of the Feed Sequencer
 
 The health check `FEED_SEQUENCER_LAG` and the gauge `perennial.feed.sequencer.stalled_for` now count the time that an event group has waited. They also report a sequencer that moves groups more slowly than they are written, a fault that 0.9.0 hid.
@@ -193,6 +204,10 @@ A `SET LOCAL synchronous_commit = off` in the body of a database step no longer 
 
 A session-level `SET` of the body no longer holds after the step for the settings that Perennial relies on. [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection) names them.
 
+## A Stop of the Whole Unit Drains
+
+A supervisor that sends `SIGTERM` to every process of a worker, as systemd does with its default `KillMode=control-group`, no longer ends the child processes of the TypeScript and Rust clients at once. They go on, and the worker drains them, as with Python. So such a stop can now take up to the drain time. Check the stop time of the supervisor by rule A or rule B of [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+
 ## Connections
 
 - **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
@@ -202,6 +217,7 @@ A session-level `SET` of the body no longer holds after the step for the setting
 
 - **A page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a page looks at 10,000 runs at most. It can hold fewer entries than `size`, or none, and still have a next page. A script of your own must read on with `after=<next_cursor>` until `has_more` is `false`. A script that stops at the first short page misses runs.
 - **A base path that is no path of the site is refused with status 400.** This concerns a site that gives the web UI a base path from a request header. The rule is on [Web UI Mount](/perennial/monitoring/web-ui-mount/#paths).
+- **A published value can have the kind `removed`.** Its value was the result of a task run whose record is gone. Before, `kind` was `shown`, `too_large_to_show`, `erased` or `unreadable`. A script that handles every `kind` needs the new case.
 
 ## Next Steps
 

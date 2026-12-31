@@ -20,7 +20,7 @@ use perennial_core_model::core::lifecycle::AttemptQueueState;
 static UPSERT_PRIORITIES_OF_ROUTE: TypedStatement = TypedStatement::new(
     "durable_batch_upsert_route_priorities",
     "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
-     SELECT DISTINCT $1::int4, p.priority FROM unnest($2::int2[]) AS p(priority) \
+     SELECT DISTINCT $1::int4, p.priority FROM pg_catalog.unnest($2::int2[]) AS p(priority) \
      ORDER BY 2 \
      ON CONFLICT (route_id, priority) DO NOTHING",
     &[ParameterType::Int4, ParameterType::Int2Array],
@@ -60,7 +60,7 @@ static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          count(*)::smallint, \
          string_agg( \
              perennial.perennial_feed_event( \

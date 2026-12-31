@@ -83,7 +83,7 @@ static LOCK_CHILDREN_SHARED: TypedStatement = TypedStatement::new(
     "SELECT pg_advisory_xact_lock_shared($1, k) \
      FROM ( \
          SELECT DISTINCT perennial.perennial_workflow_run_lock_key(id) AS k \
-         FROM unnest($2::uuid[]) AS u(id) \
+         FROM pg_catalog.unnest($2::uuid[]) AS u(id) \
          ORDER BY 1 \
      ) s",
     &[ParameterType::Int4, ParameterType::UuidArray],
@@ -126,7 +126,7 @@ static INSERT_COMMANDS: TypedStatement = TypedStatement::new(
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) \
-     SELECT u.child_run_id, nextval('perennial.perennial_workflow_run_inbox_seq'), \
+     SELECT u.child_run_id, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), \
             NULL::uuid, NULL::bigint, NULL::integer, \
             4::smallint, NULL::smallint, u.command, NULL::smallint, u.ending_task_policy \
      FROM unnest($1::uuid[], $2::int2[], $3::int2[]) \
@@ -164,7 +164,7 @@ static ENTRIES_LEAVE_THEIR_LIMIT: TypedStatement = TypedStatement::new(
            AND q.state IN (6, 7) \
          RETURNING q.workflow_run_id, q.route_id \
      ) \
-     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id, m.workflow_run_id::text) \
+     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id::text, m.workflow_run_id::text) \
      FROM moved m",
     &[ParameterType::UuidArray, ParameterType::Timestamptz],
 );

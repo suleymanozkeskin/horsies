@@ -40,7 +40,7 @@ static ENSURE_START_ROUTE_PAIRS: TypedStatement = TypedStatement::new(
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.execution_mode = wv.execution_mode \
      CROSS JOIN LATERAL ( \
-         SELECT u.priority FROM unnest($3::smallint[]) AS u(priority) \
+         SELECT u.priority FROM pg_catalog.unnest($3::smallint[]) AS u(priority) \
          UNION \
          SELECT wv.wake_up_priority WHERE $4::boolean \
      ) AS p(priority) \

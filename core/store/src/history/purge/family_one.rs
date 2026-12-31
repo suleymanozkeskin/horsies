@@ -67,7 +67,7 @@ fn end_page_statement(leaf: &str, cursor: PageCursor) -> String {
 fn eligible_tasks_statement(ends: &str, task_runs: &str) -> String {
     let period = sql_days!("$3");
     format!(
-        "SELECT u.id FROM unnest($1::uuid[]) AS u(id) \
+        "SELECT u.id FROM pg_catalog.unnest($1::uuid[]) AS u(id) \
          JOIN perennial.{ends} e ON e.task_run_id = u.id AND e.retention_class_id = $2::smallint \
           AND e.ended_at <= perennial.perennial_now() - {period} \
          LEFT JOIN perennial.{task_runs} t ON t.id = u.id AND t.retention_class_id = $2::smallint \

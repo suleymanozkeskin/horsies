@@ -75,7 +75,7 @@ static INSERT_SIGNAL_INBOX_ITEM: TypedStatement = TypedStatement::new(
     "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, $2, NULL, \
+     ) VALUES ($1, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), NULL, $2, NULL, \
                2::smallint, NULL, NULL, NULL, NULL)",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
@@ -661,14 +661,14 @@ fn insert_signal_sql(signals_leaf: &str) -> String {
                  match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, \
                  sent_by_step_seq, retention_class_id, accept_answer, buffered_count, payload, match_key_text \
              ) VALUES ( \
-                 $1, $2, $3, $4, $5, $6, nextval('perennial.perennial_workflow_run_signal_seq'), $7, $8, NULL, \
+                 $1, $2, $3, $4, $5, $6, pg_catalog.nextval('perennial.perennial_workflow_run_signal_seq'::regclass), $7, $8, NULL, \
                  $9, $10, $11, $12, $13, $14 \
              ) \
              RETURNING workflow_run_id, sent_by_workflow_run_id, accept_answer, signal_seq, \
                        arrived_at, signal_name_id \
          ), feed AS ( \
              INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
+             SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                     1::smallint, \
                     perennial.perennial_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
                         ins.accept_answer, NULL::smallint, ins.signal_seq, ins.arrived_at, \

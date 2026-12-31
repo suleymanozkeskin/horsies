@@ -157,7 +157,7 @@ async fn declared_hooks_in(
                 tn.name AS task_name, wf.name AS workflow_name, wv.version AS workflow_version \
          FROM perennial.{} r \
          JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-         CROSS JOIN LATERAL unnest(v.hook_target_ids) WITH ORDINALITY \
+         CROSS JOIN LATERAL pg_catalog.unnest(v.hook_target_ids) WITH ORDINALITY \
            AS declared(hook_target_id, place) \
          JOIN perennial.perennial_hook_targets t ON t.hook_target_id = declared.hook_target_id \
          LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
