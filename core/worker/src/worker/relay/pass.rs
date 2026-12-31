@@ -1299,7 +1299,8 @@ pub async fn apply_outbox_row_to_perennial(
         .map_err(RelayError::IdRange)?;
     match made {
         RangesOfRuns::NoneBegan => return Ok(waits_for_range(&missing)),
-        RangesOfRuns::Made => {}
+        // A range that another worker still makes is missing in the second try: the command waits.
+        RangesOfRuns::Made | RangesOfRuns::LeftToAnotherWorker => {}
     }
     match Box::pin(try_outbox_row(perennial_pool, source, inputs, row)).await? {
         OutboxRowTry::Ended(outcome) => Ok(outcome),

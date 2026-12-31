@@ -60,6 +60,7 @@ rule_files:
 | `PerennialFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
 | `PerennialWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
 | `PerennialScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
+| `PerennialScheduleFireDeferred` | A due fire time of a schedule waits, and the schedule fires nothing newer | 10m | warning |
 | `PerennialHeldCallRefused` | A held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
 | `PerennialHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `PerennialReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
@@ -103,6 +104,8 @@ rule_files:
 
 **`PerennialScheduleFireRefused`**: the schedule moves on and never fires the refused slot again. The `cause` label tells what to fix.
 
+**`PerennialScheduleFireDeferred`**: the schedule stays due at the fire time, and no later fire time runs until it fires. The log of the worker has the cause, for example a missing right of the database role. Repair it, and the next tick fires. See [Deferred Fire Times](/perennial/scheduling/scheduler-overview/#deferred-fire-times).
+
 **`PerennialHeldEndsRefused`**: the worker stops by the liveness rule, and recovery writes the rows. Check the database and the size of the results.
 
 **`PerennialReaperPassFailing`**: recovery of lost work waits until a pass finishes. The log of the worker has the cause.
@@ -136,6 +139,7 @@ rule_files:
   - 60 s for the claim latency, 10m `for`, at least 10 claims: 12 times the 5 s after which a worker looks for work without a notice, so a lost notice does not reach it. It is a fifth of the 300 s of the backlog alert, so it comes first.
   - 32 pinned ranges, 30m `for`: half of the 64 at which the health check fails.
   - 10 minutes for the absent fleet metrics: a restart of the web process does not fire it.
+  - 10m `for` a deferred schedule fire: a worker that starts after an outage tries the database for 331.5 s, with a last wait of up to 38 s, and a fire can wait for its first id ranges then.
   - The crash loop and the refused begins have no count: they need at least one event in each window of 5 minutes for 10 minutes, so one event never fires them.
   - 10% failed with at least 10 attempts in 10m: a lower ratio or count pages on small samples; a higher one misses a task that fails seldom.
   - 60 s for the feed sequencer stall, 1m `for`: a lower value pages on a normal pause of the sequencer; a higher one delays the page for a feed that does not move.
