@@ -68,7 +68,8 @@ _CHILD_SCRIPT: Final = """
 import ctypes, gc, json, os, pathlib, signal, sys
 
 death_signal = ctypes.c_int()
-ctypes.CDLL(None).prctl(2, ctypes.byref(death_signal))
+unused = ctypes.c_ulong(0)
+ctypes.CDLL(None).prctl(ctypes.c_int(2), ctypes.byref(death_signal), unused, unused, unused)
 sockets = []
 for name in os.listdir('/proc/self/fd'):
     try:
@@ -231,7 +232,9 @@ class ForkedChildren:
 
 
 def _set_subreaper(enabled: bool) -> None:
-    assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, int(enabled), 0, 0, 0) == 0
+    unused = ctypes.c_ulong(0)
+    flag = ctypes.c_ulong(int(enabled))
+    assert ctypes.CDLL(None).prctl(ctypes.c_int(PR_SET_CHILD_SUBREAPER), flag, unused, unused, unused) == 0
 
 
 def _fork_one(worker_end: socket.socket) -> bytes:
