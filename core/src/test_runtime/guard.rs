@@ -89,7 +89,7 @@ pub enum GuardRefusal {
     )]
     IsProduction,
     /// Another live runtime holds the database.
-    #[error("another live test runtime holds this database: run parallel tests on separate test databases")]
+    #[error("another live test runtime holds this database: wait until it ends, or run parallel tests on separate test databases")]
     InUse,
     /// A statement of the guard failed; the cause names it.
     #[error("the guard of the test database failed at {step}: {cause}")]

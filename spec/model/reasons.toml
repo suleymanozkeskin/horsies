@@ -19,7 +19,7 @@ meaning = "The call is valid and the deployment is not ready. Nothing was writte
 catalog = "InvalidCallCode"
 retry = "AFTER_CALL_CHANGE"
 fields = { field = "text" }
-meaning = "An argument failed the check at the boundary. Nothing was written. `field` names the argument."
+meaning = "An argument failed the check at the boundary, or a clock gave no time for a run id (ID_GENERATION_FAILED: correct the clock). Nothing was written. `field` names the argument."
 
 [reason.InvalidConfig]
 code = "INVALID_CONFIG"
@@ -38,7 +38,7 @@ meaning = "The reply of a write was lost after every repeat inside give_up_after
 code = "OUTCOME_UNKNOWABLE"
 retry = "RECONCILE_BY_IDS"
 fields = { run_ids = "list of TaskRunId or WorkflowRunId" }
-meaning = "Only from app.repeat and app.held_answer: retention removed the record of the first call, so no call can tell whether it committed."
+meaning = "Retention removed the record of the first call, so no call can tell whether it committed. From app.repeat, app.held_answer and a repeated command. run_ids is empty for a command that names no run: read the state of its target."
 
 [reason.CallerTransactionFailed]
 code = "CALLER_TRANSACTION_FAILED"

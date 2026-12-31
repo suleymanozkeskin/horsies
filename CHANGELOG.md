@@ -294,6 +294,10 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- Some error texts gave a repair for one cause of a code only. The suggested fixes
+  of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
+  `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
+  Errors Reference, name each cause now. No code changed.
 - **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
   TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
   class of the receiver. Before, a wait outside the workflow with that signal gave
@@ -1172,7 +1176,8 @@ lists each number.
   session (SQLSTATE 25006, for example on a standby after a failover) answers
   `DeployError` with `DATABASE_READ_ONLY`, not a transient error. A process
   that writes refuses a database URL with `target_session_attrs=read-only`.
-  Point the URL at the primary.
+  Point the URL at the primary. During a failover, start the worker again when the
+  new primary takes writes.
 - **Refusals of a start have their own codes.** `serve` names each cause, for
   example `DATABASE_SCHEMA_NEWER_THAN_CLIENT`,
   `DATABASE_SCHEMA_NOT_OWN_CHAIN` or
