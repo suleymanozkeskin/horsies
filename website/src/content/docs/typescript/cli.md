@@ -73,6 +73,7 @@ A module that throws when it is imported writes its stack, and then the line `AP
 
 `<module>` can end with a colon and the name of an export. The export is an app, a `Definitions` value, or a function that returns the result of `Perennial.create`. The command calls the function with no argument:
 
+<!-- ts-check: skip partial -- uses the definitions of tasks.ts -->
 ```ts
 import { Duration, Perennial } from "perennial-engine";
 

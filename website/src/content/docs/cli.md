@@ -33,6 +33,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 The locator can also name a function of the module. The command calls it with no argument, and the function returns the result of `AsyncPerennial.create` or `Perennial.create`:
 
+<!-- check: skip partial -- uses DEFINITIONS of the module tasks -->
 ```python
 import os
 from datetime import timedelta
