@@ -158,18 +158,15 @@ describe("reasons of the wire", () => {
     assert.equal(reason.kind, "BATCH_ITEM_KEY_CONFLICT");
   });
 
-  it("an ended-run answer without the end facts throws a defect that names the missing fact when read", () => {
-    const reason = refusalFromRecord(record({ code: "RUN_ALREADY_ENDED" }));
-
-    assert.equal(reason.kind, "RUN_ALREADY_ENDED");
-
-    if (reason.kind !== "RUN_ALREADY_ENDED") {
-      return;
-    }
-
-    assert.throws(() => reason.end, (error: unknown) => error instanceof PerennialDefect && error.subject === "RunAlreadyEnded.end");
-    assert.throws(() => reason.endedAt, (error: unknown) => error instanceof PerennialDefect && error.subject === "RunAlreadyEnded.endedAt");
-    assert.doesNotThrow(() => JSON.stringify(reason));
+  it("an ended-run answer without the end facts throws a defect that names the missing fact when decoded", () => {
+    assert.throws(
+      () => refusalFromRecord(record({ code: "RUN_ALREADY_ENDED" })),
+      (error: unknown) => error instanceof PerennialDefect && error.subject === "RunAlreadyEnded.end",
+    );
+    assert.throws(
+      () => refusalFromRecord(record({ code: "RUN_ALREADY_ENDED", payload: { end: "CANCELLED" } })),
+      (error: unknown) => error instanceof PerennialDefect && error.subject === "RunAlreadyEnded.endedAt",
+    );
   });
 
   it("an ended-run answer with the end facts gives them", () => {
