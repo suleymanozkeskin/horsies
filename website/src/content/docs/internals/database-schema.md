@@ -244,14 +244,13 @@ CHECK constraints: 2.
 
 The time that retention counts. One row. Each purge pass and each drop pass writes it, and each cutoff of retention follows from it.
 
-CHECK constraints: 2.
+CHECK constraints: 1.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `seen_at` | `timestamp with time zone` | no | The latest server time that a pass saw. It never goes back |
-| `stepped_back_at` | `timestamp with time zone` | yes | Set while the server clock is behind `seen_at` by more than `trusted_for` |
+| `seen_at` | `timestamp with time zone` | no | The server time of the last pass. It goes back with the clock |
 | `trusted_for` | `interval` | no | The longest time between two passes that counts as time |
-| `last_gap` | `interval` | no | The time between the last two passes |
+| `last_gap` | `interval` | no | The time between the last two passes. Below zero when the clock stepped back |
 
 #### `perennial_retention_clock_gaps`
 

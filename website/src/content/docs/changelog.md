@@ -180,6 +180,12 @@ marked **Breaking** below.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
+- **The check of a JSON value takes about a third of its processor time.** The
+  worker and its child processes check the inputs and the results of tasks and steps
+  against the rules of a stored value. The check now looks at 16 bytes in one step and
+  allocates no memory for a usual value. It reads 1.4 to 1.9 GiB in a second, in place
+  of 0.4 to 0.6 (values of 1 KB to 8 MiB, release build, AMD EPYC Milan). The rules,
+  the refusals and the places that they name do not change.
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
@@ -373,7 +379,8 @@ marked **Breaking** below.
   stepped ahead by days dropped and purged records before their retention
   ended. Retention now counts only time that a worker saw go by. A gap of more
   than one hour between two passes does not count, and records live longer by
-  it: also after a stop of all workers. The worker warns, and the gauge
+  it: also after a stop of all workers, and after a clock that goes back and
+  ahead again. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
 - **The Python encode of a record with plain fields no longer ends in a
   `PanicException`.** The fast path for a dataclass checked its fields by one rule and
