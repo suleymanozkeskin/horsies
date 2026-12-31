@@ -5240,15 +5240,19 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
 # B21: a result that a program read is not taken back by a failover
 # --------------------------------------------------------------------------- #
 
-# How long a reader asks for the result while the standby is away: three times the longest end write deadline.
-B21_READ_S: Final = 90.0
+# How long a reader asks for the result while the standby is away: twice the longest end write deadline.
+B21_READ_S: Final = 60.0
 # Time that the worker keeps before it stops itself: the failover and its first beat on the new primary.
 B21_FAILOVER_RESERVE_S: Final = 30.0
 
 
 def derive_b21_read_s(timing: ProfileTiming) -> float:
-    """How long the reader asks: ``B21_READ_S``, or less where the worker would stop itself first (0: no time). Pure."""
-    return round(max(0.0, min(B21_READ_S, timing.fail_closed_window_s - B21_FAILOVER_RESERVE_S)), 3)
+    """How long the reader asks: ``B21_READ_S``, or less where the worker would stop itself first (0: no time). Pure.
+
+    A beat waits for the standby like any commit, and the last one that committed can be a beat interval older than the
+    stop of the standby. So the read and the reserve together stay inside ``survivable_outage_s``.
+    """
+    return round(max(0.0, min(B21_READ_S, timing.survivable_outage_s - B21_FAILOVER_RESERVE_S)), 3)
 
 
 @dataclass(frozen=True, slots=True)
