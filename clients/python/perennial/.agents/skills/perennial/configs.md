@@ -255,7 +255,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`: wait unt
 | `await runtime.clock.advance(by)` | Move the database clock. Due timers fire at the next step. `clock.now()` reads it. |
 | `runtime.crash_at(CrashPoint.X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.lose_worker()` | Lose the worker with its claims. The next step recovers as a new worker. |
-| `runtime.lose_next_reply(CallName.SEND)` | Commit the next call and lose its reply. The library repairs it inside the call. |
+| `runtime.lose_next_reply(CallName.SEND)` | Commit the next call and lose its reply. The library repairs it inside the call. Each arm stands for one call: arm it again before each later call of that name. |
 | `runtime.lose_reply_until_give_up(CallName.SEND)` | Commit the next call and lose the reply of every try until `give_up_after` passes. The app sees the `Maybe...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.with_body(task, stand_in)` | Replace a task body in this runtime with a stand-in function. |
 

@@ -509,7 +509,9 @@ impl TestRuntime {
         self.shared.crash.armed()
     }
 
-    /// The next call of this name commits and then loses its reply once.
+    /// The next call of this name commits and then loses its reply once. Each
+    /// arm stands for one call: armed twice, the next two calls of this name
+    /// lose a reply.
     /// The in-call repair of the app judges the lost reply as it judges a
     /// real one: a write is repeated (or called again, with a key), a read
     /// is retried, and the app sees the success. A call that no repair
@@ -548,14 +550,15 @@ impl TestRuntime {
         self.shared.lost_replies.arm(call, reach);
     }
 
-    /// The call whose lost reply is armed: `None` once a call used it.
+    /// The call of the first lost reply that is still armed: `None` once the calls
+    /// used each arm.
     pub fn lost_reply_armed(&self) -> Option<CallName> {
         self.shared.lost_replies.armed()
     }
 
     /// The faults that the test armed and that did not happen: the point that
-    /// is still armed, the call whose reply was not lost, and each fault that
-    /// another one replaced before it happened. A client reads it at the end
+    /// is still armed, each armed call whose reply was not lost, and each
+    /// crash point that another one replaced before it happened. A client reads it at the end
     /// of the test; `None` when each armed fault happened.
     pub fn faults_not_met(&self) -> Option<FaultsNotMet> {
         self.shared.faults_not_met()
