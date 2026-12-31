@@ -8,7 +8,7 @@ tags: [typescript, overview, npm, node, bun]
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The `perennial` npm package is the TypeScript client of the Perennial core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task bodies on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). On a `SHARED_ASYNC` seat, a body that does not end before `cancelGrace` passes goes on (JavaScript cannot cancel a running promise). It keeps its seat until it settles or the worker kills its child process, after a cancel and after a timeout, so a retry never runs beside it. The package loads the core as a prebuilt native addon. This section states the API of the package.
+The npm package `perennial-engine` is the TypeScript client of the Perennial core, for Node and Bun. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state. The package loads the core as a prebuilt native addon. This section states the API of the package. Start with [Installation](/perennial/typescript/installation/) and [Getting Started](/perennial/typescript/quick-start/getting-started/).
 
 A database belongs to one client: the core refuses a database that another client installed.
 
@@ -44,13 +44,17 @@ Every call that can fail returns an outcome with a `kind`, for example `SENT`, `
   <LinkCard title="Migrating to 0.9.0" href="/perennial/migrations/migration-to-0-9-0/" description="From 0.8.2: the new names, the settings and codes that changed, and the database" />
 </CardGrid>
 
+## Differences from the Other Clients
+
+Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task bodies on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). On a `SHARED_ASYNC` seat, a body that does not end before `cancelGrace` passes goes on (JavaScript cannot cancel a running promise). It keeps its seat until it settles or the worker kills its child process, after a cancel and after a timeout, so a retry never runs beside it.
+
 ## The Package
 
 | Item | Value |
 |------|-------|
-| Package | `perennial` |
+| Package | `perennial-engine` |
 | Module format | ES modules only |
-| Entry point | `perennial` |
+| Entry points | `perennial-engine`, and `perennial-engine/sets` for the code sets of each call |
 | Command | `perennial` (`check`, `worker`, `get-docs`, `skills install`, `--version`) |
 | Runtimes | Node 26 or later, Bun 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |

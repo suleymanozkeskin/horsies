@@ -175,8 +175,6 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         assert.equal(taskRerun.kind, "RERUN", JSON.stringify(taskRerun));
 
         // Inside caller transaction on Perennial db (unkeyed inline + keyed held).
-        await pg.query("BEGIN");
-
         const txWf = await rt.app.inTransaction(pg, (tx) => tx.now.rerun(wfById, { reason: "tx-wf" }));
         const txTask = await rt.app.inTransaction(pg, (tx) => tx.now.rerun(taskById, { reason: "tx-task" }));
 
@@ -187,8 +185,6 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         const txTaskKeyed = await rt.app.inTransaction(pg, (tx) =>
           tx.afterCommit.rerunKeyed(taskById, { key: Once.forever("nk-task-rerun-key"), reason: "tx-task-keyed" }),
         );
-
-        await pg.query("COMMIT");
 
         assert.equal(txWf.kind, "COMMITTED", JSON.stringify(txWf));
         assert.equal(txTask.kind, "COMMITTED", JSON.stringify(txTask));

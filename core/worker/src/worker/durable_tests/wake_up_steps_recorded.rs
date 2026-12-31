@@ -40,6 +40,7 @@ use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::feed::event::{FeedEvent, WorkflowRunEvent};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -106,7 +107,8 @@ fn two_steps(seat_end: SeatEndCode) -> (i16, i32) {
 async fn reconcile(h: &GraphTestHarness) -> usize {
     let held = HashSet::new();
     let cause = LostWorkCause::NotHeldByWorker;
-    release_unheld_wake_ups(&h.pool, StatementLog::Off, h.ids.worker_id, &held, cause)
+    let own = registration_of(&h.pool, h.ids.worker_id).await;
+    release_unheld_wake_ups(&h.pool, StatementLog::Off, own, &held, cause)
         .await
         .expect("the reconcile")
         .released_unhosted
@@ -189,10 +191,10 @@ async fn a_wake_up_released_for_a_dead_worker_ends_as_lost_with_it() {
     let h = fixture().await;
     let (lost, _begun) = run_with_a_dead_wake_up(&h).await;
     let (held, died) = (HashSet::new(), LostWorkCause::WorkerDied);
-    let released =
-        release_unheld_wake_ups(&h.pool, StatementLog::Off, h.ids.worker_id, &held, died)
-            .await
-            .expect("the release");
+    let own = registration_of(&h.pool, h.ids.worker_id).await;
+    let released = release_unheld_wake_ups(&h.pool, StatementLog::Off, own, &held, died)
+        .await
+        .expect("the release");
     assert_eq!(released.released_unhosted, 1);
     assert_eq!(
         records_of(&h, lost).await,
