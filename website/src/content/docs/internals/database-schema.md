@@ -1378,7 +1378,7 @@ Indexes:
 
 One step of a workflow run: a graph node, or one recorded call of a durable function.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 32.
+Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|

@@ -1359,7 +1359,9 @@ LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids%s)
     VALUES (%s)$f$,
     CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', bounded_start_step_seq' ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', member_count' ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', open_at_most' ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', members_started' ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', hook_deadlines' ELSE '' END
-        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN ', outcome_error_code_id, envelope' ELSE '' END,
+        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN ', outcome_error_code_id, envelope'
+                WHEN p_state = 4 AND NOT (p_kind IN (1, 2, 3) AND p_task) AND NOT p_kind IN (15, 17)
+                     AND NOT (p_kind = 5 AND p_segment <> 'NULL') THEN ', envelope' ELSE '' END,
     concat_ws(', ',
     'uuidv7()',
     'perennial_mint_span_id()',
@@ -1383,7 +1385,9 @@ SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span
     CASE WHEN p_names_end = 'true' THEN CASE WHEN p_signals = 'NULL' THEN 'ARRAY[901]'
                                              ELSE p_signals || '::integer[] || 901' END
          ELSE p_signals END, p_members, p_hooks) || CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', ' || p_bounded_by ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', ' || p_member_count ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', ' || p_open_at_most ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', ' || p_members_started ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', ' || p_deadlines ELSE '' END
-        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN $x$, 19, '\x03'::bytea$x$ ELSE '' END)
+        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN $x$, 19, '\x03'::bytea$x$
+                WHEN p_state = 4 AND NOT (p_kind IN (1, 2, 3) AND p_task) AND NOT p_kind IN (15, 17)
+                     AND NOT (p_kind = 5 AND p_segment <> 'NULL') THEN $x$, '\x03'::bytea$x$ ELSE '' END)
 $$;
 
 -- A task run with the columns as parameters (class 1, invocation 1, route 1). Origins 4, 5 and 6 name their
@@ -2790,10 +2794,14 @@ LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, step_seq, kind, state, retention_class_id, segment,
     started_at, ended_at, ended_rank%s) VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), 60, %s, %s, 3, 1, %s, %s, %s%s)$f$,
     CASE WHEN p_cols = '' THEN '' ELSE ', ' || p_cols END
-        || CASE WHEN p_state = 5 THEN ', outcome_error_code_id, envelope' ELSE '' END, p_kind, p_state,
+        || CASE WHEN p_state = 5 THEN ', outcome_error_code_id, envelope'
+                WHEN p_state = 4 AND NOT p_kind IN (5, 15, 17) AND p_cols !~ 'envelope|outcome_signal_seq'
+                     AND NOT (p_kind IN (1, 2, 3) AND p_cols ~ 'task_run_id') THEN ', envelope' ELSE '' END, p_kind, p_state,
     CASE WHEN p_state >= 3 THEN 'now()' ELSE 'NULL' END, CASE WHEN p_state >= 4 THEN 'now()' ELSE 'NULL' END,
     CASE WHEN p_state >= 4 THEN '1' ELSE 'NULL' END, CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END
-        || CASE WHEN p_state = 5 THEN $x$, 19, '\x03'::bytea$x$ ELSE '' END)
+        || CASE WHEN p_state = 5 THEN $x$, 19, '\x03'::bytea$x$
+                WHEN p_state = 4 AND NOT p_kind IN (5, 15, 17) AND p_cols !~ 'envelope|outcome_signal_seq'
+                     AND NOT (p_kind IN (1, 2, 3) AND p_cols ~ 'task_run_id') THEN $x$, '\x03'::bytea$x$ ELSE '' END)
 $$;
 
 -- A plain task run (origin 1, queued), with extra columns and values.
@@ -3451,6 +3459,16 @@ SELECT ddl_case('L', 'L13 step: kind 7, a recorded command of a task run', 'ACCE
 SELECT ddl_case('L', 'L13 step: kind 7 with two targets', 'REFUSE perennial_workflow_run_steps_reach_record_shape', k_step(7, 4, 'task_run_id, target_workflow_run_id', 'uuidv7(), uuidv7()'));
 SELECT ddl_case('L', 'L13 step: kind 10, a reply, started', 'REFUSE perennial_workflow_run_steps_read_reply_shape', k_step(10, 3));
 SELECT ddl_case('L', 'L13 step: kind 11, a recorded read, completed', 'ACCEPT', k_step(11, 4));
+SELECT ddl_case('L', 'step: a published value, completed with no value', 'REFUSE perennial_workflow_run_steps_succeeded_has_value',
+    replace(replace(k_step(8, 4), ', envelope)', ')'), $x$, '\x03'::bytea)$x$, ')'));
+SELECT ddl_case('L', 'step: a sleep of a graph, completed with no value', 'REFUSE perennial_workflow_run_steps_succeeded_has_value',
+    replace(k_step(5, 4), ' 60, 5, 4, 3, 1,', ' 60, 5, 4, 3, NULL,'));
+SELECT ddl_case('L', 'step: a sleep of a durable function, completed: it has no value', 'ACCEPT', k_step(5, 4));
+SELECT ddl_case('L', 'step: a task step with a task run, completed: its end row has the value', 'ACCEPT', k_step(1, 4, 'task_run_id', 'uuidv7()'));
+SELECT ddl_case('L', 'step: a cancelled sleep with an error', 'REFUSE perennial_workflow_run_steps_cancelled_error_of_child',
+    k_step(5, 7, 'outcome_error_code_id, envelope', $x$19, '\x03'::bytea$x$));
+SELECT ddl_case('L', 'step: a cancelled child step with the error of its child', 'ACCEPT',
+    k_step(4, 7, 'outcome_error_code_id, envelope', $x$19, '\x03'::bytea$x$));
 SELECT ddl_case('L', 'L13 step: kind 12, a signal or start, completed with its run', 'ACCEPT', k_step(12, 4, 'target_workflow_run_id', 'uuidv7()'));
 SELECT ddl_case('L', 'L13 step: kind 16, a signal, with no target', 'REFUSE perennial_workflow_run_steps_reach_record_shape', k_step(16, 4));
 SELECT ddl_case('L', 'L13 step: kind 19, a start, completed with its run', 'ACCEPT', k_step(19, 4, 'target_workflow_run_id', 'uuidv7()'));
