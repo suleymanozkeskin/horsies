@@ -247,7 +247,7 @@
 {"type":"micros","min":0,"max":9007199254740991},
 {"type":"choice","texts":["REASON","DEPLOY","INVALID_CALL"]},
 {"type":"record","fields":[{"name":"kind","type":245,"required":true},{"name":"code","type":98,"required":true},{"name":"calls","type":199,"required":true}]},
-{"type":"list","item":246,"max_items":60},
+{"type":"list","item":246,"max_items":61},
 {"type":"record","fields":[{"name":"window","type":244,"required":true},{"name":"by_code","type":247,"required":true}]},
 {"type":"choice","texts":["SCHEMA","FUTURE_ID_RANGES","FEED_READER_LAG","TASK_BODY_MISSING","FEED_SEQUENCER_LAG","PINNED_RANGES","ENDING_RUNS","UNSERVED_ROUTES","APP_DATABASE_RELAYS"]},
 {"type":"choice","texts":["PASSING","FAILING"]},

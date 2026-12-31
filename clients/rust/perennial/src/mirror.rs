@@ -429,6 +429,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::DatabaseAuthenticationFailedInClient => {
             perennial_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
         }
+        DeployCode::DatabaseServerCertificateRefused => {
+            perennial_core::catalog::DeployCode::DatabaseServerCertificateRefused
+        }
         DeployCode::DatabasePartitionMissing => {
             perennial_core::catalog::DeployCode::DatabasePartitionMissing
         }
@@ -651,6 +654,9 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         }
         perennial_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
             DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        perennial_core::catalog::DeployCode::DatabaseServerCertificateRefused => {
+            DeployCode::DatabaseServerCertificateRefused
         }
         perennial_core::catalog::DeployCode::DatabasePartitionMissing => {
             DeployCode::DatabasePartitionMissing
@@ -3237,6 +3243,9 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::DatabaseAuthenticationFailedInClient => {
             Some(perennial_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
         }
+        ReasonCode::DatabaseServerCertificateRefused => {
+            Some(perennial_core::refusal::RefusalCode::DatabaseServerCertificateRefused)
+        }
         ReasonCode::DatabasePartitionMissing => {
             Some(perennial_core::refusal::RefusalCode::DatabasePartitionMissing)
         }
@@ -3766,6 +3775,9 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
             Some(ReasonCode::DatabaseAuthenticationFailedInClient)
+        }
+        perennial_core::refusal::RefusalCode::DatabaseServerCertificateRefused => {
+            Some(ReasonCode::DatabaseServerCertificateRefused)
         }
         perennial_core::refusal::RefusalCode::DatabasePartitionMissing => {
             Some(ReasonCode::DatabasePartitionMissing)
