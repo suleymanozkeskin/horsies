@@ -3808,3 +3808,48 @@ replace = "        {\n            self.note_wake_up_claim_reconcile_needed();"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-begin-batch-locks-its-entries-before-a-task-name"
+file = "core/store/src/broker/claims.rs"
+find = "    if claims_not_begun.count() > 1 {"
+replace = "    if claims_not_begun.count() > remaining.len() {"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-waits-of-a-body-are-read-with-the-clock"
+file = "core/durable/src/host/running_body/body_time.rs"
+find = "        let waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);\n        let now = Instant::now();"
+replace = "        let now = Instant::now();\n        let waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::body_time::tests::a_wait_that_ends_during_a_look_leaves_at_most_the_timeout --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-begin-in-one-transaction-locks-its-entries-first"
+file = "core/store/src/broker/claims.rs"
+find = "    match items.len() > 1 {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
+replace = "    match items.is_empty() {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stop-of-steps-locks-its-entries-before-a-task-name"
+file = "core/durable/src/durable/frontier/task_stops.rs"
+find = "        if !not_begun.is_empty() && !to_ask.is_empty() {"
+replace = "        if not_begun.is_empty() && !to_ask.is_empty() {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_durable_run_locks_the_entries_of_its_steps_before_a_task_name --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-ending-graph-locks-its-entries-before-a-task-name"
+file = "core/durable/src/durable/graph_steps/drain.rs"
+find = "    if !to_cancel.is_empty() && !to_ask.is_empty() {"
+replace = "    if to_cancel.is_empty() && !to_ask.is_empty() {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name --exact'
+expect = "fail"
+timeout_minutes = 45
