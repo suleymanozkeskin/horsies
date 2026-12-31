@@ -294,7 +294,9 @@ describe("a COMMIT that the server answers with an error", () => {
   test("gives NOT_COMMITTED only when the answer says that nothing is stored", async () => {
     await withRuntime(async (rt) => {
       for (const { kind, ...answer } of COMMIT_ANSWERS) {
-        const refusesCommit: CallerConnection = {
+        const refusesCommit = {
+          // It answers every statement, so it reports itself that no transaction is open.
+          getTransactionStatus: () => "I",
           async query(text: string): Promise<unknown> {
             if (text === "COMMIT") {
               throw Object.assign(new Error("the commit failed"), answer);
