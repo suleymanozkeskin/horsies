@@ -1071,7 +1071,7 @@ impl HeldCallOrigin {
     }
 
     /// The task-rerun lineage of this origin. Pure.
-    pub(crate) const fn rerun_send_lineage(self, rerun: RerunLineage) -> SendTaskLineage {
+    pub const fn rerun_send_lineage(self, rerun: RerunLineage) -> SendTaskLineage {
         match self.durable_send_lineage() {
             None => SendTaskLineage::Rerun(rerun),
             Some(sent_by) => SendTaskLineage::RerunByDurableRun { rerun, sent_by },

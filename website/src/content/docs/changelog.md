@@ -740,6 +740,13 @@ marked **Breaking** below.
   reads.** The C function is variadic, and musl reads four values after the option for
   every option. The call passed one, which is undefined behaviour in C. Each call now
   passes all four.
+- **A repeat of a lost rerun or `signal_or_start` no longer answers a final refusal while its
+  first copy commits.** The reply of a rerun was lost while its commit was on its way, and
+  retention dropped the source, or a deploy changed the task, the workflow or a limit, before
+  the repeat ran. The repeat then answered, for example, `RUN_DROPPED_BY_RETENTION`, and the run
+  of the first copy existed all the same. A refused repeat now waits until the first copy has
+  ended, looks for its record again, and answers with that run. This holds for `app.repeat` and
+  for the repeats that a call makes by itself.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
