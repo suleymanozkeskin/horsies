@@ -21,6 +21,7 @@ use crate::broker::registries::register_worker;
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::history::enqueue::TaskSendItem;
 use crate::test_support::isolation::until_a_session_waits_for_a_lock;
+use crate::test_support::registries::registration_of;
 use crate::test_support::registries::{empty_request, queued_task, uncapped_queue};
 use crate::test_support::round_trip_ceilings::send_item;
 use crate::test_support::sql;
@@ -151,7 +152,7 @@ impl Shared {
 
     async fn claim(&self, route: ClaimRouteInput, limit: u32) -> Vec<ClaimedAttempt> {
         let request = ClaimAttemptsRequest {
-            worker_id: self.fx.ids.worker_id,
+            registration: registration_of(&self.fx.core, self.fx.ids.worker_id).await,
             routes: vec![route],
             limit: ClaimLimit::from_constant(limit),
             lease: Duration::from_secs(60),

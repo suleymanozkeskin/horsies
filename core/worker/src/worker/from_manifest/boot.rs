@@ -667,17 +667,16 @@ struct BootContext<'a> {
     log: StatementLog,
     /// The telemetry of the worker.
     telemetry: WorkerTelemetryParts,
-    /// `perennial_workers.booted_at` of the registration of this process.
-    booted_at: chrono::DateTime<chrono::Utc>,
+    /// The registration of this process.
+    registration: WorkerRegistration,
 }
 
-/// The coordinator of a worker registered as `ids`, with the claim setup
+/// The coordinator of the worker of `context`, with the claim setup
 /// `setup`, the held ends `held_ends`, the relays `relays` and the registry
 /// of the wake-ups that its children hold `live_wake_ups`, on the pools of
 /// `context`.
 fn coordinator_of(
     context: &BootContext<'_>,
-    ids: &RegisteredIds,
     setup: &ClaimSetup,
     held_ends: HeldEnds,
     relays: AppOutboxRelays,
@@ -693,7 +692,7 @@ fn coordinator_of(
         Arc::clone(context.pools),
         relays,
         WorkerCoordinatorConfig {
-            worker_id: ids.worker_id,
+            registration: context.registration,
             routes: setup.routes.clone(),
             isolated_routes: setup.isolated_routes.clone(),
             registered_bodies: setup.bodies.clone(),
@@ -898,7 +897,7 @@ async fn boot_connected(
         perennial_core_model::core::declarations::AppCodec::PlainValues => None,
         perennial_core_model::core::declarations::AppCodec::Codec(codec) => Some(codec.as_ref()),
     };
-    let RegisteredWorker { booted_at, ids } = register(
+    let registered = register(
         pools.pools().session_work(),
         &registration_of(&start.definitions, plan),
         codec,
@@ -906,10 +905,8 @@ async fn boot_connected(
     .await
     .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
-    let registration = WorkerRegistration {
-        worker_id: ids.worker_id,
-        booted_at,
-    };
+    let registration = registered.registration();
+    let ids = registered.ids;
     let beats = StartedBeats::start(plan, pools.main(), registration, &start.self_stop, log)?;
     let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
     let context = BootContext {
@@ -919,7 +916,7 @@ async fn boot_connected(
         listener: connection.listener(),
         log,
         telemetry: booted_telemetry.parts,
-        booted_at,
+        registration,
     };
     match boot_serving(&context, &ids, &beats, stop, booted_telemetry.handler_child).await {
         Ok(serving) => Ok((beats, serving)),
@@ -1215,7 +1212,6 @@ fn serving_parts_of(
     let held_ends = held_ends_of(context.plan, beats, context.telemetry.telemetry.clone());
     let coordinator = Arc::new(coordinator_of(
         context,
-        ids,
         &setup,
         held_ends.clone(),
         running.relays,
@@ -1258,7 +1254,7 @@ fn serving_parts_of(
                 context.plan.claim_lease,
                 Duration::from_micros(context.plan.recovery.beat_interval_micros),
             ),
-            lost_ends: LostEndRule::of_timing(context.booted_at, &context.plan.timing),
+            lost_ends: LostEndRule::of_timing(context.registration.booted_at, &context.plan.timing),
         },
         snapshot_every: Duration::from_micros(
             context.plan.recovery.worker_state_snapshot_interval_micros,
@@ -1268,7 +1264,7 @@ fn serving_parts_of(
             main: context.pools.pools().main_shared(),
             session_work: context.pools.pools().session_work_shared(),
             log: context.log,
-            worker_id: ids.worker_id,
+            registration: context.registration,
             declaration: Arc::new(registration_of(&context.start.definitions, context.plan)),
             codec: context.start.codec.as_coordinator_codec(),
         },

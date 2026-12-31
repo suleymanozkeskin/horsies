@@ -42,6 +42,7 @@ use perennial_core_store::broker::registries::{
     REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
+use perennial_core_store::test_support::registries::registration_on;
 use perennial_core_store::test_support::TestDatabase;
 
 /// The stored options of the task in the registration of the other worker:
@@ -219,7 +220,7 @@ async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_reg
         main: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
         session_work: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
         log: StatementLog::Off,
-        worker_id: ids.worker_id,
+        registration: registration_on(&client, ids.worker_id).await,
         declaration: Arc::new(declaration),
         codec: None,
     };
@@ -278,7 +279,7 @@ async fn a_refresh_that_writes_takes_the_session_pool() {
         main: Arc::new(transaction_mode_core_pool_for_test_url(database.url(), 1)),
         session_work: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
         log: StatementLog::Off,
-        worker_id: ids.worker_id,
+        registration: registration_on(&client, ids.worker_id).await,
         declaration: Arc::new(declaration),
         codec: None,
     };
@@ -354,7 +355,7 @@ async fn a_lost_statement_name_ends_the_connection_of_a_registration_and_of_a_re
         main: Arc::new(transaction_mode_core_pool_for_test_url(database.url(), 1)),
         session_work: Arc::clone(&session_work),
         log: StatementLog::Off,
-        worker_id: ids.worker_id,
+        registration: registration_on(&client, ids.worker_id).await,
         declaration: Arc::new(declaration),
         codec: None,
     };

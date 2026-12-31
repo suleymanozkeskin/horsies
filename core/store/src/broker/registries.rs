@@ -241,6 +241,16 @@ pub struct RegisteredWorker {
     pub ids: RegisteredIds,
 }
 
+impl RegisteredWorker {
+    /// The registration that the process has now. Pure.
+    pub const fn registration(&self) -> WorkerRegistration {
+        WorkerRegistration {
+            worker_id: self.ids.worker_id,
+            booted_at: self.booted_at,
+        }
+    }
+}
+
 /// Database IDs resolved or created during [`register_worker`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredIds {

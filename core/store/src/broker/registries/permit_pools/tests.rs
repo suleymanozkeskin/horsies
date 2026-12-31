@@ -35,6 +35,7 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use crate::test_support::registries::registration_of;
 
 use crate::broker::registries::refresh::{
     do_registry_duty, RefreshDone, ScheduleSetWrite, WrittenRows,
@@ -151,7 +152,7 @@ pub async fn claim(fx: &TaskSendFixture, queue: TestQueue) -> Vec<ClaimedAttempt
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -327,10 +328,11 @@ async fn a_registry_that_a_worker_with_no_cluster_cap_writes_again_has_no_cluste
     let no_cap = empty_request("no-cap");
     assert_eq!(no_cap.cluster_settings.cluster_cap, None);
 
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let done = do_registry_duty(
         &mut client,
         Duration::from_secs(30),
-        fx.ids.worker_id,
+        registration,
         &no_cap,
         None,
     )
