@@ -8,7 +8,7 @@ tags: [web ui, monitoring, operator commands]
 
 # Web UI Overview
 
-The web UI is a page and a JSON API that read the database of a Perennial cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(method, path)` (see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
+The web UI is a page and a JSON API that read the database of a Perennial cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(request)` with a `WebUiRequest` (see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
 
 ## Pages
 
@@ -102,6 +102,7 @@ A published value shows as its JSON text, because a run publishes it for its rea
 | the size, `too large to show` | The value has more than 64 KiB. A client reads it with its published call. |
 | `erased` | The encryption key of the run tree was destroyed. |
 | `not readable` | The value codec of this app does not read the stored bytes: its key is missing, or another codec wrote them. |
+| `removed` | The value was the result of a task run whose record is gone. |
 
 An app that must not show a published value to every viewer refuses the viewer in its access check. See [Web UI Mount](/perennial/monitoring/web-ui-mount/).
 
@@ -144,7 +145,7 @@ The page stops before it shows any data when one of these holds. Each has its ow
 |--------|-------|
 | No Perennial schema | The database has no Perennial schema. A worker installs it. |
 | Schema has no version | The schema table has no version row. |
-| Schema is newer than this build | The database was installed by a newer build. |
+| Schema is newer than this build | The database was installed by a newer build whose schema does not admit this build. |
 | Schema is older than this build | The database was installed by an older build. |
 | Not authorized | The viewer has no access (a 403 from your own guard, or the access policy). |
 | Could not reach the web API | `/api/meta` answered a failure. The page shows its code and detail. |

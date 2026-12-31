@@ -34,7 +34,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 0 | The command did its work: the worker stopped by a stop signal or a drain request (`STOPPED`), the check listed nothing, the copy is done. | all |
 | 1 | `worker`: it was refused for its configuration (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
 | 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). | `worker` |
-| 3 | The deployment refused the command (a `DeployError`), for example a database with no schema, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). | `worker`, `check --live` |
+| 3 | The deployment refused the command (a `DeployError`, `DEPLOYMENT_PROBLEM`). For `worker`: for example child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), because no worker installed it yet. | `worker`, `check --live` |
 | 4 | A transient cause stopped the command, for example a database that could not be reached (`DATABASE_UNREACHABLE`). The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |

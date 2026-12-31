@@ -320,7 +320,7 @@ marked **Breaking** below.
   operator of another schema of that path when its argument types fit better, for
   example `cardinality(integer[])` before `pg_catalog.cardinality(anyarray)`. So a
   role that may create objects in a schema of the search path could run its own
-  code as the writer. PostgreSQL 15 and later give no such right on the schema
+  code as the role of Perennial. PostgreSQL 15 and later give no such right on the schema
   `public` by default. Each such call now names `pg_catalog`, or a cast or
   `OPERATOR(pg_catalog.<@)` gives it the form of `pg_catalog`. 0.9.0 has this
   fault. No result changes.
