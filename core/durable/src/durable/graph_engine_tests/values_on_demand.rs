@@ -10,7 +10,9 @@ use crate::durable_test_support::limit_key_locks::{
 use crate::durable_test_support::run_end::send_test_signal;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::test_support::{CapturedEvent, LogCapture};
-use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::args_merge::{
+    decode_step_error_envelope, NodeInputBinding,
+};
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
@@ -346,7 +348,7 @@ async fn an_input_above_the_limit_is_refused_without_a_read_of_its_values() {
     let row =
         h.db.client()
             .query_one(
-                "SELECT s.state, convert_from(substring(s.envelope FROM 6), 'LATIN1') \
+                "SELECT s.state, s.envelope \
              FROM perennial.perennial_workflow_run_steps s \
              WHERE s.workflow_run_id = $1 AND s.step_seq = $2",
                 &[
@@ -356,16 +358,17 @@ async fn an_input_above_the_limit_is_refused_without_a_read_of_its_values() {
             )
             .await
             .expect("the step of the consumer");
-    let (state, error): (i16, String) = (row.get(0), row.get(1));
+    let (state, packed): (i16, Vec<u8>) = (row.get(0), row.get(1));
+    let error = decode_step_error_envelope(&packed).expect("the error of the step");
     assert_eq!(state, 5, "the consumer failed");
-    let sizes = format!(
+    let message = format!(
         "the step input of {} bytes is above the limit of {} bytes",
         LARGE_INPUT_BYTES + 1,
         8 << 20
     );
-    assert!(
-        error.contains("STEP_INPUT_REFUSED") && error.contains(&sizes),
-        "{error}"
+    assert_eq!(
+        (error.code.as_str(), error.message),
+        ("STEP_INPUT_REFUSED", Some(message))
     );
     h.teardown().await;
 }
