@@ -85,6 +85,8 @@ The tests create and drop databases with the prefix `PERENNIAL_TEST_DATABASE_PRE
 
 ## Task Execution
 
+By default, a lost worker ends its running attempts as failed, and no body runs again: a retry policy must name the codes. See [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
+
 <!-- evidence: claims Task Execution -->
 
 | Id | Promise ids | Guarantee | Precondition | Python proof | Not covered by the proof |

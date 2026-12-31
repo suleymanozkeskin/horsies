@@ -1,13 +1,12 @@
-//! The lag facts: the stall rule, the pending read, and the reader ages.
+//! The lag facts: the age of a pending group, the pending read, and the reader ages.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use uuid::Uuid;
 
 use super::health::{
-    decide_sequencer_stall, read_lag_facts, read_pending, PendingGroups, PendingSnapshot,
-    ReaderLagFact, SequencerStall,
+    read_lag_facts, read_pending, PendingAge, PendingGroups, PendingSnapshot, ReaderLagFact,
 };
 use super::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
 use super::sequencer::{sequence_once, SequenceBatch, SequenceScope};
@@ -21,28 +20,50 @@ fn snapshot(oldest: Option<i64>) -> PendingSnapshot {
         oldest_pending_xact_id: oldest,
         next_xact_id: 1_000,
         open_xact_ids: Vec::new(),
+        whole_look_due: false,
     }
 }
 
 #[test]
-fn the_stall_rule_names_a_group_that_is_still_pending_after_the_interval() {
+fn the_age_of_a_pending_group_counts_from_the_first_read_that_can_have_seen_it() {
+    let start = Instant::now();
+    let after = |seconds| start + Duration::from_secs(seconds);
+    let mut age = PendingAge::default();
+    let mut read = |oldest, next_xact_id, open_xact_ids, second| {
+        let read = PendingSnapshot {
+            next_xact_id,
+            open_xact_ids,
+            ..snapshot(oldest)
+        };
+        age.observe(&read, after(second)).as_secs()
+    };
+    assert_eq!(read(Some(10), 20, vec![15], 0), 0, "the first sight");
+    assert_eq!(read(Some(10), 30, vec![], 3), 3, "the same group");
     assert_eq!(
-        decide_sequencer_stall(&snapshot(None), &snapshot(Some(5))),
-        SequencerStall::NothingPending
+        read(Some(19), 40, vec![], 4),
+        4,
+        "another group that also waited at the first read: the sequencer is too slow"
     );
     assert_eq!(
-        decide_sequencer_stall(&snapshot(Some(5)), &snapshot(None)),
-        SequencerStall::Moving
+        read(Some(15), 50, vec![], 6),
+        0,
+        "its transaction was open at the first read"
     );
-    assert_eq!(
-        decide_sequencer_stall(&snapshot(Some(5)), &snapshot(Some(9))),
-        SequencerStall::Moving,
-        "a newer group only: the oldest moved"
-    );
-    assert_eq!(
-        decide_sequencer_stall(&snapshot(Some(5)), &snapshot(Some(5))),
-        SequencerStall::Stalled
-    );
+    assert_eq!(read(Some(60), 70, vec![], 8), 0, "every older group moved");
+    assert_eq!(read(None, 80, vec![], 9), 0, "nothing waits");
+    assert_eq!(read(Some(60), 90, vec![], 10), 0, "a new wait");
+}
+
+/// A group that came with the dump of another server can have an id that this server has not
+/// given yet. It waits like any other.
+#[test]
+fn a_group_with_an_id_of_another_server_gets_older_too() {
+    let start = Instant::now();
+    let mut age = PendingAge::default();
+    let of_a_dump = snapshot(Some(5_000_000_000));
+    assert_eq!(age.observe(&of_a_dump, start), Duration::ZERO);
+    let later = start + Duration::from_secs(11);
+    assert_eq!(age.observe(&of_a_dump, later), Duration::from_secs(11));
 }
 
 #[test]

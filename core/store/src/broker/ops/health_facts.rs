@@ -4,8 +4,8 @@
 //! the table; this module turns it into the fact types of the checks.
 //!
 //! The feed's pending table has no time column, so the age of a pending group
-//! is kept in process: [`FeedSequencerWatch`] remembers the oldest pending
-//! group and the instant a read first saw it.
+//! is kept in process: [`FeedSequencerWatch`] remembers an earlier read and its
+//! moment.
 
 #![deny(
     clippy::too_many_lines,
@@ -27,7 +27,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::ops::database_time::read_database_time;
 use crate::feed::health::{
-    read_lag_facts, FeedHealthError, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
+    read_lag_facts, FeedHealthError, FeedLagFacts, PendingAge, PendingGroups, PendingSnapshot,
+    ReaderLagFact,
 };
 use crate::history::errors::HistoryError;
 use crate::history::periods::uuid_utc_datetime;
@@ -37,18 +38,10 @@ use crate::history::purge::{
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, StatementFailure};
 
-/// An earlier read and its moment. While a group of a transaction that had ended at that read is
-/// pending, the group has waited since the moment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Mark {
-    snapshot: PendingSnapshot,
-    at: Instant,
-}
-
 /// The process memory of the sequencer check. One per reader of health.
 #[derive(Debug, Default)]
 pub struct FeedSequencerWatch {
-    mark: Mutex<Option<Mark>>,
+    age: Mutex<PendingAge>,
 }
 
 impl FeedSequencerWatch {
@@ -57,31 +50,20 @@ impl FeedSequencerWatch {
         Self::default()
     }
 
-    /// Records `snapshot` read at `at` and answers the sequencer facts.
-    /// The remembered moment stays while a group from before it is pending, also
-    /// when the sequencer moves other groups meanwhile. When every such group has
-    /// moved, this read is the new moment.
+    /// Records `snapshot` read at `at` and answers the sequencer facts, by the
+    /// rule of [`PendingAge`].
     pub fn observe(&self, snapshot: &PendingSnapshot, at: Instant) -> FeedSequencerFacts {
-        let mut remembered = self.mark.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(oldest_xact_id) = snapshot.oldest_pending_xact_id else {
-            *remembered = None;
-            return FeedSequencerFacts::NothingPending;
-        };
-        let oldest_waited = match &*remembered {
-            Some(mark) if mark.snapshot.had_ended(oldest_xact_id) => {
-                at.saturating_duration_since(mark.at)
-            }
-            Some(_) | None => {
-                *remembered = Some(Mark {
-                    snapshot: snapshot.clone(),
-                    at,
-                });
-                Duration::ZERO
-            }
-        };
-        FeedSequencerFacts::Pending {
-            groups: pending_count(snapshot.groups),
-            oldest_waited,
+        let oldest_waited = self
+            .age
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(snapshot, at);
+        match snapshot.oldest_pending_xact_id {
+            None => FeedSequencerFacts::NothingPending,
+            Some(_) => FeedSequencerFacts::Pending {
+                groups: pending_count(snapshot.groups),
+                oldest_waited,
+            },
         }
     }
 }
