@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -28,7 +28,9 @@ use crate::worker::claim_pass::{
 };
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::finalize_batch::CloseReport;
-use crate::worker::from_manifest::write_own_stop_past_lost_ends;
+use crate::worker::from_manifest::{
+    reconcile_claimed_wake_ups_at_the_stop, write_own_stop_past_lost_ends, ReleasesAtTheStop,
+};
 use crate::worker::held_ends::{
     test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
 };
@@ -56,6 +58,7 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::pools::{
     open_pools_for_test_url, session_core_pool_for_test_url,
+    session_core_pool_for_test_url_with_timeout,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::test_support::registries::registration_of;
@@ -479,7 +482,7 @@ async fn the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_i
     let first = worker.write_own_stop().await;
     assert!(matches!(first, OwnStopWrite::NotMatched), "{first:?}");
 
-    let stopped = write_own_stop_past_lost_ends(&worker, own).await;
+    let stopped = write_own_stop_past_lost_ends(&worker, own, ReleasesAtTheStop::MayTry).await;
 
     assert!(
         matches!(stopped, OwnStopWrite::Written { .. }),
@@ -487,6 +490,60 @@ async fn the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_i
     );
     let not_held = SeatEndCode::NotHeldByWorker.to_db_code();
     assert_eq!(claim_and_end_of(&h, run).await, (None, Some(not_held)));
+    stop(worker, h).await;
+}
+
+/// The bound of each statement of the worker in the test below, in seconds.
+const SHORT_BOUND_SECONDS: u32 = 3;
+
+/// Another session holds the entry of a wake-up that this worker shows claimed. The stop
+/// waits for it once, and not again before it writes itself. A claim pass that waited for
+/// it does not ask the next pass for the same wait; after another error it asks.
+#[tokio::test]
+async fn a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one() {
+    let mut h = fixture().await;
+    let short = session_core_pool_for_test_url_with_timeout(h.db.url(), 4, SHORT_BOUND_SECONDS);
+    h.pool = Arc::new(short);
+    let worker = coordinator(&h).await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    let _begun = begun_of(&h, &wake_up).await;
+    let own = own_rule(&h).await;
+    let holder = h.db.connect().await;
+    holder.batch_execute("BEGIN").await.expect("begin");
+    let held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
+            &[&run],
+        )
+        .await
+        .expect("the holder takes the entry");
+    assert_eq!(held, 1);
+
+    worker.note_wake_up_claim_reconcile_needed();
+    let releases = reconcile_claimed_wake_ups_at_the_stop(&worker).await;
+    assert_eq!(releases, ReleasesAtTheStop::WaitedForALock);
+    let waited_once = Instant::now();
+    let stopped = write_own_stop_past_lost_ends(&worker, own, releases).await;
+    assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
+    assert!(waited_once.elapsed() < Duration::from_secs(SHORT_BOUND_SECONDS.into()));
+
+    let nothing_held = HashSet::new();
+    let behind_the_lock = worker
+        .reconcile_claimed_wake_ups(&nothing_held)
+        .await
+        .expect_err("the holder keeps its lock");
+    worker.note_failed_reconcile(&behind_the_lock);
+    assert!(!worker.take_wake_up_claim_reconcile_needed());
+
+    holder.batch_execute("COMMIT").await.expect("commit");
+    h.pool.close();
+    let not_sent = worker
+        .reconcile_claimed_wake_ups(&nothing_held)
+        .await
+        .expect_err("the pool is closed");
+    worker.note_failed_reconcile(&not_sent);
+    assert!(worker.take_wake_up_claim_reconcile_needed());
     stop(worker, h).await;
 }
 
@@ -516,7 +573,7 @@ async fn no_reconcile_releases_a_wake_up_of_another_registration_of_the_number()
         .await
         .expect("the reconcile");
     assert_eq!(reconciled.released_unhosted, 0, "after a reconnect");
-    let stopped = write_own_stop_past_lost_ends(&worker, own).await;
+    let stopped = write_own_stop_past_lost_ends(&worker, own, ReleasesAtTheStop::MayTry).await;
 
     assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
     assert_eq!(

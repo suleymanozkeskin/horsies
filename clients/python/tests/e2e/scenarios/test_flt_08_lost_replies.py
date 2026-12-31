@@ -77,7 +77,9 @@ async def test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_ma
         assert isinstance(collector, perennial.Started), collector
         workflow_runs.append(collector.run)
 
-        # Each write call loses the reply of its first commit once; the call repairs it and answers the success.
+        # Each write call loses the reply of its first commit once; the call repairs it and answers the success. Every
+        # call of a name has an arm of its own, so a call that lost no reply leaves an arm, and the end of the runtime
+        # reports it.
         rt.lose_next_reply(call.SEND)
         sent = await app.send(prog.echo, Label(label='send'))
         assert isinstance(sent, perennial.Sent), sent
@@ -109,6 +111,7 @@ async def test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_ma
         # guarantee: D19p
         assert isinstance(started_keyed, perennial.Started), f'a repaired keyed start names an earlier start: {started_keyed}'
         # The same keyed start made later is another call: it names the run of the earlier one.
+        rt.lose_next_reply(call.START)
         later = await app.start_keyed(prog.quick, Label(label='quick-keyed'), key=start_key)
         assert isinstance(later, perennial.AlreadyStarted) and later.run.id == started_keyed.run.id, (later, started_keyed)
         workflow_runs.append(started_keyed.run)
@@ -130,6 +133,7 @@ async def test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_ma
         rt.lose_next_reply(call.SIGNAL)
         second_signal = await app.signal(collector.run, Nudge(note='second'), dedup_key='flt08-second')
         assert isinstance(second_signal, perennial.Signaled), second_signal
+        rt.lose_next_reply(call.SIGNAL)
         repeated = await app.signal(collector.run, Nudge(note='second'), dedup_key='flt08-second')
         assert isinstance(repeated, perennial.Signaled) and repeated.sent.delivery is perennial.SignalDelivery.DUPLICATE, repeated
 
