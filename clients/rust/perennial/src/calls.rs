@@ -2119,6 +2119,16 @@ impl Drop for RunningServe {
     }
 }
 
+/// The stop-signal listener task of one running `serve`. Dropping it aborts the task, so a `serve` that returns,
+/// panics, or has its future dropped does not leave the listener running.
+struct StopSignalTask(tokio::task::JoinHandle<()>);
+
+impl Drop for StopSignalTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request. In a child process of
 /// a worker it serves the child and does not return ([`serve_pending_child`]). One `serve` runs in a process at a time
 /// ([`RunningServe::begin`]).
@@ -2127,9 +2137,9 @@ pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason>
     serve_pending_child(client);
     let _installed = install_worker_logs(client);
     let stop = CancellationToken::new();
-    let signals = tokio::spawn(wait_for_stop_signal(stop.clone()));
+    let signals = StopSignalTask(tokio::spawn(wait_for_stop_signal(stop.clone())));
     let served = crate::link::with_defects(client.shared.link.core().serve(stop)).await;
-    signals.abort();
+    drop(signals);
     match served {
         Ok(stopped) => Ok(WorkerStopped {
             cause: match stopped.cause {
@@ -2256,6 +2266,52 @@ mod tests {
         );
         drop(first);
         let _again = RunningServe::begin();
+    }
+
+    #[tokio::test]
+    async fn dropping_a_future_holding_stop_signal_task_aborts_the_task() {
+        struct NotifyOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+
+        impl Drop for NotifyOnDrop {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let fut = async move {
+            let _signals = StopSignalTask(tokio::spawn(async move {
+                let _guard = NotifyOnDrop(Some(dropped_tx));
+                let _ = started_tx.send(());
+                std::future::pending::<()>().await;
+            }));
+            std::future::pending::<()>().await;
+        };
+
+        let mut fut = Box::pin(fut);
+        std::future::poll_fn(|cx| {
+            let poll = fut.as_mut().poll(cx);
+            assert!(poll.is_pending(), "wrapper future stays pending");
+            std::task::Poll::Ready(())
+        })
+        .await;
+
+        // Confirm the spawned task is actually running and parked before dropping `fut`.
+        tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
+            .await
+            .expect("spawned task starts within timeout")
+            .expect("started sender is not dropped before sending");
+
+        drop(fut);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), dropped_rx)
+            .await
+            .expect("stop signal task is aborted when its wrapper future is dropped")
+            .expect("drop guard sends before the oneshot sender is dropped");
     }
 
     #[test]
